@@ -1,0 +1,3658 @@
+/* Betrayer's Chariot: G.UI. Owner: UI builder.
+ * Boot, every DOM screen (title, story, level-up, boss intro, hand-off, pause, results, Temple, Sky of the
+ * Fallen, settings, offline card), the DOM HUD in both layouts, save and load (localStorage + hosted store
+ * + hot snapshot), the Offering Bowl, meta progression, RunConfig building, sound unlock and music per screen.
+ * Plain browser JS, no modules. Reads G.DATA; calls G.Game, G.ART and G.SFX only through guards.
+ */
+window.G = window.G || {};
+(() => {
+  'use strict';
+
+  /* ================================================================== */
+  /* Small utilities                                                    */
+  /* ================================================================== */
+  const D = () => G.DATA || {};
+  const num = (v, d) => (typeof v === 'number' && isFinite(v) ? v : d);
+  const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+  const now = () => Date.now();
+  const TAU = Math.PI * 2;
+  const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+  const clone = (o) => { try { return JSON.parse(JSON.stringify(o)); } catch (e) { return null; } };
+  const RM = (() => { try { return window.matchMedia('(prefers-reduced-motion: reduce)'); } catch (e) { return null; } })();
+  const reducedMotion = () => !!(RM && RM.matches);
+  const dprOf = () => Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  const warn = (msg, e) => { try { console.warn('[ui] ' + msg, e || ''); } catch (x) { /* ignore */ } };
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+  function fmtInt(n) {
+    const v = Math.floor(Math.max(0, num(n, 0)));
+    return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+  function fmtSigned(n) { return (n < 0 ? '\u2212' : '+') + fmtInt(Math.abs(n)); }
+  function fmtTime(sec) {
+    const s = Math.max(0, Math.floor(num(sec, 0)));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(r).padStart(2, '0');
+  }
+  function fmtMult(x) { return '\u00d7' + (Math.round(num(x, 1) * 10) / 10).toFixed(1); }
+  function capWord(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
+  function svgIcon(kind) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const s = document.createElementNS(NS, 'svg');
+    s.setAttribute('viewBox', '0 0 24 24');
+    s.setAttribute('aria-hidden', 'true');
+    const paths = {
+      pause: ['M7 5h3.5v14H7zM13.5 5H17v14h-3.5z', 'fill'],
+      temple: ['M3 9.5 12 4l9 5.5v1.3H3zM5 12h2.2v6.5H5zM10.9 12h2.2v6.5h-2.2zM16.8 12H19v6.5h-2.2zM3 19.6h18V21H3z', 'fill'],
+      sky: ['M12 2.5l1.8 5.6 5.9.1-4.8 3.5 1.8 5.7L12 14l-4.7 3.4 1.8-5.7-4.8-3.5 5.9-.1zM4 19.5l.7 1.7 1.8.1-1.4 1.1.5 1.8L4 23.1l-1.6 1.1.5-1.8-1.4-1.1 1.8-.1zM20 18l.5 1.3 1.4.1-1.1.8.4 1.4-1.2-.8-1.2.8.4-1.4-1.1-.8 1.4-.1z', 'fill'],
+      settings: ['M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6zm8.6 5.1-1.9-.3a7 7 0 0 1-.6 1.5l1.1 1.6-1.9 1.9-1.6-1.1a7 7 0 0 1-1.5.6l-.3 1.9h-2.7l-.3-1.9a7 7 0 0 1-1.5-.6l-1.6 1.1-1.9-1.9 1.1-1.6a7 7 0 0 1-.6-1.5l-1.9-.3v-2.7l1.9-.3c.1-.5.3-1 .6-1.5L5.1 6.7 7 4.8l1.6 1.1c.5-.3 1-.5 1.5-.6l.3-1.9h2.7l.3 1.9c.5.1 1 .3 1.5.6L16.5 4.8l1.9 1.9-1.1 1.6c.3.5.5 1 .6 1.5l1.9.3z', 'fill'],
+      back: ['M14.5 5 7.5 12l7 7', 'stroke'],
+      close: ['M6 6l12 12M18 6 6 18', 'stroke'],
+    };
+    const p = paths[kind] || paths.pause;
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', p[0]);
+    if (p[1] === 'fill') path.setAttribute('fill', 'currentColor');
+    else { path.setAttribute('fill', 'none'); path.setAttribute('stroke', 'currentColor'); path.setAttribute('stroke-width', '2.4'); path.setAttribute('stroke-linecap', 'round'); path.setAttribute('stroke-linejoin', 'round'); }
+    s.appendChild(path);
+    return s;
+  }
+  function ringSvg(cls) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const s = document.createElementNS(NS, 'svg');
+    s.setAttribute('viewBox', '0 0 40 40');
+    s.setAttribute('class', cls);
+    s.setAttribute('aria-hidden', 'true');
+    const c = document.createElementNS(NS, 'circle');
+    c.setAttribute('cx', '20'); c.setAttribute('cy', '20'); c.setAttribute('r', '18');
+    s.appendChild(c);
+    return s;
+  }
+
+  /* ================================================================== */
+  /* Data look-ups (guarded: data.js may be missing or partial)          */
+  /* ================================================================== */
+  const FIRST = () => D().FIRST_RUNNER || 'alkaios';
+  const RUNNER_IDS = () => (Array.isArray(D().RUNNER_ORDER) && D().RUNNER_ORDER.length ? D().RUNNER_ORDER : Object.keys(D().RUNNERS || { alkaios: 1 }));
+  const runnerOf = (id) => (D().RUNNERS || {})[id] || null;
+  const runnerName = (id) => (runnerOf(id) ? runnerOf(id).name : capWord(id || 'Someone'));
+  const banner = (id) => { const r = runnerOf(id); return (r && r.palette && r.palette.banner) || '#C9862B'; };
+  const bossOf = (id) => (D().BOSSES || {})[id] || null;
+  const blessingOf = (id) => (D().BLESSINGS || {})[id] || null;
+  const upgradeOf = (id) => (D().UPGRADES || {})[id] || null;
+  function weaponOf(id) {
+    const W = D().WEAPONS || {}, E = D().EVOLUTIONS || {};
+    if (W[id]) return W[id];
+    if (E[id]) {
+      const base = W[E[id].base] || {};
+      return Object.assign({}, base, { id, name: E[id].name, desc: E[id].desc, evolvedFrom: E[id].base, evolution: null });
+    }
+    return null;
+  }
+  function weaponBase(id) { const E = D().EVOLUTIONS || {}; return E[id] ? E[id].base : id; }
+  function isEvolvedId(id) { return !!(D().EVOLUTIONS || {})[id]; }
+  function slotLetter(id) { const w = weaponOf(id); return w && w.slot ? w.slot : null; }
+  function bossTitleOf(id) {
+    try { if (D().bossTitle) return D().bossTitle(id); } catch (e) { /* fall through */ }
+    const b = bossOf(id);
+    return b ? (b.name + ' ON ' + b.mountName).toUpperCase() : String(id || '').toUpperCase();
+  }
+  function fmtD(t, vars) { try { if (D().fmt) return D().fmt(t, vars); } catch (e) { /* ignore */ } return String(t || '').replace(/\{(\w+)\}/g, (m, k) => (vars && vars[k] !== undefined ? String(vars[k]) : m)); }
+  const STORYT = (k, d) => { const s = D().STORY || {}; return s[k] !== undefined ? s[k] : d; };
+
+  /* ================================================================== */
+  /* Sound (guarded G.SFX)                                               */
+  /* ================================================================== */
+  function sfx(name, opts) { try { if (G.SFX && typeof G.SFX.play === 'function') G.SFX.play(name, opts); } catch (e) { /* audio is optional */ } }
+  function music(id) { try { if (G.SFX && typeof G.SFX.music === 'function') G.SFX.music(id); } catch (e) { /* ignore */ } }
+  function musicState(o) { try { if (G.SFX && typeof G.SFX.setMusicState === 'function') G.SFX.setMusicState(o); } catch (e) { /* ignore */ } }
+  const click = () => sfx('ui_click');
+
+  /* ================================================================== */
+  /* Canvas helpers, icons and portraits                                 */
+  /* ================================================================== */
+  function makeCanvas(w, h, cls, noStyle) {
+    const c = document.createElement('canvas');
+    if (cls) c.className = cls;
+    const r = dprOf();
+    c.width = Math.max(1, Math.round(w * r));
+    c.height = Math.max(1, Math.round(h * r));
+    if (!noStyle) { c.style.width = w + 'px'; c.style.height = h + 'px'; }
+    return c;
+  }
+  function isBlank(cv) {
+    try {
+      const x = cv.getContext('2d');
+      const d = x.getImageData(0, 0, cv.width, cv.height).data;
+      const step = Math.max(4, Math.floor(d.length / 4 / 2500) * 4);
+      for (let i = 3; i < d.length; i += step) if (d[i] > 8) return false;
+      return true;
+    } catch (e) { return false; }
+  }
+  function shade(hex, amt) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+    if (!m) return hex || '#888';
+    const n = parseInt(m[1], 16);
+    let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    if (amt >= 0) { r += (255 - r) * amt; g += (255 - g) * amt; b += (255 - b) * amt; }
+    else { r *= 1 + amt; g *= 1 + amt; b *= 1 + amt; }
+    return '#' + [r, g, b].map((v) => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, '0')).join('');
+  }
+  function mix(a, b, t) {
+    const pa = /^#?([0-9a-f]{6})$/i.exec(a || ''), pb = /^#?([0-9a-f]{6})$/i.exec(b || '');
+    if (!pa || !pb) return a || b || '#888';
+    const na = parseInt(pa[1], 16), nb = parseInt(pb[1], 16);
+    const ch = (s) => Math.round(((na >> s) & 255) * (1 - t) + ((nb >> s) & 255) * t);
+    return '#' + [ch(16), ch(8), ch(0)].map((v) => v.toString(16).padStart(2, '0')).join('');
+  }
+
+  const iconCache = new Map();
+  const portraitCache = new Map();
+
+  function iconInfo(kind, id) {
+    const d = D();
+    let color = '#C9862B', label = '?', ring = '#E0A040';
+    if (kind === 'weapon') {
+      const w = weaponOf(id);
+      const sl = w && w.slot && d.SLOTS && d.SLOTS[w.slot];
+      color = sl ? sl.color : '#C9862B';
+      label = w ? w.name : id;
+      if (isEvolvedId(id)) { ring = '#FFD54A'; color = '#E0A040'; }
+    } else if (kind === 'blessing') {
+      const b = blessingOf(id); color = (b && b.color) || '#9AA7B4'; label = b ? b.god || b.name : id;
+    } else if (kind === 'upgrade') {
+      const u = upgradeOf(id); color = '#8A5A1E'; label = u ? u.name : id;
+      if (u && u.runner) { color = banner(u.runner); label = runnerName(u.runner); }
+    } else if (kind === 'ability') {
+      const a = (d.ABILITIES || {})[id]; color = a ? banner(a.runner) : '#C9862B'; label = a ? a.name : id;
+    } else if (kind === 'enemy' || kind === 'mount') {
+      const m = (d.MOUNTS || {})[id] || (d.ENEMIES || {})[id]; color = '#2F4A44'; ring = '#5CF2D6'; label = m ? m.name : id;
+      label = String(label).replace(/^the\s+/i, '');
+    } else if (kind === 'coin') { color = '#FFD54A'; label = ''; }
+    else if (kind === 'ui') {
+      if (id === 'heal' || id === 'honey_cake') { color = '#E8A63A'; label = 'Honey'; }
+      else if (id === 'coins' || id === 'drachma_pouch') { color = '#FFD54A'; label = ''; kind = 'coin'; }
+      else label = id;
+    }
+    const words = String(label).split(/[\s'-]+/).filter((w) => w && !/^(of|the|and)$/i.test(w));
+    const glyph = words.length ? (words.length > 1 ? words[0][0] + words[1][0] : words[0].slice(0, 2)) : '';
+    return { color, ring, glyph: glyph.toUpperCase(), kind };
+  }
+
+  function drawCoin(x, cx, cy, r) {
+    x.save();
+    const g = x.createRadialGradient(cx - r * 0.3, cy - r * 0.35, r * 0.1, cx, cy, r);
+    g.addColorStop(0, '#FFF3B0'); g.addColorStop(0.45, '#FFD54A'); g.addColorStop(1, '#C8901E');
+    x.fillStyle = g;
+    x.beginPath(); x.arc(cx, cy, r, 0, TAU); x.fill();
+    x.lineWidth = Math.max(1, r * 0.14); x.strokeStyle = '#B8860B'; x.stroke();
+    x.lineWidth = Math.max(1, r * 0.1); x.strokeStyle = 'rgba(120, 80, 10, 0.8)'; x.lineCap = 'round';
+    // the owl stamp: three strokes
+    x.beginPath(); x.arc(cx - r * 0.22, cy - r * 0.12, r * 0.16, 0, TAU); x.stroke();
+    x.beginPath(); x.arc(cx + r * 0.22, cy - r * 0.12, r * 0.16, 0, TAU); x.stroke();
+    x.beginPath(); x.moveTo(cx - r * 0.3, cy + r * 0.38); x.quadraticCurveTo(cx, cy + r * 0.05, cx + r * 0.3, cy + r * 0.38); x.stroke();
+    x.restore();
+  }
+
+  function fallbackIcon(x, kind, id, s) {
+    const info = iconInfo(kind, id);
+    if (info.kind === 'coin') { drawCoin(x, s / 2, s / 2, s * 0.4); return; }
+    const cx = s / 2, cy = s / 2, r = s * 0.44;
+    const g = x.createRadialGradient(cx - r * 0.35, cy - r * 0.4, r * 0.1, cx, cy, r);
+    g.addColorStop(0, shade(info.color, 0.35)); g.addColorStop(0.6, info.color); g.addColorStop(1, shade(info.color, -0.45));
+    x.fillStyle = g;
+    x.beginPath(); x.arc(cx, cy, r, 0, TAU); x.fill();
+    x.lineWidth = Math.max(1.5, s * 0.05); x.strokeStyle = '#120C10'; x.stroke();
+    x.lineWidth = Math.max(1, s * 0.03); x.strokeStyle = info.ring;
+    x.beginPath(); x.arc(cx, cy, r * 0.82, 0, TAU); x.stroke();
+    if (info.glyph) {
+      x.fillStyle = '#FFF6E2';
+      x.font = '900 ' + Math.round(s * (info.glyph.length > 1 ? 0.34 : 0.44)) + "px 'Cinzel', Georgia, serif";
+      x.textAlign = 'center'; x.textBaseline = 'middle';
+      x.lineWidth = Math.max(1, s * 0.05); x.strokeStyle = 'rgba(18,12,16,0.8)';
+      x.strokeText(info.glyph, cx, cy + s * 0.02);
+      x.fillText(info.glyph, cx, cy + s * 0.02);
+    }
+  }
+
+  /** Paints a G.ART.drawIcon icon into canvas c at size (CSS px); falls back to a drawn medallion. */
+  function paintIcon(c, kind, id, size) {
+    if (!c) return;
+    const r = dprOf();
+    const px = Math.max(1, Math.round(size * r));
+    if (c.width !== px || c.height !== px) { c.width = px; c.height = px; }
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    const key = kind + '|' + id + '|' + px;
+    let src = iconCache.get(key);
+    if (!src) {
+      src = document.createElement('canvas');
+      src.width = px; src.height = px;
+      let ok = false;
+      if (G.ART && typeof G.ART.drawIcon === 'function') {
+        try {
+          const x = src.getContext('2d');
+          x.setTransform(r, 0, 0, r, 0, 0);
+          x.save();
+          G.ART.drawIcon(x, kind, id, size);
+          x.restore();
+          ok = !isBlank(src);
+        } catch (e) { ok = false; }
+      }
+      if (!ok) {
+        src = document.createElement('canvas');
+        src.width = px; src.height = px;
+        const x = src.getContext('2d');
+        x.setTransform(r, 0, 0, r, 0, 0);
+        fallbackIcon(x, kind, id, size);
+      }
+      iconCache.set(key, src);
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, px, px);
+    ctx.drawImage(src, 0, 0);
+  }
+  function iconCanvas(kind, id, size, cls) { const c = makeCanvas(size, size, cls); paintIcon(c, kind, id, size); return c; }
+
+  // Fallback bust: banner-coloured ground, shoulders, head and a hint of each runner's silhouette key.
+  const HEADGEAR = {
+    alkaios: { hair: '#D9A441', cloth: '#E0A040', key: 'hood' },
+    deianira: { hair: '#1B120C', cloth: '#5B2A86', key: 'braid' },
+    atalanta: { hair: '#A4532A', cloth: '#3E7A3A', key: 'pony' },
+    medea: { hair: '#1B120C', cloth: '#8E1B2C', key: 'rays' },
+    circe: { hair: '#E8C35A', cloth: '#1F7A74', key: 'long' },
+    penthesilea: { hair: '#1B120C', cloth: '#2F6FB0', key: 'crest' },
+    ariadne: { hair: '#1B120C', cloth: '#D9A441', key: 'stars' },
+    pandora: { hair: '#5A3A22', cloth: '#F1E9D2', key: 'flowers' },
+    orpheus: { hair: '#2A1A10', cloth: '#5DA9E9', key: 'wreath' },
+  };
+  function fallbackPortrait(x, id, w, h, opts) {
+    const r = runnerOf(id);
+    const pal = (r && r.palette) || {};
+    const hg = HEADGEAR[id] || { hair: '#2A1A10', cloth: '#7A6A55', key: '' };
+    const thrall = !!(opts && opts.thrall);
+    const dk = (c) => (thrall ? mix(c, '#2A2433', 0.35) : c);
+    const bg = x.createRadialGradient(w * 0.5, h * 0.35, 2, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);
+    bg.addColorStop(0, shade(dk(pal.banner || '#6B4A2B'), 0.25)); bg.addColorStop(1, shade(dk(pal.banner || '#6B4A2B'), -0.55));
+    x.fillStyle = bg; x.fillRect(0, 0, w, h);
+    const u = Math.min(w, h) / 100;
+    const cx = w / 2, by = h;
+    x.save();
+    x.lineJoin = 'round';
+    // long hair behind
+    if (hg.key === 'long' || hg.key === 'braid') {
+      x.fillStyle = dk(hg.hair);
+      x.beginPath(); x.ellipse(cx, h * 0.48, 22 * u, 34 * u, 0, 0, TAU); x.fill();
+    }
+    // shoulders
+    x.fillStyle = dk(hg.cloth);
+    x.beginPath(); x.moveTo(cx - 44 * u, by); x.quadraticCurveTo(cx - 40 * u, h * 0.7, cx, h * 0.66); x.quadraticCurveTo(cx + 40 * u, h * 0.7, cx + 44 * u, by); x.closePath(); x.fill();
+    x.strokeStyle = '#120C10'; x.lineWidth = 2 * u; x.stroke();
+    // neck and head
+    const skin = dk(pal.skin || '#C98B5B');
+    x.fillStyle = skin;
+    x.fillRect(cx - 7 * u, h * 0.5, 14 * u, h * 0.18);
+    x.beginPath(); x.ellipse(cx, h * 0.42, 17 * u, 20 * u, 0, 0, TAU); x.fill(); x.stroke();
+    // hair cap
+    x.fillStyle = dk(hg.hair);
+    x.beginPath(); x.ellipse(cx, h * 0.33, 18 * u, 11 * u, 0, Math.PI, TAU); x.fill();
+    // silhouette key
+    x.lineWidth = 2 * u;
+    if (hg.key === 'hood') {
+      x.fillStyle = dk('#D9A441');
+      x.beginPath(); x.ellipse(cx, h * 0.33, 22 * u, 15 * u, 0, Math.PI * 0.95, Math.PI * 2.05); x.fill(); x.stroke();
+      [-1, 1].forEach((sd) => { x.beginPath(); x.arc(cx + sd * 15 * u, h * 0.2, 5 * u, 0, TAU); x.fill(); x.stroke(); });
+    } else if (hg.key === 'braid') {
+      x.fillStyle = dk('#1B120C');
+      for (let i = 0; i < 4; i++) { x.beginPath(); x.ellipse(cx + 18 * u, h * (0.5 + i * 0.09), 5 * u, 6 * u, 0, 0, TAU); x.fill(); }
+      x.fillStyle = dk('#E0A040'); x.fillRect(cx + 13 * u, h * 0.6, 10 * u, 3 * u);
+    } else if (hg.key === 'pony') {
+      x.fillStyle = dk(hg.hair);
+      x.beginPath(); x.moveTo(cx - 14 * u, h * 0.3); x.quadraticCurveTo(cx - 40 * u, h * 0.26, cx - 42 * u, h * 0.5); x.quadraticCurveTo(cx - 30 * u, h * 0.36, cx - 12 * u, h * 0.4); x.fill();
+    } else if (hg.key === 'rays') {
+      x.fillStyle = dk('#FFC24A');
+      for (let i = 0; i < 7; i++) {
+        const a = Math.PI * (1.15 + i * 0.7 / 6);
+        x.beginPath(); x.moveTo(cx + Math.cos(a - 0.08) * 17 * u, h * 0.36 + Math.sin(a - 0.08) * 17 * u);
+        x.lineTo(cx + Math.cos(a) * 30 * u, h * 0.36 + Math.sin(a) * 30 * u);
+        x.lineTo(cx + Math.cos(a + 0.08) * 17 * u, h * 0.36 + Math.sin(a + 0.08) * 17 * u); x.fill();
+      }
+    } else if (hg.key === 'crest') {
+      x.fillStyle = dk('#B8862E');
+      x.beginPath(); x.ellipse(cx, h * 0.31, 19 * u, 12 * u, 0, Math.PI, TAU); x.fill(); x.stroke();
+      x.fillStyle = dk('#C8102E');
+      x.beginPath(); x.moveTo(cx - 16 * u, h * 0.18); x.quadraticCurveTo(cx, h * 0.02, cx + 22 * u, h * 0.16); x.quadraticCurveTo(cx + 4 * u, h * 0.13, cx - 16 * u, h * 0.22); x.fill();
+    } else if (hg.key === 'stars') {
+      x.fillStyle = thrall ? '#8AA' : '#FFFFFF';
+      for (let i = 0; i < 7; i++) { const a = Math.PI * (1.1 + i * 0.8 / 6); x.beginPath(); x.arc(cx + Math.cos(a) * 26 * u, h * 0.36 + Math.sin(a) * 26 * u, 2.6 * u, 0, TAU); x.fill(); }
+    } else if (hg.key === 'flowers') {
+      x.fillStyle = dk('#F48FB1');
+      [[-12, 0.24], [0, 0.2], [12, 0.24]].forEach((p) => { x.beginPath(); x.arc(cx + p[0] * u, h * p[1], 4.5 * u, 0, TAU); x.fill(); });
+    } else if (hg.key === 'wreath') {
+      x.fillStyle = dk('#6FAE3E');
+      for (let i = 0; i < 6; i++) { const a = Math.PI * (1.05 + i * 0.9 / 5); x.beginPath(); x.ellipse(cx + Math.cos(a) * 18 * u, h * 0.36 + Math.sin(a) * 15 * u, 5 * u, 2.6 * u, a + Math.PI / 2, 0, TAU); x.fill(); }
+    } else if (hg.key === 'long') {
+      x.fillStyle = dk(hg.hair);
+      x.beginPath(); x.ellipse(cx, h * 0.3, 20 * u, 10 * u, 0, Math.PI, TAU); x.fill();
+    }
+    // eyes
+    x.fillStyle = thrall ? '#5CF2D6' : '#1B120C';
+    x.beginPath(); x.arc(cx - 6 * u, h * 0.43, (thrall ? 2.5 : 1.8) * u, 0, TAU); x.arc(cx + 6 * u, h * 0.43, (thrall ? 2.5 : 1.8) * u, 0, TAU); x.fill();
+    if (thrall) {
+      x.strokeStyle = 'rgba(92, 242, 214, 0.7)'; x.lineWidth = 1.2 * u;
+      x.beginPath(); x.moveTo(cx, h * 0.18); x.lineTo(cx, 0); x.stroke();
+    }
+    x.restore();
+  }
+
+  /** Paints G.ART.drawPortrait(id) into canvas c (CSS w×h); opts {thrall}. Falls back to a drawn bust. */
+  function paintPortrait(c, id, w, h, opts) {
+    if (!c) return;
+    h = h || w;
+    const r = dprOf();
+    const pw = Math.max(1, Math.round(w * r)), ph = Math.max(1, Math.round(h * r));
+    if (c.width !== pw || c.height !== ph) { c.width = pw; c.height = ph; }
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    const thrall = !!(opts && opts.thrall);
+    const key = id + '|' + (thrall ? 't' : 'n') + '|' + pw + 'x' + ph;
+    let src = portraitCache.get(key);
+    if (!src) {
+      src = document.createElement('canvas');
+      src.width = pw; src.height = ph;
+      let ok = false;
+      if (G.ART && typeof G.ART.drawPortrait === 'function') {
+        try {
+          const x = src.getContext('2d');
+          x.setTransform(r, 0, 0, r, 0, 0);
+          x.save();
+          G.ART.drawPortrait(x, id, w, h, { thrall });
+          x.restore();
+          ok = !isBlank(src);
+        } catch (e) { ok = false; }
+      }
+      if (!ok) {
+        src = document.createElement('canvas');
+        src.width = pw; src.height = ph;
+        const x = src.getContext('2d');
+        x.setTransform(r, 0, 0, r, 0, 0);
+        fallbackPortrait(x, id, w, h, { thrall });
+      }
+      portraitCache.set(key, src);
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, pw, ph);
+    ctx.drawImage(src, 0, 0);
+  }
+  function portraitCanvas(id, w, h, opts, cls) { const c = makeCanvas(w, h || w, cls); paintPortrait(c, id, w, h || w, opts); return c; }
+
+  /**
+   * Draws a runner's boss form (mount and thrall rider) fitted into a w×h canvas, by rendering it once
+   * large and cropping to its drawn pixels. Returns false when the art is missing.
+   */
+  const bossFitCache = new Map();
+  function paintBossFit(c, bossId, w, h) {
+    const r = dprOf();
+    const pw = Math.round(w * r), ph = Math.round(h * r);
+    c.width = pw; c.height = ph;
+    const ctx = c.getContext('2d');
+    if (!ctx) return false;
+    let src = bossFitCache.get(bossId);
+    if (src === undefined) {
+      src = null;
+      if (G.ART && typeof G.ART.drawBoss === 'function') {
+        try {
+          const big = document.createElement('canvas');
+          big.width = 720; big.height = 560;
+          const x = big.getContext('2d');
+          x.save();
+          G.ART.drawBoss(x, bossId, 330, 470, { t: 0.6, flash: 0, hp: 1, anim: 'idle', facing: 1, telegraph: 0, scale: 1, phase: 0, attack: null, attackT: 0, thrall: 1, mountGone: 0, airborne: 0 });
+          x.restore();
+          const d = x.getImageData(0, 0, big.width, big.height).data;
+          // Bounds from rows and columns with real coverage, so the thin thrall thread above the boss does not
+          // stretch the crop to the top of the canvas.
+          const rows = new Uint16Array(big.height), cols = new Uint16Array(big.width);
+          for (let y = 0; y < big.height; y += 2) {
+            for (let xx = 0; xx < big.width; xx += 2) {
+              if (d[(y * big.width + xx) * 4 + 3] > 40) { rows[y]++; cols[xx]++; }
+            }
+          }
+          let x0 = big.width, y0 = big.height, x1 = -1, y1 = -1;
+          for (let y = 0; y < big.height; y += 2) if (rows[y] >= 4) { if (y < y0) y0 = y; y1 = y; }
+          for (let xx = 0; xx < big.width; xx += 2) if (cols[xx] >= 3) { if (xx < x0) x0 = xx; x1 = xx; }
+          if (x1 > x0 && y1 > y0) src = { img: big, x0, y0, w: x1 - x0 + 2, h: y1 - y0 + 2 };
+        } catch (e) { src = null; }
+      }
+      bossFitCache.set(bossId, src);
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, pw, ph);
+    if (!src) return false;
+    const k = Math.min(pw * 0.94 / src.w, ph * 0.94 / src.h);
+    const dw = src.w * k, dh = src.h * k;
+    ctx.drawImage(src.img, src.x0, src.y0, src.w, src.h, (pw - dw) / 2, (ph - dh) / 2, dw, dh);
+    return true;
+  }
+
+  /** The Offering Bowl: a bronze bowl heaped with drachmae (own drawing). fill 0..1 */
+  function paintBowl(c, size, fill) {
+    const r = dprOf();
+    const px = Math.round(size * r);
+    if (c.width !== px) { c.width = px; c.height = px; }
+    const x = c.getContext('2d');
+    if (!x) return;
+    x.setTransform(r, 0, 0, r, 0, 0);
+    x.clearRect(0, 0, size, size);
+    const s = size / 100;
+    const f = clamp(num(fill, 0), 0, 1);
+    // glow
+    const gl = x.createRadialGradient(50 * s, 52 * s, 4 * s, 50 * s, 52 * s, 50 * s);
+    gl.addColorStop(0, 'rgba(255, 213, 74, ' + (0.12 + 0.3 * f) + ')'); gl.addColorStop(1, 'rgba(255, 213, 74, 0)');
+    x.fillStyle = gl; x.fillRect(0, 0, size, size);
+    // coins heap
+    const heap = 6 + Math.round(f * 9);
+    for (let i = 0; i < heap; i++) {
+      const a = (i * 2.4) % 1, row = Math.floor(i / 5);
+      drawCoin(x, (26 + ((i * 37) % 48)) * s, (54 - row * 7 - a * 3) * s, 7.5 * s);
+    }
+    // bowl
+    const g = x.createLinearGradient(0, 52 * s, 0, 86 * s);
+    g.addColorStop(0, '#F2C46D'); g.addColorStop(0.35, '#C9862B'); g.addColorStop(1, '#6B4318');
+    x.fillStyle = g;
+    x.beginPath(); x.moveTo(12 * s, 56 * s); x.quadraticCurveTo(50 * s, 104 * s, 88 * s, 56 * s); x.closePath(); x.fill();
+    x.strokeStyle = '#120C10'; x.lineWidth = 2 * s; x.stroke();
+    x.fillStyle = '#8A5A1E';
+    x.beginPath(); x.ellipse(50 * s, 56 * s, 38 * s, 5 * s, 0, 0, TAU); x.fill(); x.stroke();
+    x.fillStyle = '#B8862E';
+    x.fillRect(42 * s, 78 * s, 16 * s, 6 * s); x.strokeRect(42 * s, 78 * s, 16 * s, 6 * s);
+    // meander band on the bowl
+    x.strokeStyle = 'rgba(18, 12, 16, 0.7)'; x.lineWidth = 1.2 * s;
+    for (let i = 0; i < 6; i++) {
+      const bx = 24 * s + i * 9 * s, by = 64 * s;
+      x.beginPath(); x.moveTo(bx, by + 5 * s); x.lineTo(bx, by); x.lineTo(bx + 6 * s, by); x.lineTo(bx + 6 * s, by + 3 * s); x.lineTo(bx + 3 * s, by + 3 * s); x.stroke();
+    }
+  }
+
+  /* ================================================================== */
+  /* Black-figure pottery art for the opening panels (DESIGN §9.1)       */
+  /* ================================================================== */
+  const BF = { black: '#1A1A1A', clay: '#D2652D', clayHi: '#E68A4E', teal: '#5CF2D6', gold: '#FFD66B', W: 480, H: 300, ground: 252 };
+
+  function bfLimb(x, x1, y1, x2, y2, w) { x.lineWidth = w; x.beginPath(); x.moveTo(x1, y1); x.lineTo(x2, y2); x.stroke(); }
+  function bfIncise(x, pts, w) {
+    x.save(); x.strokeStyle = BF.clay; x.lineWidth = w || 1.1; x.lineCap = 'round';
+    x.beginPath(); x.moveTo(pts[0], pts[1]); for (let i = 2; i < pts.length; i += 2) x.lineTo(pts[i], pts[i + 1]); x.stroke(); x.restore();
+  }
+  function bfPoly(x, pts) { x.beginPath(); x.moveTo(pts[0], pts[1]); for (let i = 2; i < pts.length; i += 2) x.lineTo(pts[i], pts[i + 1]); x.closePath(); x.fill(); }
+
+  function bfBackground(x) {
+    const W = BF.W, H = BF.H;
+    const g = x.createRadialGradient(W * 0.5, H * 0.45, 20, W * 0.5, H * 0.5, W * 0.7);
+    g.addColorStop(0, BF.clayHi); g.addColorStop(0.7, BF.clay); g.addColorStop(1, '#B4511F');
+    x.fillStyle = g; x.fillRect(0, 0, W, H);
+    // meander bands top and bottom
+    const band = (y0, flip) => {
+      x.fillStyle = BF.black;
+      x.fillRect(0, y0, W, 2.5); x.fillRect(0, y0 + 17.5, W, 2.5);
+      x.strokeStyle = BF.black; x.lineWidth = 2; x.lineJoin = 'miter';
+      for (let bx = -4; bx < W; bx += 20) {
+        const yb = flip ? y0 + 5 : y0 + 15, yt = flip ? y0 + 15 : y0 + 5, ym = flip ? y0 + 11 : y0 + 9;
+        x.beginPath(); x.moveTo(bx, yb); x.lineTo(bx + 14, yb); x.lineTo(bx + 14, yt); x.lineTo(bx + 4, yt); x.lineTo(bx + 4, ym); x.lineTo(bx + 10, ym); x.stroke();
+      }
+    };
+    band(4, false);
+    band(H - 24, true);
+    // ground line
+    x.fillStyle = BF.black;
+    x.fillRect(0, BF.ground, W, 3);
+  }
+
+  // A standing or running human in black-figure style. a: joint angles (radians, 0 = straight down, + = forward).
+  function bfHuman(x, px, py, s, o) {
+    o = o || {};
+    const dir = o.dir || 1;
+    const L = 15 * s;
+    const hip = { x: px, y: py - 31 * s };
+    const sh = { x: px + (o.lean || 0) * s * dir, y: py - 52 * s };
+    x.save();
+    x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round'; x.lineJoin = 'round';
+    const lw = (o.thin ? 2.8 : 4.6) * s;
+    const leg = (a1, a2) => {
+      const k = { x: hip.x + Math.sin(a1) * L * dir, y: hip.y + Math.cos(a1) * L };
+      const f = { x: k.x + Math.sin(a2) * L * dir, y: k.y + Math.cos(a2) * L };
+      bfLimb(x, hip.x, hip.y, k.x, k.y, lw * 1.1); bfLimb(x, k.x, k.y, f.x, f.y, lw);
+      bfLimb(x, f.x, f.y, f.x + 4 * s * dir, f.y, lw * 0.7);
+    };
+    const arm = (a1, a2) => {
+      const e = { x: sh.x + Math.sin(a1) * 12 * s * dir, y: sh.y + Math.cos(a1) * 12 * s };
+      const hnd = { x: e.x + Math.sin(a2) * 12 * s * dir, y: e.y + Math.cos(a2) * 12 * s };
+      bfLimb(x, sh.x, sh.y, e.x, e.y, lw * 0.9); bfLimb(x, e.x, e.y, hnd.x, hnd.y, lw * 0.8);
+      return hnd;
+    };
+    if (o.veil) {
+      // a veiled Fate: a tall robe from the crown to the ground
+      x.beginPath();
+      x.moveTo(sh.x - 4 * s, sh.y - 16 * s);
+      x.quadraticCurveTo(sh.x - 15 * s, sh.y + 10 * s, px - 13 * s, py);
+      x.lineTo(px + 13 * s, py);
+      x.quadraticCurveTo(sh.x + 14 * s, sh.y + 6 * s, sh.x + 6 * s, sh.y - 16 * s);
+      x.quadraticCurveTo(sh.x + 1 * s, sh.y - 22 * s, sh.x - 4 * s, sh.y - 16 * s);
+      x.fill();
+      bfIncise(x, [sh.x - 6 * s, sh.y + 4 * s, px - 8 * s, py - 4 * s]);
+      bfIncise(x, [sh.x + 1 * s, sh.y + 2 * s, px + 1 * s, py - 4 * s]);
+      bfIncise(x, [sh.x + 7 * s, sh.y + 4 * s, px + 9 * s, py - 4 * s]);
+      if (o.armF !== undefined) arm(o.armF, o.armF2 !== undefined ? o.armF2 : o.armF);
+      x.restore();
+      return;
+    }
+    leg(o.legB !== undefined ? o.legB : -0.3, o.legB2 !== undefined ? o.legB2 : 0.2);
+    const backHand = arm(o.armB !== undefined ? o.armB : -0.6, o.armB2 !== undefined ? o.armB2 : -0.2);
+    // torso
+    x.beginPath();
+    x.moveTo(sh.x - 8 * s, sh.y); x.lineTo(sh.x + 8 * s, sh.y);
+    x.lineTo(hip.x + 5.5 * s, hip.y + 2 * s); x.lineTo(hip.x - 5.5 * s, hip.y + 2 * s); x.closePath(); x.fill();
+    if (o.skirt) { bfPoly(x, [hip.x - 7 * s, hip.y - 2 * s, hip.x + 7 * s, hip.y - 2 * s, hip.x + 9 * s, hip.y + 9 * s, hip.x - 9 * s, hip.y + 9 * s]); }
+    leg(o.legF !== undefined ? o.legF : 0.5, o.legF2 !== undefined ? o.legF2 : 0.05);
+    // head
+    const hx = sh.x + 1.5 * s * dir, hy = sh.y - 9 * s;
+    x.beginPath(); x.arc(hx, hy, 6.2 * s, 0, TAU); x.fill();
+    if (o.skeleton) {
+      x.save(); x.fillStyle = BF.clay; x.beginPath(); x.arc(hx + 2.2 * s * dir, hy - 0.5 * s, 1.6 * s, 0, TAU); x.fill(); x.restore();
+      for (let i = 0; i < 4; i++) bfIncise(x, [sh.x - 5 * s, sh.y + (4 + i * 4) * s, sh.x + 5 * s, sh.y + (4 + i * 4) * s], 1.1 * s);
+      bfIncise(x, [sh.x, sh.y + 2 * s, hip.x, hip.y], 1.1 * s);
+      bfPoly(x, [hx - 7 * s, hy - 2 * s, hx + 6 * s * dir, hy - 9 * s, hx + 7 * s, hy - 3 * s]);
+    } else {
+      x.save(); x.fillStyle = BF.clay; x.beginPath(); x.arc(hx + 2.6 * s * dir, hy - 1 * s, 0.9 * s, 0, TAU); x.fill(); x.restore();
+    }
+    if (o.hood) {
+      bfPoly(x, [hx - 7 * s * dir, hy - 3 * s, hx - 2 * s * dir, hy - 10 * s, hx + 5 * s * dir, hy - 8 * s, hx - 9 * s * dir, hy + 10 * s]);
+      x.beginPath(); x.arc(hx - 4 * s * dir, hy - 8.5 * s, 2.6 * s, 0, TAU); x.arc(hx + 3 * s * dir, hy - 9 * s, 2.6 * s, 0, TAU); x.fill();
+      bfIncise(x, [sh.x - 6 * s, sh.y + 3 * s, sh.x + 4 * s, sh.y + 10 * s], 1.1 * s);
+    }
+    if (o.hair) { bfPoly(x, [hx - 5 * s * dir, hy - 4 * s, hx - 12 * s * dir, hy + 14 * s, hx - 6 * s * dir, hy + 16 * s, hx - 2 * s * dir, hy]); }
+    const fh = arm(o.armF !== undefined ? o.armF : 0.8, o.armF2 !== undefined ? o.armF2 : 1.2);
+    if (o.shield) {
+      x.beginPath(); x.arc(sh.x + 5 * s * dir, sh.y + 10 * s, 10 * s, 0, TAU); x.fill();
+      x.save(); x.strokeStyle = BF.clay; x.lineWidth = 1.1 * s; x.beginPath(); x.arc(sh.x + 5 * s * dir, sh.y + 10 * s, 7 * s, 0, TAU); x.stroke(); x.restore();
+    }
+    if (o.spear) bfLimb(x, fh.x - 14 * s * dir, fh.y + 10 * s, fh.x + 22 * s * dir, fh.y - 18 * s, 1.8 * s);
+    if (o.club) { x.lineWidth = 5 * s; x.beginPath(); x.moveTo(backHand.x, backHand.y); x.lineTo(backHand.x - 6 * s * dir, backHand.y - 20 * s); x.stroke(); x.beginPath(); x.arc(backHand.x - 7 * s * dir, backHand.y - 21 * s, 4.5 * s, 0, TAU); x.fill(); }
+    x.restore();
+  }
+
+  // A horse-shaped beast. o: {dir, gallop 0..1, horn, wings, torso (centaur), rider, tailSerpent}
+  function bfHorse(x, px, py, s, o) {
+    o = o || {};
+    const d = o.dir || 1;
+    x.save();
+    x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round'; x.lineJoin = 'round';
+    const by = py - 36 * s;
+    const ph = o.gallop || 0;
+    const leg = (hx, a, b) => {
+      const kx = hx + Math.sin(a) * 15 * s * d, ky = by + 8 * s + Math.cos(a) * 15 * s;
+      const fx = kx + Math.sin(b) * 14 * s * d, fy = ky + Math.cos(b) * 14 * s;
+      bfLimb(x, hx, by + 6 * s, kx, ky, 5 * s); bfLimb(x, kx, ky, fx, fy, 3.6 * s);
+    };
+    leg(px - 20 * s * d, -0.7 + ph * 0.4, 0.4);
+    leg(px + 18 * s * d, 0.9 - ph * 0.3, -0.2);
+    // body
+    x.beginPath(); x.ellipse(px, by, 31 * s, 13 * s, 0, 0, TAU); x.fill();
+    // tail
+    if (o.tailSerpent) {
+      x.lineWidth = 3.5 * s; x.beginPath(); x.moveTo(px - 28 * s * d, by - 4 * s);
+      x.bezierCurveTo(px - 46 * s * d, by - 20 * s, px - 40 * s * d, by + 8 * s, px - 56 * s * d, by - 6 * s); x.stroke();
+      x.beginPath(); x.ellipse(px - 57 * s * d, by - 7 * s, 4 * s, 2.6 * s, 0, 0, TAU); x.fill();
+    } else {
+      x.beginPath(); x.moveTo(px - 28 * s * d, by - 6 * s);
+      x.quadraticCurveTo(px - 50 * s * d, by - 4 * s, px - 50 * s * d, by + 18 * s);
+      x.quadraticCurveTo(px - 40 * s * d, by + 2 * s, px - 28 * s * d, by + 2 * s); x.fill();
+    }
+    leg(px - 14 * s * d, -0.2 - ph * 0.3, 0.6);
+    leg(px + 24 * s * d, 0.5 + ph * 0.5, -0.6);
+    if (o.torso) {
+      // centaur: a man's torso rising from the chest
+      const tx = px + 22 * s * d, ty = by - 6 * s;
+      bfPoly(x, [tx - 7 * s, ty + 4 * s, tx + 7 * s, ty + 4 * s, tx + 8 * s * d, ty - 22 * s, tx - 6 * s * d, ty - 22 * s]);
+      x.beginPath(); x.arc(tx + 1 * s * d, ty - 29 * s, 6 * s, 0, TAU); x.fill();
+      bfLimb(x, tx, ty - 18 * s, tx + 16 * s * d, ty - 26 * s, 3.6 * s);
+      bfLimb(x, tx + 16 * s * d, ty - 26 * s, tx + 22 * s * d, ty - 40 * s, 3.2 * s);
+      x.lineWidth = 2 * s; x.beginPath(); x.arc(tx + 22 * s * d, ty - 30 * s, 13 * s, -1.6, 1.3); x.stroke();
+      bfIncise(x, [px - 8 * s, by - 6 * s, px - 4 * s, by + 6 * s], 1.1 * s);
+      bfIncise(x, [px - 1 * s, by - 7 * s, px + 2 * s, by + 6 * s], 1.1 * s);
+      bfIncise(x, [px + 6 * s, by - 7 * s, px + 8 * s, by + 5 * s], 1.1 * s);
+    } else {
+      // neck and head
+      const nx = px + 22 * s * d;
+      bfPoly(x, [nx - 6 * s * d, by - 8 * s, nx + 6 * s * d, by - 6 * s, nx + 18 * s * d, by - 30 * s, nx + 9 * s * d, by - 34 * s]);
+      x.beginPath(); x.ellipse(nx + 20 * s * d, by - 30 * s, 12 * s, 6 * s, d * 0.5, 0, TAU); x.fill();
+      bfPoly(x, [nx + 9 * s * d, by - 36 * s, nx + 12 * s * d, by - 44 * s, nx + 14 * s * d, by - 35 * s]);
+      // mane incisions
+      bfIncise(x, [nx - 2 * s * d, by - 12 * s, nx + 8 * s * d, by - 30 * s], 1.1 * s);
+      x.save(); x.fillStyle = BF.clay; x.beginPath(); x.arc(nx + 19 * s * d, by - 33 * s, 1.2 * s, 0, TAU); x.fill(); x.restore();
+      if (o.horn) { x.save(); x.strokeStyle = o.hornColor || BF.black; bfLimb(x, nx + 22 * s * d, by - 36 * s, nx + 34 * s * d, by - 52 * s, 2.4 * s); x.restore(); }
+    }
+    if (o.wings) {
+      x.beginPath(); x.moveTo(px - 4 * s * d, by - 8 * s);
+      x.quadraticCurveTo(px - 10 * s * d, by - 46 * s, px - 36 * s * d, by - 58 * s);
+      x.quadraticCurveTo(px - 24 * s * d, by - 30 * s, px + 10 * s * d, by - 8 * s); x.fill();
+    }
+    x.restore();
+    return { saddleX: px - 4 * s * d, saddleY: by - 12 * s };
+  }
+
+  function bfRider(x, px, py, s, o) {
+    // a seated rider on a mount (waist up)
+    o = o || {};
+    const d = o.dir || 1;
+    x.save(); x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round';
+    bfPoly(x, [px - 6 * s, py, px + 6 * s, py, px + 5 * s * d, py - 20 * s, px - 5 * s * d, py - 20 * s]);
+    x.beginPath(); x.arc(px + 1 * s * d, py - 27 * s, 5.6 * s, 0, TAU); x.fill();
+    bfLimb(x, px + 3 * s * d, py - 16 * s, px + 16 * s * d, py - 22 * s, 3.4 * s);
+    if (o.item === 'staff') bfLimb(x, px + 16 * s * d, py - 4 * s, px + 18 * s * d, py - 44 * s, 2 * s);
+    if (o.item === 'bow') { x.lineWidth = 2 * s; x.beginPath(); x.arc(px + 18 * s * d, py - 24 * s, 11 * s, -1.5, 1.5); x.stroke(); }
+    if (o.item === 'lyre') { x.lineWidth = 2.2 * s; x.beginPath(); x.moveTo(px + 13 * s * d, py - 36 * s); x.quadraticCurveTo(px + 18 * s * d, py - 20 * s, px + 23 * s * d, py - 36 * s); x.stroke(); }
+    if (o.braid) bfPoly(x, [px - 3 * s * d, py - 30 * s, px - 9 * s * d, py - 12 * s, px - 5 * s * d, py - 10 * s, px, py - 26 * s]);
+    if (o.rays) { for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + (i - 2) * 0.4; bfLimb(x, px + Math.cos(a) * 6 * s, py - 27 * s + Math.sin(a) * 6 * s, px + Math.cos(a) * 11 * s, py - 27 * s + Math.sin(a) * 11 * s, 1.6 * s); } }
+    x.restore();
+  }
+
+  function bfBoar(x, px, py, s, d) {
+    x.save(); x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round';
+    const by = py - 26 * s;
+    [[-22, -0.3], [-12, 0.3], [14, -0.2], [24, 0.4]].forEach((l) => bfLimb(x, px + l[0] * s * d, by + 8 * s, px + (l[0] + l[1] * 10) * s * d, py, 5 * s));
+    x.beginPath(); x.ellipse(px, by, 34 * s, 17 * s, 0, 0, TAU); x.fill();
+    x.beginPath(); x.ellipse(px + 30 * s * d, by + 3 * s, 14 * s, 11 * s, 0, 0, TAU); x.fill();
+    bfPoly(x, [px + 40 * s * d, by - 2 * s, px + 52 * s * d, by + 4 * s, px + 40 * s * d, by + 10 * s]);
+    for (let i = 0; i < 8; i++) bfPoly(x, [px + (-26 + i * 7) * s * d, by - 14 * s, px + (-23 + i * 7) * s * d, by - 24 * s, px + (-20 + i * 7) * s * d, by - 14 * s]);
+    x.save(); x.strokeStyle = '#F2E2C4'; x.lineWidth = 2.4 * s; x.beginPath(); x.moveTo(px + 44 * s * d, by + 6 * s); x.quadraticCurveTo(px + 52 * s * d, by + 2 * s, px + 50 * s * d, by - 6 * s); x.stroke(); x.restore();
+    bfIncise(x, [px - 20 * s, by - 2 * s, px + 10 * s, by - 6 * s], 1.1 * s);
+    x.restore();
+    return { saddleX: px - 2 * s * d, saddleY: by - 15 * s };
+  }
+
+  function bfDragon(x, px, py, s, d, air) {
+    x.save(); x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round'; x.lineJoin = 'round';
+    const by = py - 30 * s;
+    if (!air) [[-20, -0.3], [-8, 0.3], [16, -0.2], [26, 0.4]].forEach((l) => bfLimb(x, px + l[0] * s * d, by + 6 * s, px + (l[0] + l[1] * 10) * s * d, py, 4.6 * s));
+    // tail
+    x.lineWidth = 7 * s; x.beginPath(); x.moveTo(px - 26 * s * d, by);
+    x.bezierCurveTo(px - 50 * s * d, by + 14 * s, px - 64 * s * d, by - 16 * s, px - 84 * s * d, by - 4 * s); x.stroke();
+    bfPoly(x, [px - 84 * s * d, by - 12 * s, px - 96 * s * d, by - 4 * s, px - 84 * s * d, by + 4 * s]);
+    x.beginPath(); x.ellipse(px, by, 32 * s, 13 * s, 0, 0, TAU); x.fill();
+    // wings
+    x.beginPath(); x.moveTo(px - 10 * s * d, by - 8 * s);
+    x.lineTo(px - 30 * s * d, by - 62 * s); x.lineTo(px - 18 * s * d, by - 44 * s); x.lineTo(px - 6 * s * d, by - 66 * s);
+    x.lineTo(px + 0 * s * d, by - 46 * s); x.lineTo(px + 12 * s * d, by - 60 * s); x.lineTo(px + 16 * s * d, by - 8 * s); x.closePath(); x.fill();
+    bfIncise(x, [px - 8 * s * d, by - 10 * s, px - 28 * s * d, by - 58 * s], 1.1 * s);
+    bfIncise(x, [px + 2 * s * d, by - 10 * s, px - 5 * s * d, by - 62 * s], 1.1 * s);
+    // S-neck and horned head
+    x.lineWidth = 8 * s; x.beginPath(); x.moveTo(px + 26 * s * d, by - 4 * s);
+    x.bezierCurveTo(px + 44 * s * d, by - 10 * s, px + 30 * s * d, by - 36 * s, px + 46 * s * d, by - 46 * s); x.stroke();
+    x.beginPath(); x.ellipse(px + 52 * s * d, by - 48 * s, 11 * s, 6 * s, d * 0.3, 0, TAU); x.fill();
+    bfLimb(x, px + 46 * s * d, by - 52 * s, px + 38 * s * d, by - 62 * s, 2.2 * s);
+    bfLimb(x, px + 50 * s * d, by - 53 * s, px + 46 * s * d, by - 64 * s, 2.2 * s);
+    // fire
+    x.save(); x.fillStyle = BF.teal; x.globalAlpha = 0.85;
+    bfPoly(x, [px + 62 * s * d, by - 46 * s, px + 92 * s * d, by - 56 * s, px + 84 * s * d, by - 46 * s, px + 96 * s * d, by - 38 * s]);
+    x.restore();
+    x.restore();
+    return { saddleX: px + 18 * s * d, saddleY: by - 12 * s };
+  }
+
+  function bfHound(x, px, py, s, d) {
+    x.save(); x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round';
+    const by = py - 26 * s;
+    [[-22, -0.4], [-12, 0.3], [16, -0.3], [26, 0.5]].forEach((l) => bfLimb(x, px + l[0] * s * d, by + 6 * s, px + (l[0] + l[1] * 10) * s * d, py, 4.4 * s));
+    x.beginPath(); x.ellipse(px, by, 30 * s, 11 * s, 0, 0, TAU); x.fill();
+    // serpent tail
+    x.lineWidth = 3 * s; x.beginPath(); x.moveTo(px - 28 * s * d, by - 4 * s); x.bezierCurveTo(px - 44 * s * d, by - 22 * s, px - 36 * s * d, by + 6 * s, px - 52 * s * d, by - 12 * s); x.stroke();
+    // three heads
+    [[-18, 0.0], [-6, -0.6], [6, 0.5]].forEach((hd, i) => {
+      const nx = px + (24 + i * 6) * s * d, ny = by - 6 * s;
+      const hx = nx + (10 + i * 2) * s * d, hy = ny + (hd[0]) * s;
+      bfLimb(x, nx, ny, hx, hy, 6 * s);
+      x.beginPath(); x.ellipse(hx + 5 * s * d, hy, 8 * s, 5 * s, hd[1] * 0.3 * d, 0, TAU); x.fill();
+      bfPoly(x, [hx - 1 * s * d, hy - 3 * s, hx + 1 * s * d, hy - 10 * s, hx + 4 * s * d, hy - 4 * s]);
+      x.save(); x.fillStyle = BF.teal; x.beginPath(); x.arc(hx + 6 * s * d, hy - 1.5 * s, 1.2 * s, 0, TAU); x.fill(); x.restore();
+    });
+    x.restore();
+    return { saddleX: px - 4 * s * d, saddleY: by - 10 * s };
+  }
+
+  function bfHydra(x, px, py, s, d) {
+    x.save(); x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round';
+    x.beginPath(); x.ellipse(px, py - 12 * s, 34 * s, 12 * s, 0, 0, TAU); x.fill();
+    x.lineWidth = 8 * s; x.beginPath(); x.moveTo(px - 30 * s * d, py - 10 * s); x.quadraticCurveTo(px - 56 * s * d, py - 4 * s, px - 64 * s * d, py - 16 * s); x.stroke();
+    [-0.5, 0, 0.5].forEach((a, i) => {
+      const nx = px + (10 + i * 6) * s * d, ny = py - 18 * s;
+      const hx = nx + (14 + Math.sin(a) * 10) * s * d, hy = ny - (30 + i * 8) * s;
+      x.lineWidth = 6 * s; x.beginPath(); x.moveTo(nx, ny); x.quadraticCurveTo(nx + 18 * s * d, ny - 12 * s, hx, hy); x.stroke();
+      x.beginPath(); x.ellipse(hx + 5 * s * d, hy, 8 * s, 4.6 * s, 0, 0, TAU); x.fill();
+      x.save(); x.fillStyle = BF.teal; x.beginPath(); x.arc(hx + 5 * s * d, hy - 1.5 * s, 1.2 * s, 0, TAU); x.fill(); x.restore();
+    });
+    bfIncise(x, [px - 26 * s, py - 12 * s, px + 24 * s, py - 14 * s], 1.1 * s);
+    x.restore();
+  }
+
+  function bfMist(x, x0, y0, r, a) {
+    const g = x.createRadialGradient(x0, y0, 4, x0, y0, r);
+    g.addColorStop(0, 'rgba(92, 242, 214, ' + (a || 0.7) + ')'); g.addColorStop(1, 'rgba(92, 242, 214, 0)');
+    x.fillStyle = g; x.beginPath(); x.ellipse(x0, y0, r, r * 0.45, 0, 0, TAU); x.fill();
+  }
+  function bfThread(x, x0, y0, x1, y1) {
+    x.save(); x.strokeStyle = BF.gold; x.lineWidth = 1.6; x.lineCap = 'round';
+    x.beginPath(); x.moveTo(x0, y0); x.quadraticCurveTo((x0 + x1) / 2 + 6, (y0 + y1) / 2, x1, y1); x.stroke(); x.restore();
+  }
+
+  const STORY_PAINTERS = [
+    // 1. the burst gate spilling teal mist and the horde
+    (x) => {
+      const G0 = BF.ground;
+      x.fillStyle = BF.black;
+      // the gate: two massive posts, a lintel and a broken door
+      x.fillRect(330, 70, 16, G0 - 70); x.fillRect(440, 70, 16, G0 - 70);
+      bfPoly(x, [318, 70, 468, 70, 462, 54, 324, 54]);
+      bfPoly(x, [356, 66, 324, 54, 330, 46, 362, 58]);
+      bfIncise(x, [334, 80, 334, G0 - 6]); bfIncise(x, [452, 80, 452, G0 - 6]);
+      bfPoly(x, [346, 90, 392, 120, 392, G0, 346, G0 - 4]);
+      bfPoly(x, [440, 80, 476, 104, 470, G0 - 30, 440, G0 - 40]);
+      for (let i = 0; i < 4; i++) bfIncise(x, [350, 108 + i * 34, 388, 128 + i * 34]);
+      bfMist(x, 410, G0 - 30, 140, 0.75);
+      bfMist(x, 300, G0 - 10, 150, 0.45);
+      bfMist(x, 170, G0 - 4, 140, 0.3);
+      bfHydra(x, 392, G0, 1.0, -1);
+      bfHorse(x, 250, G0, 0.95, { dir: -1, gallop: 0.7, horn: true, hornColor: BF.teal });
+      bfHorse(x, 128, G0, 0.85, { dir: -1, gallop: 0.2, horn: true, hornColor: BF.teal });
+      bfHuman(x, 320, G0, 1.0, { dir: -1, skeleton: true, thin: true, shield: true, spear: true, legF: 0.9, legF2: 0.1, legB: -0.7, legB2: 0.5 });
+      bfHuman(x, 196, G0, 0.92, { dir: -1, skeleton: true, thin: true, shield: true, legF: 0.7, legB: -0.6, armF: 1.6, armF2: 1.9 });
+      bfHuman(x, 62, G0, 0.85, { dir: -1, skeleton: true, thin: true, spear: true, legF: 0.9, legB: -0.5 });
+    },
+    // 2. the three Fates at the loom; the clawed hand snatches the shears
+    (x) => {
+      const G0 = BF.ground;
+      x.fillStyle = BF.black; x.strokeStyle = BF.black;
+      // loom
+      x.fillRect(150, 62, 8, G0 - 62); x.fillRect(282, 62, 8, G0 - 62); x.fillRect(142, 62, 156, 8);
+      x.lineWidth = 1;
+      for (let i = 0; i < 15; i++) { x.beginPath(); x.moveTo(164 + i * 8.5, 70); x.lineTo(164 + i * 8.5, 200); x.stroke(); x.fillRect(161 + i * 8.5, 198, 6, 8); }
+      x.save(); x.strokeStyle = BF.gold; x.lineWidth = 2;
+      x.beginPath(); x.moveTo(164, 120); x.lineTo(286, 128); x.stroke();
+      x.beginPath(); x.moveTo(170, 132); x.quadraticCurveTo(110, 170, 96, 200); x.stroke(); x.restore();
+      bfHuman(x, 92, G0, 1.25, { veil: true, armF: 1.9, armF2: 2.2, dir: 1 });
+      bfHuman(x, 222, G0, 1.25, { veil: true, armF: 2.3, armF2: 2.4, dir: 1 });
+      bfHuman(x, 338, G0, 1.25, { veil: true, armF: 1.4, armF2: 2.6, dir: -1 });
+      // the clawed hand reaching down from the top right, holding the shears
+      x.save();
+      x.fillStyle = '#1A2433';
+      bfPoly(x, [470, 28, 444, 28, 404, 100, 430, 106]);
+      x.beginPath(); x.ellipse(408, 110, 18, 13, -0.5, 0, TAU); x.fill();
+      x.strokeStyle = '#1A2433'; x.lineCap = 'round';
+      [[-0.2, 30], [0.25, 28], [0.7, 24], [1.2, 18]].forEach((c) => {
+        const a = Math.PI * 0.6 + c[0];
+        x.lineWidth = 5; x.beginPath(); x.moveTo(400, 116); x.quadraticCurveTo(400 + Math.cos(a) * c[1] * 0.8, 116 + Math.sin(a) * c[1] * 0.5, 400 + Math.cos(a) * c[1], 116 + Math.sin(a) * c[1]); x.stroke();
+      });
+      x.restore();
+      x.save(); x.strokeStyle = BF.gold; x.fillStyle = BF.gold; x.lineWidth = 3; x.lineCap = 'round';
+      x.beginPath(); x.moveTo(386, 128); x.lineTo(350, 160); x.stroke();
+      x.beginPath(); x.moveTo(378, 120); x.lineTo(352, 152); x.stroke();
+      x.lineWidth = 2; x.beginPath(); x.arc(392, 130, 5, 0, TAU); x.stroke(); x.beginPath(); x.arc(384, 118, 5, 0, TAU); x.stroke();
+      x.restore();
+    },
+    // 3. heroes in thrall on their mounts, hanging from threads
+    (x) => {
+      const G0 = BF.ground;
+      const c = bfHorse(x, 74, G0, 0.82, { dir: 1, gallop: 0.4, torso: true });
+      bfRider(x, c.saddleX - 6, c.saddleY + 4, 0.8, { dir: 1, braid: true });
+      bfThread(x, 70, 30, c.saddleX - 5, c.saddleY - 20);
+      const b = bfBoar(x, 188, G0, 0.82, 1);
+      bfRider(x, b.saddleX, b.saddleY + 2, 0.78, { dir: 1, item: 'bow', braid: true });
+      bfThread(x, 186, 30, b.saddleX, b.saddleY - 22);
+      const dr = bfDragon(x, 302, G0 - 40, 0.8, 1, true);
+      bfRider(x, dr.saddleX, dr.saddleY + 2, 0.74, { dir: 1, item: 'staff', rays: true });
+      bfThread(x, 300, 30, dr.saddleX, dr.saddleY - 22);
+      const h = bfHound(x, 410, G0, 0.82, 1);
+      bfRider(x, h.saddleX, h.saddleY + 2, 0.74, { dir: 1, item: 'lyre' });
+      bfThread(x, 412, 30, h.saddleX, h.saddleY - 22);
+      x.save(); x.globalAlpha = 0.5; bfMist(x, 240, G0 - 2, 220, 0.35); x.restore();
+    },
+    // 4. Alkaios kicks a skeleton off a bronze chariot; far ahead a woman rides a centaur
+    (x) => {
+      const G0 = BF.ground;
+      x.fillStyle = BF.black; x.strokeStyle = BF.black;
+      // horses
+      bfHorse(x, 268, G0, 0.95, { dir: 1, gallop: 0.8 });
+      bfHorse(x, 250, G0, 0.95, { dir: 1, gallop: 0.1 });
+      // car and wheel
+      x.lineWidth = 2.4; x.beginPath(); x.moveTo(198, G0 - 40); x.lineTo(258, G0 - 34); x.stroke();
+      bfPoly(x, [148, G0 - 58, 202, G0 - 58, 206, G0 - 30, 146, G0 - 30]);
+      x.beginPath(); x.arc(176, G0 - 22, 22, 0, TAU); x.fill();
+      x.save(); x.strokeStyle = BF.clay; x.lineWidth = 1.3;
+      for (let i = 0; i < 8; i++) { const a = i * TAU / 8; x.beginPath(); x.moveTo(176, G0 - 22); x.lineTo(176 + Math.cos(a) * 18, G0 - 22 + Math.sin(a) * 18); x.stroke(); }
+      x.beginPath(); x.arc(176, G0 - 22, 18, 0, TAU); x.stroke();
+      x.restore();
+      bfHuman(x, 180, G0 - 56, 1.05, { dir: -1, hood: true, club: false, legF: 1.5, legF2: 1.5, legB: -0.1, legB2: 0.1, armF: 2.6, armF2: 2.8, armB: 1.4, armB2: 1.0, lean: 3 });
+      // the skeleton tumbling off the back
+      x.save(); x.translate(110, G0 - 54); x.rotate(-0.9);
+      bfHuman(x, 0, 0, 0.92, { dir: -1, skeleton: true, thin: true, legF: 1.2, legB: -1.0, armF: 2.6, armB: -2.4 });
+      x.restore();
+      // far down the road: a woman riding a centaur, tied to the sky by a thread
+      const c = bfHorse(x, 420, G0, 0.48, { dir: -1, gallop: 0.3, torso: true });
+      bfRider(x, c.saddleX + 2, c.saddleY + 3, 0.46, { dir: -1, braid: true });
+      bfThread(x, 424, 30, c.saddleX + 2, c.saddleY - 12);
+      bfMist(x, 60, G0 - 6, 110, 0.35);
+    },
+  ];
+
+  function paintStoryPanel(c, i) {
+    const x = c.getContext('2d');
+    if (!x) return;
+    const k = c.width / BF.W;
+    x.setTransform(k, 0, 0, k, 0, 0);
+    x.clearRect(0, 0, BF.W, BF.H);
+    try {
+      bfBackground(x);
+      x.save();
+      (STORY_PAINTERS[i] || STORY_PAINTERS[0])(x);
+      x.restore();
+    } catch (e) { warn('story panel', e); }
+  }
+
+  /* ================================================================== */
+  /* Save: localStorage + hosted per-user store + hot snapshot           */
+  /* ================================================================== */
+  const SAVE_KEY = () => (D().SAVE && D().SAVE.key) || 'myth_chase_save_v1';
+  const HOSTED_GAP_MS = () => 1000 * num(D().SAVE && D().SAVE.hostedEverySec, 20);
+  const SOFT_GAP_MS = 60000;        // lastSeen and bowl ticks alone reach the hosted copy at most once a minute
+  const FORCE_GAP_MS = 2000;        // floor between writes asked for at once (purchases, run end)
+  const LOCK_KEY = 'myth_chase_bowl_lock_v1';
+  const TAB_ID = Math.random().toString(36).slice(2, 10);
+  const SETTINGS_DEF = () => D().SETTINGS_DEFAULTS || { sfx: 0.8, music: 0.7, shake: 'on', flashes: 'on', shortTurnings: false, autopilot: false, touchSens: 1.25, damageNumbers: true };
+
+  let save = null;
+
+  function freshSave() {
+    let s = null;
+    try { if (typeof D().newSave === 'function') s = D().newSave(); } catch (e) { s = null; }
+    if (!isObj(s)) {
+      s = {
+        v: 1, bank: 0, upgrades: {}, runnerUpgrades: {}, met: [FIRST()],
+        stats: { runs: 0, bestDistance: 0, bestLegs: 0, kills: 0, longestChain: 0, mostTurnings: 0 },
+        settings: Object.assign({}, SETTINGS_DEF()), story: { introSeen: false }, lastSeen: 0, savedAt: 0,
+        runnerStats: {}, bestRun: null, runsPlayed: 0, recentRuns: [], seenBetrayal: {}, seenBossIntro: false, bowl: { pending: 0 },
+      };
+    }
+    return s;
+  }
+  function levelsOf(o) {
+    const out = {};
+    if (!isObj(o)) return out;
+    for (const k in o) { const v = Math.floor(num(o[k], 0)); if (v > 0) out[k] = Math.min(9999, v); }
+    return out;
+  }
+  function normSettings(raw, isFresh) {
+    const def = SETTINGS_DEF();
+    const s = Object.assign({}, def, isObj(raw) ? raw : {});
+    const vol = (v, d) => { v = num(v, d); if (v > 1) v = v / 100; return clamp(v, 0, 1); };
+    s.sfx = vol(s.sfx, def.sfx);
+    s.music = vol(s.music, def.music);
+    const opt = D().SETTINGS_OPTIONS || { shake: ['on', 'reduced', 'off'], flashes: ['on', 'reduced'] };
+    if (opt.shake.indexOf(s.shake) < 0) s.shake = def.shake;
+    if (opt.flashes.indexOf(s.flashes) < 0) s.flashes = def.flashes;
+    s.shortTurnings = !!s.shortTurnings;
+    s.autopilot = !!s.autopilot;
+    s.damageNumbers = s.damageNumbers !== false;
+    s.touchSens = Math.round(clamp(num(s.touchSens, def.touchSens), 1, 1.6) * 100) / 100;
+    if (isFresh && reducedMotion()) { s.shake = 'reduced'; s.flashes = 'reduced'; }
+    return s;
+  }
+  /** Brings any stored copy (old, partial or hand-edited) to the full current shape. */
+  function normalize(raw) {
+    const isFresh = !isObj(raw);
+    const src = isObj(raw) ? (clone(raw) || {}) : {};
+    const out = freshSave();
+    for (const k in src) if (!(k in out)) out[k] = src[k];     // keep unknown fields for later versions
+    out.v = 1;
+    out.bank = Math.max(0, Math.floor(num(src.bank, 0)));
+    out.upgrades = levelsOf(src.upgrades);
+    out.runnerUpgrades = {};
+    if (isObj(src.runnerUpgrades)) for (const rid in src.runnerUpgrades) { const l = levelsOf(src.runnerUpgrades[rid]); if (Object.keys(l).length) out.runnerUpgrades[rid] = l; }
+    const known = D().RUNNERS || null;
+    const met = [FIRST()];
+    (Array.isArray(src.met) ? src.met : []).forEach((id) => { if (typeof id === 'string' && met.indexOf(id) < 0 && (!known || known[id])) met.push(id); });
+    out.met = met;
+    const st = isObj(src.stats) ? src.stats : {};
+    ['runs', 'bestDistance', 'bestLegs', 'kills', 'longestChain', 'mostTurnings'].forEach((k) => { out.stats[k] = Math.max(0, num(st[k], 0)); });
+    for (const k in st) if (!(k in out.stats) && typeof st[k] === 'number') out.stats[k] = st[k];
+    out.settings = normSettings(src.settings, isFresh || !isObj(src.settings));
+    out.story = { introSeen: !!(src.story && src.story.introSeen) };
+    out.lastSeen = Math.max(0, num(src.lastSeen, 0));
+    out.savedAt = Math.max(0, num(src.savedAt, 0));
+    out.runnerStats = {};
+    if (isObj(src.runnerStats)) {
+      for (const rid in src.runnerStats) {
+        const r = src.runnerStats[rid];
+        if (!isObj(r)) continue;
+        out.runnerStats[rid] = { met: Math.max(0, num(r.met, 0)), driven: Math.max(0, num(r.driven, 0)), betrayals: Math.max(0, num(r.betrayals, 0)), bestDist: Math.max(0, num(r.bestDist, 0)), kills: Math.max(0, num(r.kills, 0)) };
+      }
+    }
+    out.bestRun = isObj(src.bestRun) ? {
+      distance: Math.max(0, num(src.bestRun.distance, 0)), minutes: Math.max(0, num(src.bestRun.minutes, 0)),
+      drachmae: Math.max(0, num(src.bestRun.drachmae, 0)), chain: Array.isArray(src.bestRun.chain) ? src.bestRun.chain.filter((x) => typeof x === 'string') : [],
+    } : null;
+    out.runsPlayed = Math.max(num(src.runsPlayed, 0), out.stats.runs);
+    out.recentRuns = (Array.isArray(src.recentRuns) ? src.recentRuns : []).filter(isObj)
+      .map((r) => ({ drachmae: Math.max(0, num(r.drachmae, 0)), minutes: Math.max(0, num(r.minutes, 0)) })).slice(-5);
+    out.seenBetrayal = {};
+    if (isObj(src.seenBetrayal)) for (const k in src.seenBetrayal) if (src.seenBetrayal[k]) out.seenBetrayal[k] = true;
+    out.seenBossIntro = !!src.seenBossIntro;
+    out.bowl = { pending: Math.max(0, num(src.bowl && src.bowl.pending, 0)) };
+    return out;
+  }
+
+  function readLocal() {
+    try { const t = window.localStorage.getItem(SAVE_KEY()); return t ? JSON.parse(t) : null; } catch (e) { return null; }
+  }
+  function writeLocal() {
+    if (!save) return;
+    try { window.localStorage.setItem(SAVE_KEY(), JSON.stringify(save)); } catch (e) { /* private mode or full: keep going */ }
+  }
+
+  /**
+   * A real change to the save: stamps savedAt, writes localStorage now, and the hosted copy at most once
+   * per 20 s (or at once with force: run end and purchases). Never writes the hosted copy before its
+   * first read has answered.
+   */
+  function commit(force) {
+    if (!save) return;
+    save.savedAt = Math.max(now(), num(save.savedAt, 0) + 1);
+    writeLocal();
+    hosted.dirty = true;
+    if (force) hosted.force = true;
+    pumpHosted();
+  }
+  /** lastSeen / bowl ticks: localStorage now, the hosted copy lazily, savedAt untouched. */
+  function softCommit() {
+    if (!save) return;
+    writeLocal();
+    hosted.soft = true;
+    pumpHosted();
+  }
+
+  const hosted = {
+    state: 'idle', doc: null, readAnswered: false, reading: false, readTries: 0,
+    writing: false, dirty: false, soft: false, force: false, lastWrite: 0, timer: 0, knownRemote: 0,
+  };
+  function withTimeout(p, ms) {
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const t = setTimeout(() => { if (!done) { done = true; reject(new Error('timeout')); } }, ms);
+      Promise.resolve(p).then((v) => { if (!done) { done = true; clearTimeout(t); resolve(v); } },
+        (e) => { if (!done) { done = true; clearTimeout(t); reject(e); } });
+    });
+  }
+  function snapExists(snap) {
+    if (!snap) return false;
+    return typeof snap.exists === 'function' ? !!snap.exists() : !!snap.exists;
+  }
+  function snapData(snap) {
+    try { const d = typeof snap.data === 'function' ? snap.data() : snap.data; return isObj(d) ? clone(d) : null; } catch (e) { return null; }
+  }
+  const snapCached = (snap) => !!(snap && snap.metadata && snap.metadata.fromCache);
+
+  async function connectHosted() {
+    const c = window.claude;
+    if (!c || typeof c.use !== 'function') { hosted.state = 'off'; return; }
+    hosted.state = 'connecting';
+    try {
+      const db = await c.use('db');
+      if (!db || typeof db.doc !== 'function') { hosted.state = 'off'; return; }
+      const user = await c.use('user');
+      if (!user || typeof user.id !== 'function') { hosted.state = 'off'; return; }
+      const id = await user.id();
+      if (!id) { hosted.state = 'off'; return; }
+      hosted.doc = db.doc('data/users/' + id + '/save');
+      hosted.state = 'ready';
+      firstHostedRead();
+    } catch (e) {
+      hosted.state = 'off';
+      warn('hosted save store unavailable; playing on the local copy', e && e.message);
+    }
+  }
+  /** Reads until the store answers for real; a cached not-found, a timeout or an error is not an answer. */
+  function firstHostedRead() {
+    if (hosted.readAnswered || hosted.reading || hosted.state !== 'ready') return;
+    hosted.reading = true;
+    withTimeout(hosted.doc.get(), 15000).then((snap) => {
+      hosted.reading = false;
+      const exists = snapExists(snap);
+      const cached = snapCached(snap);
+      if (exists) {
+        const data = snapData(snap);
+        if (data) { hosted.knownRemote = num(data.savedAt, 0); adoptIfNewer(data); }
+      }
+      if (!cached) {
+        hosted.readAnswered = true;
+        // our copy is newer (or the store was empty): the hosted copy catches up now
+        if (!exists || num(save.savedAt, 0) > hosted.knownRemote) { hosted.dirty = true; hosted.force = true; }
+        pumpHosted();
+      } else retryHostedRead();
+    }, () => { hosted.reading = false; retryHostedRead(); });
+  }
+  function retryHostedRead() {
+    hosted.readTries++;
+    const wait = Math.min(60000, 2000 * Math.pow(2, Math.min(5, hosted.readTries - 1)));
+    setTimeout(firstHostedRead, wait);
+  }
+  function pumpHosted(delay) {
+    clearTimeout(hosted.timer);
+    hosted.timer = setTimeout(flushHosted, Math.max(0, num(delay, 0)));
+  }
+  async function flushHosted() {
+    if (hosted.state !== 'ready' || !hosted.readAnswered) return;    // never write before the first read answered
+    if (hosted.writing) { hosted.again = true; return; }
+    if (!hosted.dirty && !hosted.soft) return;
+    const since = now() - hosted.lastWrite;
+    // purchases and run ends go out at once (a 2 s floor folds a burst of purchases into one write)
+    const gap = hosted.force ? FORCE_GAP_MS : (hosted.dirty ? HOSTED_GAP_MS() : SOFT_GAP_MS);
+    if (since < gap) { pumpHosted(gap - since + 5); return; }
+    hosted.writing = true;
+    const wasDirty = hosted.dirty, wasSoft = hosted.soft;
+    hosted.dirty = false; hosted.soft = false; hosted.force = false;
+    try {
+      // another device may have saved since we last looked: take its copy if it is newer than ours
+      try {
+        const snap = await withTimeout(hosted.doc.get(), 8000);
+        if (snapExists(snap) && !snapCached(snap)) {
+          const data = snapData(snap);
+          const at = num(data && data.savedAt, 0);
+          if (data && at !== hosted.knownRemote && at > num(save.savedAt, 0)) {
+            hosted.knownRemote = at;
+            adoptIfNewer(data);
+            hosted.writing = false;
+            return;
+          }
+        }
+      } catch (e) { /* the write below still goes ahead */ }
+      const payload = clone(save);
+      await withTimeout(hosted.doc.set(payload), 20000);
+      hosted.lastWrite = now();
+      hosted.knownRemote = num(payload.savedAt, 0);
+    } catch (e) {
+      hosted.dirty = hosted.dirty || wasDirty;
+      hosted.soft = hosted.soft || wasSoft;
+      hosted.lastWrite = now();
+      pumpHosted(HOSTED_GAP_MS());
+    }
+    hosted.writing = false;
+    if (hosted.again || hosted.dirty || hosted.soft) { hosted.again = false; pumpHosted(0); }
+  }
+
+  /** Takes another copy (hosted, hot or another tab) if its savedAt is later than ours. */
+  function adoptIfNewer(data) {
+    if (!isObj(data) || !save) return false;
+    if (num(data.savedAt, 0) <= num(save.savedAt, 0)) return false;
+    const keepPending = save.bowl ? save.bowl.pending : 0;
+    save = normalize(data);
+    // a bowl that filled here meanwhile is not lost to a copy that never saw it
+    if (keepPending > save.bowl.pending) save.bowl.pending = Math.min(keepPending, bowlCap());
+    writeLocal();
+    applyAudioSettings();
+    applyGameSettings();
+    refreshMenus();
+    return true;
+  }
+
+  /* ================================================================== */
+  /* Settings plumbing                                                   */
+  /* ================================================================== */
+  function settings() { return save ? save.settings : normSettings(null, true); }
+  function applyAudioSettings() {
+    const s = settings();
+    try { if (G.SFX && typeof G.SFX.setVolumes === 'function') G.SFX.setVolumes({ sfx: s.sfx, music: s.music }); } catch (e) { /* ignore */ }
+  }
+  function applyGameSettings() {
+    try { if (G.Game && typeof G.Game.setSettings === 'function') G.Game.setSettings(clone(settings())); } catch (e) { /* optional */ }
+  }
+
+  /* ================================================================== */
+  /* The Offering Bowl (DESIGN §11.6)                                    */
+  /* ================================================================== */
+  const OFF = () => D().OFFLINE || { recentRuns: 5, minRunMinutes: 3, opmFactor: 0.06, treasuryRate: 0.15, perRunnerMet: 0.5, capBaseMinutes: 240, capPerTreasuryMinutes: 60, minAwayMinutes: 2, lastSeenEverySec: 10 };
+  const treasury = () => num(save && save.upgrades.treasury_of_delphi, 0);
+  function bowlRate() {
+    if (!save) return 0;
+    try { if (typeof D().offlineRate === 'function') return Math.max(0, num(D().offlineRate(save.recentRuns, treasury(), save.met.length), 0)); } catch (e) { /* fallback below */ }
+    const o = OFF();
+    const list = save.recentRuns.slice(-o.recentRuns).map((r) => r.drachmae / Math.max(o.minRunMinutes, r.minutes)).sort((a, b) => a - b);
+    const m = list.length >> 1;
+    const opm = !list.length ? 0 : list.length % 2 ? list[m] : (list[m - 1] + list[m]) / 2;
+    return o.opmFactor * opm * (1 + o.treasuryRate * treasury()) + o.perRunnerMet * save.met.length;
+  }
+  function bowlCapMinutes() {
+    try { if (typeof D().offlineCapMinutes === 'function') return num(D().offlineCapMinutes(treasury()), 240); } catch (e) { /* fallback */ }
+    return OFF().capBaseMinutes + OFF().capPerTreasuryMinutes * treasury();
+  }
+  function bowlCap() { return bowlCapMinutes() * bowlRate(); }
+  function bowlCredit(minutes, live) {
+    const pending = save.bowl.pending, rate = bowlRate(), cap = bowlCap();
+    try { if (typeof D().offlineCredit === 'function') return Math.max(0, num(D().offlineCredit(minutes, pending, rate, cap, live), 0)); } catch (e) { /* fallback */ }
+    if (minutes <= 0 || (!live && minutes < OFF().minAwayMinutes)) return 0;
+    return Math.max(0, Math.min(cap - pending, rate * minutes));
+  }
+  /** Credits the time since lastSeen (closed page or hidden tab). Returns drachmae added. */
+  function creditAway() {
+    if (!save) return 0;
+    const t = now();
+    const last = num(save.lastSeen, 0);
+    save.lastSeen = t;
+    if (!last || t < last) { softCommit(); return 0; }           // first visit, or the clock went backwards
+    const add = bowlCredit((t - last) / 60000, false);
+    if (add > 0) { save.bowl.pending += add; commit(false); } else softCommit();
+    return add;
+  }
+  const bowlWhole = () => Math.floor(save ? save.bowl.pending : 0);
+  const bowlFull = () => !!save && bowlCap() > 0 && save.bowl.pending >= bowlCap() - 1e-6;
+
+  /** Only one open tab fills the bowl live, or two tabs would fill it twice as fast. */
+  function holdBowlLock() {
+    try {
+      const raw = window.localStorage.getItem(LOCK_KEY);
+      const l = raw ? JSON.parse(raw) : null;
+      const t = now();
+      if (l && l.tab !== TAB_ID && t - num(l.t, 0) < 3500) return false;
+      window.localStorage.setItem(LOCK_KEY, JSON.stringify({ tab: TAB_ID, t }));
+      return true;
+    } catch (e) { return true; }
+  }
+  function releaseBowlLock() {
+    try {
+      const raw = window.localStorage.getItem(LOCK_KEY);
+      const l = raw ? JSON.parse(raw) : null;
+      if (l && l.tab === TAB_ID) window.localStorage.removeItem(LOCK_KEY);
+    } catch (e) { /* ignore */ }
+  }
+  function collectBowl(fromEl) {
+    if (!save) return 0;
+    const n = bowlWhole();
+    if (n < 1) { sfx('ui_deny'); return 0; }
+    save.bank += n;
+    save.bowl.pending = Math.max(0, save.bowl.pending - n);
+    sfx('ui_buy');
+    coinShower(fromEl, Math.min(24, 8 + Math.round(Math.log10(n + 1) * 5)));
+    commit(true);
+    refreshMenus();
+    return n;
+  }
+
+  /* ================================================================== */
+  /* Meta progression helpers                                            */
+  /* ================================================================== */
+  const upLevel = (id) => num(save && save.upgrades[id], 0);
+  const oathLevel = (rid) => num(save && save.runnerUpgrades[rid] && save.runnerUpgrades[rid]['oath_' + rid], 0);
+  function costOf(id, level) {
+    try { if (typeof D().costOf === 'function') return D().costOf(id, level); } catch (e) { /* fallback */ }
+    const u = upgradeOf(id);
+    if (!u || level >= u.maxLevel) return Infinity;
+    return Math.round(u.baseCost * Math.pow(u.costGrowth, level));
+  }
+  function canBuy(id) {
+    const u = upgradeOf(id);
+    if (!u || !save) return false;
+    if (u.runner) return oathLevel(u.runner) < u.maxLevel && save.met.indexOf(u.runner) >= 0;
+    try { if (typeof D().canBuyUpgrade === 'function') return !!D().canBuyUpgrade(id, save.upgrades, save.met); } catch (e) { /* fallback */ }
+    return upLevel(id) < u.maxLevel;
+  }
+  function priceOf(id) { const u = upgradeOf(id); if (!u) return Infinity; return costOf(id, u.runner ? oathLevel(u.runner) : upLevel(id)); }
+  function affordable(id) { return canBuy(id) && save.bank >= priceOf(id); }
+  function anyAffordable() {
+    if (!save) return false;
+    const ids = (D().TEMPLE_ORDER || []).concat(save.met.map((rid) => 'oath_' + rid));
+    return ids.some((id) => upgradeOf(id) && affordable(id));
+  }
+  function buy(id) {
+    if (!affordable(id)) { sfx('ui_deny'); return false; }
+    const u = upgradeOf(id);
+    const cost = priceOf(id);
+    save.bank -= cost;
+    if (u.runner) {
+      const r = save.runnerUpgrades[u.runner] || (save.runnerUpgrades[u.runner] = {});
+      r[id] = oathLevel(u.runner) + 1;
+    } else {
+      save.upgrades[id] = upLevel(id) + 1;
+    }
+    sfx('ui_buy');
+    commit(true);
+    return true;
+  }
+  function upgradeText(id, level) {
+    try { if (typeof D().upgradeEffectText === 'function') return D().upgradeEffectText(id, level); } catch (e) { /* fallback */ }
+    return 'Lv ' + level;
+  }
+  function laurelsOpen() {
+    try { if (typeof D().laurelsUnlocked === 'function') return !!D().laurelsUnlocked(save.upgrades); } catch (e) { /* fallback */ }
+    return true;
+  }
+  function runnerStat(rid) {
+    const rs = save.runnerStats[rid] || (save.runnerStats[rid] = { met: 0, driven: 0, betrayals: 0, bestDist: 0, kills: 0 });
+    return rs;
+  }
+
+  /** RunConfig (CONTRACT) from the save, plus extras core may read: firstRunEver, oaths, settings. */
+  function buildRunConfig() {
+    let stats = null;
+    try { if (typeof D().runConfigStats === 'function') stats = D().runConfigStats(save.upgrades); } catch (e) { stats = null; }
+    if (!isObj(stats)) {
+      stats = { maxHpMult: 1, speedMult: 1, damageMult: 1, cooldownMult: 1, areaMult: 1, magnet: 1, magnetMult: 1, coinMult: 1, xpMult: 1,
+        armor: 0, regen: 0, luck: 0, revives: 0, rerolls: num(D().LEVELUP && D().LEVELUP.baseRerolls, 2), startLevel: 1, bossCoinMult: 1, shadeMult: 0.3, offline: 0 };
+    }
+    const oaths = {};
+    RUNNER_IDS().forEach((rid) => { const l = oathLevel(rid); if (l > 0) oaths[rid] = l; });
+    return {
+      startRunner: FIRST(),
+      stats,
+      runnerUpgrades: clone(save.runnerUpgrades) || {},
+      metRunners: save.met.slice(),
+      autopilot: !!save.settings.autopilot,
+      seed: (Math.random() * 2147483647) | 0,
+      // extras (not in CONTRACT's list; core may ignore them)
+      firstRunEver: save.runsPlayed === 0,
+      runsPlayed: save.runsPlayed,
+      seenBetrayal: clone(save.seenBetrayal) || {},
+      seenBossIntro: !!save.seenBossIntro,
+      oaths,
+      settings: clone(save.settings),
+    };
+  }
+
+  /* ================================================================== */
+  /* DOM skeleton and screen manager                                     */
+  /* ================================================================== */
+  let appEl = null, canvasEl = null, hudEl = null, screensEl = null, fxEl = null;
+  const scr = {};
+  const SCREEN_IDS = ['title', 'story', 'levelup', 'boss_intro', 'handoff', 'pause', 'results', 'temple', 'sky', 'settings', 'offline'];
+  const SCREEN_LOOK = { levelup: 'dim', handoff: 'dim', pause: 'dim', results: 'dark', temple: 'dark', settings: 'dark', offline: 'dark' };
+  const MENU = { title: 1, story: 1, temple: 1, sky: 1, settings: 1, offline: 1, results: 1 };
+  const RUN_SCREENS = { run: 1, levelup: 1, boss_intro: 1, handoff: 1, pause: 1 };
+  let curScreen = 'title';
+  let curParams = {};
+  const builders = {};
+  const leavers = {};
+
+  function clear(node) { while (node && node.firstChild) node.removeChild(node.firstChild); }
+  function button(label, cls, onClick, silent) {
+    const b = el('button', 'btn' + (cls ? ' ' + cls : ''));
+    b.type = 'button';
+    if (typeof label === 'string') b.textContent = label;
+    else if (Array.isArray(label)) label.forEach((n) => b.appendChild(typeof n === 'string' ? document.createTextNode(n) : n));
+    else if (label) b.appendChild(label);
+    b.addEventListener('click', (e) => { if (!silent) click(); if (onClick) onClick(e, b); });
+    return b;
+  }
+  function coinIcon() { return el('span', 'coin-i'); }
+  function panel(cls) { return el('div', 'panel' + (cls ? ' ' + cls : '')); }
+  function wrapIn(root) { const w = el('div', 'wrap'); root.appendChild(w); return w; }
+
+  function buildDom() {
+    appEl = document.getElementById('app');
+    if (!appEl) {
+      appEl = el('div'); appEl.id = 'app';
+      document.body.appendChild(appEl);
+    }
+    canvasEl = document.getElementById('game');
+    if (!canvasEl) { canvasEl = el('canvas'); canvasEl.id = 'game'; appEl.insertBefore(canvasEl, appEl.firstChild); }
+    let ui = document.getElementById('ui');
+    if (!ui) { ui = el('div'); ui.id = 'ui'; appEl.appendChild(ui); }
+    hudEl = document.getElementById('hud');
+    if (!hudEl) { hudEl = el('div'); hudEl.id = 'hud'; ui.appendChild(hudEl); }
+    screensEl = document.getElementById('screens');
+    if (!screensEl) { screensEl = el('div'); screensEl.id = 'screens'; ui.appendChild(screensEl); }
+    fxEl = document.getElementById('fx');
+    if (!fxEl) { fxEl = el('div'); fxEl.id = 'fx'; ui.appendChild(fxEl); }
+    SCREEN_IDS.forEach((id) => {
+      const s = el('section', 'screen' + (SCREEN_LOOK[id] ? ' ' + SCREEN_LOOK[id] : ''));
+      s.id = 'scr-' + id;
+      s.setAttribute('data-id', id);
+      s.setAttribute('aria-label', id.replace('_', ' '));
+      screensEl.appendChild(s);
+      scr[id] = s;
+    });
+    buildHud();
+  }
+
+  function show(id, params) {
+    params = params || {};
+    const prev = curScreen;
+    if (leavers[prev] && prev !== id) { try { leavers[prev](); } catch (e) { warn('leave ' + prev, e); } }
+    curScreen = id;
+    curParams = params;
+    for (const k in scr) scr[k].classList.toggle('on', k === id);
+    if (appEl) appEl.setAttribute('data-screen', id);
+    appEl.classList.toggle('in-run', !!RUN_SCREENS[id] || (id === 'settings' && !!params.inRun));
+    if (builders[id]) {
+      try { builders[id](scr[id], params); } catch (e) { warn('screen ' + id, e); }
+      scr[id].scrollTop = 0;
+    }
+    screenMusic(id, params);
+    applyLayout();
+    if (MENU[id]) bowlTick(true);
+  }
+  function screenMusic(id, params) {
+    if (id === 'title' || id === 'story' || id === 'temple' || id === 'sky' || id === 'offline') music('title');
+    else if (id === 'settings' && !params.inRun) music('title');
+    else if (id === 'results') music('results');
+  }
+  function refreshMenus() {
+    if (curScreen === 'title') updateTitleBits();
+    else if (curScreen === 'temple') renderTemple(true);
+    else if (curScreen === 'sky' && !skyCardOpen()) builders.sky(scr.sky, {});
+  }
+
+  /* ================================================================== */
+  /* Effects: coin shower and toasts                                     */
+  /* ================================================================== */
+  function coinShower(fromEl, n) {
+    if (!fxEl) return;
+    let x0 = 50;
+    try {
+      if (fromEl && fromEl.getBoundingClientRect) {
+        const r = fromEl.getBoundingClientRect(), a = appEl.getBoundingClientRect();
+        x0 = ((r.left + r.width / 2 - a.left) / Math.max(1, a.width)) * 100;
+      }
+    } catch (e) { /* centre */ }
+    let k = 0;
+    const tick = () => { sfx('coin'); if (++k < 5) setTimeout(tick, 90); };
+    tick();
+    if (reducedMotion()) return;
+    for (let i = 0; i < n; i++) {
+      const c = el('i', 'coinfx');
+      c.style.left = clamp(x0 + (Math.random() * 34 - 17), 2, 95) + '%';
+      c.style.setProperty('--dx', Math.round(Math.random() * 140 - 70) + 'px');
+      c.style.animationDelay = (i * 0.035).toFixed(3) + 's';
+      fxEl.appendChild(c);
+      setTimeout(() => { if (c.parentNode) c.parentNode.removeChild(c); }, 1500 + i * 35);
+    }
+  }
+  function toast(text) {
+    if (!fxEl) return;
+    fxEl.querySelectorAll('.toast').forEach((t) => t.remove());
+    const t = el('div', 'toast', text);
+    fxEl.appendChild(t);
+    setTimeout(() => { if (t.parentNode) t.parentNode.removeChild(t); }, 2900);
+  }
+  function twoStep(btn, label, armedLabel, onConfirm) {
+    let armed = false, timer = 0;
+    const disarm = () => { armed = false; btn.textContent = label; btn.classList.remove('armed'); };
+    btn.addEventListener('click', () => {
+      if (!armed) {
+        armed = true; btn.textContent = armedLabel; btn.classList.add('armed'); click();
+        clearTimeout(timer); timer = setTimeout(disarm, 3000);
+      } else { clearTimeout(timer); disarm(); onConfirm(); }
+    });
+  }
+
+  /* ================================================================== */
+  /* Title                                                               */
+  /* ================================================================== */
+  const titleArt = { cv: null, raf: 0, last: 0, t0: now(), cw: 0, ch: 0, badge: null, dot: null, badgeCv: null };
+
+  builders.title = (root) => {
+    clear(root);
+    const cv = el('canvas'); cv.id = 'title-art'; cv.setAttribute('aria-hidden', 'true');
+    titleArt.cv = cv; titleArt.cw = 0;
+    root.appendChild(cv);
+    const col = el('div', 'title-col');
+    const head = el('div', 'title-head');
+    head.appendChild(el('h1', '', D().TITLE || "Betrayer's Chariot"));
+    head.appendChild(el('div', 'sub', D().SUBTITLE || 'Every rescue is a relay.'));
+    head.appendChild(el('div', 'tag', D().TAGLINE || 'Run. Free them. Be betrayed. The thread goes on.'));
+    col.appendChild(head);
+    const foot = el('div', 'title-foot');
+    const badge = el('button', 'bowl-badge');
+    badge.type = 'button';
+    const bcv = makeCanvas(34, 34);
+    badge.appendChild(bcv);
+    const bt = el('span');
+    badge.appendChild(bt);
+    badge.addEventListener('click', () => collectBowl(badge));
+    titleArt.badge = badge; titleArt.badgeCv = bcv;
+    foot.appendChild(badge);
+    const ride = button('Ride', 'primary ride', () => rideFromTitle());
+    ride.setAttribute('data-action', 'ride');
+    foot.appendChild(ride);
+    const row = el('div', 'title-row');
+    const mk = (icon, short, long, fn, act) => {
+      const b = button([svgIcon(icon)], '', fn);
+      const s1 = el('span', 'lbl-short', short), s2 = el('span', 'lbl-long', long);
+      const lab = el('span'); lab.appendChild(s1); lab.appendChild(s2);
+      b.appendChild(lab);
+      b.setAttribute('aria-label', long);
+      b.setAttribute('data-action', act);
+      return b;
+    };
+    const tb = mk('temple', 'Temple', 'Temple', () => show('temple'), 'temple');
+    const dot = el('i', 'dot hidden'); tb.appendChild(dot); titleArt.dot = dot;
+    row.appendChild(tb);
+    row.appendChild(mk('sky', 'Sky', 'Sky of the Fallen', () => show('sky'), 'sky'));
+    row.appendChild(mk('settings', 'Settings', 'Settings', () => show('settings', {}), 'settings'));
+    foot.appendChild(row);
+    col.appendChild(foot);
+    root.appendChild(col);
+    root.appendChild(el('div', 'version', 'v1'));
+    updateTitleBits();
+    startTitleLoop();
+  };
+  leavers.title = () => { if (titleArt.raf) cancelAnimationFrame(titleArt.raf); titleArt.raf = 0; };
+
+  function updateTitleBits() {
+    if (!save || !titleArt.badge) return;
+    const n = bowlWhole();
+    titleArt.badge.classList.toggle('hidden', n < 1);
+    titleArt.badge.classList.toggle('full', bowlFull());
+    const span = titleArt.badge.querySelector('span');
+    if (span) {
+      clear(span);
+      span.appendChild(el('b', '', fmtInt(n)));
+      span.appendChild(document.createTextNode(' in the Offering Bowl'));
+    }
+    titleArt.badge.setAttribute('aria-label', 'Collect ' + fmtInt(n) + ' drachmae from the Offering Bowl');
+    paintBowl(titleArt.badgeCv, 34, bowlCap() > 0 ? save.bowl.pending / bowlCap() : 0);
+    if (titleArt.dot) titleArt.dot.classList.toggle('hidden', !anyAffordable());
+  }
+
+  function startTitleLoop() {
+    if (titleArt.raf) cancelAnimationFrame(titleArt.raf);
+    titleArt.last = 0;
+    titleArt.raf = requestAnimationFrame(titleLoop);
+  }
+  function titleLoop(ts) {
+    titleArt.raf = 0;
+    if (curScreen !== 'title' || !titleArt.cv) return;
+    if (!document.hidden && (!titleArt.last || ts - titleArt.last >= 33)) {
+      titleArt.last = ts;
+      drawTitle(reducedMotion() ? 2 : (now() - titleArt.t0) / 1000);
+    }
+    if (!reducedMotion() || !titleArt.cw) titleArt.raf = requestAnimationFrame(titleLoop);
+  }
+  function drawTitle(t) {
+    const cv = titleArt.cv;
+    const w = Math.max(1, cv.clientWidth), h = Math.max(1, cv.clientHeight);
+    const r = Math.min(dprOf(), 1.5);
+    if (titleArt.cw !== w || titleArt.ch !== h) { cv.width = Math.round(w * r); cv.height = Math.round(h * r); titleArt.cw = w; titleArt.ch = h; }
+    const x = cv.getContext('2d');
+    if (!x) return;
+    x.setTransform(r, 0, 0, r, 0, 0);
+    let ok = false;
+    if (G.ART && typeof G.ART.drawTitleArt === 'function') {
+      try { x.save(); G.ART.drawTitleArt(x, w, h, t); x.restore(); ok = true; } catch (e) { ok = false; x.restore(); }
+    }
+    if (!ok) fallbackTitle(x, w, h, t);
+    drawTitleStars(x, w, h, t);
+    // keep the lettering readable over any art
+    const g = x.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, 'rgba(10, 7, 14, 0.55)'); g.addColorStop(0.3, 'rgba(10, 7, 14, 0)');
+    g.addColorStop(0.62, 'rgba(10, 7, 14, 0)'); g.addColorStop(1, 'rgba(10, 7, 14, 0.75)');
+    x.fillStyle = g; x.fillRect(0, 0, w, h);
+  }
+  /** The met runners' constellations, faint, in the upper sky (DESIGN §12.2). */
+  function drawTitleStars(x, w, h, t) {
+    if (!save) return;
+    const met = save.met;
+    const n = met.length;
+    x.save();
+    for (let i = 0; i < n; i++) {
+      const r = runnerOf(met[i]);
+      const pts = r && Array.isArray(r.constellation) ? r.constellation : null;
+      if (!pts || pts.length < 3) continue;
+      const size = Math.min(70, Math.max(44, w / 14));
+      const slots = Math.max(n, 3);
+      const cx = w * ((i + 0.5) / slots) * 0.9 + w * 0.05;
+      const cy = h * (0.08 + 0.07 * ((i * 7) % 3)) + (h > w ? h * 0.2 : h * 0.24);
+      const tw = 0.5 + 0.25 * Math.sin(t * 1.3 + i * 1.7);
+      x.globalAlpha = 0.35 * tw + 0.15;
+      x.strokeStyle = '#FFD66B'; x.lineWidth = 0.8;
+      x.beginPath();
+      pts.forEach((p, k) => { const px = cx + (p[0] - 0.5) * size, py = cy + (p[1] - 0.5) * size; if (k) x.lineTo(px, py); else x.moveTo(px, py); });
+      x.closePath(); x.stroke();
+      x.globalAlpha = 0.85 * tw + 0.15;
+      x.fillStyle = '#FFF3C8';
+      pts.forEach((p) => { x.beginPath(); x.arc(cx + (p[0] - 0.5) * size, cy + (p[1] - 0.5) * size, 1.3, 0, TAU); x.fill(); });
+    }
+    x.restore();
+  }
+  // Fallback title art: dusk on the road; Alkaios' chariot, the horde behind, Deianira in thrall ahead.
+  const DUSK_STARS = Array.from({ length: 70 }, (_, i) => [((i * 97) % 100) / 100, ((i * 61) % 47) / 100, ((i * 13) % 10) / 10]);
+  function fallbackTitle(x, w, h, t) {
+    const hz = h * (h > w ? 0.62 : 0.66);
+    const sky = x.createLinearGradient(0, 0, 0, hz);
+    sky.addColorStop(0, '#140E22'); sky.addColorStop(0.45, '#3B1F3F'); sky.addColorStop(0.78, '#A24A3A'); sky.addColorStop(1, '#E8873A');
+    x.fillStyle = sky; x.fillRect(0, 0, w, hz + 1);
+    x.fillStyle = '#FFF3D6';
+    DUSK_STARS.forEach((s) => { x.globalAlpha = 0.25 + 0.5 * s[2] * (0.6 + 0.4 * Math.sin(t * 1.7 + s[0] * 20)); x.fillRect(s[0] * w, s[1] * hz * 0.9, 1.4, 1.4); });
+    x.globalAlpha = 1;
+    // the sun going down
+    const sx = w * 0.72, sr = Math.min(w, h) * 0.12;
+    const sg = x.createRadialGradient(sx, hz, sr * 0.2, sx, hz, sr * 2.6);
+    sg.addColorStop(0, 'rgba(255, 214, 120, 0.95)'); sg.addColorStop(0.35, 'rgba(255, 150, 70, 0.45)'); sg.addColorStop(1, 'rgba(255, 120, 60, 0)');
+    x.fillStyle = sg; x.fillRect(0, 0, w, hz);
+    x.fillStyle = '#FFD27A'; x.beginPath(); x.arc(sx, hz, sr, Math.PI, TAU); x.fill();
+    // far hills
+    const hills = (col, amp, base, ph) => {
+      x.fillStyle = col; x.beginPath(); x.moveTo(0, hz);
+      for (let i = 0; i <= 24; i++) { const px = (i / 24) * w; x.lineTo(px, hz - base - amp * (0.5 + 0.5 * Math.sin(i * 1.3 + ph)) * (0.6 + 0.4 * Math.sin(i * 0.37 + ph * 2))); }
+      x.lineTo(w, hz); x.closePath(); x.fill();
+    };
+    hills('#5A2B3A', h * 0.07, h * 0.02, 0.4);
+    hills('#3A1C2C', h * 0.05, 0, 1.9);
+    // road
+    const road = x.createLinearGradient(0, hz, 0, h);
+    road.addColorStop(0, '#3A2218'); road.addColorStop(1, '#1A100C');
+    x.fillStyle = road; x.fillRect(0, hz, w, h - hz);
+    x.strokeStyle = 'rgba(232, 135, 58, 0.25)'; x.lineWidth = 2;
+    const off = (t * 220) % 80;
+    for (let px = -off; px < w; px += 80) { x.beginPath(); x.moveTo(px, hz + (h - hz) * 0.55); x.lineTo(px + 34, hz + (h - hz) * 0.55); x.stroke(); }
+    // silhouettes, in the pottery hand of the opening panels, scaled to the page
+    const k = Math.min(w / 520, (h - hz) / 90, 2.2);
+    const gy = hz + (h - hz) * 0.42;
+    const bob = Math.sin(t * 9) * 1.2;
+    x.save();
+    x.translate(w * 0.5 - 200 * k, gy);
+    x.scale(k, k);
+    // the horde behind (left)
+    bfMist(x, 40, -10, 110, 0.35);
+    bfHorse(x, 40, 0, 0.6, { dir: 1, gallop: 0.5 + 0.5 * Math.sin(t * 6), horn: true, hornColor: BF.teal });
+    bfHuman(x, 92, 0, 0.62, { dir: 1, skeleton: true, thin: true, spear: true, legF: 0.7 * Math.sin(t * 8), legB: -0.7 * Math.sin(t * 8) });
+    bfHuman(x, 0, 0, 0.55, { dir: 1, skeleton: true, thin: true, shield: true, legF: -0.6 * Math.sin(t * 8), legB: 0.6 * Math.sin(t * 8) });
+    // the chariot
+    x.save(); x.translate(0, bob);
+    bfHorse(x, 268, 0, 0.62, { dir: 1, gallop: 0.5 + 0.5 * Math.sin(t * 7) });
+    bfHorse(x, 254, 0, 0.62, { dir: 1, gallop: 0.5 - 0.5 * Math.sin(t * 7) });
+    x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineWidth = 1.8;
+    x.beginPath(); x.moveTo(214, -24); x.lineTo(252, -20); x.stroke();
+    bfPoly(x, [178, -36, 214, -36, 216, -18, 176, -18]);
+    x.beginPath(); x.arc(196, -13, 13, 0, TAU); x.fill();
+    x.save(); x.strokeStyle = '#E0A040'; x.lineWidth = 1;
+    for (let i = 0; i < 6; i++) { const a = i * TAU / 6 + t * 6; x.beginPath(); x.moveTo(196, -13); x.lineTo(196 + Math.cos(a) * 11, -13 + Math.sin(a) * 11); x.stroke(); }
+    x.restore();
+    bfHuman(x, 198, -34, 0.66, { dir: 1, hood: true, armF: 1.9, armF2: 1.6, armB: -0.4, legF: 0.15, legB: -0.15, lean: 2 });
+    x.restore();
+    // far ahead: Deianira on Nessus, on her thread
+    const c = bfHorse(x, 420, -6, 0.36, { dir: 1, gallop: 0.5 + 0.5 * Math.sin(t * 6 + 1), torso: true });
+    bfRider(x, c.saddleX, c.saddleY + 2, 0.36, { dir: 1, braid: true });
+    x.save(); x.globalAlpha = 0.8; bfThread(x, 430, -150, c.saddleX, c.saddleY - 8); x.restore();
+    bfMist(x, 420, -6, 40, 0.25);
+    x.restore();
+  }
+
+  function rideFromTitle() {
+    if (save && !save.story.introSeen) show('story', { then: 'run' });
+    else startRun({});
+  }
+
+  /* ================================================================== */
+  /* Opening story (DESIGN §9.1)                                         */
+  /* ================================================================== */
+  const story = { i: 0, timer: 0, then: 'run', cv: null, text: null, dots: [], done: false };
+  builders.story = (root, p) => {
+    clear(root);
+    story.i = 0; story.then = p.then || 'run'; story.done = false;
+    const w = wrapIn(root);
+    const frame = el('div', 'story-frame');
+    const box = el('div', 'story-canvas-box');
+    const cv = el('canvas');
+    cv.width = Math.round(BF.W * 2); cv.height = Math.round(BF.H * 2);
+    cv.setAttribute('role', 'img');
+    box.appendChild(cv);
+    frame.appendChild(box);
+    const text = el('p', 'story-text');
+    text.setAttribute('aria-live', 'polite');
+    frame.appendChild(text);
+    const dots = el('div', 'story-dots');
+    story.dots = [];
+    for (let i = 0; i < 4; i++) { const d = el('i'); dots.appendChild(d); story.dots.push(d); }
+    frame.appendChild(dots);
+    const nav = el('div', 'story-nav');
+    nav.appendChild(button('Skip', 'ghost', (e) => { e.stopPropagation(); storyFinish(); }));
+    const next = button('Next', 'primary', (e) => { e.stopPropagation(); storyStep(story.i + 1); });
+    next.setAttribute('data-action', 'next');
+    nav.appendChild(next);
+    frame.appendChild(nav);
+    w.appendChild(frame);
+    story.cv = cv; story.text = text;
+    root.onclick = (e) => { if (e.target.closest && e.target.closest('button')) return; click(); storyStep(story.i + 1); };
+    storyStep(0);
+  };
+  leavers.story = () => { clearTimeout(story.timer); if (scr.story) scr.story.onclick = null; };
+  function storyStep(i) {
+    clearTimeout(story.timer);
+    const intro = (D().STORY && D().STORY.intro) || [];
+    const count = Math.max(1, Math.min(4, intro.length || 4));
+    if (i >= count) { storyFinish(); return; }
+    story.i = i;
+    const cv = story.cv;
+    paintStoryPanel(cv, i);
+    cv.style.animation = 'none'; void cv.offsetWidth; cv.style.animation = '';
+    const line = intro[i] ? intro[i].line : '';
+    story.text.textContent = line;
+    story.text.classList.remove('speak');
+    cv.setAttribute('aria-label', line);
+    story.dots.forEach((d, k) => d.classList.toggle('on', k === i));
+    story.timer = setTimeout(() => storyStep(i + 1), 1000 * num(intro[i] && intro[i].sec, 3));
+  }
+  function storyFinish() {
+    if (story.done) return;
+    story.done = true;
+    clearTimeout(story.timer);
+    if (save && !save.story.introSeen) { save.story.introSeen = true; commit(false); }
+    if (story.then === 'run') startRun({ opening: true });
+    else show(story.then || 'title', story.then === 'settings' ? {} : undefined);
+  }
+
+  /* ================================================================== */
+  /* Offline card (DESIGN §12.14)                                        */
+  /* ================================================================== */
+  builders.offline = (root, p) => {
+    clear(root);
+    const w = wrapIn(root);
+    const card = panel('off');
+    const n = bowlWhole();
+    const cv = makeCanvas(120, 120);
+    paintBowl(cv, 120, bowlCap() > 0 ? save.bowl.pending / bowlCap() : 1);
+    card.appendChild(cv);
+    card.appendChild(el('h2', '', 'The Offering Bowl'));
+    const msg = el('p', 'msg');
+    const txt = (D().OFFLINE && D().OFFLINE.text) || STORYT('bowl', 'While you were away, the pilgrims left {n} drachmae at the stars of your fallen.');
+    const parts = String(txt).split('{n}');
+    msg.appendChild(document.createTextNode(parts[0] || ''));
+    msg.appendChild(el('b', '', fmtInt(n)));
+    msg.appendChild(document.createTextNode(parts.slice(1).join(fmtInt(n))));
+    card.appendChild(msg);
+    const b = button((D().OFFLINE && D().OFFLINE.button) || 'Collect', 'primary', () => {
+      collectBowl(b);
+      show(p.back || 'title');
+    }, true);
+    b.setAttribute('data-action', 'collect');
+    card.appendChild(b);
+    w.appendChild(card);
+  };
+
+  /* ================================================================== */
+  /* Settings (DESIGN §12.13)                                            */
+  /* ================================================================== */
+  builders.settings = (root, p) => {
+    clear(root);
+    const inRun = !!p.inRun;
+    const w = wrapIn(root);
+    const card = panel('st');
+    card.appendChild(el('h2', '', 'Settings'));
+    const s = settings();
+    const changed = (key, val, live) => {
+      s[key] = val;
+      if (key === 'sfx' || key === 'music') applyAudioSettings();
+      applyGameSettings();
+      if (!live) commit(false);
+    };
+    const row = (label, small, ctl, full) => {
+      const r = el('div', 'srow' + (full ? ' full' : ''));
+      const k = el('div', 'k', label);
+      if (small) k.appendChild(el('small', '', small));
+      r.appendChild(k);
+      r.appendChild(ctl);
+      card.appendChild(r);
+      return r;
+    };
+    const range = (label, key, min, max, step, toVal, fromVal, show2) => {
+      const box = el('div', 'rng');
+      const inp = el('input');
+      inp.type = 'range'; inp.min = String(min); inp.max = String(max); inp.step = String(step);
+      inp.value = String(fromVal(s[key]));
+      inp.setAttribute('aria-label', label);
+      const out = el('output', '', show2(s[key]));
+      const paint = () => inp.style.setProperty('--v', ((Number(inp.value) - min) / (max - min) * 100).toFixed(1) + '%');
+      paint();
+      inp.addEventListener('input', () => { const v = toVal(Number(inp.value)); out.textContent = show2(v); paint(); changed(key, v, true); });
+      inp.addEventListener('change', () => { changed(key, toVal(Number(inp.value)), false); if (key === 'sfx') sfx('coin'); });
+      box.appendChild(inp); box.appendChild(out);
+      const r = row(label, '', box, true);
+      return r;
+    };
+    const seg = (label, key, opts, small) => {
+      const g = el('div', 'seg');
+      g.setAttribute('role', 'group');
+      g.setAttribute('aria-label', label);
+      opts.forEach((o) => {
+        const b = el('button', s[key] === o ? 'on' : '', o);
+        b.type = 'button';
+        b.setAttribute('aria-pressed', String(s[key] === o));
+        b.addEventListener('click', () => {
+          click();
+          g.querySelectorAll('button').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+          changed(key, o, false);
+        });
+        g.appendChild(b);
+      });
+      row(label, small, g);
+    };
+    const tog = (label, key, small) => {
+      const b = el('button', 'tog' + (s[key] ? ' on' : ''));
+      b.type = 'button';
+      b.setAttribute('role', 'switch');
+      b.setAttribute('aria-checked', String(!!s[key]));
+      b.setAttribute('aria-label', label);
+      b.addEventListener('click', () => {
+        click();
+        const v = !s[key];
+        b.classList.toggle('on', v);
+        b.setAttribute('aria-checked', String(v));
+        changed(key, v, false);
+      });
+      row(label, small, b);
+    };
+    const pct = (v) => Math.round(v * 100) + '%';
+    range('Sound effects', 'sfx', 0, 100, 5, (v) => v / 100, (v) => Math.round(v * 100), pct);
+    range('Music', 'music', 0, 100, 5, (v) => v / 100, (v) => Math.round(v * 100), pct);
+    const opt = D().SETTINGS_OPTIONS || { shake: ['on', 'reduced', 'off'], flashes: ['on', 'reduced'] };
+    seg('Screen shake', 'shake', opt.shake);
+    seg('Flashes', 'flashes', opt.flashes);
+    tog('Short Turnings', 'shortTurnings', 'Always skip ahead to the betrayal');
+    tog('Autopilot on by default', 'autopilot', 'Each run starts with AUTO on');
+    range('Touch sensitivity', 'touchSens', 100, 160, 5, (v) => Math.round(v) / 100, (v) => Math.round(v * 100), (v) => '\u00d7' + v.toFixed(2));
+    tog('Damage numbers', 'damageNumbers');
+    const acts = el('div', 'acts');
+    if (!inRun) {
+      acts.appendChild(button('Replay intro', '', () => show('story', { then: 'settings' })));
+      const reset = el('button', 'btn danger', 'Reset save');
+      reset.type = 'button';
+      reset.setAttribute('data-action', 'reset');
+      twoStep(reset, 'Reset save', STORYT('resetConfirm', 'Tap again to erase everything'), resetSave);
+      acts.appendChild(reset);
+    }
+    const back = button('Back', 'primary', () => { if (inRun) show('pause'); else show('title'); });
+    back.setAttribute('data-action', 'back');
+    acts.appendChild(back);
+    card.appendChild(acts);
+    w.appendChild(card);
+  };
+
+  function resetSave() {
+    const fresh = normalize(null);
+    fresh.savedAt = Math.max(now(), num(save && save.savedAt, 0) + 1);
+    fresh.lastSeen = now();
+    save = fresh;
+    writeLocal();
+    hosted.dirty = true; hosted.force = true;
+    pumpHosted();
+    applyAudioSettings();
+    applyGameSettings();
+    toast('The thread is spun anew.');
+    show('title');
+  }
+
+  /* ================================================================== */
+  /* Temple of the Road (DESIGN §11.3, §11.4, §12.11)                    */
+  /* ================================================================== */
+  const temple = { tab: 'upgrades', bank: null, body: null, amt: null, rate: null, meter: null, collect: null, bowlCv: null };
+  builders.temple = (root, p) => {
+    if (p && p.tab) temple.tab = p.tab;
+    clear(root);
+    const w = wrapIn(root);
+    const card = panel('tp');
+    const top = el('div', 'tp-top');
+    top.appendChild(el('h2', '', 'Temple of the Road'));
+    const bank = el('div', 'bank');
+    bank.setAttribute('aria-label', 'Drachmae');
+    temple.bank = bank;
+    top.appendChild(bank);
+    card.appendChild(top);
+    // the Offering Bowl
+    const bowl = el('div', 'bowl');
+    const bcv = makeCanvas(56, 56);
+    temple.bowlCv = bcv;
+    bowl.appendChild(bcv);
+    const bt = el('div', 'bt');
+    bt.appendChild(el('b', '', 'Offering Bowl'));
+    temple.amt = el('div', 'amt');
+    temple.rate = el('div', 'rate');
+    const meter = el('div', 'meter'); temple.meter = el('i'); meter.appendChild(temple.meter);
+    bt.appendChild(temple.amt); bt.appendChild(temple.rate); bt.appendChild(meter);
+    bowl.appendChild(bt);
+    const col = button('Collect', 'primary small', () => { collectBowl(col); renderTemple(true); }, true);
+    col.setAttribute('data-action', 'collect');
+    temple.collect = col;
+    bowl.appendChild(col);
+    card.appendChild(bowl);
+    const tabs = el('div', 'tabs');
+    tabs.setAttribute('role', 'tablist');
+    [['upgrades', 'Upgrades'], ['oaths', 'Oaths']].forEach(([id, label]) => {
+      const t = el('button', 'tab' + (temple.tab === id ? ' on' : ''), label);
+      t.type = 'button';
+      t.setAttribute('role', 'tab');
+      t.setAttribute('aria-selected', String(temple.tab === id));
+      t.setAttribute('data-tab', id);
+      t.addEventListener('click', () => {
+        click();
+        temple.tab = id;
+        tabs.querySelectorAll('.tab').forEach((x) => { const on = x.getAttribute('data-tab') === id; x.classList.toggle('on', on); x.setAttribute('aria-selected', String(on)); });
+        renderTemple(false);
+      });
+      tabs.appendChild(t);
+    });
+    card.appendChild(tabs);
+    temple.body = el('div');
+    card.appendChild(temple.body);
+    const back = el('div', 'back-row');
+    const bb = button('Back', '', () => show('title'));
+    bb.setAttribute('data-action', 'back');
+    back.appendChild(bb);
+    card.appendChild(back);
+    w.appendChild(card);
+    renderTemple(false);
+  };
+  function renderTemple(keepScroll) {
+    if (!temple.body || !save) return;
+    const root = scr.temple;
+    const st = root.scrollTop;
+    clear(temple.bank);
+    temple.bank.appendChild(coinIcon());
+    temple.bank.appendChild(el('span', '', fmtInt(save.bank)));
+    templeBowl();
+    clear(temple.body);
+    if (temple.tab === 'oaths') renderOaths(temple.body);
+    else renderUpgrades(temple.body);
+    if (keepScroll) root.scrollTop = st;
+  }
+  function templeBowl() {
+    if (!temple.amt || !save) return;
+    const n = bowlWhole(), cap = bowlCap(), rate = bowlRate();
+    temple.amt.textContent = fmtInt(n) + ' / ' + fmtInt(cap) + ' drachmae';
+    const full = bowlFull();
+    let left = '';
+    if (!full && rate > 0) {
+      const mins = Math.max(1, Math.ceil((cap - save.bowl.pending) / rate));
+      const hh = Math.floor(mins / 60), mm = mins % 60;
+      left = ' \u00b7 full in ' + (hh ? hh + ' h' + (mm ? ' ' : '') : '') + (mm || !hh ? mm + ' min' : '');
+    }
+    temple.rate.textContent = full ? 'Full: collect to let it fill again' : (rate >= 10 ? Math.round(rate) : rate.toFixed(1)) + ' a minute' + left;
+    temple.meter.style.width = (cap > 0 ? clamp(save.bowl.pending / cap, 0, 1) * 100 : 0).toFixed(1) + '%';
+    temple.collect.disabled = n < 1;
+    temple.collect.classList.toggle('off', n < 1);
+    paintBowl(temple.bowlCv, 56, cap > 0 ? save.bowl.pending / cap : 0);
+  }
+  function denyWiggle(b) {
+    sfx('ui_deny');
+    if (reducedMotion() || !b.animate) return;
+    try { b.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-5px)' }, { transform: 'translateX(5px)' }, { transform: 'translateX(0)' }], { duration: 220 }); } catch (e) { /* ignore */ }
+  }
+  function renderUpgrades(body) {
+    const grid = el('div', 'grid');
+    (D().TEMPLE_ORDER || []).forEach((id) => {
+      const u = upgradeOf(id);
+      if (!u) return;
+      const lv = upLevel(id);
+      const maxed = lv >= u.maxLevel;
+      const locked = !!u.unlock && !laurelsOpen();
+      const tile = el('div', 'tile' + (maxed ? ' maxed' : '') + (locked ? ' locked' : ''));
+      tile.setAttribute('data-upgrade', id);
+      const hd = el('div', 'hd');
+      hd.appendChild(iconCanvas('upgrade', id, 40));
+      hd.appendChild(el('div', 'nm', u.name));
+      tile.appendChild(hd);
+      tile.appendChild(el('div', 'ds', u.desc));
+      const lvp = el('div', 'lvp');
+      if (u.endless || u.maxLevel > 12) lvp.appendChild(el('span', '', 'Lv ' + lv));
+      else for (let i = 0; i < u.maxLevel; i++) lvp.appendChild(el('i', i < lv ? 'on' : ''));
+      tile.appendChild(lvp);
+      const ef = el('div', 'ef');
+      if (maxed) { ef.appendChild(document.createTextNode('Max ')); ef.appendChild(el('b', '', upgradeText(id, lv))); }
+      else if (locked) ef.textContent = 'Locked until the first ten rows reach L5';
+      else { ef.appendChild(document.createTextNode(upgradeText(id, lv) + ' \u2192 ')); ef.appendChild(el('b', '', upgradeText(id, lv + 1))); }
+      tile.appendChild(ef);
+      let b;
+      if (maxed) { b = el('button', 'btn small buy off', 'Maxed'); b.disabled = true; }
+      else if (locked) { b = el('button', 'btn small buy off', 'Locked'); b.disabled = true; }
+      else {
+        const cost = costOf(id, lv);
+        b = el('button', 'btn small buy' + (save.bank >= cost ? ' primary' : ' cant'));
+        b.appendChild(coinIcon());
+        b.appendChild(el('span', '', fmtInt(cost)));
+        b.setAttribute('aria-label', 'Buy ' + u.name + ' level ' + (lv + 1) + ' for ' + fmtInt(cost) + ' drachmae');
+        b.addEventListener('click', () => {
+          if (buy(id)) { renderTemple(true); flashTile(id); }
+          else denyWiggle(b);
+        });
+      }
+      b.type = 'button';
+      tile.appendChild(b);
+      grid.appendChild(tile);
+    });
+    body.appendChild(grid);
+  }
+  function flashTile(id) {
+    const t = temple.body && temple.body.querySelector('[data-upgrade="' + id + '"]');
+    if (!t || reducedMotion() || !t.animate) return;
+    try { t.animate([{ boxShadow: '0 0 0 2px rgba(255,213,74,0.9), 0 0 18px rgba(255,196,80,0.6)' }, { boxShadow: '0 0 0 0 rgba(255,213,74,0)' }], { duration: 650 }); } catch (e) { /* ignore */ }
+  }
+  function renderOaths(body) {
+    const list = el('div', 'oaths');
+    const levels = D().OATH_LEVELS || [];
+    RUNNER_IDS().filter((rid) => save.met.indexOf(rid) >= 0).forEach((rid) => {
+      const id = 'oath_' + rid;
+      const lv = oathLevel(rid);
+      const row = el('div', 'oath');
+      row.setAttribute('data-upgrade', id);
+      row.appendChild(portraitCanvas(rid, 56, 56, null, 'p'));
+      const right = el('div');
+      right.style.minWidth = '0';
+      const name = el('div', 'on1', 'Oath of ' + runnerName(rid));
+      right.appendChild(name);
+      const steps = el('div', 'steps');
+      levels.forEach((o, i) => {
+        const s = el('div', 'step' + (i < lv ? ' own' : '') + (i === lv ? ' next' : ''));
+        s.appendChild(el('b', '', o.numeral + ' \u00b7 ' + o.name));
+        s.appendChild(el('span', '', o.desc));
+        steps.appendChild(s);
+      });
+      right.appendChild(steps);
+      let b;
+      if (lv >= levels.length) { b = el('button', 'btn small off', 'All three sworn'); b.disabled = true; }
+      else {
+        const cost = costOf(id, lv);
+        b = el('button', 'btn small' + (save.bank >= cost ? ' primary' : ' cant'));
+        b.appendChild(document.createTextNode('Swear ' + (levels[lv] ? levels[lv].numeral : '') + ' '));
+        b.appendChild(coinIcon());
+        b.appendChild(el('span', '', fmtInt(cost)));
+        b.setAttribute('aria-label', 'Swear ' + (levels[lv] ? levels[lv].name : 'the Oath') + ' for ' + runnerName(rid) + ' for ' + fmtInt(cost) + ' drachmae');
+        b.addEventListener('click', () => { if (buy(id)) renderTemple(true); else denyWiggle(b); });
+      }
+      b.type = 'button';
+      right.appendChild(b);
+      row.appendChild(right);
+      list.appendChild(row);
+    });
+    body.appendChild(list);
+    if (save.met.length < RUNNER_IDS().length) body.appendChild(el('p', 'note', 'Free more heroes from the thrall to swear their Oaths.'));
+  }
+
+  /* ================================================================== */
+  /* Sky of the Fallen (DESIGN §11.5, §12.12)                            */
+  /* ================================================================== */
+  const sky = { bg: null, consts: [], card: null };
+  const SKY_STARS = Array.from({ length: 220 }, (_, i) => [((i * 7919) % 1000) / 1000, ((i * 104729) % 997) / 997, ((i * 31) % 17) / 17]);
+  function skyCardOpen() { return !!(sky.card && sky.card.parentNode); }
+  builders.sky = (root, p) => {
+    clear(root);
+    sky.card = null;
+    const bg = el('canvas'); bg.id = 'sky-bg'; bg.style.position = 'fixed'; bg.setAttribute('aria-hidden', 'true');
+    sky.bg = bg;
+    root.appendChild(bg);
+    const col = el('div', 'sky-col');
+    col.appendChild(el('h2', '', 'Sky of the Fallen'));
+    const curse = el('p', 'sky-curse');
+    curse.appendChild(document.createTextNode('\u201C' + STORYT('curse', '') + '\u201D'));
+    curse.appendChild(el('span', '', ' \u2014 ' + STORYT('curseBy', 'Atropos')));
+    col.appendChild(curse);
+    const grid = el('div', 'consts');
+    sky.consts = [];
+    RUNNER_IDS().forEach((rid) => {
+      const met = save.met.indexOf(rid) >= 0;
+      const b = el('button', 'const' + (met ? '' : ' unmet'));
+      b.type = 'button';
+      b.setAttribute('data-runner', rid);
+      b.setAttribute('aria-label', met ? runnerName(rid) + ', open the runner card' : STORYT('unmetName', '???') + ': ' + STORYT('unmetLine', ''));
+      const cv = el('canvas');
+      b.appendChild(cv);
+      b.appendChild(el('span', 'cn', met ? runnerName(rid) : STORYT('unmetName', '???')));
+      b.addEventListener('click', () => { click(); openRunnerCard(rid); });
+      grid.appendChild(b);
+      sky.consts.push({ cv, rid, met });
+    });
+    col.appendChild(grid);
+    const recs = el('div', 'records');
+    const rec = (v, k) => { const r = el('div', 'rec'); r.appendChild(el('div', 'v', v)); r.appendChild(el('div', 'k', k)); recs.appendChild(r); };
+    rec(fmtInt(save.stats.longestChain), 'Longest chain');
+    rec(fmtInt(save.stats.bestDistance) + ' m', 'Farthest');
+    rec(fmtInt(save.stats.mostTurnings), 'Most Turnings');
+    col.appendChild(recs);
+    const best = el('div', 'bestchain');
+    best.appendChild(el('span', 'k', 'Best run'));
+    const chain = save.bestRun && save.bestRun.chain && save.bestRun.chain.length ? save.bestRun.chain : null;
+    if (chain) {
+      chain.forEach((rid, i) => {
+        if (i) best.appendChild(el('i', 'th'));
+        const c = portraitCanvas(rid, 32, 32);
+        c.title = runnerName(rid);
+        best.appendChild(c);
+      });
+      best.appendChild(el('span', 'muted', '\u00a0' + fmtInt(save.bestRun.distance) + ' m'));
+    } else best.appendChild(el('span', 'muted', 'No run yet. The road is waiting.'));
+    col.appendChild(best);
+    const back = el('div', 'back-row');
+    const bb = button('Back', '', () => show('title'));
+    bb.setAttribute('data-action', 'back');
+    back.appendChild(bb);
+    col.appendChild(back);
+    root.appendChild(col);
+    requestAnimationFrame(() => { drawSkyBg(); drawConstellations(); });
+    if (p && p.runner) openRunnerCard(p.runner);
+  };
+  function drawSkyBg() {
+    const bg = sky.bg;
+    if (!bg || !bg.parentNode) return;
+    const w = Math.max(1, appEl.clientWidth), h = Math.max(1, appEl.clientHeight);
+    const r = Math.min(dprOf(), 1.5);
+    bg.width = Math.round(w * r); bg.height = Math.round(h * r);
+    const x = bg.getContext('2d');
+    if (!x) return;
+    x.setTransform(r, 0, 0, r, 0, 0);
+    const g = x.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, '#05040C'); g.addColorStop(0.6, '#0E0B22'); g.addColorStop(1, '#1B1230');
+    x.fillStyle = g; x.fillRect(0, 0, w, h);
+    // the Milky Way: a soft diagonal band
+    const mw = x.createLinearGradient(0, h * 0.9, w, h * 0.1);
+    mw.addColorStop(0, 'rgba(120, 100, 200, 0)'); mw.addColorStop(0.5, 'rgba(150, 130, 230, 0.10)'); mw.addColorStop(1, 'rgba(120, 100, 200, 0)');
+    x.fillStyle = mw; x.fillRect(0, 0, w, h);
+    SKY_STARS.forEach((s) => {
+      x.globalAlpha = 0.25 + 0.6 * s[2];
+      x.fillStyle = s[2] > 0.85 ? '#FFE9C0' : '#DCD8FF';
+      const sz = s[2] > 0.9 ? 1.8 : 1.1;
+      x.fillRect(s[0] * w, s[1] * h, sz, sz);
+    });
+    x.globalAlpha = 1;
+  }
+  function drawConstellations() {
+    sky.consts.forEach((c) => {
+      const w = Math.max(10, c.cv.clientWidth), h = Math.max(10, c.cv.clientHeight);
+      const r = dprOf();
+      c.cv.width = Math.round(w * r); c.cv.height = Math.round(h * r);
+      const x = c.cv.getContext('2d');
+      if (!x) return;
+      x.setTransform(r, 0, 0, r, 0, 0);
+      x.clearRect(0, 0, w, h);
+      const ro = runnerOf(c.rid);
+      const pts = ro && Array.isArray(ro.constellation) && ro.constellation.length >= 3 ? ro.constellation
+        : [[0.5, 0.05], [0.72, 0.14], [0.66, 0.38], [0.9, 0.58], [0.86, 0.95], [0.14, 0.95], [0.1, 0.58], [0.34, 0.38]];
+      const s = Math.min(w, h) * 0.84;
+      const ox = (w - s) / 2, oy = (h - s) / 2;
+      const P = pts.map((p) => [ox + p[0] * s, oy + p[1] * s]);
+      if (c.met) {
+        x.fillStyle = 'rgba(255, 214, 107, 0.06)';
+        x.beginPath(); P.forEach((p, i) => (i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1]))); x.closePath(); x.fill();
+        x.strokeStyle = 'rgba(255, 214, 107, 0.75)'; x.lineWidth = 1.2;
+        x.stroke();
+        P.forEach((p) => {
+          const g = x.createRadialGradient(p[0], p[1], 0, p[0], p[1], 7);
+          g.addColorStop(0, 'rgba(255, 240, 200, 0.9)'); g.addColorStop(1, 'rgba(255, 214, 107, 0)');
+          x.fillStyle = g; x.beginPath(); x.arc(p[0], p[1], 7, 0, TAU); x.fill();
+          x.fillStyle = '#FFFBEA'; x.beginPath(); x.arc(p[0], p[1], 1.8, 0, TAU); x.fill();
+        });
+      } else {
+        P.forEach((p, i) => {
+          x.fillStyle = 'rgba(200, 196, 255, ' + (0.22 + 0.12 * (i % 3)) + ')';
+          x.beginPath(); x.arc(p[0] + ((i * 5) % 7) - 3, p[1] + ((i * 3) % 5) - 2, 1.3, 0, TAU); x.fill();
+        });
+      }
+    });
+  }
+  function closeRunnerCard() {
+    if (sky.card && sky.card.parentNode) sky.card.parentNode.removeChild(sky.card);
+    sky.card = null;
+  }
+  function paintBossFallback(c, rid, w, h) {
+    const r = dprOf();
+    c.width = Math.round(w * r); c.height = Math.round(h * r);
+    const x = c.getContext('2d');
+    if (!x) return;
+    x.setTransform(r, 0, 0, r, 0, 0);
+    const pc = makeCanvas(70, 70, '', true);
+    paintPortrait(pc, rid, 70, 70, { thrall: true });
+    x.save(); x.beginPath(); x.arc(w * 0.38, h * 0.5, 34, 0, TAU); x.clip();
+    x.drawImage(pc, w * 0.38 - 35, h * 0.5 - 35, 70, 70); x.restore();
+    x.strokeStyle = '#5CF2D6'; x.lineWidth = 2; x.beginPath(); x.arc(w * 0.38, h * 0.5, 34, 0, TAU); x.stroke();
+    const b = bossOf(rid);
+    if (b && b.mountId) {
+      const ic = makeCanvas(44, 44, '', true);
+      paintIcon(ic, 'mount', b.mountId, 44);
+      x.drawImage(ic, w * 0.62, h * 0.5 - 8, 44, 44);
+    }
+  }
+  function openRunnerCard(rid) {
+    closeRunnerCard();
+    const root = scr.sky;
+    const met = save.met.indexOf(rid) >= 0;
+    const r = runnerOf(rid);
+    const wrap = el('div', 'rcard-wrap');
+    wrap.style.position = 'fixed';
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) { click(); closeRunnerCard(); } });
+    const card = panel('rcard');
+    card.setAttribute('role', 'dialog');
+    if (!met || !r) {
+      card.appendChild(el('h2', '', STORYT('unmetName', '???')));
+      card.appendChild(el('p', 'note', STORYT('unmetLine', 'Still in the thrall, somewhere down the road.')));
+    } else {
+      const head = el('div', 'rc-head');
+      head.appendChild(portraitCanvas(rid, 96, 96));
+      const hx = el('div');
+      hx.style.minWidth = '0';
+      hx.appendChild(el('div', 'nm', r.name));
+      hx.appendChild(el('div', 'ep', r.epithet || ''));
+      hx.appendChild(el('div', 'my', r.myth || ''));
+      head.appendChild(hx);
+      card.appendChild(head);
+      card.appendChild(el('div', 'rc-sect', 'Kit'));
+      const kit = el('div', 'rc-kit');
+      ['A', 'B', 'C', 'D'].forEach((sl) => {
+        const wid = r.slots && r.slots[sl];
+        const wd = weaponOf(wid);
+        const row = el('div', 'rc-w');
+        row.appendChild(iconCanvas('weapon', wid, 40));
+        const t = el('span');
+        t.appendChild(el('b', '', sl));
+        t.appendChild(document.createTextNode(wd ? wd.name : String(wid || '')));
+        row.appendChild(t);
+        kit.appendChild(row);
+      });
+      card.appendChild(kit);
+      const ta = el('div', 'rc-ta');
+      const cell = (label, name, desc) => { const d = el('div'); d.appendChild(el('b', '', label + ': ' + name)); d.appendChild(document.createTextNode(desc || '')); ta.appendChild(d); };
+      if (r.trait) cell('Trait', r.trait.name, r.trait.desc);
+      if (r.ability) cell('Ability', r.ability.name, r.ability.desc);
+      card.appendChild(ta);
+      card.appendChild(el('div', 'rc-sect', 'Boss form'));
+      const bf = el('div', 'rc-boss');
+      const b = bossOf(rid);
+      if (b) {
+        const cv = el('canvas');
+        if (!paintBossFit(cv, rid, 140, 100)) paintBossFallback(cv, rid, 140, 100);
+        bf.appendChild(cv);
+        const bx = el('div');
+        bx.appendChild(el('div', 'mn', bossTitleOf(rid)));
+        const tl = el('div', 'quote teal', r.lines && r.lines.thrall ? r.lines.thrall : (b.thrallLine || ''));
+        bx.appendChild(tl);
+        bf.appendChild(bx);
+      } else {
+        bf.appendChild(el('div', 'mn', STORYT('neverInThrall', 'Never in the thrall')));
+      }
+      card.appendChild(bf);
+      const lines = el('div', 'rc-lines');
+      const line = (k, v) => { if (!v) return; const d = el('div'); d.appendChild(el('span', 'k', k)); d.appendChild(el('span', 'quote', v)); lines.appendChild(d); };
+      if (r.lines) {
+        if (r.lines.freed) line('Freed', r.lines.freed); else line('Opening', r.lines.opening);
+        if (r.lines.betray) line('Betrayal', r.lines.betray); else line('Betrayed', r.lines.betrayed);
+      }
+      if (lines.childNodes.length) { card.appendChild(el('div', 'rc-sect', 'Words')); card.appendChild(lines); }
+      card.appendChild(el('div', 'rc-sect', 'Record'));
+      const rs = save.runnerStats[rid] || {};
+      const stats = el('div', 'rc-stats');
+      const st = (v, k) => { const d = el('div', 'rec'); d.appendChild(el('div', 'v', v)); d.appendChild(el('div', 'k', k)); stats.appendChild(d); };
+      st(fmtInt(rs.met || 0), 'Met');
+      st(fmtInt(rs.driven || 0), 'Driven');
+      st(fmtInt(rs.betrayals || 0), 'Betrayals');
+      st(fmtInt(rs.bestDist || 0) + ' m', 'Best');
+      st(fmtInt(rs.kills || 0), 'Kills');
+      card.appendChild(stats);
+      card.appendChild(el('div', 'rc-sect', 'Oath'));
+      const oa = el('div', 'rc-oath');
+      const lv = oathLevel(rid);
+      const OL = D().OATH_LEVELS || [];
+      oa.appendChild(el('span', '', lv > 0 && OL[lv - 1] ? 'Oath ' + OL[lv - 1].numeral + ' sworn: ' + OL.slice(0, lv).map((o) => o.name).join(', ') : 'No Oath sworn yet.'));
+      const ob = button('Oaths', 'small', () => show('temple', { tab: 'oaths' }));
+      oa.appendChild(ob);
+      card.appendChild(oa);
+    }
+    const close = el('div', 'back-row');
+    const cb = button('Close', 'primary', () => closeRunnerCard());
+    cb.setAttribute('data-action', 'close');
+    close.appendChild(cb);
+    card.appendChild(close);
+    wrap.appendChild(card);
+    root.appendChild(wrap);
+    sky.card = wrap;
+  }
+
+  /* ================================================================== */
+  /* In-run HUD (DESIGN §12.3 strips, §12.4 overlaid)                    */
+  /* ================================================================== */
+  const hud = { wepEls: [], wepKeys: [], rid: null, bossKey: null, bossT0: null, nextKey: null, chainKey: '', abilId: null, abilP: -1 };
+  const SLOT_KEYS = ['A', 'B', 'C', 'D'];
+
+  function buildHud() {
+    clear(hudEl);
+    hudEl.className = 'strips';
+    const top = el('div', 'hud-top');
+    hud.chip = el('div', 'chip');
+    hud.chipCv = el('canvas');
+    hud.chip.appendChild(hud.chipCv);
+    top.appendChild(hud.chip);
+    hud.hpbox = el('div', 'hpbox');
+    hud.name = el('div', 'nm');
+    const hb = el('div', 'hpbar');
+    hud.hpFill = el('i'); hud.hpText = el('b');
+    hb.appendChild(hud.hpFill); hb.appendChild(hud.hpText);
+    hud.hpbox.appendChild(hud.name); hud.hpbox.appendChild(hb);
+    top.appendChild(hud.hpbox);
+    hud.dist = el('div', 'dist');
+    hud.distM = el('div', 'm', '0 m');
+    hud.legT = el('div', 'leg', 'LEG 1');
+    hud.dist.appendChild(hud.distM); hud.dist.appendChild(hud.legT);
+    top.appendChild(hud.dist);
+    hud.chainInline = el('div', 'chain-inline chain-mini');
+    top.appendChild(hud.chainInline);
+    hud.coins = el('div', 'hud-coins');
+    hud.coins.appendChild(coinIcon());
+    hud.coinsT = el('span', '', '0');
+    hud.coins.appendChild(hud.coinsT);
+    top.appendChild(hud.coins);
+    hud.pause = el('button', 'hud-btn hit');
+    hud.pause.type = 'button';
+    hud.pause.setAttribute('aria-label', 'Pause');
+    hud.pause.setAttribute('data-action', 'pause');
+    hud.pause.appendChild(svgIcon('pause'));
+    hud.pause.addEventListener('click', () => { click(); pauseFromUi(); });
+    top.appendChild(hud.pause);
+    hudEl.appendChild(top);
+
+    const sub = el('div', 'hud-sub');
+    hud.xp = el('div', 'xpbar');
+    hud.xpFill = el('i'); hud.xpT = el('b', '', 'Lv 1');
+    hud.xp.appendChild(hud.xpFill); hud.xp.appendChild(hud.xpT);
+    sub.appendChild(hud.xp);
+    hud.legrow = el('div', 'legrow');
+    const lb = el('div', 'legbar');
+    hud.legFill = el('i');
+    hud.bosspt = el('div', 'bosspt');
+    hud.bossptCv = el('canvas');
+    hud.bosspt.appendChild(hud.bossptCv);
+    hud.bio = el('div', 'bio');
+    lb.appendChild(hud.legFill); lb.appendChild(hud.bosspt); lb.appendChild(hud.bio);
+    hud.legrow.appendChild(lb);
+    sub.appendChild(hud.legrow);
+    hud.bossrow = el('div', 'bossrow');
+    hud.bp = el('div', 'bp'); hud.bpCv = el('canvas'); hud.bp.appendChild(hud.bpCv);
+    hud.bTag = el('div', 'tag', STORYT('nextRunner', 'NEXT RUNNER'));
+    hud.bLbl = el('div', 'lbl');
+    hud.bBar = el('div', 'bossbar');
+    hud.bFill = el('i');
+    hud.bBar.appendChild(hud.bFill);
+    hud.bossrow.appendChild(hud.bp); hud.bossrow.appendChild(hud.bTag); hud.bossrow.appendChild(hud.bLbl); hud.bossrow.appendChild(hud.bBar);
+    sub.appendChild(hud.bossrow);
+    hud.chainRow = el('div', 'chainrow chain-mini');
+    sub.appendChild(hud.chainRow);
+    hudEl.appendChild(sub);
+
+    const bot = el('div', 'hud-bot');
+    hud.auto = el('button', 'autobtn hit');
+    hud.auto.type = 'button';
+    hud.auto.setAttribute('aria-label', 'Autopilot');
+    hud.auto.setAttribute('aria-pressed', 'false');
+    hud.auto.setAttribute('data-action', 'autopilot');
+    hud.auto.appendChild(document.createTextNode('AUTO'));
+    hud.auto.appendChild(el('small', '', 'T'));
+    hud.auto.addEventListener('click', () => { click(); toggleAutopilot(); });
+    bot.appendChild(hud.auto);
+    hud.weps = el('div', 'weps');
+    hud.wepEls = [];
+    hud.wepKeys = [];
+    SLOT_KEYS.forEach((sl) => {
+      const w = el('div', 'wep empty');
+      const ic = el('div', 'ic');
+      const cv = el('canvas');
+      ic.appendChild(cv);
+      const s = el('span', 'slot', sl);
+      ic.appendChild(s);
+      const pips = el('div', 'pips');
+      w.appendChild(ic); w.appendChild(pips);
+      hud.weps.appendChild(w);
+      hud.wepEls.push({ node: w, cv, slot: s, pips });
+      hud.wepKeys.push('');
+    });
+    bot.appendChild(hud.weps);
+    const ac = el('div', 'abil-col');
+    hud.badges = el('div', 'badges');
+    hud.chainBadge = el('span', 'badge hidden');
+    hud.moBadge = el('span', 'badge mo hidden');
+    hud.badges.appendChild(hud.chainBadge); hud.badges.appendChild(hud.moBadge);
+    ac.appendChild(hud.badges);
+    hud.abil = el('button', 'abil hit');
+    hud.abil.type = 'button';
+    hud.abil.setAttribute('aria-label', 'Ability');
+    hud.abil.setAttribute('data-action', 'ability');
+    const face = el('div', 'face');
+    hud.abilCv = el('canvas');
+    face.appendChild(hud.abilCv);
+    hud.abil.appendChild(face);
+    hud.abil.appendChild(el('span', 'hint', 'SPACE'));
+    hud.abil.addEventListener('pointerdown', (e) => { e.preventDefault(); useAbility(); });
+    hud.abil.addEventListener('click', (e) => { if (e.detail === 0) useAbility(); });
+    ac.appendChild(hud.abil);
+    bot.appendChild(ac);
+    hudEl.appendChild(bot);
+  }
+
+  function setText(node, v) { v = String(v); if (node._v !== v) { node._v = v; node.textContent = v; } }
+  function setW(node, f) { const v = (clamp(num(f, 0), 0, 1) * 100).toFixed(1) + '%'; if (node._w !== v) { node._w = v; node.style.width = v; } }
+
+  function resetHud() {
+    hud.rid = null; hud.bossKey = null; hud.bossT0 = null; hud.nextKey = null; hud.chainKey = ''; hud.abilId = null; hud.abilP = -1;
+    hud.wepKeys = hud.wepKeys.map(() => '');
+    hudEl.classList.remove('boss-on');
+    hudEl.querySelectorAll('.hud-banner, .skip-pill, .speech').forEach((n) => n.remove());
+  }
+
+  function nextBossId(h) {
+    if (h) {
+      if (typeof h.nextBoss === 'string') return h.nextBoss;
+      if (h.nextBoss && typeof h.nextBoss.runnerId === 'string') return h.nextBoss.runnerId;
+      if (typeof h.plannedBossId === 'string') return h.plannedBossId;
+    }
+    const t = now();
+    if (t - run.dbgAt > 1000) {
+      run.dbgAt = t;
+      try { const g = window.__GAME_DEBUG; run.dbg = g && typeof g.getState === 'function' ? g.getState() : null; } catch (e) { run.dbg = null; }
+    }
+    const s = run.dbg;
+    if (s) {
+      if (typeof s.plannedBossId === 'string') return s.plannedBossId;
+      if (typeof s.nextBossId === 'string') return s.nextBossId;
+      if (typeof s.nextBoss === 'string') return s.nextBoss;
+    }
+    if (h && num(h.leg, 1) === 1 && run.turnings === 0) return D().FIRST_BOSS_RUNNER || 'deianira';
+    return null;
+  }
+  /** Enrage starts 75 s into the fight (DESIGN §7.1). Core may say so itself (b.enraged / b.fightSec). */
+  function isEnraged(b, h) {
+    if (typeof b.enraged === 'boolean') return b.enraged;
+    const at = num(D().BOSS_RULES && D().BOSS_RULES.enrageAt, 75);
+    if (typeof b.fightSec === 'number') return b.fightSec >= at;
+    if (typeof b.fightTime === 'number') return b.fightTime >= at;
+    if (hud.bossT0 === null) return false;
+    return num(h && h.timeSec, 0) - hud.bossT0 >= at;
+  }
+  function bossNames(rid, b) {
+    const bd = bossOf(rid);
+    const name = String((bd && bd.name) || (b && b.name) || runnerName(rid)).toUpperCase();
+    let mount = bd && bd.mountName;
+    if (!mount && b && b.mount) { const m = (D().MOUNTS || {})[b.mount]; mount = m ? m.name : b.mount; }
+    return { name, mount: String(mount || '').toUpperCase() };
+  }
+  function setBossLabel(rid, b) {
+    const nm = bossNames(rid, b);
+    hud.bossLabel = nm;
+    clear(hud.bLbl);
+    hud.bossrow.classList.remove('two');
+    hud.bLbl.appendChild(document.createTextNode(nm.mount ? nm.name + ' ON ' + nm.mount : nm.name));
+    hud.bLbl.setAttribute('title', nm.mount ? nm.name + ' ON ' + nm.mount : nm.name);
+    requestAnimationFrame(fitBossLabel);
+  }
+  /** Phones: if "{NAME} ON {MOUNTNAME}" does not fit, the mount drops to a second, smaller line. */
+  function fitBossLabel() {
+    const nm = hud.bossLabel;
+    if (!nm || !hudEl.classList.contains('boss-on')) return;
+    hud.bossrow.classList.remove('two');
+    clear(hud.bLbl);
+    hud.bLbl.appendChild(document.createTextNode(nm.mount ? nm.name + ' ON ' + nm.mount : nm.name));
+    if (layoutMode === 'strips' && nm.mount && hud.bLbl.scrollWidth > hud.bLbl.clientWidth + 1) {
+      clear(hud.bLbl);
+      hud.bLbl.appendChild(document.createTextNode(nm.name));
+      hud.bLbl.appendChild(el('small', '', 'ON ' + nm.mount));
+      hud.bossrow.classList.add('two');
+    }
+  }
+  function buildTicks(rid) {
+    hud.bBar.querySelectorAll('u').forEach((u) => u.remove());
+    const bd = bossOf(rid);
+    const ticks = bd && Array.isArray(bd.phaseTicks) ? bd.phaseTicks : [];
+    ticks.forEach((f) => { const u = el('u'); u.style.left = (clamp(num(f, 0), 0, 1) * 100).toFixed(1) + '%'; hud.bBar.appendChild(u); });
+  }
+  function renderChainMini(box, fallen) {
+    clear(box);
+    const max = num(D().UI && D().UI.chainMax, 6);
+    fallen.slice(0, max).forEach((rid, i) => {
+      if (i) box.appendChild(el('i', 'th'));
+      const c = el('div', 'cm');
+      c.title = runnerName(rid);
+      c.appendChild(portraitCanvas(rid, 18, 18));
+      box.appendChild(c);
+    });
+    if (fallen.length > max) box.appendChild(el('span', 'more', '+' + (fallen.length - max)));
+  }
+  function renderWepSlot(i, w) {
+    const s = hud.wepEls[i];
+    s.node.classList.toggle('empty', !w);
+    const evolved = !!(w && (w.evolved || isEvolvedId(w.id)));
+    if (w) { paintIcon(s.cv, 'weapon', w.id, 36); s.cv.style.visibility = 'visible'; }
+    else s.cv.style.visibility = 'hidden';
+    clear(s.pips);
+    if (w && evolved) s.pips.appendChild(el('span', 'star', '\u2605'));
+    else if (w) for (let k = 0; k < 5; k++) s.pips.appendChild(el('i', k < num(w.level, 1) ? 'on' : ''));
+    const wd = w ? weaponOf(w.id) : null;
+    s.node.title = w ? (wd ? wd.name : w.id) + (evolved ? ' (Apotheosis)' : ' L' + num(w.level, 1)) : 'Slot ' + SLOT_KEYS[i] + ': empty';
+  }
+
+  function renderHud(h) {
+    if (!h) return;
+    const rid = h.runner && h.runner.id;
+    if (rid && hud.rid !== rid) {
+      hud.rid = rid;
+      paintPortrait(hud.chipCv, rid, 36, 36);
+      hud.chip.style.background = banner(rid);
+    }
+    setText(hud.name, (h.runner && h.runner.name) || runnerName(rid));
+    const hp = Math.max(0, num(h.hp, 0)), mx = Math.max(1, num(h.maxHp, 1));
+    setW(hud.hpFill, hp / mx);
+    setText(hud.hpText, Math.ceil(hp) + ' / ' + Math.ceil(mx));
+    hud.hpbox.classList.toggle('low', hp / mx < 0.3);
+    setText(hud.distM, fmtInt(h.distance) + ' m');
+    setText(hud.legT, 'LEG ' + Math.max(1, Math.floor(num(h.leg, 1))));
+    setText(hud.coinsT, fmtInt(h.coins));
+    setW(hud.xpFill, num(h.xpNext, 0) > 0 ? num(h.xp, 0) / num(h.xpNext, 1) : 0);
+    setText(hud.xpT, 'Lv ' + Math.max(1, Math.floor(num(h.level, 1))));
+    const b = h.boss;
+    if (b) {
+      const brid = b.runnerId || b.id;
+      if (!hudEl.classList.contains('boss-on')) hudEl.classList.add('boss-on');
+      if (hud.bossKey !== brid) {
+        hud.bossKey = brid;
+        hud.bossT0 = num(h.timeSec, 0);
+        paintPortrait(hud.bpCv, brid, 24, 24, { thrall: true });
+        setBossLabel(brid, b);
+        buildTicks(brid);
+      }
+      setW(hud.bFill, num(b.hp, 0) / Math.max(1, num(b.maxHp, 1)));
+      const enr = isEnraged(b, h);
+      if (hud.bBar.classList.contains('enraged') !== enr) hud.bBar.classList.toggle('enraged', enr);
+    } else {
+      if (hudEl.classList.contains('boss-on')) hudEl.classList.remove('boss-on');
+      hud.bossKey = null;
+      hud.bossT0 = null;
+      setW(hud.legFill, h.legProgress);
+      const nb = nextBossId(h) || '?';
+      if (hud.nextKey !== nb) {
+        hud.nextKey = nb;
+        paintPortrait(hud.bossptCv, nb, 18, 18, { thrall: true });
+        hud.bosspt.title = nb === '?' ? 'The next thrall' : 'Next: ' + bossTitleOf(nb);
+      }
+      setText(hud.bio, h.biomeName || '');
+    }
+    const fallen = run.chain.slice(0, -1);
+    const ck = fallen.join(',');
+    if (hud.chainKey !== ck) { hud.chainKey = ck; renderChainMini(hud.chainInline, fallen); renderChainMini(hud.chainRow, fallen); }
+    const slots = [null, null, null, null];
+    (Array.isArray(h.weapons) ? h.weapons : []).forEach((w) => {
+      if (!w || !w.id) return;
+      let i = SLOT_KEYS.indexOf(slotLetter(w.id) || '');
+      if (i < 0 || slots[i]) i = slots.indexOf(null);
+      if (i >= 0) slots[i] = w;
+    });
+    slots.forEach((w, i) => {
+      const key = w ? w.id + ':' + num(w.level, 1) + ':' + (w.evolved ? 1 : 0) : '-';
+      if (hud.wepKeys[i] !== key) { hud.wepKeys[i] = key; renderWepSlot(i, w); }
+    });
+    const a = h.ability;
+    if (a && a.id && hud.abilId !== a.id) { hud.abilId = a.id; paintIcon(hud.abilCv, 'ability', a.id, 48); }
+    const p = a ? clamp(num(a.charge, 0), 0, 1) : 0;
+    if (Math.abs(hud.abilP - p) > 0.002) { hud.abilP = p; hud.abil.style.setProperty('--p', p.toFixed(3)); }
+    const ready = !!(a && (a.ready || p >= 1));
+    if (hud.abil.classList.contains('ready') !== ready) hud.abil.classList.toggle('ready', ready);
+    const al = a ? (a.name || 'Ability') + (ready ? ', ready' : ', charging ' + Math.round(p * 100) + '%') : 'Ability';
+    if (hud.abil._al !== al) { hud.abil._al = al; hud.abil.setAttribute('aria-label', al); }
+    const ap = !!h.autopilot;
+    if (hud.auto.classList.contains('on') !== ap) { hud.auto.classList.toggle('on', ap); hud.auto.setAttribute('aria-pressed', String(ap)); }
+    const turn = num(h.turnings, run.turnings);
+    hud.chainBadge.classList.toggle('hidden', turn <= 0);
+    hud.moBadge.classList.toggle('hidden', turn <= 0);
+    if (turn > 0) {
+      let cb = 1 + 0.1 * turn, mo = Math.min(0.5, 0.05 * turn);
+      try { if (D().chainBounty) cb = D().chainBounty(turn); if (D().momentum) mo = D().momentum(turn); } catch (e) { /* fallback */ }
+      setText(hud.chainBadge, 'Chain ' + fmtMult(cb));
+      setText(hud.moBadge, 'Momentum +' + Math.round(mo * 100) + '%');
+    }
+  }
+
+  function hudBanner(text, cls) {
+    if (!hudEl || !text) return;
+    hudEl.querySelectorAll('.hud-banner').forEach((n) => n.remove());
+    const b = el('div', 'hud-banner' + (cls ? ' ' + cls : ''), text);
+    b.setAttribute('role', 'status');
+    hudEl.appendChild(b);
+    setTimeout(() => { if (b.parentNode) b.parentNode.removeChild(b); }, 2500);
+  }
+  function speech(rid, line) {
+    if (!line) return;
+    hudEl.querySelectorAll('.speech').forEach((n) => n.remove());
+    const s = el('div', 'speech');
+    s.appendChild(portraitCanvas(rid, 40, 40));
+    s.appendChild(el('span', '', line));
+    hudEl.appendChild(s);
+    setTimeout(() => { if (s.parentNode) s.parentNode.removeChild(s); }, 2700);
+  }
+
+  /* ================================================================== */
+  /* Run control                                                         */
+  /* ================================================================== */
+  const run = {
+    active: false, ended: false, cfg: null, chain: [], segs: [], turnings: 0, startMet: [], rerolls: 0,
+    lastHud: null, dbg: null, dbgAt: 0, queue: [], poll: 0, unpausedPolls: 0, dueAt: 0, betrayer: null,
+    inCard: false, skipTimer: 0, betrayalTimer: 0, abandonTimer: 0, abandoning: false, lastResults: null, killsBySeg: [],
+  };
+  function gameCall(name, ...args) {
+    try { if (G.Game && typeof G.Game[name] === 'function') return G.Game[name](...args); } catch (e) { warn('G.Game.' + name, e); }
+    return undefined;
+  }
+  function pollHud() {
+    let h = null;
+    try { h = G.Game && typeof G.Game.getHud === 'function' ? G.Game.getHud() : null; } catch (e) { h = null; }
+    if (h) run.lastHud = h;
+    return h || run.lastHud;
+  }
+  function resetRun(cfg) {
+    clearTimeout(run.skipTimer); clearTimeout(run.betrayalTimer); clearTimeout(run.abandonTimer);
+    run.active = true; run.ended = false; run.cfg = cfg;
+    const start = (cfg && cfg.startRunner) || FIRST();
+    run.chain = [start];
+    run.segs = [{ id: start, from: 0, to: null, kills0: 0 }];
+    run.turnings = 0;
+    run.startMet = save.met.slice();
+    run.rerolls = num(cfg && cfg.stats && cfg.stats.rerolls, 2);
+    run.lastHud = null; run.dbg = null; run.dbgAt = 0;
+    run.queue = []; run.unpausedPolls = 0; run.dueAt = 0; run.betrayer = null; run.inCard = false; run.abandoning = false;
+    resetHud();
+  }
+  function startHudPoll() {
+    stopHudPoll();
+    const hz = num(D().UI && D().UI.hudPollHz, 10);
+    run.poll = setInterval(hudTick, Math.round(1000 / hz));
+  }
+  function stopHudPoll() { if (run.poll) clearInterval(run.poll); run.poll = 0; }
+  function hudTick() {
+    if (!run.active) return;
+    const h = pollHud();
+    if (!h) return;
+    renderHud(h);
+    if (curScreen === 'pause') {
+      if (h.paused === false) { if (++run.unpausedPolls >= 3) { run.unpausedPolls = 0; show('run'); } }
+      else run.unpausedPolls = 0;
+    }
+  }
+
+  function startRun(opts) {
+    opts = opts || {};
+    if (!save) return false;
+    if (!G.Game || typeof G.Game.startRun !== 'function') {
+      toast('The road is not ready yet. Try again in a moment.');
+      if (curScreen !== 'title') show('title');
+      return false;
+    }
+    const cfg = buildRunConfig();
+    resetRun(cfg);
+    runnerStat(cfg.startRunner).driven++;
+    commit(false);
+    show('run');
+    try { G.Game.startRun(cfg); } catch (e) {
+      warn('startRun failed', e);
+      run.active = false;
+      show('title');
+      toast('The road is not ready yet. Try again in a moment.');
+      return false;
+    }
+    applyLayout();
+    music('run');
+    musicState({ runnerId: cfg.startRunner, leg: 1 });
+    renderHud(pollHud());
+    startHudPoll();
+    if (opts.opening) {
+      const op = (D().STORY && D().STORY.opening) || { who: FIRST(), line: 'Run now. Weep later.' };
+      speech(op.who || FIRST(), op.line);
+    }
+    return true;
+  }
+  /** Core raised a run hook without the UI starting the run (a debug path): adopt it. */
+  function ensureRun() {
+    if (run.active) return;
+    resetRun(null);
+    const h = pollHud();
+    const rid = h && h.runner && h.runner.id;
+    if (rid) { run.chain = [rid]; run.segs = [{ id: rid, from: num(h.distance, 0), to: null }]; }
+    show('run');
+    startHudPoll();
+  }
+  function overlayBusy() { return curScreen === 'levelup' || curScreen === 'boss_intro' || curScreen === 'handoff'; }
+  function enqueue(fn) { if (overlayBusy()) run.queue.push(fn); else fn(); }
+  function nextOverlay() {
+    const fn = run.queue.shift();
+    if (fn) { fn(); return; }
+    if (run.active) show('run');
+  }
+  function pauseFromUi() {
+    if (!run.active || curScreen !== 'run') return;
+    if (!gameCall('isPaused')) gameCall('pause');
+    show('pause');
+  }
+  function resumeFromPause() {
+    if (curScreen !== 'pause' && curScreen !== 'settings') return;
+    if (gameCall('isPaused') !== false) gameCall('resume');
+    show('run');
+  }
+  function toggleAutopilot() {
+    const on = !!gameCall('getAutopilot');
+    gameCall('setAutopilot', !on);
+    renderHud(pollHud());
+  }
+  function useAbility() {
+    if (!run.active || curScreen !== 'run') return;
+    gameCall('useAbility');
+  }
+
+  const hooks = {
+    onLevelUp(choices) { ensureRun(); enqueue(() => openLevelUp(choices)); },
+    onEvent(evt) { try { handleEvent(evt || {}); } catch (e) { warn('event', e); } },
+    onHandoff(info) { ensureRun(); enqueue(() => openHandoff(info || {})); },
+    onRunEnd(result) { try { finishRun(result || {}); } catch (e) { warn('run end', e); } },
+  };
+
+  function biomeName(id) {
+    const b = (D().BIOMES || []).find((x) => x.id === id);
+    return b ? b.name : '';
+  }
+  function chestText(reward) {
+    if (!reward) return 'A burial urn, emptied.';
+    if (typeof reward === 'string') return reward;
+    if (reward.text) return reward.text;
+    if (reward.kind === 'coins' || reward.coins) return 'Burial urn: +' + fmtInt(reward.amount || reward.coins) + ' drachmae';
+    if (reward.kind === 'heal') return 'Burial urn: honey cakes';
+    if (reward.id) { const w = weaponOf(reward.id) || blessingOf(reward.id); if (w) return 'Burial urn: ' + w.name; }
+    return 'Burial urn opened';
+  }
+  function handleEvent(evt) {
+    switch (evt.type) {
+      case 'banner': {
+        const t = String(evt.text || '');
+        hudBanner(t, /THRALL/i.test(t) ? 'thrall' : /GRAVES|SURGE|HOOVES/i.test(t) ? 'warn' : '');
+        break;
+      }
+      case 'biome': {
+        const n = evt.name || biomeName(evt.biomeId);
+        if (n) hudBanner(n, 'small');
+        break;
+      }
+      case 'pause':
+        if (run.active && curScreen === 'run') show('pause');
+        break;
+      case 'boss_intro':
+        ensureRun();
+        enqueue(() => openBossIntro(evt));
+        break;
+      case 'modal_cleared':
+        // a debug jump closed the card or boss banner the player was looking at; drop it without answering
+        if (run.active && curScreen === evt.modal && (evt.modal === 'levelup' || evt.modal === 'boss_intro')) {
+          if (evt.modal === 'levelup') { lu.picked = true; clearTimeout(lu.autoTimer); } else clearTimeout(bi.timer);
+          nextOverlay();
+        }
+        break;
+      case 'boss_defeated': {
+        const rid = evt.runnerId || evt.bossId;
+        run.betrayer = rid;
+        clearTimeout(run.betrayalTimer);
+        run.betrayalTimer = setTimeout(() => { if (run.active && !run.inCard) music('betrayal'); }, 1800);
+        if (save.seenBetrayal[rid] && !settings().shortTurnings) {
+          clearTimeout(run.skipTimer);
+          run.skipTimer = setTimeout(showSkipPill, 1000);
+        }
+        break;
+      }
+      case 'chest':
+        toast(chestText(evt.reward));
+        break;
+      default: break;
+    }
+  }
+  function removeSkip() {
+    clearTimeout(run.skipTimer);
+    hudEl.querySelectorAll('.skip-pill').forEach((n) => n.remove());
+  }
+  function showSkipPill() {
+    if (!run.active || run.inCard) return;
+    removeSkip();
+    const b = button('Skip \u203A', 'small hit skip-pill', () => { skipTurning(); removeSkip(); });
+    b.setAttribute('data-action', 'skip');
+    hudEl.appendChild(b);
+    run.skipTimer = setTimeout(removeSkip, 3200);
+  }
+  function skipTurning() {
+    for (const n of ['skipTurning', 'skipHandoff', 'skip']) {
+      if (G.Game && typeof G.Game[n] === 'function') { gameCall(n); return; }
+    }
+    try {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true }));
+    } catch (e) { /* ignore */ }
+  }
+
+  /* ---------------------------------------------------------------- boss intro (§12.7) */
+  const bi = { timer: 0 };
+  function openBossIntro(evt) {
+    const rid = evt.runnerId || evt.bossId;
+    const bd = bossOf(rid) || bossOf(evt.bossId);
+    const mountId = evt.mountId || (bd && bd.mountId);
+    const first = !save.seenBossIntro;
+    show('boss_intro', { rid, mountId, first });
+    const m = (D().MOUNTS || {})[mountId];
+    sfx(m && m.voice ? m.voice : 'mount_' + mountId);
+    music('boss');
+    musicState({ bossId: rid });
+    runnerStat(rid).met++;
+    if (first) save.seenBossIntro = true;
+    commit(false);
+    clearTimeout(bi.timer);
+    const sec = num(D().BOSS_RULES && D().BOSS_RULES.introSec, 1.8) + (first ? 1.4 : 0);
+    bi.timer = setTimeout(closeBossIntro, sec * 1000);
+  }
+  builders.boss_intro = (root, p) => {
+    clear(root);
+    const card = panel('bi');
+    const por = el('div', 'por');
+    por.appendChild(portraitCanvas(p.rid, 64, 64, { thrall: true }, 'p'));
+    if (p.mountId) por.appendChild(iconCanvas('mount', p.mountId, 34, 'mnt'));
+    card.appendChild(por);
+    const tx = el('div');
+    tx.style.minWidth = '0';
+    tx.appendChild(el('div', 'nx', STORYT('nextRunner', 'NEXT RUNNER')));
+    tx.appendChild(el('div', 'bn', bossTitleOf(p.rid)));
+    const r = runnerOf(p.rid), bd = bossOf(p.rid);
+    const line = (r && r.lines && r.lines.thrall) || (bd && bd.thrallLine) || '';
+    if (line) tx.appendChild(el('div', 'tl', line));
+    card.appendChild(tx);
+    if (p.first) card.appendChild(el('div', 'hint', (D().BOSS_RULES && D().BOSS_RULES.firstIntroHint) || STORYT('firstBossHint', 'Break the thrall. Whoever you free will take the reins.')));
+    root.appendChild(card);
+    root.onclick = () => { click(); closeBossIntro(); };
+  };
+  leavers.boss_intro = () => { clearTimeout(bi.timer); if (scr.boss_intro) scr.boss_intro.onclick = null; };
+  function closeBossIntro() {
+    if (curScreen !== 'boss_intro') return;
+    clearTimeout(bi.timer);
+    gameCall('resume');
+    nextOverlay();
+  }
+
+  /* ---------------------------------------------------------------- level-up (§12.6) */
+  const lu = { choices: [], openedAt: 0, autoTimer: 0, picked: false, due: false };
+  const LOCK_MS = () => 1000 * num(D().LEVELUP && D().LEVELUP.inputLockSec, 0.35);
+  function openLevelUp(choices) {
+    lu.choices = Array.isArray(choices) ? choices.slice() : [];
+    if (Array.isArray(choices) && typeof choices.rerolls === 'number') run.rerolls = choices.rerolls;
+    lu.picked = false;
+    const tagged = !!(choices && (choices.due || choices.betrayersDue || choices.reason === 'due' || choices.source === 'due'));
+    lu.due = tagged || (run.dueAt > 0 && now() - run.dueAt < 6000);
+    run.dueAt = 0;
+    if (!lu.choices.length) { gameCall('applyChoice', takeChoice()); nextOverlay(); return; }
+    show('levelup');
+  }
+  builders.levelup = (root) => renderLevelUp(root, false);
+  leavers.levelup = () => { clearTimeout(lu.autoTimer); };
+  function ownedLevel(kind, id, h) {
+    const list = h ? (kind === 'weapon' ? h.weapons : h.blessings) : null;
+    if (!Array.isArray(list)) return 0;
+    const base = kind === 'weapon' ? weaponBase(id) : id;
+    const f = list.find((x) => x && (x.id === id || (kind === 'weapon' && weaponBase(x.id) === base)));
+    return f ? Math.max(1, num(f.level, 1)) : 0;
+  }
+  function cardInfo(c, h) {
+    const L = D().LEVELUP || {};
+    const fill = L.fillers || {};
+    const lvTxt = (from, to) => fmtD(L.levelText || 'Lv {from} \u2192 {to}', { from, to });
+    const out = { kind: 'ui', id: 'star', name: c.title || '', lv: '', isNew: false, desc: c.desc || '' };
+    const k = c.kind;
+    if (k === 'weapon_new' || k === 'weapon_up' || k === 'evolve' || k === 'weapon') {
+      const w = weaponOf(c.id);
+      out.kind = 'weapon'; out.id = c.id;
+      out.name = out.name || (w ? w.name : c.id);
+      const cur = ownedLevel('weapon', c.id, h);
+      if (k === 'evolve') { out.lv = 'APOTHEOSIS'; out.desc = out.desc || (w && w.desc) || ''; }
+      else if (k === 'weapon_new' || !cur) { out.lv = L.newText || 'NEW'; out.isNew = true; out.desc = out.desc || (w && w.desc) || ''; }
+      else {
+        const to = Math.max(cur + 1, num(c.level, cur + 1));
+        out.lv = lvTxt(cur, to);
+        out.desc = out.desc || (w && Array.isArray(w.levelText) && w.levelText[to - 1]) || '';
+      }
+    } else if (k === 'blessing' || k === 'blessing_new' || k === 'blessing_up') {
+      const b = blessingOf(c.id);
+      out.kind = 'blessing'; out.id = c.id;
+      out.name = out.name || (b ? b.name : c.id);
+      const cur = ownedLevel('blessing', c.id, h);
+      if (!cur) { out.lv = L.newText || 'NEW'; out.isNew = true; }
+      else out.lv = lvTxt(cur, Math.max(cur + 1, num(c.level, cur + 1)));
+      out.desc = out.desc || (b && b.desc) || '';
+    } else if (k === 'heal') {
+      out.kind = 'ui'; out.id = 'heart';
+      out.name = out.name || (fill.heal && fill.heal.name) || 'Honey Cake';
+      out.desc = out.desc || (fill.heal && fill.heal.desc) || 'Heal 30% of max HP';
+    } else if (k === 'coins') {
+      out.kind = 'ui'; out.id = 'coin';
+      out.name = out.name || (fill.coins && fill.coins.name) || 'Drachma Pouch';
+      let n = 25;
+      try { n = D().pouchCoins ? D().pouchCoins(num(h && h.leg, 1)) : 25 * num(h && h.leg, 1); } catch (e) { /* default */ }
+      out.desc = out.desc || fmtD((fill.coins && fill.coins.desc) || '+{n} drachmae', { n: fmtInt(n) });
+    }
+    return out;
+  }
+  /** Autopilot card priority (DESIGN §3.7): Apotheosis > slot A below L5 > owned weapon below L5 > new weapon > owned blessing > new blessing > filler. */
+  function autoPick(choices, h) {
+    const rank = (c) => {
+      const k = c.kind;
+      if (k === 'evolve') return 0;
+      if (k === 'weapon_up' || k === 'weapon_new' || k === 'weapon') {
+        const cur = ownedLevel('weapon', c.id, h);
+        if (k === 'weapon_new' || !cur) return 3;
+        if (slotLetter(c.id) === 'A' && cur < 5) return 1;
+        return cur < 5 ? 2 : 6;
+      }
+      if (k === 'blessing' || k === 'blessing_up' || k === 'blessing_new') return ownedLevel('blessing', c.id, h) ? 4 : 5;
+      return 6;
+    };
+    let best = 0, br = 99;
+    choices.forEach((c, i) => { const r = rank(c); if (r < br) { br = r; best = i; } });
+    return best;
+  }
+  function rerollsLeft() {
+    const h = run.lastHud;
+    if (h && typeof h.rerolls === 'number') return Math.max(0, h.rerolls);
+    return Math.max(0, num(run.rerolls, 0));
+  }
+  function takeAmount() {
+    const leg = Math.max(1, num(run.lastHud && run.lastHud.leg, 1));
+    try { if (D().takeCoins) return D().takeCoins(leg); } catch (e) { /* fallback */ }
+    return 20 * leg;
+  }
+  function takeChoice() {
+    const n = takeAmount();
+    return { kind: 'coins', id: 'take_drachmae', skip: true, amount: n, level: 0, rarity: 'common', title: 'Take drachmae', desc: '+' + n + ' drachmae' };
+  }
+  function cardsWide(n) {
+    const w = appEl.clientWidth, h = appEl.clientHeight;
+    return w >= n * 232 + 24 && h >= 520;
+  }
+  function renderLevelUp(root, keepLock) {
+    clear(root);
+    clearTimeout(lu.autoTimer);
+    if (!keepLock) lu.openedAt = now();
+    const h = pollHud();
+    const head = el('div', 'lu-head');
+    head.appendChild(el('h2', '', lu.due ? 'Betrayer\u2019s Due' : 'Level Up'));
+    if (lu.due) head.appendChild(el('div', 'due', 'A free card for the new driver, rare or better'));
+    else head.appendChild(el('div', 'muted', 'Level ' + Math.max(1, Math.floor(num(h && h.level, 1))) + ': choose one'));
+    root.appendChild(head);
+    const cards = el('div', 'cards' + (cardsWide(lu.choices.length) ? ' row' : ''));
+    cards.setAttribute('role', 'list');
+    const R = D().RARITY || {};
+    const autoOn = !!gameCall('getAutopilot');
+    const autoIdx = autoOn ? autoPick(lu.choices, h) : -1;
+    const big = cards.classList.contains('row');
+    lu.choices.forEach((c, i) => {
+      const info = cardInfo(c, h);
+      const rar = R[c.rarity] || R.common || { label: 'Common', border: '#C8C2B4' };
+      const card = el('button', 'card' + (c.rarity === 'legendary' ? ' legendary' : '') + (c.kind === 'evolve' ? ' evolve' : ''));
+      card.type = 'button';
+      card.style.setProperty('--rc', rar.border || '#C8C2B4');
+      card.setAttribute('data-choice', String(i));
+      card.setAttribute('aria-label', info.name + ', ' + info.lv + ', ' + (rar.label || '') + ': ' + info.desc);
+      const ic = el('div', 'ic');
+      ic.appendChild(iconCanvas(info.kind, info.id, big ? 96 : 64));
+      card.appendChild(ic);
+      const tx = el('div', 'tx');
+      tx.appendChild(el('div', 'nm', info.name));
+      tx.appendChild(el('div', 'lv' + (info.isNew ? ' new' : ''), info.lv));
+      tx.appendChild(el('div', 'ds', info.desc));
+      card.appendChild(tx);
+      card.appendChild(el('span', 'rr', rar.label || ''));
+      card.appendChild(el('span', 'key', String(i + 1)));
+      if (i === autoIdx) card.appendChild(ringSvg('cd'));
+      card.addEventListener('click', () => pickCard(i));
+      cards.appendChild(card);
+    });
+    root.appendChild(cards);
+    const foot = el('div', 'lu-foot');
+    const n = rerollsLeft();
+    const rr = el('button', 'btn' + (n > 0 ? '' : ' off'), fmtD((D().LEVELUP && D().LEVELUP.rerollText) || 'Reroll ({n})', { n }));
+    rr.type = 'button';
+    rr.setAttribute('data-action', 'reroll');
+    rr.addEventListener('click', doReroll);
+    foot.appendChild(rr);
+    const tk = el('button', 'btn ghost', fmtD((D().LEVELUP && D().LEVELUP.takeCoinsText) || 'Take +{n} drachmae', { n: fmtInt(takeAmount()) }));
+    tk.type = 'button';
+    tk.setAttribute('data-action', 'take');
+    tk.addEventListener('click', doTake);
+    foot.appendChild(tk);
+    root.appendChild(foot);
+    if (autoIdx >= 0) {
+      const sec = num(D().LEVELUP && D().LEVELUP.autopilotPickSec, 2.5);
+      lu.autoTimer = setTimeout(() => { if (curScreen === 'levelup' && gameCall('getAutopilot')) pickCard(autoIdx, true); }, sec * 1000);
+    }
+  }
+  function locked() { return lu.picked || now() - lu.openedAt < LOCK_MS(); }
+  function pickCard(i, auto) {
+    if (curScreen !== 'levelup' || (!auto && locked()) || lu.picked) return;
+    const c = lu.choices[i];
+    if (!c) return;
+    lu.picked = true;
+    clearTimeout(lu.autoTimer);
+    click();
+    gameCall('applyChoice', c);
+    nextOverlay();
+  }
+  function doReroll() {
+    if (curScreen !== 'levelup' || locked()) return;
+    if (rerollsLeft() <= 0) { sfx('ui_deny'); return; }
+    let r = null;
+    try { r = G.Game && typeof G.Game.reroll === 'function' ? G.Game.reroll() : null; } catch (e) { r = null; }
+    if (Array.isArray(r) && r.length) {
+      lu.choices = r.slice();
+      run.rerolls = typeof r.rerolls === 'number' ? r.rerolls : Math.max(0, run.rerolls - 1);
+      click();
+    } else { run.rerolls = 0; sfx('ui_deny'); }
+    renderLevelUp(scr.levelup, true);
+  }
+  function doTake() {
+    if (curScreen !== 'levelup' || locked()) return;
+    lu.picked = true;
+    clearTimeout(lu.autoTimer);
+    sfx('coin');
+    gameCall('applyChoice', takeChoice());
+    nextOverlay();
+  }
+
+  /* ---------------------------------------------------------------- hand-off card (§12.8) */
+  const ho = { info: null, timer: 0, from: null, to: null, h: null, first: false };
+  function everTurned() { return Object.keys(save.seenBetrayal).length > 0 || save.stats.mostTurnings > 0; }
+  function openHandoff(info) {
+    removeSkip();
+    clearTimeout(run.betrayalTimer);
+    run.inCard = true;
+    const h = pollHud() || {};
+    const cur = run.chain[run.chain.length - 1];
+    const from = info.from || cur || FIRST();
+    const to = info.to || run.betrayer || (h.runner && h.runner.id) || FIRST();
+    const dist = num(h.distance, 0);
+    const seg = run.segs[run.segs.length - 1];
+    if (seg) { seg.to = dist; seg.kills1 = num(h.kills, NaN); }
+    run.chain.push(to);
+    run.segs.push({ id: to, from: dist, to: null, kills0: num(h.kills, NaN) });
+    run.turnings++;
+    const first = !everTurned();
+    if (save.met.indexOf(to) < 0) save.met.push(to);
+    runnerStat(to).betrayals++;
+    runnerStat(to).driven++;
+    const fseg = run.segs[run.segs.length - 2];
+    if (fseg) { const rs = runnerStat(fseg.id); rs.bestDist = Math.max(rs.bestDist, Math.round(dist - fseg.from)); }
+    save.seenBetrayal[to] = true;
+    commit(false);
+    ho.info = info; ho.from = from; ho.to = to; ho.h = h; ho.first = first;
+    show('handoff', {});
+    sfx('card_slam', { runner: to });
+    clearTimeout(ho.timer);
+    if (gameCall('getAutopilot')) {
+      const sec = num(D().HANDOFF && D().HANDOFF.autopilotConfirmSec, 2.5);
+      ho.timer = setTimeout(() => { if (curScreen === 'handoff') confirmHandoff(); }, sec * 1000);
+    }
+  }
+  function slotLevels(h) {
+    const out = {};
+    (h && Array.isArray(h.weapons) ? h.weapons : []).forEach((w) => {
+      if (!w || !w.id) return;
+      const sl = slotLetter(w.id);
+      if (sl && !out[sl]) out[sl] = { level: Math.max(1, num(w.level, 1)), evolved: !!w.evolved || isEvolvedId(w.id) };
+    });
+    return out;
+  }
+  builders.handoff = (root) => {
+    clear(root);
+    const { from, to, h, first, info } = ho;
+    const phone = appEl.clientWidth < 600;
+    const card = panel('ho');
+    card.setAttribute('role', 'dialog');
+    const mid = el('div', 'mid');
+    const pors = el('div', 'pors');
+    const big = portraitCanvas(to, phone ? 64 : 96, phone ? 64 : 96, null, 'big');
+    if (phone) { big.style.width = '64px'; big.style.height = '64px'; }
+    pors.appendChild(big);
+    const fallen = el('div', 'fallen');
+    const fc = portraitCanvas(from, phone ? 64 : 52, phone ? 64 : 52);
+    fallen.appendChild(fc);
+    if (phone) { fallen.style.width = '64px'; fallen.style.height = '64px'; fc.style.width = '64px'; fc.style.height = '64px'; }
+    pors.appendChild(fallen);
+    mid.appendChild(pors);
+    const rTo = runnerOf(to);
+    const lines = el('div', 'lines');
+    const freed = (info.lines && info.lines.freed) || (rTo && rTo.lines && rTo.lines.freed) || '';
+    const betray = (info.lines && info.lines.betray) || (rTo && rTo.lines && rTo.lines.betray) || '';
+    [freed, betray].forEach((t) => {
+      if (!t) return;
+      const q = el('div');
+      q.appendChild(el('span', 'quote', t));
+      q.appendChild(el('span', 'who', runnerName(to)));
+      lines.appendChild(q);
+    });
+    mid.appendChild(lines);
+    const HO = D().HANDOFF || {};
+    const cap = el('div', 'cap');
+    cap.appendChild(el('span', 'f', fmtD(HO.captionFalls || '{NAME} FALLS.', { NAME: runnerName(from).toUpperCase() })));
+    cap.appendChild(document.createTextNode(fmtD(HO.captionTakes || '{NAME} TAKES THE REINS.', { NAME: runnerName(to).toUpperCase() })));
+    mid.appendChild(cap);
+    // the new kit, slot by slot (DESIGN §5.2)
+    const kit = el('div', 'kit');
+    const lv = slotLevels(h);
+    const rFrom = runnerOf(from);
+    const oath2 = oathLevel(to) >= 2;
+    SLOT_KEYS.forEach((sl) => {
+      const fromW = rFrom && rFrom.slots ? rFrom.slots[sl] : null;
+      const toW = rTo && rTo.slots ? rTo.slots[sl] : null;
+      const old = lv[sl];
+      let level = old ? old.level : 0;
+      let evolved = false;
+      if (sl === 'A') {
+        level = Math.max(1, level);
+        if (old && old.evolved) { level = 5; evolved = true; }
+        if (oath2) level = Math.min(5, level + 1);
+      }
+      const fw = weaponOf(fromW), tw = weaponOf(toW);
+      const fwE = old && old.evolved && fw && fw.evolution ? fw.evolution.name : null;
+      const twE = evolved && tw && tw.evolution ? tw.evolution.name : null;
+      const row = el('div', 'kitrow' + (level ? '' : ' none'));
+      row.appendChild(el('span', 'sl', sl));
+      row.appendChild(iconCanvas('weapon', evolved && tw && tw.evolution ? tw.evolution.id : toW, 40));
+      const t = el('div', 't');
+      if (level) {
+        t.appendChild(el('s', '', (fwE || (fw ? fw.name : fromW || '\u2014')) + (old ? (old.evolved ? ' \u2605' : ' L' + old.level) : '')));
+        t.appendChild(document.createTextNode(' \u2192 '));
+        t.appendChild(el('b', '', (twE || (tw ? tw.name : toW)) + (evolved ? ' \u2605' : ' L' + level)));
+      } else {
+        t.appendChild(el('b', '', tw ? tw.name : toW || ''));
+        t.appendChild(document.createTextNode(' (not owned yet)'));
+      }
+      row.appendChild(t);
+      kit.appendChild(row);
+    });
+    mid.appendChild(kit);
+    const tr = el('div', 'trait-row');
+    const tcell = (k, name, desc) => {
+      const c = el('button', 'tcell');
+      c.type = 'button';
+      c.appendChild(el('div', 'k', k));
+      c.appendChild(el('div', 'v', name));
+      c.appendChild(el('div', 'd', desc));
+      c.setAttribute('aria-expanded', 'false');
+      c.addEventListener('click', () => { click(); const o = !c.classList.contains('open'); c.classList.toggle('open', o); c.setAttribute('aria-expanded', String(o)); });
+      tr.appendChild(c);
+    };
+    if (rTo && rTo.trait) tcell('TRAIT', rTo.trait.name, rTo.trait.desc);
+    if (rTo && rTo.ability) tcell('ABILITY', rTo.ability.name, rTo.ability.desc);
+    mid.appendChild(tr);
+    let chain = 1 + 0.1 * run.turnings, mo = Math.min(0.5, 0.05 * run.turnings);
+    try { if (D().chainBounty) chain = D().chainBounty(run.turnings); if (D().momentum) mo = D().momentum(run.turnings); } catch (e) { /* fallback */ }
+    mid.appendChild(el('div', 'carry', fmtD(HO.summary || 'Lv {level} \u00b7 {blessings} blessings \u00b7 {coins} drachmae \u00b7 Chain \u00d7{chain} \u00b7 Momentum +{momentum}%', {
+      level: Math.max(1, Math.floor(num(h && h.level, 1))),
+      blessings: h && Array.isArray(h.blessings) ? h.blessings.length : 0,
+      coins: fmtInt(h && h.coins),
+      chain: (Math.round(chain * 10) / 10).toFixed(1),
+      momentum: Math.round(mo * 100),
+    }).replace(/(^|[^\d,.])1 blessings\b/, (m, pre) => pre + '1 blessing')));
+    if (first) {
+      const cu = el('div', 'curse', STORYT('curse', ''));
+      cu.appendChild(el('span', 'by', '\u2014 ' + STORYT('curseBy', 'Atropos')));
+      mid.appendChild(cu);
+    }
+    card.appendChild(mid);
+    const pin = el('div', 'pin');
+    const b = button(HO.button || 'TAKE THE REINS', 'primary', () => confirmHandoff());
+    b.setAttribute('data-action', 'reins');
+    if (gameCall('getAutopilot')) b.appendChild(ringSvg('confirm-ring'));
+    pin.appendChild(b);
+    card.appendChild(pin);
+    root.appendChild(card);
+  };
+  leavers.handoff = () => { clearTimeout(ho.timer); };
+  function confirmHandoff() {
+    if (curScreen !== 'handoff') return;
+    clearTimeout(ho.timer);
+    run.inCard = false;
+    run.dueAt = now();
+    gameCall('resume');
+    music('run');
+    musicState({ runnerId: ho.to, leg: num(ho.h && ho.h.leg, 1) });
+    nextOverlay();
+    nameCard(ho.to);
+  }
+  /** The new runner's name card, briefly, as play resumes (DESIGN §8.5). */
+  function nameCard(rid) {
+    if (!hudEl || !rid) return;
+    hudEl.querySelectorAll('.speech').forEach((n) => n.remove());
+    const r = runnerOf(rid);
+    const s = el('div', 'speech namecard');
+    s.appendChild(portraitCanvas(rid, 40, 40));
+    const t = el('span');
+    t.appendChild(document.createTextNode(runnerName(rid)));
+    if (r && r.epithet) t.appendChild(el('small', '', ' ' + r.epithet));
+    s.appendChild(t);
+    hudEl.appendChild(s);
+    const sec = num(D().HANDOFF && D().HANDOFF.nameCardSec, 0.8);
+    setTimeout(() => { if (s.parentNode) s.parentNode.removeChild(s); }, Math.max(1200, sec * 1000 + 700));
+  }
+
+  /* ---------------------------------------------------------------- pause (§12.9) */
+  builders.pause = (root) => {
+    clear(root);
+    const h = pollHud() || {};
+    const w = wrapIn(root);
+    const card = panel('pz');
+    card.appendChild(el('h2', '', 'Paused'));
+    const line = el('p', 'note');
+    line.style.fontStyle = 'normal';
+    line.textContent = [((h.runner && h.runner.name) || runnerName(run.chain[run.chain.length - 1])), 'Leg ' + Math.max(1, num(h.leg, 1)), fmtInt(h.distance) + ' m', fmtTime(h.timeSec)].join(' \u00b7 ');
+    card.appendChild(line);
+    const item = (kind, id, name, lvl) => {
+      const it = el('div', 'bitem');
+      it.appendChild(iconCanvas(kind, id, 40));
+      it.appendChild(el('div', 'n', name));
+      if (lvl) it.appendChild(el('div', 'l', lvl));
+      return it;
+    };
+    card.appendChild(el('div', 'sect', 'Weapons'));
+    const wl = Array.isArray(h.weapons) ? h.weapons : [];
+    if (wl.length) {
+      const g = el('div', 'build');
+      wl.forEach((x) => { const wd = weaponOf(x.id); const evo = x.evolved || isEvolvedId(x.id); g.appendChild(item('weapon', x.id, wd ? wd.name : x.id, evo ? '\u2605 Apotheosis' : 'Lv ' + num(x.level, 1))); });
+      card.appendChild(g);
+    } else card.appendChild(el('p', 'empty-note', 'No weapons yet.'));
+    card.appendChild(el('div', 'sect', 'Blessings'));
+    const bl = Array.isArray(h.blessings) ? h.blessings : [];
+    if (bl.length) {
+      const g = el('div', 'build');
+      bl.forEach((x) => { const bd = blessingOf(x.id); g.appendChild(item('blessing', x.id, bd ? bd.name : x.id, 'Lv ' + num(x.level, 1))); });
+      card.appendChild(g);
+    } else card.appendChild(el('p', 'empty-note', 'No blessings yet.'));
+    card.appendChild(el('div', 'sect', 'Shades'));
+    let shades = null;
+    try { const s = window.__GAME_DEBUG && window.__GAME_DEBUG.getState ? window.__GAME_DEBUG.getState() : null; if (s && Array.isArray(s.shades)) shades = s.shades.map((x) => (typeof x === 'string' ? x : x && (x.runnerId || x.id))).filter(Boolean); } catch (e) { shades = null; }
+    if (!shades) shades = run.chain.slice(0, -1).slice(-num(D().SHADES && D().SHADES.max, 3));
+    if (shades.length) {
+      const g = el('div', 'build');
+      shades.forEach((rid) => {
+        const it = el('div', 'bitem');
+        const c = portraitCanvas(rid, 40, 40);
+        c.style.borderRadius = '50%';
+        c.style.opacity = '0.6';
+        it.appendChild(c);
+        it.appendChild(el('div', 'n', runnerName(rid)));
+        g.appendChild(it);
+      });
+      card.appendChild(g);
+    } else card.appendChild(el('p', 'empty-note', 'No Shades ride with you yet.'));
+    const acts = el('div', 'acts');
+    const rb = button('Resume', 'primary', () => resumeFromPause());
+    rb.setAttribute('data-action', 'resume');
+    acts.appendChild(rb);
+    const sb = button('Settings', '', () => show('settings', { inRun: true }));
+    sb.setAttribute('data-action', 'settings');
+    acts.appendChild(sb);
+    const ab = el('button', 'btn danger', 'Abandon run');
+    ab.type = 'button';
+    ab.setAttribute('data-action', 'abandon');
+    twoStep(ab, 'Abandon run', STORYT('abandonConfirm', 'Tap again to abandon'), abandonRun);
+    acts.appendChild(ab);
+    card.appendChild(acts);
+    w.appendChild(card);
+  };
+  function abandonRun() {
+    if (!run.active) return;
+    run.abandoning = true;
+    clearTimeout(run.abandonTimer);
+    gameCall('endRun', 'quit');
+    if (run.active) run.abandonTimer = setTimeout(() => { if (run.active) finishRun(resultFromHud()); }, 1500);
+  }
+  function resultFromHud() {
+    const h = run.lastHud || {};
+    return { distance: num(h.distance, 0), timeSec: num(h.timeSec, 0), coins: num(h.coins, 0), kills: num(h.kills, 0), legs: Math.max(1, num(h.leg, 1)), chain: run.chain.slice(), killedBy: 'quit', level: num(h.level, 1), best: {} };
+  }
+
+  /* ---------------------------------------------------------------- run end and results (§12.10) */
+  function finishRun(result) {
+    if (run.ended && !run.active) return;
+    if (!run.active) ensureRun();
+    clearTimeout(run.abandonTimer); clearTimeout(run.skipTimer); clearTimeout(run.betrayalTimer);
+    const h = pollHud() || {};
+    run.active = false;
+    run.ended = true;
+    stopHudPoll();
+    run.queue = [];
+    const r = {
+      distance: Math.max(0, num(result.distance, num(h.distance, 0))),
+      timeSec: Math.max(0, num(result.timeSec, num(h.timeSec, 0))),
+      coins: Math.max(0, Math.floor(num(result.coins, num(h.coins, 0)))),
+      kills: Math.max(0, Math.floor(num(result.kills, num(h.kills, 0)))),
+      legs: Math.max(1, Math.floor(num(result.legs, num(h.leg, 1)))),
+      chain: Array.isArray(result.chain) && result.chain.length ? result.chain.filter((x) => typeof x === 'string') : run.chain.slice(),
+      killedBy: result.killedBy || (run.abandoning ? 'quit' : null),
+      level: Math.max(1, Math.floor(num(result.level, num(h.level, 1)))),
+      breakdown: isObj(result.breakdown) ? result.breakdown : null,
+      spans: Array.isArray(result.chainSpans) ? result.chainSpans : null,
+      quit: run.abandoning || result.killedBy === 'quit' || result.reason === 'quit',
+    };
+    const summary = applyRunToSave(r);
+    resetHud();
+    run.lastResults = { r, summary };
+    show('results', run.lastResults);
+  }
+  function applyRunToSave(r) {
+    const st = save.stats;
+    const best = { distance: r.distance > st.bestDistance && r.distance > 0, legs: r.legs > st.bestLegs, chain: r.chain.length > st.longestChain && r.chain.length > 1 };
+    save.bank += r.coins;
+    st.runs += 1;
+    save.runsPlayed = Math.max(save.runsPlayed + 1, st.runs);
+    st.kills += r.kills;
+    st.bestDistance = Math.max(st.bestDistance, Math.round(r.distance));
+    st.bestLegs = Math.max(st.bestLegs, r.legs);
+    st.longestChain = Math.max(st.longestChain, r.chain.length);
+    st.mostTurnings = Math.max(st.mostTurnings, r.chain.length - 1);
+    save.recentRuns.push({ drachmae: r.coins, minutes: Math.round(r.timeSec / 6) / 10 });
+    save.recentRuns = save.recentRuns.slice(-num(OFF().recentRuns, 5));
+    if (!save.bestRun || r.distance > save.bestRun.distance) save.bestRun = { distance: Math.round(r.distance), minutes: Math.round(r.timeSec / 6) / 10, drachmae: r.coins, chain: r.chain.slice() };
+    r.chain.forEach((id) => { if (save.met.indexOf(id) < 0 && (!D().RUNNERS || D().RUNNERS[id])) save.met.push(id); });
+    const newly = r.chain.filter((id, i) => run.startMet.indexOf(id) < 0 && r.chain.indexOf(id) === i);
+    // segments: who drove which stretch
+    let segs = run.segs.slice();
+    const same = segs.length === r.chain.length && segs.every((s, i) => s.id === r.chain[i]);
+    if (!same) {
+      // core's own spans (RunResult.chainSpans, an extra) when the UI's record of the hand-offs does not match
+      const sp = Array.isArray(r.spans) && r.spans.length === r.chain.length && r.spans.every((x, i) => x && x.id === r.chain[i]) ? r.spans : null;
+      segs = r.chain.map((id, i) => ({ id, from: sp ? num(sp[i].from, null) : null, to: sp ? num(sp[i].to, null) : null }));
+    }
+    const last = segs[segs.length - 1];
+    if (last && last.from !== null) last.to = r.distance;
+    const total = Math.max(1, r.distance);
+    segs.forEach((s, i) => {
+      const rs = runnerStat(s.id);
+      if (s.from !== null && s.to !== null) {
+        const d = Math.max(0, s.to - s.from);
+        rs.bestDist = Math.max(rs.bestDist, Math.round(d));
+        const ks = isFinite(s.kills0) && isFinite(s.kills1) ? s.kills1 - s.kills0 : (i === segs.length - 1 && isFinite(s.kills0) ? r.kills - s.kills0 : Math.round(r.kills * d / total));
+        rs.kills += Math.max(0, Math.round(ks));
+      } else if (segs.length === 1) rs.kills += r.kills;
+    });
+    if (segs.length === 1 && segs[0].from === null) { const rs = runnerStat(segs[0].id); rs.bestDist = Math.max(rs.bestDist, Math.round(r.distance)); }
+    commit(true);
+    return { best, newly, segs };
+  }
+  const results = { raf: 0, timer: 0 };
+  builders.results = (root, p) => {
+    clear(root);
+    const data = p && p.r ? p : run.lastResults;
+    if (!data) { show('title'); return; }
+    const { r, summary } = data;
+    const w = wrapIn(root);
+    const card = panel('rs');
+    card.appendChild(el('h2', '', STORYT('runOverTitle', 'THE THREAD IS CUT')));
+    const lastId = r.chain[r.chain.length - 1] || FIRST();
+    const fell = r.quit
+      ? runnerName(lastId) + ' turned back at ' + fmtInt(r.distance) + ' m.'
+      : fmtD(STORYT('runOverLine', '{runner} fell to {killer} at {distance} m.'), { runner: runnerName(lastId), killer: (() => { try { return D().killerText ? D().killerText(r.killedBy) : 'the horde'; } catch (e) { return 'the horde'; } })(), distance: fmtInt(r.distance) });
+    card.appendChild(el('p', 'fell', fell));
+    const anyBest = summary.best.distance || summary.best.legs || summary.best.chain;
+    if (anyBest) card.appendChild(el('div', 'best', STORYT('newBest', 'THE FATES TAKE NOTE.')));
+    const stats = el('div', 'stats');
+    const stat = (v, k, rib) => {
+      const s = el('div', 'stat');
+      if (rib) s.appendChild(el('span', 'rib', STORYT('newBestRibbon', 'New best!')));
+      s.appendChild(el('div', 'v', v)); s.appendChild(el('div', 'k', k));
+      stats.appendChild(s);
+    };
+    stat(fmtInt(r.distance) + ' m', 'Distance', summary.best.distance);
+    stat(fmtTime(r.timeSec), 'Time');
+    stat(fmtInt(r.legs), 'Legs', summary.best.legs);
+    stat(fmtInt(r.kills), 'Kills');
+    stat(fmtInt(r.level), 'Level');
+    card.appendChild(stats);
+    // the chain
+    const cb = el('div', 'chainbox' + (appEl.clientWidth >= 600 ? ' row' : ''));
+    cb.setAttribute('aria-label', 'The chain of runners');
+    summary.segs.forEach((s, i) => {
+      if (i) cb.appendChild(el('span', 'carrow', '\u2192'));
+      const dead = i === summary.segs.length - 1;
+      const link = el('div', 'clink' + (dead ? ' dead' : ''));
+      link.appendChild(portraitCanvas(s.id, 48, 48));
+      const tx = el('div');
+      tx.style.minWidth = '0';
+      tx.appendChild(el('div', 'cn', runnerName(s.id) + (dead ? STORYT('chainFallen', ' \u271D') : '')));
+      if (s.from !== null && s.to !== null) tx.appendChild(el('div', 'cd2', fmtInt(s.from) + '\u2013' + fmtInt(s.to) + ' m'));
+      if (summary.newly.indexOf(s.id) >= 0) tx.appendChild(el('span', 'nis', STORYT('newInSky', 'NEW IN THE SKY')));
+      link.appendChild(tx);
+      cb.appendChild(link);
+    });
+    card.appendChild(cb);
+    const cs = el('div', 'coinsum');
+    cs.appendChild(el('div', 'muted', 'Drachmae earned'));
+    const big = el('div', 'big');
+    big.appendChild(coinIcon());
+    const num1 = el('span', '', '0');
+    big.appendChild(document.createTextNode(' '));
+    big.appendChild(num1);
+    cs.appendChild(big);
+    card.appendChild(cs);
+    if (r.breakdown) {
+      const bd = el('div', 'breakdown');
+      const names = { enemies: 'Enemies', bosses: 'Bosses', freeings: 'Freeings', milestones: 'Milestones', events: 'Events', chain: 'Chain bonus', chainBonus: 'Chain bonus' };
+      for (const k in names) {
+        if (typeof r.breakdown[k] !== 'number') continue;
+        const s = el('span', '', names[k]);
+        s.appendChild(el('b', '', fmtInt(r.breakdown[k])));
+        bd.appendChild(s);
+      }
+      if (bd.childNodes.length) card.appendChild(bd);
+    }
+    const foot = STORYT('runOver', []);
+    if (Array.isArray(foot) && foot.length) card.appendChild(el('p', 'footer-line', foot[(save.stats.runs - 1 + foot.length) % foot.length]));
+    const acts = el('div', 'acts-row');
+    const ride = button('Ride Again', 'primary', () => startRun({}));
+    ride.setAttribute('data-action', 'ride');
+    acts.appendChild(ride);
+    const tb = button('Temple', '', () => show('temple'));
+    tb.setAttribute('data-action', 'temple');
+    if (anyAffordable()) tb.appendChild(el('i', 'dot'));
+    acts.appendChild(tb);
+    const sb = button('Sky', '', () => show('sky'));
+    sb.setAttribute('data-action', 'sky');
+    acts.appendChild(sb);
+    card.appendChild(acts);
+    w.appendChild(card);
+    countUp(num1, r.coins);
+  };
+  leavers.results = () => { if (results.raf) cancelAnimationFrame(results.raf); results.raf = 0; clearTimeout(results.timer); };
+  function countUp(node, total) {
+    if (results.raf) cancelAnimationFrame(results.raf);
+    if (reducedMotion() || total <= 0) { node.textContent = fmtInt(total); if (total > 0) sfx('coin'); return; }
+    const dur = Math.min(1800, 500 + total * 2);
+    const t0 = performance.now();
+    let lastTick = 0;
+    const step = (ts) => {
+      const f = clamp((ts - t0) / dur, 0, 1);
+      const e = 1 - Math.pow(1 - f, 3);
+      node.textContent = fmtInt(Math.round(total * e));
+      if (ts - lastTick > 110 && f < 1) { lastTick = ts; sfx('coin'); }
+      if (f < 1) results.raf = requestAnimationFrame(step);
+      else { results.raf = 0; sfx('ui_buy'); }
+    };
+    results.raf = requestAnimationFrame(step);
+  }
+
+  /* ================================================================== */
+  /* Layout: strips under 600 px or taller than wide, else overlaid      */
+  /* ================================================================== */
+  let layoutMode = '';
+  let layoutRaf = 0;
+  function applyLayout() {
+    if (!appEl) return;
+    const w = appEl.clientWidth || window.innerWidth || 400;
+    const h = appEl.clientHeight || window.innerHeight || 800;
+    const strips = w < num(D().UI && D().UI.stripsBelowWidth, 600) || w / Math.max(1, h) < 1;
+    const mode = strips ? 'strips' : 'overlay';
+    appEl.classList.toggle('strips', strips);
+    appEl.classList.toggle('overlay-mode', !strips);
+    if (hudEl) { hudEl.classList.toggle('strips', strips); hudEl.classList.toggle('overlay', !strips); }
+    const changed = mode !== layoutMode;
+    layoutMode = mode;
+    if (changed && hud.bossLabel) requestAnimationFrame(fitBossLabel);
+    if (curScreen === 'levelup') {
+      const c = scr.levelup.querySelector('.cards');
+      if (c && c.classList.contains('row') !== cardsWide(lu.choices.length)) renderLevelUp(scr.levelup, true);
+    }
+    if (curScreen === 'results') {
+      const c = scr.results.querySelector('.chainbox');
+      if (c) c.classList.toggle('row', w >= 600);
+    }
+    // core sizes the canvas from its CSS box: tell it only when that box changed (strips on or off, resize)
+    const box = canvasEl ? canvasEl.clientWidth + 'x' + canvasEl.clientHeight + ':' + mode : '';
+    if (box !== lastCanvasBox) { lastCanvasBox = box; gameCall('resize'); }
+  }
+  let lastCanvasBox = '';
+  function onResize() {
+    if (layoutRaf) return;
+    layoutRaf = requestAnimationFrame(() => {
+      layoutRaf = 0;
+      applyLayout();
+      if (curScreen === 'title') { titleArt.cw = 0; if (reducedMotion()) startTitleLoop(); }
+      if (curScreen === 'sky') { drawSkyBg(); drawConstellations(); }
+    });
+  }
+
+  /* ================================================================== */
+  /* Keyboard (card keys, pause and autopilot; core owns movement)       */
+  /* ================================================================== */
+  function onKey(e) {
+    if (e.defaultPrevented && e.isTrusted === false) return;
+    const k = e.key;
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+    switch (curScreen) {
+      case 'levelup':
+        if (/^[1-4]$/.test(k)) { e.preventDefault(); pickCard(Number(k) - 1); }
+        else if (k === 'r' || k === 'R') { e.preventDefault(); doReroll(); }
+        else if (k === 'x' || k === 'X') { e.preventDefault(); doTake(); }
+        return;
+      case 'boss_intro':
+        if (k === 'Enter' || k === 'Escape') { e.preventDefault(); closeBossIntro(); }
+        return;
+      case 'handoff':
+        if (k === 'Enter' && !(t && t.tagName === 'BUTTON')) { e.preventDefault(); confirmHandoff(); }
+        return;
+      case 'pause':
+        if (k === 'p' || k === 'P' || k === 'Escape') {
+          setTimeout(() => { if (curScreen === 'pause') { if (gameCall('isPaused') !== false) gameCall('resume'); show('run'); } }, 0);
+        }
+        return;
+      case 'run':
+        if (!run.active) return;
+        if (k === 't' || k === 'T') {
+          if (e.repeat) return;
+          const before = !!gameCall('getAutopilot');
+          setTimeout(() => { if (!!gameCall('getAutopilot') === before) gameCall('setAutopilot', !before); renderHud(pollHud()); }, 0);
+        } else if (k === 'p' || k === 'P' || k === 'Escape') {
+          if (e.repeat) return;
+          setTimeout(() => { if (curScreen === 'run' && run.active) { if (!gameCall('isPaused')) gameCall('pause'); show('pause'); } }, 0);
+        }
+        return;
+      case 'settings':
+        if (k === 'Escape') { if (curParams.inRun) show('pause'); else show('title'); }
+        return;
+      case 'temple':
+        if (k === 'Escape') show('title');
+        return;
+      case 'sky':
+        if (k === 'Escape') { if (skyCardOpen()) closeRunnerCard(); else show('title'); }
+        return;
+      case 'story':
+        if (k === 'Escape') storyFinish();
+        else if ((k === ' ' || k === 'ArrowRight') && !(t && t.tagName === 'BUTTON')) { e.preventDefault(); storyStep(story.i + 1); }
+        return;
+      default:
+        return;
+    }
+  }
+
+  /* ================================================================== */
+  /* Sound unlock on the first gesture                                   */
+  /* ================================================================== */
+  const UNLOCK_EVENTS = ['pointerdown', 'touchend', 'keydown', 'click'];
+  function unlockAudio() {
+    try { if (G.SFX && typeof G.SFX.unlock === 'function') G.SFX.unlock(); } catch (e) { /* ignore */ }
+    applyAudioSettings();
+    let done = true;
+    try { if (G.SFX && typeof G.SFX.isUnlocked === 'function') done = !!G.SFX.isUnlocked(); } catch (e) { done = true; }
+    if (done) UNLOCK_EVENTS.forEach((ev) => window.removeEventListener(ev, unlockAudio, true));
+  }
+
+  /* ================================================================== */
+  /* Clock: lastSeen every 10 s, live bowl on menus, visibility          */
+  /* ================================================================== */
+  const clock = { lastSeenAt: 0, lastLive: 0 };
+  function bowlTick(force) {
+    if (!save) return;
+    const t = now();
+    if (document.visibilityState === 'hidden') { clock.lastLive = t; return; }
+    if (t < save.lastSeen) { save.lastSeen = t; clock.lastSeenAt = t; clock.lastLive = t; softCommit(); return; }
+    // a long silent gap while "visible" (the machine slept): that was time away
+    if (save.lastSeen && t - save.lastSeen > 30000) {
+      const add = creditAway();
+      clock.lastSeenAt = t; clock.lastLive = t;
+      if (add > 0 && bowlWhole() >= 1) offerOfflineCard();
+    }
+    const liveScreen = MENU[curScreen] && curScreen !== 'story' && !run.active;
+    if (liveScreen && clock.lastLive && holdBowlLock()) {
+      const dtMin = Math.min(2000, Math.max(0, t - clock.lastLive)) / 60000;
+      const add = bowlCredit(dtMin, true);
+      if (add > 0) save.bowl.pending += add;
+    }
+    clock.lastLive = t;
+    if (force || t - clock.lastSeenAt >= 1000 * num(OFF().lastSeenEverySec, 10)) {
+      clock.lastSeenAt = t;
+      save.lastSeen = t;
+      softCommit();
+    }
+    if (curScreen === 'title') updateTitleBits();
+    else if (curScreen === 'temple') templeBowl();
+  }
+  function offerOfflineCard() {
+    if (run.active || !MENU[curScreen] || curScreen === 'offline' || curScreen === 'story') return;
+    show('offline', { back: curScreen === 'results' && !run.lastResults ? 'title' : curScreen });
+  }
+  function onVisibility() {
+    if (!save) return;
+    if (document.visibilityState === 'hidden') {
+      save.lastSeen = now();
+      writeLocal();
+      hosted.soft = true;
+      pumpHosted();
+      releaseBowlLock();
+    } else {
+      const add = creditAway();
+      clock.lastSeenAt = now(); clock.lastLive = now();
+      if (add > 0 && bowlWhole() >= 1) offerOfflineCard();
+      else refreshMenus();
+    }
+  }
+  function onPageHide() {
+    if (!save) return;
+    save.lastSeen = now();
+    writeLocal();
+    releaseBowlLock();
+  }
+  function onStorage(e) {
+    if (!e || e.key !== SAVE_KEY() || !e.newValue || run.active) return;
+    try { adoptIfNewer(JSON.parse(e.newValue)); } catch (err) { /* ignore a torn write */ }
+  }
+
+  /* ================================================================== */
+  /* Boot                                                                */
+  /* ================================================================== */
+  let booted = false, started = false;
+  function boot() {
+    if (booted) return;
+    booted = true;
+    try { buildDom(); } catch (e) { warn('could not build the interface', e); return; }
+    save = normalize(readLocal());
+    try { if (G.ART && typeof G.ART.init === 'function') G.ART.init(); } catch (e) { warn('G.ART.init', e); }
+    try { if (G.ART && typeof G.ART.initFx === 'function') G.ART.initFx(); } catch (e) { warn('G.ART.initFx', e); }
+    try { if (G.Game && typeof G.Game.init === 'function') G.Game.init(canvasEl, hooks); } catch (e) { warn('G.Game.init', e); }
+    applyAudioSettings();
+    applyGameSettings();
+    UNLOCK_EVENTS.forEach((ev) => window.addEventListener(ev, unlockAudio, true));
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    try { if (typeof ResizeObserver === 'function') new ResizeObserver(onResize).observe(appEl); } catch (e) { /* resize event covers it */ }
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('storage', onStorage);
+    try { if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { iconCache.clear(); if (curScreen === 'title') titleArt.cw = 0; }); } catch (e) { /* ignore */ }
+    applyLayout();
+    show('title');
+    // hot reload: snapshot the save, and start from the hot copy when it is newer
+    const hot = window.claude && window.claude.hot;
+    try { if (hot && typeof hot.snapshot === 'function') hot.snapshot(() => save); } catch (e) { /* optional */ }
+    const go = (data) => { if (started) return; started = true; start(data); };
+    try {
+      if (hot && typeof hot.ready === 'function') {
+        hot.ready(go);
+        setTimeout(() => go(hot.data || {}), 3000);
+      } else go((hot && hot.data) || {});
+    } catch (e) { go({}); }
+    setInterval(() => bowlTick(false), 1000 * num(OFF().liveTickSec, 1));
+  }
+  function start(hotData) {
+    if (isObj(hotData) && num(hotData.savedAt, 0) > num(save.savedAt, 0)) { save = normalize(hotData); writeLocal(); applyAudioSettings(); applyGameSettings(); }
+    const add = creditAway();
+    clock.lastSeenAt = now(); clock.lastLive = now();
+    if (curScreen === 'title') {
+      if (bowlWhole() >= 1 && add > 0) show('offline', { back: 'title' });
+      else updateTitleBits();
+    }
+    connectHosted();
+  }
+
+  /* ================================================================== */
+  /* Public                                                              */
+  /* ================================================================== */
+  function debugShow(id, p) {
+    if (id === 'run' && !run.active) { startRun({}); return; }
+    show(id, p || {});
+  }
+  G.UI = {
+    boot,
+    show: debugShow,
+    screen: () => curScreen,
+    hooks,
+    startRun: (o) => startRun(o || {}),
+    getSave: () => clone(save),
+    getSettings: () => clone(settings()),
+    layout: () => layoutMode,
+    debug: {
+      addBank(n) {
+        if (!save) return 0;
+        save.bank = Math.max(0, Math.floor(save.bank + num(n, 0)));
+        commit(false);
+        refreshMenus();
+        return save.bank;
+      },
+      clearSave() {
+        if (!save) return;
+        try { window.localStorage.removeItem(SAVE_KEY()); } catch (e) { /* ignore */ }
+        const fresh = normalize(null);
+        fresh.savedAt = Math.max(now(), num(save.savedAt, 0) + 1);
+        fresh.lastSeen = now();
+        save = fresh;
+        writeLocal();
+        hosted.dirty = true; hosted.force = true;
+        pumpHosted();
+        applyAudioSettings();
+        applyGameSettings();
+        if (!run.active) show('title');
+      },
+      getSave: () => clone(save),
+      simulateOffline(minutes) {
+        if (!save) return 0;
+        save.lastSeen = now() - Math.max(0, num(minutes, 60)) * 60000;
+        const add = creditAway();
+        clock.lastSeenAt = now(); clock.lastLive = now();
+        if (bowlWhole() >= 1 && add > 0 && !run.active) show('offline', { back: MENU[curScreen] && curScreen !== 'offline' && curScreen !== 'story' ? curScreen : 'title' });
+        else refreshMenus();
+        return Math.floor(add);
+      },
+      show: debugShow,
+      hosted: () => ({ state: hosted.state, readAnswered: hosted.readAnswered, lastWrite: hosted.lastWrite, dirty: hosted.dirty }),
+      run: () => ({ active: run.active, chain: run.chain.slice(), turnings: run.turnings, queue: run.queue.length }),
+    },
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();

@@ -1,0 +1,1854 @@
+/* BETRAYER'S CHARIOT: js/audio.js
+ * G.SFX: every sound effect and the procedural music, synthesised with WebAudio (DESIGN §13).
+ * No audio files. Calls made before unlock() do nothing and create no AudioContext.
+ *
+ * Public (CONTRACT): unlock(), play(name, opts), music(trackId|null), setVolumes({master,sfx,music}),
+ *                    setMuted(bool), isMuted().
+ * Extras (optional): stop(name) ends a looping sound; setMusicState({leg, runnerId, bossId, enemies, airborne});
+ *                    isUnlocked(); names(); and test hooks _renderTest / _renderScript / _names / _state.
+ */
+window.G = window.G || {};
+(() => {
+  'use strict';
+  const G = window.G;
+
+  // ------------------------------------------------------------------ helpers
+  const fin = (v, d) => (typeof v === 'number' && isFinite(v) ? v : d);
+  const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+  const ST = (n) => Math.pow(2, n / 12);
+  const mhz = (m) => 440 * Math.pow(2, (m - 69) / 12);
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const pick = (arr) => arr[(Math.random() * arr.length) | 0];
+  const LP = (f, f1, q, ft) => ({ type: 'lowpass', f, f1, q, ft });
+  const HP = (f, f1, q, ft) => ({ type: 'highpass', f, f1, q, ft });
+  const BP = (f, q, f1, ft) => ({ type: 'bandpass', f, q, f1, ft });
+  const ABS = (o) => Object.assign(o, { abs: true }); // filter frequency not moved by pitch
+
+  const MAX_VOICES = 24; // §13.1
+  const BUS = { master: 0.8, music: 0.35, sfx: 0.6 }; // §13.1
+  const VOL = { master: 1, sfx: 1, music: 1 }; // user settings, 0..1
+  const DENS_REF = { w: 6, h: 8, p: 10 }; // plays per second above which a group is thinned (constant power)
+  let MUTED = false;
+  let live = null; // the live engine, created by unlock()
+  let wanted = { id: null, opts: null }; // music asked for before unlock
+  let timer = null;
+
+  // Drive curve for the dragon's roar, built once at load (§13.5).
+  const DRIVE = (() => {
+    const n = 1024;
+    const c = new Float32Array(n);
+    const k = Math.tanh(2.6);
+    for (let i = 0; i < n; i++) {
+      const x = (i / (n - 1)) * 2 - 1;
+      c[i] = Math.tanh(2.6 * x) / k;
+    }
+    return c;
+  })();
+  // Safety curve on the very end of the chain: linear to 0.7, soft knee above, never past 0.93.
+  const SAFE = (() => {
+    const n = 2049;
+    const c = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const x = (i / (n - 1)) * 2 - 1;
+      const ax = Math.abs(x);
+      const y = ax <= 0.7 ? ax : 0.7 + 0.29 * Math.tanh((ax - 0.7) / 0.29);
+      c[i] = x < 0 ? -y : y;
+    }
+    return c;
+  })();
+
+  // ------------------------------------------------------------------ data tables
+  const RUNNERS = ['alkaios', 'deianira', 'atalanta', 'medea', 'circe', 'penthesilea', 'ariadne', 'pandora', 'orpheus'];
+  const MOUNT_RUNNER = {
+    nessus: 'deianira', calydonian_boar: 'atalanta', colchian_drakon: 'medea', aiaian_lion: 'circe',
+    amazon_warhorse: 'penthesilea', minotaur: 'ariadne', pithos_of_ills: 'pandora', cerberus: 'orpheus',
+  };
+  const ATTACK_RUNNER = {};
+  [
+    ['deianira', 'dart_fan robe_toss nessus_trample black_blood dead_pack'],
+    ['atalanta', 'arrow_stream boar_rush thrall_dash rotten_apples tusk_spear'],
+    ['medea', 'fire_sweep tail_swipe sown_teeth take_off strafing_run wing_gust crash_landing twin_sweep hecate_orbs'],
+    ['circe', 'wand_bolts lion_pounce kykeon_spill swine_hex loom_snare'],
+    ['penthesilea', 'whirling_labrys pelta_throw warhorse_charge spectral_riders queens_cry'],
+    ['ariadne', 'horn_charge thread_snare star_shards labyrinth_walls double_charge'],
+    ['pandora', 'jar_wisps woe_swarm scuttle_stomp lift_the_lid plague_rain frost_breath chaos_spirits'],
+    ['orpheus', 'note_ring triple_bite skipping_note dirge_cone gate_howl'],
+  ].forEach(([r, list]) => list.split(' ').forEach((a) => { ATTACK_RUNNER[a] = r; }));
+
+  // Apotheosis id -> base weapon id (§4); also read from G.DATA when present.
+  const APO = {
+    twelve_labours: 'nemean_club', shirt_of_fire: 'robe_of_nessus', bow_of_the_moon: 'calydonian_bow',
+    army_of_colchis: 'dragon_teeth', aeaean_sorcery: 'swine_wand', queens_cyclone: 'labrys_whirl',
+    labyrinth_unwound: 'red_thread', all_the_gifts: 'jar_of_ills', lyre_of_the_gods: 'lyre_pulse',
+  };
+
+  // Runner motifs (§13.6), MIDI with D4 = 62; D' = 74.
+  const MOTIF = {
+    alkaios: [62, 69, 74, 72], deianira: [66, 67, 63, 62], atalanta: [74, 72, 69, 67], medea: [69, 70, 69, 66],
+    circe: [67, 70, 69, 63], penthesilea: [62, 62, 69, 67], ariadne: [69, 67, 66, 63], pandora: [63, 66, 67, 70],
+    orpheus: [62, 66, 69, 74],
+  };
+  const MOTIF_SP = { atalanta: 0.13, orpheus: 0.15 }; // seconds per note on the hand-off card (others 0.24)
+  const PENTA = [74, 76, 78, 81, 83]; // D major pentatonic, D5..B5
+
+  // ------------------------------------------------------------------ engine
+  function makeNoise(ctx, kind) {
+    const sr = ctx.sampleRate;
+    const len = Math.max(1, Math.floor(sr * 2));
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    if (kind === 'w') {
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    } else if (kind === 'b') {
+      let last = 0;
+      let peak = 0;
+      for (let i = 0; i < len; i++) {
+        last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02;
+        d[i] = last;
+        const a = Math.abs(last);
+        if (a > peak) peak = a;
+      }
+      const k = peak > 0 ? 0.9 / peak : 1;
+      for (let i = 0; i < len; i++) d[i] *= k;
+    } else {
+      // crackle: sparse decaying spikes (noise with random gain spikes)
+      let i = 0;
+      while (i < len) {
+        i += 40 + Math.floor(Math.random() * Math.random() * sr * 0.05);
+        const amp = 0.25 + Math.random() * 0.75;
+        const tau = 20 + Math.random() * 160;
+        const n = Math.min(len - i, Math.floor(tau * 5));
+        for (let k = 0; k < n; k++) d[i + k] += amp * Math.exp(-k / tau) * (Math.random() * 2 - 1);
+      }
+      for (let k = 0; k < len; k++) d[k] = clamp(d[k], -1, 1);
+    }
+    return buf;
+  }
+
+  function makeEngine(ctx, isLive) {
+    const E = {
+      ctx, live: isLive, sr: ctx.sampleRate, clock: 0,
+      voices: [], loops: {}, dying: [], last: {}, dens: { w: [], h: [], p: [] }, coin: { t: -9, step: 0 },
+      ks: new Map(), tracks: [], cur: null, duckUntil: -1, duckLevel: 1,
+      ms: { leg: 1, runner: null, boss: null, enemies: undefined, airborne: false, exp: {}, lastBoss: null, lastBossAt: -1e9, betrayAt: -1e9, betrayer: null },
+      stats: { played: 0, merged: 0, dropped: 0, stolen: 0, maxVoices: 0 },
+      log: isLive ? null : [], // offline renders record what played, for tests
+    };
+    const g = (v, to) => { const n = ctx.createGain(); n.gain.value = v; if (to) n.connect(to); return n; };
+    E.safe = ctx.createWaveShaper();
+    E.safe.curve = SAFE;
+    E.safe.connect(ctx.destination);
+    E.comp = ctx.createDynamicsCompressor();
+    E.comp.threshold.value = -18;
+    E.comp.ratio.value = 4;
+    E.comp.knee.value = 10;
+    E.comp.attack.value = 0.004;
+    E.comp.release.value = 0.2;
+    E.comp.connect(E.safe);
+    E.master = g(BUS.master * VOL.master * (MUTED ? 0 : 1), E.comp);
+    E.sfx = g(BUS.sfx * VOL.sfx, E.master);
+    E.wlp = ctx.createBiquadFilter(); // weapon bus: soften the top end of rapid fire
+    E.wlp.type = 'lowpass';
+    E.wlp.frequency.value = 7000;
+    E.wlp.Q.value = 0.5;
+    E.wlp.connect(E.sfx);
+    E.wbus = g(1.5, E.wlp);
+    E.duckG = g(1, E.master);
+    E.mus = g(BUS.music * VOL.music, E.duckG);
+    E.buf = { w: makeNoise(ctx, 'w'), b: makeNoise(ctx, 'b'), c: makeNoise(ctx, 'c') };
+    return E;
+  }
+
+  // Karplus-Strong pluck, rendered once per (note, decay, brightness) into a buffer.
+  function ksGet(E, m, dec, br) {
+    const dk = dec <= 0.35 ? 0.3 : dec <= 0.9 ? 0.8 : dec <= 1.7 ? 1.5 : 2.5;
+    const bk = br >= 0.75 ? 0.9 : br >= 0.45 ? 0.6 : 0.3;
+    const key = m + ':' + dk + ':' + bk;
+    let ks = E.ks.get(key);
+    if (ks) return ks;
+    const sr = E.sr;
+    const f = mhz(m);
+    const N = Math.max(2, Math.round(sr / f));
+    const fAct = sr / N;
+    const len = Math.max(N * 2, Math.ceil(sr * dk));
+    const out = new Float32Array(len);
+    const ring = new Float32Array(N);
+    let prev = 0;
+    let mean = 0;
+    for (let i = 0; i < N; i++) {
+      prev += bk * ((Math.random() * 2 - 1) - prev);
+      ring[i] = prev;
+      mean += prev;
+    }
+    mean /= N;
+    for (let i = 0; i < N; i++) ring[i] -= mean;
+    const gPer = Math.pow(10, -3 / (dk * fAct));
+    const c = Math.cos((Math.PI * fAct) / sr);
+    const s = Math.min(0.99995, gPer / Math.max(0.5, c));
+    let idx = 0;
+    let peak = 1e-6;
+    for (let i = 0; i < len; i++) {
+      const a = ring[idx];
+      const nIdx = idx + 1 === N ? 0 : idx + 1;
+      out[i] = a;
+      ring[idx] = s * 0.5 * (a + ring[nIdx]);
+      idx = nIdx;
+      if (i < N * 3) { const aa = Math.abs(a); if (aa > peak) peak = aa; }
+    }
+    const k = 0.9 / peak;
+    const fade = Math.min(len, Math.max(64, Math.floor(len * 0.12)));
+    for (let i = 0; i < len; i++) {
+      let v = out[i] * k;
+      const r = len - i;
+      if (r < fade) v *= r / fade;
+      out[i] = v;
+    }
+    const buf = E.ctx.createBuffer(1, len, sr);
+    buf.getChannelData(0).set(out);
+    ks = { buf, f: fAct };
+    if (E.ks.size > 96) {
+      let n = 0;
+      for (const kk of E.ks.keys()) { E.ks.delete(kk); if (++n >= 24) break; }
+    }
+    E.ks.set(key, ks);
+    return ks;
+  }
+
+  // ------------------------------------------------------------------ voice builder
+  // b.t0 is the voice start; every o.t is relative to it. Frequencies scale by b.pitch unless abs.
+  function mkB(E, voice, dest, t0, pitch) {
+    const ctx = E.ctx;
+    const b = { E, ctx, t0, pitch, dest, end: t0, rider: false };
+    const reg = (src, stopT) => {
+      if (voice) voice.srcs.push(src);
+      if (stopT !== Infinity && stopT > b.end) b.end = stopT;
+    };
+    b.reg = reg;
+    b.hz = (f, abs) => clamp((abs ? 1 : pitch) * fin(f, 440), 10, E.sr * 0.45);
+    b.env = (t, d, g, a, sh, r) => {
+      const e = ctx.createGain();
+      const p = e.gain;
+      a = Math.min(fin(a, 0.003), d * 0.6);
+      p.setValueAtTime(0, t);
+      if (sh === 'swell') {
+        const dd = Math.max(0.03, d);
+        p.linearRampToValueAtTime(g, t + dd - 0.012);
+        p.linearRampToValueAtTime(0, t + dd);
+      } else if (sh === 'hold') {
+        const rr = clamp(fin(r, 0.05), 0.005, Math.max(0.005, d - a));
+        p.linearRampToValueAtTime(g, t + a);
+        p.setValueAtTime(g, t + Math.max(a, d - rr));
+        p.linearRampToValueAtTime(0, t + d);
+      } else if (sh === 'lin') {
+        p.linearRampToValueAtTime(g, t + a);
+        p.linearRampToValueAtTime(0, t + d);
+      } else {
+        p.linearRampToValueAtTime(g, t + a);
+        p.exponentialRampToValueAtTime(g * 0.001, t + d);
+        p.linearRampToValueAtTime(0, t + d + 0.008);
+      }
+      return e;
+    };
+    b.filt = (node, list, t, d) => {
+      if (!list) return node;
+      const arr = Array.isArray(list) ? list : [list];
+      for (let i = 0; i < arr.length; i++) {
+        const fd = arr[i];
+        const q = ctx.createBiquadFilter();
+        q.type = fd.type;
+        q.frequency.setValueAtTime(b.hz(fd.f, fd.abs), t);
+        if (fd.f1) q.frequency.exponentialRampToValueAtTime(b.hz(fd.f1, fd.abs), t + Math.max(0.005, fin(fd.ft, d)));
+        if (fd.q !== undefined && fd.q !== null) q.Q.setValueAtTime(fd.q, t);
+        node.connect(q);
+        node = q;
+      }
+      return node;
+    };
+    // LFO onto an AudioParam. d = null: runs until the voice is stopped.
+    b.lfo = (param, rate, depth, t, d, type) => {
+      const o = ctx.createOscillator();
+      o.type = type || 'sine';
+      o.frequency.setValueAtTime(Math.max(0.01, rate), t);
+      const lg = ctx.createGain();
+      lg.gain.value = depth;
+      o.connect(lg);
+      lg.connect(param);
+      o.start(t);
+      if (d === null || d === undefined) reg(o, Infinity);
+      else { const st = t + d + 0.03; o.stop(st); reg(o, st); }
+      return o;
+    };
+    // Amplitude modulation: level swings between 1-amt and 1.
+    b.am = (node, rate, amt, t, d, type) => {
+      const g = ctx.createGain();
+      amt = clamp(fin(amt, 0.5), 0, 1);
+      g.gain.value = 1 - amt / 2;
+      b.lfo(g.gain, rate, amt / 2, t, d, type);
+      node.connect(g);
+      return g;
+    };
+    b.tone = (o) => {
+      const t = t0 + fin(o.t, 0);
+      const d = Math.max(0.004, fin(o.d, 0.1));
+      const g = fin(o.g, 0.3);
+      if (!(g > 0)) return null;
+      const osc = ctx.createOscillator();
+      osc.type = o.type || 'sine';
+      const f0 = b.hz(o.f, o.abs);
+      osc.frequency.setValueAtTime(f0, t);
+      if (o.f1) {
+        const f1 = b.hz(o.f1, o.abs);
+        const gt = t + Math.max(0.004, fin(o.gt, d));
+        if (o.lin) osc.frequency.linearRampToValueAtTime(f1, gt);
+        else osc.frequency.exponentialRampToValueAtTime(f1, gt);
+      }
+      if (o.det) osc.detune.setValueAtTime(o.det, t);
+      if (o.vib) b.lfo(osc.frequency, o.vib[0], f0 * o.vib[1], t, d);
+      let node = b.filt(osc, o.filt, t, d);
+      if (o.am) node = b.am(node, o.am[0], o.am[1], t, d, o.am[2]);
+      const e = b.env(t, d, g, o.a, o.sh, o.r);
+      node.connect(e);
+      e.connect(o.out || b.dest);
+      osc.start(t);
+      const st = t + d + 0.03;
+      osc.stop(st);
+      reg(osc, st);
+      return e;
+    };
+    b.noise = (o) => {
+      const t = t0 + fin(o.t, 0);
+      const d = Math.max(0.004, fin(o.d, 0.1));
+      const g = fin(o.g, 0.3);
+      if (!(g > 0)) return null;
+      const src = ctx.createBufferSource();
+      src.buffer = E.buf[o.c || 'w'];
+      src.loop = true;
+      if (o.rate) src.playbackRate.setValueAtTime(o.rate, t);
+      let node = b.filt(src, o.filt, t, d);
+      if (o.am) node = b.am(node, o.am[0], o.am[1], t, d, o.am[2]);
+      const e = b.env(t, d, g, o.a, o.sh, o.r);
+      node.connect(e);
+      e.connect(o.out || b.dest);
+      src.start(t, Math.random() * Math.max(0, 1.9 - d));
+      const st = t + d + 0.03;
+      src.stop(st);
+      reg(src, st);
+      return e;
+    };
+    b.pluck = (o) => {
+      const t = t0 + fin(o.t, 0);
+      const g = fin(o.g, 0.4);
+      if (!(g > 0)) return null;
+      const f = b.hz(o.f, o.abs);
+      const m = clamp(Math.round(69 + 12 * Math.log2(f / 440)), 24, 108);
+      const ks = ksGet(E, m, fin(o.dec, 0.8), fin(o.br, 0.7));
+      const rate = clamp(f / ks.f, 0.25, 4);
+      const src = ctx.createBufferSource();
+      src.buffer = ks.buf;
+      src.playbackRate.setValueAtTime(rate, t);
+      const e = ctx.createGain();
+      e.gain.setValueAtTime(g, t);
+      let st = t + ks.buf.duration / rate;
+      if (o.cut) {
+        e.gain.setValueAtTime(g, t + o.cut);
+        e.gain.linearRampToValueAtTime(0, t + o.cut + 0.008);
+        st = Math.min(st, t + o.cut + 0.02);
+      }
+      src.connect(e);
+      const node = b.filt(e, o.filt, t, 0.5);
+      node.connect(o.out || b.dest);
+      src.start(t);
+      if (o.cut) src.stop(st);
+      reg(src, st);
+      return e;
+    };
+    // Endless sources for loops: stopped by the loop's fade.
+    b.ln = (o) => {
+      const src = ctx.createBufferSource();
+      src.buffer = E.buf[o.c || 'w'];
+      src.loop = true;
+      let node = b.filt(src, o.filt, t0, 1);
+      if (o.am) node = b.am(node, o.am[0], o.am[1], t0, null, o.am[2]);
+      const g = ctx.createGain();
+      g.gain.value = fin(o.g, 0.5);
+      node.connect(g);
+      g.connect(o.out || b.dest);
+      src.start(t0, Math.random());
+      reg(src, Infinity);
+      return g;
+    };
+    b.lt = (o) => {
+      const osc = ctx.createOscillator();
+      osc.type = o.type || 'sine';
+      const f0 = b.hz(o.f, o.abs);
+      osc.frequency.setValueAtTime(f0, t0);
+      if (o.vib) b.lfo(osc.frequency, o.vib[0], f0 * o.vib[1], t0, null);
+      const node = b.filt(osc, o.filt, t0, 1);
+      const g = ctx.createGain();
+      g.gain.value = fin(o.g, 0.3);
+      node.connect(g);
+      g.connect(o.out || b.dest);
+      osc.start(t0);
+      reg(osc, Infinity);
+      return g;
+    };
+    b.panner = (from, to, tRel, d) => {
+      if (!ctx.createStereoPanner) return b.dest;
+      const p = ctx.createStereoPanner();
+      const t = t0 + tRel;
+      p.pan.setValueAtTime(clamp(from, -1, 1), t0);
+      p.pan.setValueAtTime(clamp(from, -1, 1), t);
+      p.pan.linearRampToValueAtTime(clamp(to, -1, 1), t + d);
+      p.connect(b.dest);
+      return p;
+    };
+    // A builder on the same voice at another pitch (Apotheosis octave layer, Borrowed Gift).
+    b.child = (mul, dest2) => {
+      const c = mkB(E, voice, dest2 || b.dest, t0, pitch * mul);
+      c.rider = b.rider;
+      c.done = () => { if (c.end > b.end) b.end = c.end; };
+      return c;
+    };
+    b.sub = (name, dt, opts) => playAt(E, name, opts || {}, t0 + fin(dt, 0));
+    b.duck = (level, a, h, r) => duck(E, t0, level, a, h, r);
+    return b;
+  }
+
+  // ------------------------------------------------------------------ shared sound pieces
+  const hoof = (b, t, g, lp) => {
+    b.noise({ t, d: 0.05, g, a: 0.002, filt: LP(lp || 500) });
+    b.tone({ t, f: 85, f1: 55, d: 0.05, g: g * 0.35, a: 0.002 });
+  };
+  const hoofRoll = (b, t, n, g, lp) => {
+    const gal = [0, 0.08, 0.2, 0.28, 0.4, 0.48, 0.6, 0.68, 0.8, 0.88, 1.0, 1.08];
+    for (let i = 0; i < n; i++) hoof(b, t + gal[i % gal.length] + Math.floor(i / gal.length) * 1.2, g * (i % 2 ? 0.75 : 1), lp);
+  };
+  const oink = (b, t, g, s) => {
+    s = s || 1;
+    b.tone({ t, type: 'square', f: 700 * s, f1: 400 * s, d: 0.07, g, a: 0.003, filt: BP(900 * s, 2) });
+  };
+  const bell = (b, t, f) => {
+    f = f || 1047;
+    [[1, 0.3, 0.9], [2.0, 0.1, 0.6], [2.76, 0.08, 0.5], [5.4, 0.03, 0.3]].forEach(([r, g, d]) => b.tone({ t, f: f * r, d, g, a: 0.002 }));
+  };
+  const snarl = (b, t, d, g, lp, rate) => b.noise({ t, d, g, a: 0.03, sh: 'lin', filt: LP(lp), am: [rate, 0.85] });
+  const groan = (b, t, f, g) => b.tone({ t, type: 'sawtooth', f, d: 0.5, g, a: 0.08, sh: 'lin', vib: [3, 0.04], filt: BP(300, 2) });
+  const stone = (b, t, d, g, lp, rate) => b.noise({ t, c: 'b', d, g, a: 0.04, sh: 'lin', filt: LP(lp), am: [rate, 0.5] });
+  const snort = (b, t, g) => b.noise({ t, d: 0.22, g, a: 0.02, sh: 'lin', filt: BP(900, 1.2, 400) });
+  const hornPair = (b, t, d, g, f1, f2, lp) => {
+    b.tone({ t, type: 'sawtooth', f: f1, d, g, a: 0.05, sh: 'hold', r: Math.min(0.15, d * 0.3), filt: LP(lp || 1000) });
+    b.tone({ t, type: 'sawtooth', f: f2, d, g: g * 0.8, a: 0.05, sh: 'hold', r: Math.min(0.15, d * 0.3), filt: LP(lp || 1000), det: 4 });
+  };
+  const curMode = (E) => (E.cur && (E.cur.id === 'title' || E.cur.id === 'results') ? 'dorian' : 'phryg');
+
+  // ------------------------------------------------------------------ weapon sounds (§13.3)
+  const W = {
+    // Alkaios
+    nemean_club: (b) => b.noise({ d: 0.12, g: 1.0, a: 0.03, sh: 'lin', filt: BP(800, 1.2, 300) }),
+    hoplite_javelin: (b) => {
+      b.tone({ type: 'sawtooth', f: 220, f1: 110, d: 0.08, g: 0.3, a: 0.002, filt: LP(1600) });
+      b.noise({ d: 0.012, g: 0.35, a: 0.001, filt: HP(3000) });
+    },
+    olympic_discus: (b, o) => b.tone({ type: 'triangle', f: 900 * ST(clamp(Math.round(fin(o.bounce, 0)), 0, 12)), d: 0.06, g: 0.32, a: 0.001 }),
+    hoplon_bash: (b) => {
+      b.tone({ type: 'square', f: 520, d: 0.1, g: 0.08, a: 0.001, filt: LP(3000) });
+      b.tone({ type: 'square', f: 530, d: 0.1, g: 0.08, a: 0.001, filt: LP(3000) });
+      b.tone({ f: 90, f1: 60, d: 0.14, g: 0.6, a: 0.002 });
+    },
+    // Deianira
+    robe_of_nessus: (b) => {
+      b.noise({ d: 0.2, g: 0.8, a: 0.04, sh: 'lin', filt: LP(600) });
+      for (let i = 0; i < 3; i++) b.tone({ t: 0.03 + i * 0.05, f: rnd(300, 600), d: 0.045, g: 0.14, a: 0.003 });
+    },
+    hydra_darts: (b) => {
+      b.noise({ d: 0.04, g: 0.32, a: 0.001, filt: HP(3000) });
+      b.tone({ f: 1800, d: 0.02, g: 0.1, a: 0.001 });
+    },
+    centaur_blood: (b) => {
+      b.tone({ f: 2400, d: 0.05, g: 0.09, a: 0.001 });
+      b.tone({ f: 3600, d: 0.05, g: 0.06, a: 0.001 });
+      for (let i = 0; i < 2; i++) b.tone({ t: 0.06 + i * 0.05, f: rnd(350, 450), f1: rnd(800, 1000), d: 0.035, g: 0.16, a: 0.002 });
+    },
+    // Atalanta
+    calydonian_bow: (b) => {
+      b.pluck({ f: 330, dec: 0.3, g: 0.5, br: 0.9, cut: 0.15 });
+      b.noise({ d: 0.04, g: 0.16, a: 0.002, filt: BP(2500, 0.7) });
+    },
+    boar_tusk_spear: (b) => {
+      b.noise({ d: 0.16, g: 1.1, a: 0.03, sh: 'lin', filt: BP(400, 1.4, 150) });
+      b.tone({ f: 130, f1: 70, d: 0.1, g: 0.16, a: 0.003 });
+    },
+    golden_apples: (b, o) => {
+      if (o.burst) { bell(b, 0); return; }
+      b.noise({ d: 0.3, g: 1.0, a: 0.03, sh: 'lin', filt: LP(300), am: [11, 0.6] });
+    },
+    hunters_mark: (b) => b.tone({ f: 500, f1: 1500, d: 0.12, g: 0.22, a: 0.01, sh: 'lin' }),
+    // Medea
+    dragon_teeth: (b) => {
+      b.tone({ f: 90, f1: 60, d: 0.1, g: 0.6, a: 0.002 });
+      b.tone({ t: 0.01, type: 'square', f: 1500, d: 0.02, g: 0.07, a: 0.001 });
+    },
+    hecates_bolt: (b) => b.tone({ f: 600, d: 0.15, g: 0.26, a: 0.015, sh: 'lin', vib: [10, 0.04] }),
+    cauldron_splash: (b) => {
+      for (let i = 0; i < 4; i++) b.tone({ t: i * 0.045, f: rnd(300, 450) + i * 60, f1: rnd(700, 900), d: 0.035, g: 0.14, a: 0.002 });
+      b.noise({ t: 0.12, d: 0.25, g: 0.75, a: 0.01, filt: LP(1000) });
+    },
+    fleece_ward: (b) => {
+      b.tone({ f: 1320, d: 0.25, g: 0.16, a: 0.003 });
+      b.tone({ f: 2640, d: 0.12, g: 0.035, a: 0.003 });
+    },
+    // Circe
+    swine_wand: (b, o) => {
+      b.tone({ f: 600, f1: 1400, d: 0.12, g: 0.24, a: 0.01, sh: 'lin', vib: [8, 0.03] });
+      if (o.pig) b.sub('pig_pop', 0.05);
+    },
+    kykeon_goblet: (b) => [523, 659, 784].forEach((f, i) => b.tone({ t: i * 0.04, type: 'triangle', f, d: 0.06, g: 0.2, a: 0.002 })),
+    loom_threads: (b) => {
+      b.pluck({ f: 220, dec: 0.8, g: 0.42 });
+      b.pluck({ t: 0.07, f: 220, dec: 0.8, g: 0.36 });
+    },
+    moly_bloom: (b) => {
+      b.tone({ f: 880, d: 0.3, g: 0.15, a: 0.004 });
+      b.tone({ f: 1320, d: 0.26, g: 0.08, a: 0.004 });
+    },
+    // Penthesilea
+    pelta_rush: (b) => {
+      b.tone({ type: 'square', f: 1200, d: 0.09, g: 0.06, a: 0.001, filt: LP(5000) });
+      b.tone({ type: 'square', f: 1270, d: 0.09, g: 0.06, a: 0.001, filt: LP(5000) });
+      b.noise({ d: 0.02, g: 0.22, a: 0.001, filt: HP(3000) });
+    },
+    amazon_riders: (b) => {
+      for (let i = 0; i < 4; i++) hoof(b, i * 0.1, 0.5, 600);
+      b.tone({ type: 'sawtooth', f: 110, d: 0.45, g: 0.15, a: 0.04, sh: 'hold', r: 0.12, filt: LP(900) });
+    },
+    war_cry: (b) => b.tone({ type: 'sawtooth', f: 180, d: 0.4, g: 0.6, a: 0.04, sh: 'lin', vib: [6, 0.03], filt: BP(700, 2) }),
+    // Ariadne
+    red_thread: (b) => b.tone({ f: 400, f1: 1200, d: 0.09, g: 0.24, a: 0.005, sh: 'lin' }),
+    corona_burst: (b) => {
+      for (let i = 0; i < 8; i++) b.tone({ t: Math.random() * 0.12, type: 'triangle', f: rnd(2000, 3000), d: 0.05, g: 0.06, a: 0.001 });
+    },
+    ghost_bull: (b) => {
+      b.tone({ type: 'sawtooth', f: 55, d: 0.5, g: 0.45, a: 0.3, sh: 'lin', filt: LP(500) });
+      b.noise({ d: 0.5, g: 0.3, a: 0.3, sh: 'lin', filt: LP(800) });
+    },
+    dionysus_vine: (b) => {
+      b.noise({ c: 'b', d: 0.25, g: 1.0, a: 0.02, sh: 'lin', filt: LP(1200), am: [15, 0.7] });
+      b.tone({ t: 0.23, f: 500, f1: 150, d: 0.05, g: 0.28, a: 0.002 });
+    },
+    // Pandora
+    jar_of_ills: (b) => {
+      for (let i = 0; i < 3; i++) b.tone({ t: i * 0.06, f: mhz(pick(PENTA)), d: 0.06, g: 0.16, a: 0.004 });
+    },
+    swarm_of_woes: (b) => b.noise({ d: 0.4, g: 0.7, a: 0.08, sh: 'lin', filt: BP(2500, 0.8), am: [30, 0.9] }),
+    hopes_light: (b) => b.tone({ f: 523, d: 0.4, g: 0.22, a: 0.05, sh: 'lin', am: [5, 0.5] }),
+    // Orpheus
+    lyre_pulse: (b) => {
+      const chords = curMode(b.E) === 'dorian'
+        ? [[62, 65, 69], [60, 64, 67], [57, 60, 64]]
+        : [[62, 66, 69], [63, 67, 70], [60, 63, 67]];
+      pick(chords).forEach((m, i) => b.pluck({ t: i * 0.018, f: mhz(m), dec: 0.8, g: 0.28 }));
+    },
+    skipping_song: (b, o) => b.tone({ type: 'triangle', f: 880 * ST(2 * clamp(Math.round(fin(o.bounce, 0)), 0, 10)), d: 0.07, g: 0.24, a: 0.002 }),
+    echo_choir: (b) => b.tone({ f: 1047, d: 0.06, g: 0.15, a: 0.004 }),
+  };
+  // Looping weapon sounds (kept alive while play() keeps being called, §13.3).
+  const WL = {
+    pyre_of_oeta: (b) => {
+      b.ln({ c: 'c', g: 1.0, filt: [HP(700), LP(5000)] });
+      b.ln({ c: 'b', g: 0.3, filt: LP(300) });
+    },
+    labrys_whirl: (b) => b.ln({ c: 'w', g: 0.9, filt: BP(900, 1.6), am: [1.75, 0.85] }),
+    lament: (b) => {
+      b.lt({ f: 220, g: 0.5, vib: [4, 0.012] });
+      b.lt({ f: 330, g: 0.34, vib: [4, 0.012] });
+    },
+  };
+  // One-shot stand-ins for the loops, used by boss cues and Borrowed Gift.
+  const W1 = {
+    pyre_of_oeta: (b) => b.noise({ c: 'c', d: 0.6, g: 1.0, a: 0.05, sh: 'lin', filt: [HP(700), LP(5000)] }),
+    labrys_whirl: (b) => b.noise({ d: 0.8, g: 1.0, a: 0.1, sh: 'lin', filt: BP(900, 1.6), am: [3.5, 0.85] }),
+    lament: (b) => {
+      b.tone({ f: 220, d: 1.4, g: 0.3, a: 0.2, sh: 'hold', r: 0.4, vib: [4, 0.012] });
+      b.tone({ f: 330, d: 1.4, g: 0.2, a: 0.2, sh: 'hold', r: 0.4, vib: [4, 0.012] });
+    },
+  };
+  const weaponFn = (id) => W1[id] || W[id] || null;
+
+  // Borrowed Gift: the borrowed weapon's sound +5 semitones (opts.weapon), else a gift sparkle.
+  const borrowedGift = (b, o) => {
+    let id = o.weapon || o.source || o.borrowed || o.id;
+    if (id && APO[id]) id = APO[id];
+    const fn = id && id !== 'borrowed_gift' ? weaponFn(id) : null;
+    if (fn) {
+      const c = b.child(ST(5));
+      fn(c, o);
+      c.done();
+      return;
+    }
+    b.noise({ d: 0.25, g: 0.3, sh: 'swell', filt: BP(3000, 0.8) });
+    MOTIF.pandora.forEach((m, i) => b.tone({ t: 0.2 + i * 0.035, type: 'triangle', f: mhz(m + 12), d: 0.12, g: 0.13, a: 0.002 }));
+  };
+
+  // ------------------------------------------------------------------ abilities (§13.4)
+  const A = {
+    alkaios: (b) => {
+      b.tone({ f: 70, d: 0.6, g: 0.6, a: 0.02, sh: 'lin' });
+      b.tone({ type: 'sawtooth', f: 140, d: 0.6, g: 0.45, a: 0.02, sh: 'lin', filt: LP(900), am: [30, 0.8] });
+    },
+    deianira: (b) => {
+      b.tone({ type: 'sawtooth', f: 200, f1: 600, d: 0.6, g: 0.3, a: 0.03, sh: 'lin', filt: LP(2000), vib: [7, 0.05] });
+      b.noise({ d: 0.6, g: 0.22, a: 0.15, sh: 'lin', filt: HP(4000) });
+    },
+    atalanta: (b) => b.noise({ d: 0.18, g: 1.0, a: 0.02, sh: 'lin', filt: BP(400, 1.5, 3000) }),
+    medea: (b) => {
+      b.noise({ d: 0.3, g: 0.35, a: 0.04, sh: 'lin', filt: HP(3000) });
+      b.noise({ t: 0.2, d: 0.3, g: 0.35, a: 0.04, sh: 'lin', filt: HP(3000) });
+      b.noise({ t: 0.42, d: 0.45, g: 0.9, a: 0.06, filt: LP(200, 2000, 0.8, 0.2) });
+      b.tone({ t: 0.42, f: 85, f1: 50, d: 0.45, g: 0.5, a: 0.03 });
+    },
+    circe: (b) => {
+      [392, 466.16, 587.33].forEach((f, i) => b.tone({ type: 'triangle', f, det: (i - 1) * 9, d: 0.75, g: 0.13, a: 0.05, sh: 'lin' }));
+      for (let i = 0; i < 5; i++) oink(b, 0.12 + i * 0.1 + rnd(0, 0.04), 0.09, 1.35);
+    },
+    penthesilea: (b) => {
+      hoofRoll(b, 0, 8, 0.5, 500);
+      hornPair(b, 0.2, 0.5, 0.2, 110, 165, 1100);
+    },
+    ariadne: (b) => {
+      stone(b, 0, 0.6, 1.1, 400, 9);
+      [69, 67, 66, 63].forEach((m, i) => b.pluck({ t: 0.2 + i * 0.1, f: mhz(m), dec: 0.8, g: 0.33 }));
+    },
+    pandora: (b) => {
+      b.noise({ d: 0.4, g: 0.5, sh: 'swell', filt: BP(2000, 0.7) });
+      [74, 78, 81].forEach((m, i) => {
+        b.tone({ t: 0.4, type: 'triangle', f: mhz(m), d: 0.7, g: 0.1, a: 0.005 });
+        b.pluck({ t: 0.4 + i * 0.012, f: mhz(m), dec: 0.8, g: 0.24 });
+      });
+    },
+    orpheus: (b) => {
+      [74, 69, 66, 62, 57].forEach((m, i) => b.pluck({ t: i * 0.08, f: mhz(m), dec: 1.5, g: 0.36 }));
+      if (!b.rider) b.duck(0.3, 0.2, 2.6, 0.4); // music to 30% for 3 s
+    },
+  };
+
+  // ------------------------------------------------------------------ enemy cues (§13.5)
+  const EN = {
+    spartos: (b) => [0, 0.05, 0.11].forEach((t) => b.noise({ t: t + rnd(0, 0.015), d: 0.02, g: 0.9, a: 0.001, filt: BP(2500, 3) })),
+    harpy: (b) => b.tone({ type: 'sawtooth', f: 1200, f1: 900, d: 0.2, g: 0.22, a: 0.01, sh: 'lin', vib: [9, 0.03], filt: BP(1400, 1) }),
+    vrykolakas: (b) => groan(b, 0, 90, 0.6),
+    monokeros: (b) => {
+      b.tone({ type: 'sawtooth', f: 700, f1: 400, d: 0.4, g: 0.3, a: 0.02, sh: 'lin', vib: [12, 0.04], filt: BP(1000, 1) });
+      b.tone({ f: 2637, d: 0.3, g: 0.06, a: 0.01 });
+      b.tone({ f: 3136, d: 0.3, g: 0.05, a: 0.01 });
+    },
+    centaur: (b) => b.tone({ type: 'triangle', f: 300, f1: 285, d: 0.18, g: 0.4, a: 0.001 }),
+    hellhound: (b) => snarl(b, 0, 0.3, 1.0, 400, 20),
+    gorgon: (b) => b.noise({ d: 0.5, g: 0.35, a: 0.05, sh: 'lin', filt: HP(4000) }),
+    pegasos: (b) => [0, 0.25].forEach((t) => b.noise({ t, d: 0.25, g: 0.8, a: 0.12, sh: 'lin', filt: BP(600, 1.5) })),
+    stymphalian: (b) => [0, 0.06, 0.12].forEach((t) => b.tone({ t, type: 'square', f: 2200, d: 0.03, g: 0.1, a: 0.001, filt: LP(5000) })),
+    cyclops: (b) => {
+      b.tone({ type: 'square', f: 90, d: 0.12, g: 0.5, a: 0.005, filt: LP(300) });
+      b.noise({ t: 0.05, d: 0.8, g: 1.3, a: 0.15, sh: 'lin', filt: LP(150) });
+    },
+    khalkeos: (b) => {
+      b.noise({ d: 0.2, g: 0.3, a: 0.001, filt: LP(3000) });
+      b.tone({ f: 311, d: 0.2, g: 0.18, a: 0.001 });
+      b.tone({ f: 622, d: 0.2, g: 0.12, a: 0.001 });
+    },
+    bone_chariot: (b) => {
+      for (let i = 0; i < 6; i++) b.noise({ t: i * 0.125, d: 0.035, g: 0.45, a: 0.002, filt: BP(1500, 1.5) });
+      b.noise({ t: 0.75, d: 0.02, g: 0.9, a: 0.001, filt: HP(2000) });
+      b.tone({ t: 0.75, f: 2000, d: 0.02, g: 0.1, a: 0.001 });
+    },
+    hydra_spawn: (b) => [0, 0.15, 0.3].forEach((t) => b.noise({ t, d: 0.22, g: 0.4, a: 0.03, sh: 'lin', filt: HP(3500) })),
+    ker_reaper: (b) => {
+      b.noise({ d: 0.3, g: 0.3, sh: 'swell', filt: HP(5000) });
+      b.tone({ f: 3136, d: 0.3, g: 0.05, sh: 'swell' });
+      b.tone({ f: 3520, d: 0.3, g: 0.04, sh: 'swell' });
+      b.noise({ t: 0.3, d: 0.25, g: 0.9, a: 0.02, sh: 'lin', filt: BP(3000, 2, 800) });
+    },
+  };
+
+  // ------------------------------------------------------------------ boss rider cues and mount cues (§13.5)
+  // Rider attack -> source ('@runner' = that runner's ability).
+  const RIDER = {
+    dart_fan: 'hydra_darts', robe_toss: 'robe_of_nessus', black_blood: 'centaur_blood',
+    arrow_stream: 'calydonian_bow', thrall_dash: '@atalanta', rotten_apples: 'golden_apples', tusk_spear: 'boar_tusk_spear',
+    sown_teeth: 'dragon_teeth', hecate_orbs: 'hecates_bolt',
+    wand_bolts: 'swine_wand', kykeon_spill: 'kykeon_goblet', swine_hex: '@circe', loom_snare: 'loom_threads',
+    whirling_labrys: 'labrys_whirl', pelta_throw: 'pelta_rush', spectral_riders: 'amazon_riders', queens_cry: 'war_cry',
+    thread_snare: 'red_thread', star_shards: 'corona_burst',
+    jar_wisps: 'jar_of_ills', woe_swarm: 'swarm_of_woes', lift_the_lid: '@pandora',
+    note_ring: 'lyre_pulse', skipping_note: 'skipping_song', dirge_cone: 'lament',
+  };
+  // Mount attacks and Lift the Lid's three plagues (own recipes; replace the pitched-down rule).
+  const MA = {
+    nessus_trample: (b) => hoofRoll(b, 0, 8, 0.7, 500),
+    dead_pack: (b) => { groan(b, 0, 90, 0.5); groan(b, 0.22, 76, 0.45); },
+    boar_rush: (b) => {
+      b.tone({ type: 'sawtooth', f: 220, f1: 120, d: 0.3, g: 0.55, a: 0.02, sh: 'lin', filt: BP(500, 2) });
+      hoofRoll(b, 0.3, 8, 0.65, 500);
+    },
+    lion_pounce: (b) => {
+      snarl(b, 0, 0.25, 1.0, 500, 25);
+      b.tone({ t: 1.5, f: 75, f1: 40, d: 0.25, g: 0.7, a: 0.003 });
+      b.noise({ t: 1.5, d: 0.15, g: 0.6, a: 0.002, filt: LP(300) });
+    },
+    warhorse_charge: (b) => {
+      hornPair(b, 0, 0.3, 0.22, 110, 165, 1000);
+      hoofRoll(b, 0.2, 10, 0.6, 550);
+    },
+    horn_charge: (b) => {
+      snort(b, 0, 0.9);
+      b.noise({ t: 0.3, c: 'b', d: 0.35, g: 1.0, a: 0.03, sh: 'lin', filt: BP(400, 1, 200), am: [14, 0.6] });
+    },
+    double_charge: (b) => {
+      snort(b, 0, 0.9);
+      b.noise({ t: 0.25, c: 'b', d: 0.3, g: 1.0, a: 0.03, sh: 'lin', filt: BP(400, 1, 200), am: [14, 0.6] });
+      snort(b, 0.4, 0.8);
+      b.noise({ t: 0.65, c: 'b', d: 0.3, g: 0.9, a: 0.03, sh: 'lin', filt: BP(400, 1, 200), am: [14, 0.6] });
+    },
+    labyrinth_walls: (b) => stone(b, 0, 0.6, 1.2, 300, 7),
+    scuttle_stomp: (b) => [0, 0.14].forEach((t) => {
+      b.tone({ t, f: 180, d: 0.06, g: 0.55, a: 0.002 });
+      b.noise({ t, d: 0.012, g: 0.4, a: 0.001, filt: HP(2000) });
+    }),
+    triple_bite: (b) => {
+      snarl(b, 0, 0.4, 0.7, 350, 22);
+      [0.9, 1.1, 1.3].forEach((t) => b.noise({ t, d: 0.03, g: 1.2, a: 0.001, filt: BP(1500, 2) }));
+    },
+    gate_howl: (b) => [-15, 0, 15].forEach((det, i) => b.tone({
+      t: i * 0.06, type: 'sawtooth', f: 300, f1: 450, gt: 1.2, d: 1.4, g: 0.16, a: 0.15, sh: 'hold', r: 0.35, det, vib: [5, 0.01], filt: LP(1300),
+    })),
+    plague_rain: (b) => {
+      for (let i = 0; i < 10; i++) b.tone({ t: rnd(0, 0.8), f: rnd(900, 1300), f1: 500, d: 0.04, g: 0.13, a: 0.002 });
+      b.noise({ d: 0.9, g: 0.3, a: 0.2, sh: 'lin', filt: BP(1800, 0.8) });
+    },
+    frost_breath: (b) => {
+      b.noise({ d: 0.8, g: 0.45, a: 0.3, sh: 'lin', filt: HP(2500) });
+      b.tone({ f: 2637, d: 0.7, g: 0.05, a: 0.2, sh: 'lin', vib: [7, 0.01] });
+      b.tone({ f: 3520, d: 0.7, g: 0.04, a: 0.25, sh: 'lin', vib: [6, 0.012] });
+    },
+    chaos_spirits: (b) => {
+      b.noise({ d: 0.6, g: 0.5, a: 0.1, sh: 'lin', filt: BP(1600, 0.8), am: [26, 0.9] });
+      for (let i = 0; i < 4; i++) b.tone({ t: i * 0.09, f: mhz(pick(PENTA) - 12), d: 0.08, g: 0.13, a: 0.003 });
+    },
+  };
+
+  // Mount voices (§13.5): at the boss intro and on each phase change.
+  const MV = {
+    nessus: (b) => {
+      [140, 132, 124].forEach((f, i) => b.tone({ t: i * 0.16, type: 'sawtooth', f, d: 0.12, g: 0.5, a: 0.01, sh: 'lin', filt: BP(600, 2) }));
+      [0.55, 0.65, 0.8, 0.9].forEach((t) => hoof(b, t, 0.55, 500));
+    },
+    calydonian_boar: (b) => {
+      b.tone({ type: 'sawtooth', f: 220, f1: 120, d: 0.3, g: 0.6, a: 0.02, sh: 'lin', filt: BP(500, 2) });
+      b.noise({ t: 0.3, d: 0.15, g: 0.6, a: 0.01, sh: 'lin', filt: BP(900, 1) });
+    },
+    aiaian_lion: (b) => {
+      b.tone({ type: 'sawtooth', f: 90, d: 0.9, g: 0.55, a: 0.15, sh: 'lin', vib: [3, 0.05], filt: BP(350, 1.2) });
+      b.noise({ d: 0.9, g: 0.7, a: 0.15, sh: 'lin', filt: BP(350, 1.2) });
+    },
+    amazon_warhorse: (b) => {
+      b.tone({ type: 'sawtooth', f: 800, f1: 500, d: 0.45, g: 0.3, a: 0.02, sh: 'lin', vib: [12, 0.04], filt: BP(1200, 1) });
+      b.noise({ t: 0.2, d: 0.6, g: 0.5, a: 0.25, sh: 'lin', filt: LP(700) });
+    },
+    minotaur: (b) => b.tone({ type: 'sawtooth', f: 80, d: 0.8, g: 0.55, a: 0.1, sh: 'lin', vib: [6, 0.04], filt: LP(600) }),
+    pithos_of_ills: (b) => {
+      b.tone({ f: 110, d: 0.4, g: 0.6, a: 0.005 });
+      b.tone({ type: 'sawtooth', f: 110, d: 0.4, g: 0.35, a: 0.005, filt: BP(220, 8) });
+      b.noise({ t: 0.2, d: 0.5, g: 0.35, a: 0.05, sh: 'lin', filt: BP(3000, 0.8), am: [30, 0.9] });
+    },
+    cerberus: (b) => [160, 190, 220].forEach((f, i) => b.tone({ t: i * 0.12, type: 'square', f, d: 0.08, g: 0.35, a: 0.003, filt: BP(700, 1.5) })),
+  };
+
+  // ------------------------------------------------------------------ the dragon (§13.5)
+  const dragonRoar = (b) => {
+    const pre = b.ctx.createGain();
+    pre.gain.value = 0.9;
+    const sh = b.ctx.createWaveShaper();
+    sh.curve = DRIVE;
+    const lp = b.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 3200;
+    pre.connect(sh);
+    sh.connect(lp);
+    lp.connect(b.dest);
+    b.tone({ type: 'sawtooth', f: 55, d: 1.4, g: 0.42, a: 0.2, sh: 'hold', r: 0.5, out: pre });
+    b.tone({ type: 'sawtooth', f: 58, d: 1.4, g: 0.42, a: 0.2, sh: 'hold', r: 0.5, out: pre });
+    b.noise({ d: 1.4, g: 1.2, a: 0.2, sh: 'hold', r: 0.5, filt: BP(300, 1.4, 120, 1.4), out: pre });
+    b.noise({ d: 0.04, g: 0.7, a: 0.001, filt: HP(1200) });
+  };
+  const dragonFire = (b, o) => {
+    const T = clamp(fin(o.tele, 1.2), 0.3, 3);
+    const B = clamp(fin(o.breath, 1.0), 0.3, 3);
+    b.noise({ d: T + 0.05, g: 0.6, a: T * 0.9, sh: 'lin', filt: LP(200, 2000, 0.9, T) });
+    b.tone({ f: 70, d: T + B + 0.1, g: 0.45, a: T, sh: 'hold', r: 0.15 });
+    const out = o.sweep ? b.panner(o.sweep[0], o.sweep[1], T, B) : b.dest;
+    b.noise({ t: T, d: B, g: 1.0, a: 0.04, sh: 'hold', r: 0.12, filt: BP(900, 0.8), am: [18, 0.6], out });
+    b.noise({ t: T, d: B, g: 0.4, a: 0.04, sh: 'hold', r: 0.12, filt: LP(300), out });
+    b.noise({ t: T + B - 0.05, d: 0.45, g: 0.9, a: 0.01, sh: 'lin', c: 'c', filt: HP(600), out });
+  };
+  const dragonWings = (b) => [0, 0.33, 0.66].forEach((t) => {
+    b.noise({ t, d: 0.25, g: 1.1, a: 0.14, sh: 'lin', filt: BP(350, 1.2) });
+    b.tone({ t: t + 0.12, f: 60, f1: 42, d: 0.2, g: 0.5, a: 0.004 });
+  });
+  const dragonTail = (b) => {
+    b.tone({ type: 'sawtooth', f: 120, d: 0.3, g: 0.3, a: 0.03, sh: 'lin', vib: [4, 0.06], filt: LP(800) });
+    b.noise({ t: 0.9, d: 0.25, g: 1.1, a: 0.02, sh: 'lin', filt: BP(1500, 1.5, 300) });
+    b.tone({ t: 1.0, f: 60, f1: 40, d: 0.25, g: 0.6, a: 0.003 });
+  };
+  const dragonLand = (b) => {
+    b.tone({ f: 50, f1: 40, d: 0.6, g: 0.9, a: 0.005 });
+    b.noise({ d: 0.8, g: 1.4, a: 0.01, filt: LP(200) });
+  };
+
+  // ------------------------------------------------------------------ betrayal tails (§13.2)
+  const TAIL = {
+    deianira: (b) => {
+      b.noise({ d: 0.4, g: 0.35, a: 0.05, sh: 'lin', c: 'c', filt: HP(3000) });
+      b.noise({ d: 0.4, g: 0.15, a: 0.1, sh: 'lin', filt: HP(5000) });
+      b.tone({ t: 0.42, f: 600, f1: 150, d: 0.08, g: 0.45, a: 0.002 });
+      b.noise({ t: 0.42, d: 0.02, g: 0.5, a: 0.001, filt: BP(1500, 1) });
+    },
+    atalanta: (b) => {
+      b.tone({ f: 2400, f1: 600, d: 0.7, g: 0.22, a: 0.02, sh: 'lin', vib: [6, 0.01] });
+      b.tone({ t: 0.75, type: 'triangle', f: 2637, d: 0.18, g: 0.12, a: 0.002 });
+      b.tone({ t: 0.85, type: 'triangle', f: 3136, d: 0.22, g: 0.1, a: 0.002 });
+    },
+    medea: (b) => {
+      for (let i = 0; i < 6; i++) b.tone({ t: i * 0.06 + rnd(0, 0.02), f: rnd(300, 450) + i * 40, f1: rnd(650, 800), d: 0.04, g: 0.16, a: 0.002 });
+      for (let i = 0; i < 4; i++) b.tone({ t: 0.5 + i * 0.09, type: 'triangle', f: 920 - i * 40, f1: 760 - i * 40, d: 0.07, g: 0.2, a: 0.006, sh: 'lin', am: [14, 0.6] });
+    },
+    circe: (b) => b.tone({ type: 'square', f: 1100, f1: 1700, gt: 0.15, d: 0.38, g: 0.2, a: 0.01, sh: 'lin', vib: [20, 0.04], filt: BP(1500, 1.5) }),
+    penthesilea: (b) => b.tone({ f: 200, f1: 330, d: 0.6, g: 0.45, a: 0.004, vib: [14, 0.25] }),
+    ariadne: (b) => {
+      b.tone({ f: 300, f1: 200, d: 0.06, g: 0.45, a: 0.002 });
+      b.noise({ d: 0.03, g: 0.5, a: 0.001, filt: LP(1500) });
+      b.tone({ t: 0.12, type: 'triangle', f: 2093, d: 0.25, g: 0.18, a: 0.002 });
+    },
+    pandora: (b) => {
+      b.noise({ d: 0.3, g: 0.8, a: 0.05, sh: 'lin', filt: BP(300, 3, 2500) });
+      b.tone({ f: 200, f1: 800, d: 0.25, g: 0.25, a: 0.02, sh: 'lin' });
+      b.tone({ t: 0.42, type: 'sawtooth', f: 90, f1: 75, d: 0.25, g: 0.5, a: 0.01, sh: 'lin', filt: BP(400, 1.5), am: [25, 0.8] });
+      b.tone({ t: 0.75, f: 2637, d: 0.2, g: 0.12, a: 0.002 });
+    },
+    orpheus: (b) => [62, 65, 69].forEach((m) => b.tone({ type: 'triangle', f: mhz(m), f1: mhz(m) * 0.84, gt: 1.2, d: 1.3, g: 0.16, a: 0.05, sh: 'hold', r: 0.5, filt: LP(1800) })),
+  };
+
+  // ------------------------------------------------------------------ general sounds (§13.2)
+  const GEN = {
+    hit: [(b) => b.tone({ type: 'square', f: 180, d: 0.03, g: 0.4, a: 0.001, filt: LP(2600) }), { vol: 0.6, prio: 1, dens: 'h', jitter: 0.1 }],
+    enemy_die: [(b) => {
+      b.noise({ d: 0.06, g: 0.5, a: 0.001, filt: BP(1800, 0.7) });
+      b.tone({ f: 400, f1: 120, d: 0.12, g: 0.3, a: 0.002 });
+    }, { vol: 0.55, prio: 2, dens: 'h', jitter: 0.06 }],
+    elite_die: [(b) => {
+      b.noise({ d: 0.14, g: 0.8, a: 0.001, filt: LP(2800) });
+      b.tone({ f: 300, f1: 70, d: 0.25, g: 0.45, a: 0.002 });
+      b.noise({ t: 0.01, d: 0.3, g: 2.2, a: 0.002, filt: BP(2000, 14) });
+    }, { vol: 0.75, prio: 3, gap: 0.06 }],
+    coin: [(b) => b.tone({ f: 1320, d: 0.04, g: 0.36, a: 0.002 }), { vol: 0.7, prio: 1, dens: 'p', gap: 0.03 }],
+    xp: [(b) => b.tone({ f: 880, d: 0.03, g: 0.3, a: 0.002 }), { vol: 0.65, prio: 1, dens: 'p', gap: 0.03 }],
+    level_up: [(b) => [62, 65, 69, 71, 74].forEach((m, i) => b.pluck({ t: i * 0.07, f: mhz(m), dec: 1.5, g: 0.42 })), { vol: 0.8, prio: 4, gap: 0.25 }],
+    hurt: [(b) => {
+      b.tone({ type: 'sawtooth', f: 160, f1: 80, d: 0.15, g: 0.5, a: 0.003, filt: LP(900) });
+      b.duck(0.45, 0.01, 0.06, 0.12);
+    }, { vol: 0.8, prio: 4, gap: 0.1 }],
+    heal: [(b) => [0, 0.06].forEach((t) => b.tone({ t, f: 660, f1: 990, d: 0.12, g: 0.2, a: 0.02, sh: 'lin' })), { vol: 0.6, prio: 3, gap: 0.1 }],
+    boss_warn: [(b) => hornPair(b, 0, 1.2, 0.3, 73.42, 110, 700), { vol: 0.9, prio: 4, gap: 1.0 }],
+    boss_defeated: [(b) => {
+      b.pluck({ f: 1100, dec: 0.8, g: 0.6, cut: 0.04 });
+      b.noise({ d: 0.012, g: 0.6, a: 0.001, filt: HP(2000) });
+      b.noise({ t: 0.06, d: 0.3, g: 1.6, a: 0.002, filt: BP(3000, 3) });
+      for (let i = 0; i < 5; i++) b.tone({ t: 0.06 + rnd(0, 0.12), f: rnd(3000, 5200), d: 0.12, g: 0.05, a: 0.001 });
+      b.noise({ t: 0.1, d: 1.2, g: 0.7, a: 0.5, sh: 'lin', filt: LP(5000, 250, 0.7, 1.2) });
+      for (let i = 0; i < 14; i++) b.tone({ t: 0.25 + Math.random() * 0.85, f: mhz(pick([86, 88, 90, 93, 95, 98])), d: 0.06, g: 0.1, a: 0.002 });
+    }, { vol: 0.9, prio: 5, gap: 1.0 }],
+    betrayal: [(b, o) => {
+      b.duck(0, 0.15, 1.4, 0.6);
+      [0.35, 0.4].forEach((t) => b.noise({ t, d: 0.012, g: 0.8, a: 0.001, filt: HP(4000) }));
+      b.tone({ t: 0.35, f: 2000, d: 0.015, g: 0.2, a: 0.001 });
+      [-7, 7].forEach((det) => b.tone({ t: 0.42, type: 'sawtooth', f: mhz(62), f1: mhz(56), d: 0.8, g: 0.3, a: 0.02, sh: 'hold', r: 0.12, det, filt: LP(1200) }));
+      b.noise({ t: 0.62, d: 0.6, g: 0.5, sh: 'swell', filt: HP(3000) });
+      const who = b.betrayer;
+      if (who && TAIL[who]) b.sub('betray_' + who, 1.25);
+    }, { vol: 0.9, prio: 5, gap: 1.5 }],
+    runner_die: [(b) => [62, 60, 58, 57].forEach((m, i) => b.pluck({ t: i * 0.45, f: mhz(m), dec: 2.5, g: 0.5, br: 0.6 })), { vol: 0.9, prio: 5, gap: 1.0 }],
+    run_over: [(b) => {
+      b.sub('runner_die', 0);
+      [-7, 7].forEach((det) => b.tone({ type: 'sawtooth', f: 73.42, d: 3.8, g: 0.16, a: 0.4, sh: 'hold', r: 2.0, det, filt: LP(400) }));
+    }, { vol: 0.9, prio: 5, gap: 2.0 }],
+    ui_click: [(b) => b.tone({ type: 'triangle', f: 1000, d: 0.015, g: 0.3, a: 0.001 }), { vol: 0.9, prio: 3, gap: 0.03 }],
+    ui_buy: [(b) => {
+      b.tone({ type: 'triangle', f: 1568, d: 0.12, g: 0.28, a: 0.002 });
+      b.tone({ t: 0.08, type: 'triangle', f: 2093, d: 0.25, g: 0.28, a: 0.002 });
+    }, { vol: 0.7, prio: 3, gap: 0.06 }],
+    ui_deny: [(b) => [0, 0.11].forEach((t) => b.tone({ t, type: 'square', f: 140, d: 0.08, g: 0.2, a: 0.002, filt: LP(1200) })), { vol: 0.6, prio: 3, gap: 0.1 }],
+    telegraph: [(b) => [0, 0.09].forEach((t) => b.tone({ t, f: 1600, d: 0.05, g: 0.14, a: 0.004 })), { vol: 0.8, prio: 3, gap: 0.12 }],
+    phase_change: [(b) => {
+      b.noise({ d: 0.9, g: 0.6, a: 0.002, filt: LP(7000, 1500, 0.7, 0.9) });
+      [311, 587, 1013].forEach((f, i) => b.tone({ f, d: 1.2, g: 0.18 - i * 0.03, a: 0.002 }));
+    }, { vol: 0.85, prio: 4, gap: 0.3 }],
+    surge: [(b) => b.noise({ d: 0.4, g: 0.9, a: 0.2, sh: 'lin', filt: BP(300, 2, 1200) }), { vol: 0.7, prio: 3, gap: 0.5 }],
+    shade_rise: [(b) => {
+      b.noise({ d: 0.4, g: 0.45, sh: 'swell', filt: HP(800) });
+      b.pluck({ t: 0.4, f: 440, dec: 1.5, g: 0.45 });
+    }, { vol: 0.8, prio: 5, gap: 0.5 }],
+    card_slam: [(b, o) => {
+      b.tone({ f: 70, f1: 40, d: 0.4, g: 0.8, a: 0.002 });
+      b.noise({ d: 0.4, g: 0.25, a: 0.001, filt: HP(5000) });
+      const who = o.runner || o.runnerId || b.motifFor;
+      if (who && MOTIF[who]) b.sub('motif_' + who, 0.12);
+    }, { vol: 0.85, prio: 5, gap: 0.2 }],
+    pig_pop: [(b) => [0, 0.09].forEach((t) => oink(b, t, 0.28, 1)), { vol: 0.6, prio: 2, gap: 0.05, jitter: 0.06 }],
+    heartbeat: [(b) => {
+      b.tone({ f: 58, f1: 40, d: 0.14, g: 0.55, a: 0.004 });
+      b.tone({ t: 0.17, f: 52, f1: 38, d: 0.14, g: 0.38, a: 0.004 });
+    }, { vol: 0.6, prio: 3, gap: 0.4 }],
+  };
+
+  // ------------------------------------------------------------------ registry
+  const R = {};
+  const MISS = {};
+  function def(name, fn, o) {
+    R[name] = Object.assign({
+      name, fn, vol: 0.7, prio: 3, gap: 0.04, jitter: 0, dens: null, bus: 's',
+      loop: false, hold: 0.6, rider: false, evolved: false, weapon: null,
+    }, o || {});
+  }
+  // Per-weapon trims so every shot sits in the same band (single-shot peaks of about 0.035 to 0.1 after the mix).
+  const WVOL = {
+    amazon_riders: 0.6, ghost_bull: 0.4, war_cry: 0.5, dragon_teeth: 0.5, golden_apples: 0.55, cauldron_splash: 0.5,
+    corona_burst: 1.0, echo_choir: 1.0, fleece_ward: 0.8, skipping_song: 0.72, moly_bloom: 0.7, pelta_rush: 0.7,
+    red_thread: 0.6, hunters_mark: 0.6,
+  };
+  Object.keys(W).forEach((id) => def('fire_' + id, W[id], { vol: WVOL[id] || 0.45, prio: 1, dens: 'w', bus: 'w', jitter: 0.05, gap: id === 'calydonian_bow' ? 0.06 : 0.045, weapon: id }));
+  def('fire_pyre_of_oeta', WL.pyre_of_oeta, { loop: true, hold: 4.0, vol: 0.18, prio: 1, bus: 'w', weapon: 'pyre_of_oeta' });
+  def('fire_labrys_whirl', WL.labrys_whirl, { loop: true, hold: 0.6, vol: 0.22, prio: 1, bus: 'w', weapon: 'labrys_whirl' });
+  def('fire_lament', WL.lament, { loop: true, hold: 0.6, vol: 0.2, prio: 1, bus: 'w', weapon: 'lament' });
+  def('fire_borrowed_gift', borrowedGift, { vol: 0.5, prio: 1, dens: 'w', bus: 'w', jitter: 0.03, gap: 0.08, weapon: 'borrowed_gift' });
+  def('fire_golden_apples_burst', (b) => bell(b, 0), { vol: 0.5, prio: 1, dens: 'w', bus: 'w', jitter: 0.02, gap: 0.06, weapon: 'golden_apples' });
+  Object.keys(APO).forEach((apo) => { R['fire_' + apo] = Object.assign({}, R['fire_' + APO[apo]], { name: 'fire_' + apo, evolved: true }); });
+
+  RUNNERS.forEach((id) => def('ability_' + id, A[id], { vol: 0.85, prio: 4, gap: 0.3 }));
+
+  Object.keys(EN).forEach((id) => def('atk_' + id, EN[id], { vol: 0.65, prio: 2, gap: 0.15 }));
+  R.atk_harpy.vol = 1.0;
+  R.atk_stymphalian.vol = 1.0;
+  R.atk_vrykolakas.gap = 1.5; // at most one groan per 1.5 s
+  R.atk_khalkeos.gap = 0.25;
+  def('siren_song', (b) => { b.lt({ f: 520, g: 0.3, vib: [6, 0.01] }); b.lt({ f: 523, g: 0.3, vib: [6, 0.01] }); }, { loop: true, hold: 6.0, vol: 0.3, prio: 2 });
+  R.atk_siren_song = Object.assign({}, R.siren_song, { name: 'atk_siren_song' });
+  R.atk_sirens_rock = Object.assign({}, R.siren_song, { name: 'atk_sirens_rock' });
+
+  Object.keys(RIDER).forEach((a) => {
+    const s = RIDER[a];
+    const fn = s[0] === '@' ? A[s.slice(1)] : weaponFn(s);
+    def('atk_' + a, fn, { rider: true, vol: 1.8, prio: 3, gap: 0.2 }); // the 1.5 kHz rider filter takes most of the top
+  });
+  Object.keys(MA).forEach((a) => def('atk_' + a, MA[a], { vol: 0.75, prio: 3, gap: 0.25 }));
+  Object.keys(MV).forEach((m) => def('mount_' + m, MV[m], { vol: 0.85, prio: 4, gap: 0.8 }));
+  def('mount_colchian_drakon', (b) => b.sub('dragon_roar', 0), { prio: 4, gap: 0.8 });
+
+  def('dragon_roar', dragonRoar, { vol: 0.95, prio: 4, gap: 0.6 });
+  def('dragon_fire', dragonFire, { vol: 0.9, prio: 4, gap: 0.5 });
+  def('dragon_wings', dragonWings, { vol: 0.85, prio: 4, gap: 0.6 });
+  def('dragon_tail', dragonTail, { vol: 0.85, prio: 4, gap: 0.5 });
+  def('dragon_land', dragonLand, { vol: 0.95, prio: 4, gap: 0.3 });
+  def('atk_fire_sweep', (b, o) => b.sub('dragon_fire', 0, o), { prio: 4, gap: 0.5 });
+  def('atk_twin_sweep', (b, o) => {
+    b.sub('dragon_fire', 0, o);
+    b.sub('dragon_fire', fin(o.tele, 1.2) + fin(o.breath, 1.0), { tele: fin(o.tele2, 1.0), breath: o.breath });
+  }, { prio: 4, gap: 0.5 });
+  def('atk_strafing_run', (b, o) => b.sub('dragon_fire', 0, { tele: fin(o.tele, 1.2), breath: fin(o.breath, 1.3), sweep: [0.85, -0.85] }), { prio: 4, gap: 0.5 });
+  def('atk_take_off', (b) => b.sub('dragon_wings', 0), { prio: 4, gap: 0.6 });
+  def('atk_wing_gust', (b) => {
+    b.sub('dragon_wings', 0);
+    b.noise({ t: 0.9, d: 1.5, g: 0.7, a: 0.4, sh: 'hold', r: 0.45, filt: LP(500) });
+  }, { vol: 0.85, prio: 4, gap: 0.6 });
+  def('atk_tail_swipe', (b) => b.sub('dragon_tail', 0), { prio: 4, gap: 0.5 });
+  def('atk_crash_landing', (b) => {
+    b.noise({ d: 1.0, g: 0.6, a: 0.3, sh: 'lin', filt: BP(600, 1, 250), am: [11, 0.7] });
+    b.sub('dragon_land', 1.0);
+  }, { vol: 0.85, prio: 4, gap: 0.6 });
+
+  Object.keys(TAIL).forEach((id) => def('betray_' + id, TAIL[id], { vol: 0.85, prio: 5, gap: 2.0 }));
+
+  Object.keys(MOTIF).forEach((id) => def('motif_' + id, (b) => {
+    const m = MOTIF[id];
+    const sp = MOTIF_SP[id] || 0.24;
+    m.forEach((n, i) => {
+      const last = i === m.length - 1;
+      b.pluck({ t: i * sp, f: mhz(n), dec: last ? 1.5 : 0.8, g: 0.36 });
+      b.tone({ t: i * sp, type: 'square', f: mhz(n + 12), d: last ? 0.6 : sp * 0.95, g: 0.1, a: 0.02, sh: 'hold', r: 0.06, vib: [5, 0.006], filt: [ABS(BP(1200, 1.3)), ABS(LP(3500))] });
+    });
+    [-7, 7].forEach((det) => b.tone({ type: 'sawtooth', f: 73.42, det, d: m.length * sp + 0.7, g: 0.08, a: 0.1, sh: 'hold', r: 0.4, filt: ABS(LP(400)) }));
+  }, { vol: 0.8, prio: 5, gap: 2.0 }));
+
+  Object.keys(GEN).forEach((n) => def(n, GEN[n][0], GEN[n][1]));
+  def('storm', (b) => b.ln({ c: 'w', g: 0.9, filt: LP(600), am: [0.2, 0.7] }), { loop: true, hold: 12.0, vol: 0.4, prio: 3 });
+
+  // Names not in the tables: look them up in G.DATA and give them a fitting generic sound.
+  const GENERIC = {
+    shot: (b) => { b.noise({ d: 0.04, g: 0.3, a: 0.001, filt: BP(2200, 1) }); b.tone({ f: 700, f1: 500, d: 0.05, g: 0.12, a: 0.002 }); },
+    whoosh: (b) => b.noise({ d: 0.14, g: 0.9, a: 0.03, sh: 'lin', filt: BP(700, 1.2, 300) }),
+    thud: (b) => { b.tone({ f: 100, f1: 60, d: 0.12, g: 0.5, a: 0.002 }); b.noise({ d: 0.05, g: 0.3, a: 0.001, filt: LP(900) }); },
+    chime: (b) => b.tone({ f: 990, d: 0.2, g: 0.18, a: 0.003 }),
+    ability: (b) => { b.noise({ d: 0.35, g: 0.4, sh: 'swell', filt: BP(1500, 0.8) }); b.pluck({ t: 0.35, f: 587.33, dec: 0.8, g: 0.35 }); },
+    growl: (b) => snarl(b, 0, 0.3, 0.8, 500, 18),
+    roar: (b) => { b.tone({ type: 'sawtooth', f: 85, d: 0.8, g: 0.5, a: 0.1, sh: 'lin', vib: [4, 0.05], filt: BP(400, 1.2) }); b.noise({ d: 0.8, g: 0.5, a: 0.1, sh: 'lin', filt: BP(400, 1.2) }); },
+  };
+  const ARCH = {
+    straight: 'shot', homing: 'shot', ricochet: 'shot', radial: 'shot', mark: 'chime', tether: 'chime',
+    boomerang: 'whoosh', sweep: 'whoosh', orbit: 'whoosh', cone: 'whoosh',
+    lob: 'thud', zone: 'thud', burst: 'thud', strip: 'thud', summon: 'thud', pulse: 'chime', aura: 'chime', special: 'shot',
+  };
+  function dyn(name) {
+    if (MISS[name]) return null;
+    let res = null;
+    try {
+      const D = G.DATA || {};
+      const i = name.indexOf('_');
+      const pre = i > 0 ? name.slice(0, i) : '';
+      const id = i > 0 ? name.slice(i + 1) : '';
+      if (pre === 'fire' && D.WEAPONS) {
+        const own = D.WEAPONS[id];
+        let base = own && (own.evolvedFrom || own.base || own.baseId);
+        if (!base) {
+          for (const k in D.WEAPONS) {
+            const ev = D.WEAPONS[k] && D.WEAPONS[k].evolution;
+            if (ev && (ev.id === id || ev.evolvedId === id)) { base = k; break; }
+          }
+        }
+        if (base && R['fire_' + base] && !R['fire_' + base].loop) res = Object.assign({}, R['fire_' + base], { name, evolved: true });
+        else if (own) {
+          const kind = ARCH[String(own.behaviour || own.archetype || '').split(/[^a-z]/)[0]] || 'shot';
+          def(name, GENERIC[kind], { vol: 0.4, prio: 1, dens: 'w', bus: 'w', jitter: 0.05, gap: 0.05, weapon: id });
+          res = R[name];
+        }
+      } else if (pre === 'ability' && D.RUNNERS && D.RUNNERS[id]) {
+        def(name, GENERIC.ability, { vol: 0.8, prio: 4, gap: 0.3 });
+        res = R[name];
+      } else if (pre === 'atk') {
+        let src = null;
+        if (D.BOSSES) {
+          for (const r in D.BOSSES) {
+            const at = D.BOSSES[r] && D.BOSSES[r].attacks;
+            const a = at && at[id];
+            if (a) { ATTACK_RUNNER[id] = r; src = a.source || a.src || a.weapon || a.from || ''; break; }
+          }
+        }
+        if (src !== null) {
+          const s = String(src).replace(/^fire_|^ability_/, '');
+          const fn = weaponFn(s) || A[s] || GENERIC.growl;
+          def(name, fn, { rider: !!(weaponFn(s) || A[s]), vol: 0.75, prio: 3, gap: 0.2 });
+          res = R[name];
+        } else if (D.ENEMIES && D.ENEMIES[id]) {
+          def(name, GENERIC.growl, { vol: 0.5, prio: 2, gap: 0.2 });
+          res = R[name];
+        }
+      } else if (pre === 'mount' && D.BOSSES) {
+        for (const r in D.BOSSES) {
+          if (D.BOSSES[r] && D.BOSSES[r].mountId === id) { MOUNT_RUNNER[id] = r; def(name, GENERIC.roar, { vol: 0.8, prio: 4, gap: 0.8 }); res = R[name]; break; }
+        }
+      } else if ((pre === 'betray' || pre === 'motif') && D.RUNNERS && D.RUNNERS[id]) {
+        def(name, GENERIC.chime, { vol: 0.7, prio: 5, gap: 2.0 });
+        res = R[name];
+      }
+    } catch (e) { res = null; }
+    if (!res) MISS[name] = true;
+    else R[name] = res;
+    return res;
+  }
+
+  // ------------------------------------------------------------------ playing
+  function prune(E) {
+    const t = E.clock;
+    const v = E.voices;
+    let j = 0;
+    for (let i = 0; i < v.length; i++) {
+      if (v[i].end > t) v[j++] = v[i];
+      else if (E.live) { try { v[i].g.disconnect(); } catch (e) { /* already gone */ } } // offline: keep it in the render
+    }
+    v.length = j;
+  }
+  function killVoice(E, v, t) {
+    try {
+      const p = v.g.gain;
+      p.cancelScheduledValues(t);
+      p.setValueAtTime(v.vol, t);
+      p.linearRampToValueAtTime(0, t + 0.015);
+    } catch (e) { /* ignore */ }
+    for (let i = 0; i < v.srcs.length; i++) { try { v.srcs[i].stop(t + 0.02); } catch (e) { /* ignore */ } }
+  }
+  function steal(E, prio) {
+    let vi = -1;
+    for (let i = 0; i < E.voices.length; i++) {
+      const v = E.voices[i];
+      if (v.prio > prio) continue;
+      const c = vi < 0 ? null : E.voices[vi];
+      if (!c || v.prio < c.prio || (v.prio === c.prio && v.t0 < c.t0)) vi = i;
+    }
+    if (vi < 0) return false;
+    killVoice(E, E.voices[vi], E.clock);
+    E.voices.splice(vi, 1);
+    E.stats.stolen++;
+    return true;
+  }
+  function densFactor(E, grp, t) {
+    const arr = E.dens[grp];
+    while (arr.length && arr[0] < t - 0.5) arr.shift();
+    arr.push(t);
+    const rate = arr.length * 2;
+    const ref = DENS_REF[grp] || 8;
+    return rate > ref ? Math.sqrt(ref / rate) : 1;
+  }
+  // Same-name calls within the sound's gap merge into the voice already playing (a small boost, no new voice).
+  function recent(E, name, t, gap) {
+    let arr = E.last[name];
+    if (!arr) { arr = []; E.last[name] = arr; }
+    for (let i = arr.length - 1; i >= 0; i--) if (arr[i] < t - 12) arr.splice(i, 1);
+    for (let i = 0; i < arr.length; i++) if (Math.abs(t - arr[i]) < gap) return true;
+    arr.push(t);
+    if (arr.length > 6) arr.shift();
+    return false;
+  }
+  function mergeBoost(E, name, t) {
+    for (let i = E.voices.length - 1; i >= 0; i--) {
+      const v = E.voices[i];
+      if (v.name !== name) continue;
+      if (v.boost < 1.45 && t >= v.t0 && t < v.end) {
+        v.boost *= 1.1;
+        try { v.g.gain.setTargetAtTime(v.vol * v.boost, Math.max(t, v.t0), 0.004); } catch (e) { /* ignore */ }
+      }
+      return;
+    }
+  }
+  function infer(E, name, opts, t) {
+    const ms = E.ms;
+    let r = null;
+    if (name.indexOf('mount_') === 0) r = MOUNT_RUNNER[name.slice(6)];
+    else if (name.indexOf('atk_') === 0) r = ATTACK_RUNNER[name.slice(4)];
+    else if (name.indexOf('dragon_') === 0) r = 'medea';
+    if (r) { ms.lastBoss = r; ms.lastBossAt = t; }
+    const airFresh = ms.exp.airborne !== undefined && t - ms.exp.airborne < 10;
+    if (!airFresh) {
+      if (name === 'atk_take_off' || name === 'atk_strafing_run') ms.airborne = true;
+      else if (name === 'atk_crash_landing' || name === 'dragon_land' || name === 'boss_defeated' || name.indexOf('mount_') === 0) ms.airborne = false;
+    }
+  }
+
+  // The heart of it: schedule sound `name` at time t on engine E.
+  function playAt(E, name, opts, t) {
+    if (typeof name !== 'string' || !name) return false;
+    const d = R[name] || dyn(name);
+    if (!d || typeof d.fn !== 'function') return false;
+    opts = opts && typeof opts === 'object' ? opts : {};
+    if (!isFinite(t)) return false;
+    if (d.loop) return loopPlay(E, name, d, opts, t);
+    if (recent(E, name, t, d.gap)) { E.stats.merged++; mergeBoost(E, name, t); return false; }
+    infer(E, name, opts, t);
+    // betrayal and the hand-off card remember who betrayed, for the cartoon tail and the motif
+    let betrayer = null;
+    let motifFor = null;
+    if (name === 'betrayal') {
+      betrayer = opts.runner || opts.betrayer || opts.runnerId || opts.id || null;
+      if (!betrayer && E.ms.lastBoss && t - E.ms.lastBossAt < 600) betrayer = E.ms.lastBoss;
+      E.ms.betrayAt = t;
+      E.ms.betrayer = betrayer;
+      if (betrayer && (E.ms.exp.runner === undefined || t - E.ms.exp.runner > 10)) E.ms.runner = betrayer;
+    } else if (name === 'card_slam' && t - E.ms.betrayAt < 25 && E.ms.betrayer) {
+      motifFor = E.ms.betrayer;
+      E.ms.betrayAt = -1e9;
+    }
+    if (MUTED && E.live) return false;
+    prune(E);
+    if (E.voices.length >= MAX_VOICES && !steal(E, d.prio)) { E.stats.dropped++; return false; }
+    let vol = d.vol * clamp(fin(opts.vol, 1), 0, 2);
+    if (d.dens) vol *= densFactor(E, d.dens, t);
+    if (!(vol > 0.0005)) return false;
+    let pitch = clamp(fin(opts.pitch, 1), 0.25, 4);
+    if (d.jitter) pitch *= 1 + (Math.random() * 2 - 1) * d.jitter;
+    if (name === 'coin') {
+      const c = E.coin;
+      c.step = t - c.t < 0.4 ? Math.min(12, c.step + 1) : 0;
+      c.t = t;
+      pitch *= ST(c.step);
+    }
+    const evolved = d.evolved || (opts.evolved && d.weapon);
+    if (d.rider) pitch *= ST(-5);
+    if (evolved) pitch *= ST(3);
+    const ctx = E.ctx;
+    const vg = ctx.createGain();
+    vg.gain.value = vol;
+    let node = vg;
+    if (d.rider) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 1500;
+      lp.Q.value = 0.6;
+      node.connect(lp);
+      node = lp;
+    }
+    let pan = fin(opts.pan, NaN);
+    if (!isFinite(pan) && isFinite(fin(opts.x, NaN))) {
+      const vw = (G.DATA && G.DATA.VIEW && fin(G.DATA.VIEW.w, 960)) || 960;
+      pan = (clamp(opts.x / vw, 0, 1) * 2 - 1) * 0.6;
+    }
+    if (isFinite(pan) && Math.abs(pan) > 0.01 && ctx.createStereoPanner) {
+      const p = ctx.createStereoPanner();
+      p.pan.value = clamp(pan, -1, 1);
+      node.connect(p);
+      node = p;
+    }
+    node.connect(d.bus === 'w' ? E.wbus : E.sfx);
+    const voice = { name, prio: d.prio, t0: t, end: t + 0.05, srcs: [], g: vg, vol, boost: 1 };
+    E.voices.push(voice); // pushed first so nested sub-sounds count it
+    try {
+      const b = mkB(E, voice, vg, t, pitch);
+      b.rider = d.rider;
+      b.betrayer = betrayer;
+      b.motifFor = motifFor;
+      d.fn(b, opts);
+      if (evolved) {
+        const g2 = ctx.createGain();
+        g2.gain.value = 0.4;
+        g2.connect(vg);
+        const c = b.child(2, g2);
+        d.fn(c, opts);
+        c.done();
+      }
+      voice.end = Math.max(b.end, t) + 0.05;
+    } catch (e) {
+      killVoice(E, voice, t);
+      voice.end = t;
+    }
+    E.stats.played++;
+    if (E.voices.length > E.stats.maxVoices) E.stats.maxVoices = E.voices.length;
+    if (E.log && E.log.length < 5000) E.log.push([name, Math.round(t * 1000) / 1000]);
+    return true;
+  }
+
+  // ------------------------------------------------------------------ loops
+  function loopPlay(E, name, d, opts, t) {
+    const hold = clamp(fin(opts.dur, d.hold), 0.1, 600);
+    const L0 = E.loops[name];
+    if (L0) { L0.end = Math.max(L0.end, t + hold); return true; }
+    if (MUTED && E.live) return false;
+    const vol = clamp(d.vol * clamp(fin(opts.vol, 1), 0, 2), 0, 2);
+    if (!(vol > 0.0005)) return false;
+    const ctx = E.ctx;
+    const L = { name, end: t + hold, srcs: [], vol, t0: t };
+    const lg = ctx.createGain();
+    lg.gain.setValueAtTime(0, t);
+    lg.gain.linearRampToValueAtTime(vol, t + 0.25);
+    lg.connect(d.bus === 'w' ? E.wbus : E.sfx);
+    L.g = lg;
+    let pitch = clamp(fin(opts.pitch, 1), 0.25, 4);
+    const evolved = d.evolved || (opts.evolved && d.weapon);
+    if (evolved) pitch *= ST(3);
+    try {
+      const b = mkB(E, L, lg, t, pitch);
+      d.fn(b, opts);
+      if (evolved) {
+        const g2 = ctx.createGain();
+        g2.gain.value = 0.4;
+        g2.connect(lg);
+        d.fn(b.child(2, g2), opts);
+      }
+    } catch (e) {
+      for (let i = 0; i < L.srcs.length; i++) { try { L.srcs[i].stop(t); } catch (e2) { /* ignore */ } }
+      return false;
+    }
+    E.loops[name] = L;
+    if (!E.live) fadeLoop(E, L, L.end); // offline renders know the end up front
+    else ensureTicker();
+    return true;
+  }
+  function fadeLoop(E, L, t) {
+    if (E.loops[L.name] === L) delete E.loops[L.name];
+    try {
+      const p = L.g.gain;
+      if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(t);
+      else { p.cancelScheduledValues(t); p.setValueAtTime(t < L.t0 + 0.25 ? L.vol * Math.max(0, (t - L.t0) / 0.25) : L.vol, t); }
+      p.linearRampToValueAtTime(0, t + 0.35);
+    } catch (e) { /* ignore */ }
+    for (let i = 0; i < L.srcs.length; i++) { try { L.srcs[i].stop(t + 0.4); } catch (e) { /* ignore */ } }
+    L.stopAt = t + 0.5;
+    E.dying.push(L);
+  }
+  function loopTick(E, now) {
+    for (const k in E.loops) { const L = E.loops[k]; if (now >= L.end) fadeLoop(E, L, now); }
+    for (let i = E.dying.length - 1; i >= 0; i--) {
+      if (now > E.dying[i].stopAt) { try { E.dying[i].g.disconnect(); } catch (e) { /* ignore */ } E.dying.splice(i, 1); }
+    }
+  }
+
+  // ------------------------------------------------------------------ music ducking
+  function duck(E, t, level, attack, hold, release) {
+    const until = t + attack + hold;
+    if (E.duckUntil > until && E.duckLevel <= level) return; // a deeper, longer duck is already on
+    const p = E.duckG.gain;
+    try {
+      if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(t);
+      else { p.cancelScheduledValues(t); p.setValueAtTime(E.duckUntil > t ? E.duckLevel : 1, t); }
+      p.linearRampToValueAtTime(level, t + attack);
+      p.setValueAtTime(level, until);
+      p.linearRampToValueAtTime(1, until + release);
+    } catch (e) { /* ignore */ }
+    E.duckUntil = until;
+    E.duckLevel = level;
+  }
+
+  // ------------------------------------------------------------------ music (§13.6)
+  // Pre-written 4-bar lead motifs for the aulos: [step (16ths), semitones from D, length in steps].
+  const PHRASES_RAW = [
+    [[0, 7, 4], [4, 8, 2], [6, 7, 2], [8, 5, 4], [12, 4, 4], [16, 5, 2], [18, 4, 2], [20, 1, 4], [24, 0, 8], [32, 7, 4], [36, 8, 2], [38, 10, 2], [40, 12, 6], [46, 10, 2], [48, 8, 4], [52, 7, 4], [56, 4, 4], [60, 1, 2], [62, 0, 2]],
+    [[0, 0, 2], [2, 1, 2], [4, 4, 4], [8, 5, 2], [10, 4, 2], [12, 1, 4], [16, 0, 8], [24, -2, 4], [28, 0, 4], [32, 4, 2], [34, 5, 2], [36, 7, 4], [40, 8, 2], [42, 7, 2], [44, 5, 4], [48, 4, 4], [52, 1, 4], [56, 0, 8]],
+    [[0, 12, 6], [6, 10, 2], [8, 8, 4], [12, 7, 4], [16, 8, 2], [18, 7, 2], [20, 5, 2], [22, 4, 2], [24, 5, 8], [32, 4, 4], [36, 1, 4], [40, 4, 4], [44, 5, 4], [48, 7, 12], [60, 5, 4]],
+    [[0, 7, 2], [2, 7, 2], [4, 8, 2], [6, 7, 2], [8, 5, 2], [10, 4, 2], [12, 5, 4], [16, 4, 2], [18, 4, 2], [20, 5, 2], [22, 4, 2], [24, 1, 2], [26, 0, 2], [28, 1, 4], [32, 0, 2], [34, 1, 2], [36, 4, 2], [38, 5, 2], [40, 7, 4], [44, 8, 4], [48, 7, 2], [50, 5, 2], [52, 4, 2], [54, 1, 2], [56, 0, 8]],
+    [[0, 4, 8], [8, 5, 4], [12, 7, 4], [16, 8, 8], [24, 7, 8], [32, 10, 4], [36, 8, 4], [40, 7, 4], [44, 5, 4], [48, 4, 8], [56, 0, 8]],
+    [[0, -5, 4], [4, 0, 4], [8, 1, 4], [12, 4, 4], [16, 5, 6], [22, 4, 2], [24, 1, 8], [32, 0, 2], [34, 1, 2], [36, 4, 2], [38, 5, 2], [40, 7, 2], [42, 8, 2], [44, 10, 2], [46, 8, 2], [48, 7, 8], [56, 4, 4], [60, 1, 4]],
+  ];
+  const indexPhrase = (arr) => { const o = {}; arr.forEach((n) => { o[n[0]] = n; }); return o; };
+  const PHRASES = PHRASES_RAW.map(indexPhrase);
+  function motifRel(id) { return (MOTIF[id] || MOTIF.alkaios).map((x) => x - 62); }
+  function motifPhrase(id) { // run lead: the driver's motif, answered by half of a pre-written motif
+    const m = motifRel(id);
+    const head = [[0, m[0], 3], [4, m[1], 3], [8, m[2], 3], [12, m[3], 4], [16, m[0], 2], [18, m[1], 2], [20, m[2], 4], [24, m[3], 8]];
+    return indexPhrase(head.concat(pick(PHRASES_RAW).filter((n) => n[0] >= 32)));
+  }
+  function bossPhrase(id) { // boss lead: the boss's own motif, all four bars
+    const m = motifRel(id);
+    return indexPhrase([[0, m[0], 3], [4, m[1], 3], [8, m[2], 3], [12, m[3], 4], [16, m[0], 2], [18, m[1], 2], [20, m[2], 4], [24, m[3], 8],
+      [32, m[3], 2], [34, m[2], 2], [36, m[1], 2], [38, m[0], 2], [40, m[0], 4], [44, m[1], 4], [48, m[2], 4], [52, m[3], 4], [56, 0, 8]]);
+  }
+
+  // Chords as semitones from D3 (MIDI 50).
+  const RUN_PROG = [[0, 4, 7], [1, 5, 8], [0, 4, 7], [-2, 1, 5]]; // D, Eb, D, Cm (Phrygian dominant)
+  const BOSS_PROG = [[0, 4, 7], [1, 5, 8], [5, 8, 12], [0, 4, 7]]; // D, Eb, Gm, D
+  const TITLE_PROG = [[0, 3, 7], [-2, 2, 5], [0, 3, 7], [5, 9, 12], [0, 3, 7], [-2, 2, 5], [7, 10, 14], [0, 3, 7]]; // Dorian
+  const RESULTS_PROG = [[0, 3, 7], [-5, -2, 2], [5, 9, 12], [0, 3, 7]]; // Dm Am G Dm
+  const RUN_ARP = [0, 2, 3, 2, 4, 2, 3, 1];
+  const BOSS_ARP = [0, 2, 3, 2, 0, 2, 4, 2];
+  const TITLE_ARP = [0, 1, 2, 3, 4, 3, 2, 1];
+  const RUN_DRUM = 'D.T.s.T.D.s.T.s.'; // maqsum on a frame drum
+  const BOSS_DRUM = 'DT.TD.T.DT.TD.T.'; // double time
+  const AIR_DRUM = ['D.......T.....s.', '....T.......T...']; // half time over two bars
+  const chordTone = (ch, i) => { const k = i % 3; return ch[k] + 12 * Math.floor(i / 3); };
+
+  function mThump(inst, t, v) {
+    inst.b.tone({ t, f: 64, f1: 44, gt: 0.18, d: 0.3, g: 0.9 * v, a: 0.002, out: inst.drums });
+    inst.b.noise({ t, d: 0.035, g: 0.3 * v, a: 0.001, filt: BP(1500, 0.8), out: inst.drums });
+  }
+  function mTek(inst, t, v) {
+    inst.b.noise({ t, d: 0.05, g: 0.6 * v, a: 0.001, filt: BP(2600, 1.4), out: inst.drums });
+    inst.b.tone({ t, f: 330, d: 0.03, g: 0.12 * v, a: 0.001, out: inst.drums });
+  }
+  function mJingle(inst, t, v) { inst.b.noise({ t, d: 0.04, g: 0.4 * v, a: 0.001, filt: HP(7000), out: inst.drum2 }); }
+  function drum(inst, t, ch) {
+    if (ch === 'D') mThump(inst, t, 1);
+    else if (ch === 'T') mTek(inst, t, 0.8);
+    else if (ch === 's') mTek(inst, t, 0.35);
+  }
+  function mPluck(inst, t, m, v, dec) { inst.b.pluck({ t, f: mhz(m), dec: dec || 1.5, g: 0.6 * v, br: 0.7, out: inst.lyre }); }
+  function mLead(inst, t, m, dur) {
+    inst.b.tone({ t, type: 'square', f: mhz(m), d: Math.max(0.08, dur), g: 0.35, a: 0.03, sh: 'hold', r: 0.07, vib: [5, 0.006], filt: [BP(1200, 1.3), LP(3500)], out: inst.lead });
+  }
+  function mHorn(inst, t, dur) { hornPair(inst.b, t, dur, 0.22, 73.42, 110, 600); }
+
+  function stepDur(inst) { return 60 / inst.bpm / 4; }
+  function runBpm(E) { return Math.min(150, 120 + 3 * (Math.max(1, Math.round(fin(E.ms.leg, 1))) - 1)); }
+
+  function setLayers(inst, on, t) {
+    if (on === inst.leadOn) return;
+    inst.leadOn = on;
+    if (!on) inst.leadOffAt = t;
+    try {
+      inst.lead.gain.setTargetAtTime(on ? 1 : 0, t, 0.7);
+      inst.drum2.gain.setTargetAtTime(on ? 1 : 0, t, 0.7);
+    } catch (e) { /* ignore */ }
+  }
+  function leadStep(inst, t, bar, s) {
+    if (!inst.phrase) return;
+    const n = inst.phrase[(bar - inst.phraseBar) * 16 + s];
+    if (n) mLead(inst, t, 74 + n[1], n[2] * stepDur(inst));
+  }
+
+  const TRACKS = {
+    title: {
+      drone: 0.1, pulse: 0,
+      bpm: () => 84,
+      step(E, inst, t, bar, s) {
+        const ch = TITLE_PROG[bar % 8];
+        if ((s & 1) === 0) {
+          const i = s >> 1;
+          mPluck(inst, t, 50 + chordTone(ch, TITLE_ARP[i]), i === 0 ? 0.55 : 0.36 + Math.random() * 0.06);
+        }
+        if (s === 0) mPluck(inst, t, 38 + ch[0], 0.5, 2.5);
+        if (s === 12 && bar % 2 === 1) mPluck(inst, t, 62 + pick([0, 2, 3, 5, 7, 9, 10]), 0.3);
+      },
+    },
+    run: {
+      drone: 0.12, pulse: 0.12,
+      bpm: runBpm,
+      step(E, inst, t, bar, s) {
+        const ms = E.ms;
+        if (s === 0) {
+          setLayers(inst, typeof ms.enemies === 'number' ? ms.enemies > 25 : (bar % 16) >= 8, t);
+          if (bar % 4 === 0) {
+            inst.phraseBar = bar;
+            inst.motifTurn = !inst.motifTurn;
+            inst.phrase = inst.motifTurn ? motifPhrase(ms.runner || 'alkaios') : pick(PHRASES);
+          }
+        }
+        drum(inst, t, RUN_DRUM[s]);
+        const leadLive = inst.leadOn || t < inst.leadOffAt + 2.5;
+        if (leadLive) {
+          mJingle(inst, t, s % 4 === 2 ? 0.9 : 0.45);
+          if (s === 14) mThump(inst, t, 0.5);
+          leadStep(inst, t, bar, s);
+        }
+        // the lyre ostinato; every 8 bars it states the driver's motif instead
+        if (bar % 8 === 4) {
+          if (s % 4 === 0) mPluck(inst, t, motifRel(ms.runner || 'alkaios')[s >> 2] + 62, 0.5, 0.8);
+        } else if ((s & 1) === 0) {
+          const i = s >> 1;
+          mPluck(inst, t, 50 + chordTone(RUN_PROG[bar % 4], RUN_ARP[i]), i === 0 ? 0.5 : 0.34 + Math.random() * 0.06, 0.8);
+        }
+      },
+    },
+    boss: {
+      drone: 0.13, pulse: 0.12, lead: true,
+      bpm: runBpm,
+      step(E, inst, t, bar, s) {
+        const ms = E.ms;
+        if (s === 0) {
+          const air = !!ms.airborne;
+          if (air !== inst.air) {
+            inst.air = air;
+            inst.drone.forEach((o) => { try { o.frequency.setTargetAtTime(air ? 110 : 73.42, t, 0.4); } catch (e) { /* ignore */ } });
+          }
+          if (bar % 4 === 0) {
+            inst.phraseBar = bar;
+            inst.phrase = bossPhrase(ms.boss || ms.lastBoss || 'deianira');
+          }
+          mHorn(inst, t, Math.min(1.6, stepDur(inst) * 12));
+        }
+        drum(inst, t, inst.air ? AIR_DRUM[bar % 2][s] : BOSS_DRUM[s]);
+        if (!inst.air && (s & 1) === 1) mJingle(inst, t, 0.35);
+        leadStep(inst, t, bar, s);
+        if ((s & 1) === 0) {
+          const i = s >> 1;
+          mPluck(inst, t, 50 + chordTone(BOSS_PROG[bar % 4], BOSS_ARP[i]), i === 0 ? 0.5 : 0.34, 0.8);
+        }
+      },
+    },
+    betrayal: {
+      drone: 0, pulse: 0,
+      bpm: () => 60,
+      start(E, inst, t) { // the drone alone, falling, then silence for the sting
+        const ctx = E.ctx;
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(420, t);
+        lp.frequency.exponentialRampToValueAtTime(160, t + 2.6);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0, t);
+        g.gain.linearRampToValueAtTime(0.2, t + 0.3);
+        g.gain.setValueAtTime(0.2, t + 1.0);
+        g.gain.linearRampToValueAtTime(0, t + 2.8);
+        lp.connect(g);
+        g.connect(inst.g);
+        [-7, 7].forEach((det) => {
+          const o = ctx.createOscillator();
+          o.type = 'sawtooth';
+          o.detune.value = det;
+          o.frequency.setValueAtTime(73.42, t);
+          o.frequency.exponentialRampToValueAtTime(55, t + 2.6);
+          o.connect(lp);
+          o.start(t);
+          o.stop(t + 2.9);
+          inst.cont.push(o);
+        });
+      },
+      step: null,
+    },
+    results: {
+      drone: 0, pulse: 0,
+      bpm: () => 72,
+      step(E, inst, t, bar, s) {
+        if (s % 4 !== 0) return;
+        const ch = RESULTS_PROG[bar % 4];
+        const q = s >> 2;
+        if (q === 0) mPluck(inst, t, 38 + ch[0], 0.5, 2.5);
+        mPluck(inst, t, 50 + chordTone(ch, [0, 1, 2, 3][q]), q === 0 ? 0.48 : 0.36, 2.5);
+        if (q === 2 && bar % 2 === 1) mPluck(inst, t, 62 + pick([7, 5, 3, 2]), 0.3, 2.5);
+      },
+    },
+  };
+
+  function trackStart(E, id, t, fadeIn) {
+    const spec = TRACKS[id];
+    const ctx = E.ctx;
+    const inst = { id, spec, t0: t, fadeIn, next: t + 0.06, step: 0, stopAt: Infinity, cont: [], drone: [], leadOn: false, leadOffAt: -1e9, air: false, phrase: null, phraseBar: 0 };
+    inst.bpm = spec.bpm(E);
+    inst.g = ctx.createGain();
+    inst.g.gain.setValueAtTime(0, t);
+    inst.g.gain.linearRampToValueAtTime(1, t + fadeIn);
+    inst.g.connect(E.mus);
+    const layer = (v, to) => { const n = ctx.createGain(); n.gain.value = v; n.connect(to || inst.g); return n; };
+    inst.drums = layer(0.5);
+    inst.lyre = layer(0.55);
+    // The lead and the second drum layer each have a gate (0..1, faded by enemy count) above a fixed level.
+    inst.lead = layer(spec.lead ? 1 : 0, layer(0.32));
+    inst.drum2 = layer(spec.lead ? 1 : 0, layer(0.35));
+    inst.b = mkB(E, null, inst.g, 0, 1);
+    if (spec.drone) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 400;
+      lp.Q.value = 0.7;
+      const dg = ctx.createGain();
+      dg.gain.value = spec.drone;
+      lp.connect(dg);
+      dg.connect(inst.g);
+      [-7, 7].forEach((det) => {
+        const o = ctx.createOscillator();
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(73.42, t);
+        o.detune.value = det;
+        o.connect(lp);
+        o.start(t);
+        inst.cont.push(o);
+        inst.drone.push(o);
+      });
+    }
+    if (spec.pulse) { // chariot pulse: 45 Hz, volume swung at half the tempo
+      const o = ctx.createOscillator();
+      o.frequency.value = 45;
+      const pg = ctx.createGain();
+      pg.gain.value = spec.pulse;
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = inst.bpm / 120;
+      const lg = ctx.createGain();
+      lg.gain.value = spec.pulse;
+      lfo.connect(lg);
+      lg.connect(pg.gain);
+      o.connect(pg);
+      pg.connect(inst.g);
+      o.start(t);
+      lfo.start(t);
+      inst.cont.push(o, lfo);
+      inst.pulseLfo = lfo;
+    }
+    if (spec.start) spec.start(E, inst, t);
+    E.tracks.push(inst);
+    return inst;
+  }
+  function trackStop(E, inst, t, fade) {
+    if (inst.stopAt !== Infinity) return;
+    inst.stopAt = t + fade;
+    const p = inst.g.gain;
+    try {
+      p.cancelScheduledValues(t);
+      p.setValueAtTime(t < inst.t0 + inst.fadeIn ? clamp((t - inst.t0) / inst.fadeIn, 0, 1) : 1, t);
+      p.linearRampToValueAtTime(0, t + fade);
+    } catch (e) { /* ignore */ }
+    for (let i = 0; i < inst.cont.length; i++) { try { inst.cont[i].stop(t + fade + 0.05); } catch (e) { /* ignore */ } }
+  }
+  function musicSet(E, id, t, opts) {
+    if (opts) applyMusicOpts(E, opts, t);
+    if (id !== null && !TRACKS[id]) return; // unknown track ids are ignored
+    const cur = E.cur;
+    if (cur && cur.id === id && cur.stopAt === Infinity) return;
+    if (cur) trackStop(E, cur, t, id === 'betrayal' ? 0.25 : 1.2);
+    E.cur = null;
+    if (id) E.cur = trackStart(E, id, t + (cur ? 0.03 : 0), id === 'betrayal' || (cur && cur.id === 'betrayal') ? 0.3 : 1.0);
+    if (E.live) ensureTicker();
+  }
+  function applyMusicOpts(E, o, t) {
+    if (!o || typeof o !== 'object') return;
+    const ms = E.ms;
+    const set = (k, v) => { ms[k] = v; ms.exp[k] = t; };
+    if (isFinite(fin(o.leg, NaN))) set('leg', o.leg);
+    const r = o.runnerId || o.runner;
+    if (typeof r === 'string') set('runner', r);
+    const bo = o.bossId || o.boss || o.bossRunner;
+    if (typeof bo === 'string') { set('boss', bo); ms.lastBoss = bo; ms.lastBossAt = t; }
+    if (isFinite(fin(o.enemies, NaN))) set('enemies', o.enemies);
+    if (typeof o.airborne === 'boolean') set('airborne', o.airborne);
+  }
+  // Live only: fill what nobody told us from the game's own HUD state (CONTRACT getHud, debug getState).
+  function poll(E) {
+    const ms = E.ms;
+    const t = E.clock;
+    const fresh = (k) => ms.exp[k] !== undefined && t - ms.exp[k] < 10;
+    try {
+      const hud = G.Game && typeof G.Game.getHud === 'function' ? G.Game.getHud() : null;
+      if (hud) {
+        if (!fresh('leg') && fin(hud.leg, 0) > 0) ms.leg = hud.leg;
+        if (!fresh('runner') && hud.runner && typeof hud.runner.id === 'string') ms.runner = hud.runner.id;
+        if (!fresh('boss') && hud.boss) {
+          const bid = hud.boss.runnerId || hud.boss.id;
+          if (typeof bid === 'string') { ms.boss = bid; ms.lastBoss = bid; ms.lastBossAt = t; }
+        }
+      }
+    } catch (e) { /* the game may not be running */ }
+    try {
+      const dbg = window.__GAME_DEBUG;
+      const s = dbg && typeof dbg.getState === 'function' ? dbg.getState() : null;
+      if (s) {
+        if (!fresh('enemies')) {
+          const n = typeof s.enemies === 'number' ? s.enemies : Array.isArray(s.enemies) ? s.enemies.length : undefined;
+          if (n !== undefined) ms.enemies = n;
+        }
+        if (!fresh('airborne') && typeof s.bossAirborne === 'boolean') ms.airborne = s.bossAirborne;
+      }
+    } catch (e) { /* ignore */ }
+  }
+  function musicSchedule(E, until) {
+    for (let k = 0; k < E.tracks.length; k++) {
+      const inst = E.tracks[k];
+      const spec = inst.spec;
+      if (!spec.step) continue;
+      if (E.live && inst.next < E.clock - 0.15) { // after a stall, skip ahead instead of bursting notes
+        const sd = stepDur(inst);
+        const skip = Math.ceil((E.clock - inst.next) / sd);
+        inst.next += skip * sd;
+        inst.step += skip;
+      }
+      let guard = E.live ? 64 : 1e6;
+      while (inst.next < until && inst.next < inst.stopAt && guard-- > 0) {
+        const s = inst.step % 16;
+        const bar = (inst.step / 16) | 0;
+        if (s === 0) {
+          if (E.live && (inst.id === 'run' || inst.id === 'boss')) poll(E);
+          inst.bpm = spec.bpm(E);
+          if (inst.pulseLfo) { try { inst.pulseLfo.frequency.setValueAtTime(inst.bpm / 120, inst.next); } catch (e) { /* ignore */ } }
+        }
+        try { spec.step(E, inst, inst.next, bar, s); } catch (e) { /* a bad step never stops the music */ }
+        inst.next += stepDur(inst);
+        inst.step++;
+      }
+    }
+    for (let k = E.tracks.length - 1; k >= 0; k--) {
+      const inst = E.tracks[k];
+      if (inst.stopAt !== Infinity && E.clock > inst.stopAt + 0.3) {
+        // Its gain is already at zero. An offline render keeps the node: a disconnect there would
+        // take the track out of the whole render, not just its end.
+        if (E.live) { try { inst.g.disconnect(); } catch (e) { /* ignore */ } }
+        E.tracks.splice(k, 1);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ live plumbing
+  function ensureTicker() {
+    if (timer || !live) return;
+    timer = setInterval(tick, 25);
+  }
+  function tick() {
+    const E = live;
+    if (!E) return;
+    try {
+      const now = E.ctx.currentTime;
+      E.clock = now;
+      if (E.ctx.state === 'running') musicSchedule(E, now + 0.1);
+      loopTick(E, now);
+      if (!E.cur && !E.tracks.length && !E.dying.length && !Object.keys(E.loops).length) {
+        clearInterval(timer);
+        timer = null;
+      }
+    } catch (e) { /* ignore */ }
+  }
+  function now() { // the time at which a sound asked for now should start
+    live.clock = live.ctx.currentTime;
+    return live.clock + 0.008;
+  }
+  function applyBusVolumes(E) {
+    const t = E.ctx.currentTime;
+    try {
+      E.master.gain.setTargetAtTime(MUTED ? 0 : BUS.master * VOL.master, t, 0.03);
+      E.sfx.gain.setTargetAtTime(BUS.sfx * VOL.sfx, t, 0.03);
+      E.mus.gain.setTargetAtTime(BUS.music * VOL.music, t, 0.03);
+    } catch (e) { /* ignore */ }
+  }
+  let gestureArmed = false;
+  function armGestureResume() {
+    if (gestureArmed || typeof window === 'undefined' || !window.addEventListener) return;
+    gestureArmed = true;
+    const h = () => {
+      if (!live) return;
+      try {
+        if (live.ctx.state !== 'running') live.ctx.resume().catch(() => {});
+        else {
+          gestureArmed = false;
+          ['pointerdown', 'keydown', 'touchend'].forEach((ev) => window.removeEventListener(ev, h, true));
+        }
+      } catch (e) { /* ignore */ }
+    };
+    ['pointerdown', 'keydown', 'touchend'].forEach((ev) => window.addEventListener(ev, h, true));
+  }
+  function onVisibility() {
+    if (!live || typeof document === 'undefined') return;
+    const ctx = live.ctx;
+    try {
+      if (document.hidden) {
+        if (ctx.state === 'running') { live.hidSuspended = true; ctx.suspend().catch(() => {}); }
+      } else if (live.hidSuspended || ctx.state === 'interrupted') {
+        live.hidSuspended = false;
+        ctx.resume().catch(() => {});
+      }
+    } catch (e) { /* ignore */ }
+  }
+  // Volumes are 0..1; a 0..100 slider value is accepted too.
+  const normVol = (v, d) => { v = fin(Number(v), d); if (v > 2) v /= 100; return clamp(v, 0, 1); };
+
+  // ------------------------------------------------------------------ public API
+  const SFX = {
+    unlock() {
+      try {
+        if (!live) {
+          const C = window.AudioContext || window.webkitAudioContext;
+          if (!C) return;
+          let ctx;
+          try { ctx = new C({ latencyHint: 'interactive' }); } catch (e) { ctx = new C(); }
+          live = makeEngine(ctx, true);
+          live.clock = ctx.currentTime;
+          try { // iOS: a silent buffer inside the gesture opens the output
+            const sb = ctx.createBuffer(1, 1, ctx.sampleRate);
+            const s = ctx.createBufferSource();
+            s.buffer = sb;
+            s.connect(ctx.destination);
+            s.start(0);
+          } catch (e) { /* ignore */ }
+          if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', onVisibility);
+          if (wanted.id || wanted.opts) musicSet(live, wanted.id, ctx.currentTime + 0.05, wanted.opts);
+          wanted = { id: null, opts: null };
+        }
+        const ctx = live.ctx;
+        if (ctx.state !== 'running' && !(typeof document !== 'undefined' && document.hidden)) {
+          const p = ctx.resume();
+          if (p && p.catch) p.catch(() => {});
+        }
+        if (ctx.state !== 'running') armGestureResume();
+      } catch (e) { /* audio is optional */ }
+    },
+    play(name, opts) {
+      if (!live) return;
+      try {
+        // While the context is suspended (hidden tab, not yet resumed) its clock is frozen: drop the call,
+        // or a backlog would burst out on resume.
+        if (live.ctx.state !== 'running') return;
+        playAt(live, name, opts, now());
+      } catch (e) { /* never break the game */ }
+    },
+    stop(name) {
+      if (!live) return;
+      try {
+        const L = live.loops[name];
+        if (L) fadeLoop(live, L, live.ctx.currentTime);
+      } catch (e) { /* ignore */ }
+    },
+    music(trackId, opts) {
+      try {
+        const id = trackId === undefined || trackId === null ? null : String(trackId);
+        if (id !== null && !TRACKS[id]) return;
+        if (!live) {
+          wanted.id = id;
+          if (opts && typeof opts === 'object') wanted.opts = Object.assign(wanted.opts || {}, opts);
+          return;
+        }
+        musicSet(live, id, now() + 0.012, opts);
+      } catch (e) { /* ignore */ }
+    },
+    setMusicState(o) {
+      try {
+        if (!o || typeof o !== 'object') return;
+        if (!live) { wanted.opts = Object.assign(wanted.opts || {}, o); return; }
+        applyMusicOpts(live, o, live.ctx.currentTime);
+      } catch (e) { /* ignore */ }
+    },
+    setVolumes(v) {
+      try {
+        if (!v || typeof v !== 'object') return;
+        if (v.master !== undefined) VOL.master = normVol(v.master, VOL.master);
+        if (v.sfx !== undefined) VOL.sfx = normVol(v.sfx, VOL.sfx);
+        if (v.music !== undefined) VOL.music = normVol(v.music, VOL.music);
+        if (live) applyBusVolumes(live);
+      } catch (e) { /* ignore */ }
+    },
+    setMuted(b) {
+      MUTED = !!b;
+      try {
+        if (live) {
+          applyBusVolumes(live);
+          if (MUTED) for (const k in live.loops) fadeLoop(live, live.loops[k], live.ctx.currentTime);
+        }
+      } catch (e) { /* ignore */ }
+    },
+    isMuted() { return MUTED; },
+    isUnlocked() { return !!live; },
+    names() { return Object.keys(R); },
+
+    // ---- test hooks (harmless in play) ----
+    _names() { return Object.keys(R).sort(); },
+    // Render one sound (or 'music:<track>') into the given (Offline)AudioContext through the full mix chain.
+    _renderTest(ctx, name, opts) {
+      opts = opts || {};
+      const E = makeEngine(ctx, false);
+      E.clock = 0;
+      if (typeof name === 'string' && name.indexOf('music:') === 0) {
+        const id = name.slice(6);
+        if (!TRACKS[id]) return { ok: false, end: 0 };
+        applyMusicOpts(E, opts, 0);
+        const stopAt = fin(opts.stopAt, 4);
+        musicSet(E, id, 0.02, null);
+        E.clock = stopAt;
+        musicSchedule(E, stopAt);
+        musicSet(E, null, stopAt, null);
+        musicSchedule(E, stopAt + 2);
+        return { ok: true, end: stopAt + 1.3 };
+      }
+      const ok = playAt(E, name, opts, 0.02);
+      let end = 0.02;
+      E.voices.forEach((v) => { end = Math.max(end, v.end); });
+      E.dying.forEach((L) => { end = Math.max(end, L.stopAt); });
+      return { ok, end, voices: E.voices.length, loop: !!(R[name] && R[name].loop) };
+    },
+    // Render a timed script: [{t, name, opts} | {t, music: id|null, opts} | {t, state: {...}} | {t, stop: name}].
+    _renderScript(ctx, events) {
+      const E = makeEngine(ctx, false);
+      const evs = (events || []).slice().sort((a, b) => a.t - b.t);
+      let maxVoices = 0;
+      for (const ev of evs) {
+        const t = fin(ev.t, 0);
+        E.clock = t;
+        musicSchedule(E, t);
+        if (Object.prototype.hasOwnProperty.call(ev, 'music')) musicSet(E, ev.music, t, ev.opts);
+        else if (ev.state) applyMusicOpts(E, ev.state, t);
+        else if (ev.stop) { const L = E.loops[ev.stop]; if (L) fadeLoop(E, L, t); }
+        else playAt(E, ev.name, ev.opts || {}, t);
+        prune(E);
+        if (E.voices.length > maxVoices) maxVoices = E.voices.length;
+      }
+      const endT = ctx.length / ctx.sampleRate;
+      E.clock = endT;
+      musicSchedule(E, endT);
+      return Object.assign({ maxVoicesSeen: maxVoices, log: E.log.slice() }, E.stats);
+    },
+    _state() {
+      if (!live) return { unlocked: false, muted: MUTED, wanted: wanted.id };
+      return {
+        unlocked: true, state: live.ctx.state, muted: MUTED, time: live.ctx.currentTime,
+        voices: live.voices.length, loops: Object.keys(live.loops), dying: live.dying.length,
+        tracks: live.tracks.map((x) => x.id + (x.stopAt === Infinity ? '' : ':stopping')), current: live.cur ? live.cur.id : null,
+        music: Object.assign({}, live.ms, { exp: undefined }), stats: Object.assign({}, live.stats), ticking: !!timer,
+      };
+    },
+  };
+
+  G.SFX = SFX;
+})();

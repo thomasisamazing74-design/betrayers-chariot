@@ -1,0 +1,4693 @@
+window.G = window.G || {};
+/* BETRAYER'S CHARIOT - core.js
+ * The simulation: G.Game, the world object weapons.js and foes.js work through, and window.__GAME_DEBUG.
+ * Plain browser JS, no modules. Every cross-module call is guarded so a missing or broken module degrades
+ * the game instead of stopping it (CONTRACT).
+ */
+(function () {
+  'use strict';
+  const G = window.G;
+  const HAS_DOM = typeof document !== 'undefined' && typeof window !== 'undefined';
+  const TAU = Math.PI * 2;
+  const DEG = Math.PI / 180;
+  const EMPTY = Object.freeze({});
+  const STEP = 1 / 60;
+
+  /* ================================================================== small helpers */
+  function num(v, d) { return typeof v === 'number' && v === v && v !== Infinity && v !== -Infinity ? v : d; }
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function smooth(t) { t = clamp01(t); return t * t * (3 - 2 * t); }
+  function dist(ax, ay, bx, by) { const dx = ax - bx, dy = ay - by; return Math.sqrt(dx * dx + dy * dy); }
+  function dist2(ax, ay, bx, by) { const dx = ax - bx, dy = ay - by; return dx * dx + dy * dy; }
+  function angNorm(a) { a %= TAU; if (a > Math.PI) a -= TAU; else if (a < -Math.PI) a += TAU; return a; }
+  function angDiff(a, b) { return Math.abs(angNorm(a - b)); }
+  /** An angle given in degrees (anything beyond a full turn) or radians, returned in radians. */
+  function angU(a, d) { a = num(a, d); return Math.abs(a) > TAU + 0.01 ? a * DEG : a; }
+  /** A cone or arc spread: degrees when > pi (no spread is wider than a half turn in radians), else radians. */
+  function spreadU(s, d) { s = num(s, d); return s > Math.PI + 0.01 ? s * DEG : s; }
+  function segDist2(px, py, x1, y1, x2, y2) {
+    const vx = x2 - x1, vy = y2 - y1, l2 = vx * vx + vy * vy;
+    let t = l2 > 0 ? ((px - x1) * vx + (py - y1) * vy) / l2 : 0;
+    t = clamp01(t);
+    return dist2(px, py, x1 + vx * t, y1 + vy * t);
+  }
+  function compact(arr, keep) {
+    let j = 0;
+    for (let i = 0; i < arr.length; i++) { const o = arr[i]; if (keep(o)) arr[j++] = o; }
+    arr.length = j;
+  }
+  function nowMs() { return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now(); }
+  function isPierceAll(p) { return p === Infinity || (typeof p === 'number' && p >= 999); }
+
+  const WARNED = {};
+  const BROKEN = {};
+  function warn(key, err) {
+    const n = (WARNED[key] = (WARNED[key] || 0) + 1);
+    if (n <= 3 && typeof console !== 'undefined' && console.warn) {
+      const at = err && err.stack ? String(err.stack).split('\n').slice(1, 3).map(l => l.trim()).join(' | ') : '';
+      console.warn('[core] ' + key + ':', err && err.message ? err.message : err, at);
+    }
+    return n;
+  }
+  /** Calls fn guarded; after 30 failures under one key it is marked broken and skipped. */
+  function safe(key, fn, self, a, b, c, d) {
+    if (BROKEN[key] || typeof fn !== 'function') return undefined;
+    try { return fn.call(self, a, b, c, d); } catch (err) {
+      // the step and the render are never switched off: a bug there must not freeze the game
+      if (warn(key, err) >= 30 && key !== 'step' && key !== 'render') { BROKEN[key] = true; warn(key + ' disabled after repeated errors', ''); }
+      return undefined;
+    }
+  }
+
+  /* ================================================================== data access */
+  const DA = () => G.DATA || null;
+  function V() { return (G.DATA && G.DATA.VIEW) || FALLBACK_VIEW; }
+  const FALLBACK_VIEW = { w: 960, h: 540, top: 0, horizonY: 205, skyTop: 70, skyBottom: 270, roadTop: 300, roadBottom: 510, lanes: [335, 405, 475], laneHeight: 70, unitsPerMetre: 10 };
+  function dget(path, d) {
+    let o = G.DATA;
+    const parts = path.split('.');
+    for (let i = 0; i < parts.length; i++) { if (o == null) return d; o = o[parts[i]]; }
+    return o === undefined ? d : o;
+  }
+  function runnerDef(id) { const r = dget('RUNNERS', null); return (r && r[id]) || null; }
+  function weaponDef(id) {
+    const W = dget('WEAPONS', null), E = dget('EVOLUTIONS', null);
+    if (W && W[id]) return W[id];
+    if (E && E[id] && W) return W[E[id].base] || null;
+    return null;
+  }
+  function abilityDef(id) { const A = dget('ABILITIES', null); return (A && A[id]) || null; }
+  function enemyDef(id) { const E = dget('ENEMIES', null); return (E && E[id]) || null; }
+  function bossDef(id) { const B = dget('BOSSES', null); return (B && B[id]) || null; }
+  function H(dkm) { return G.DATA && G.DATA.H ? G.DATA.H(dkm) : 1 + 0.6 * dkm + 0.06 * dkm * dkm; }
+  function Dm(dkm) { return G.DATA && G.DATA.Dm ? G.DATA.Dm(dkm) : Math.min(3.5, 1 + 0.1 * dkm); }
+  function coinScale(dkm) { return G.DATA && G.DATA.coinScale ? G.DATA.coinScale(dkm) : 1 + 0.2 * dkm; }
+  function fmt(tpl, vars) { return G.DATA && G.DATA.fmt ? G.DATA.fmt(tpl, vars) : String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (vars && vars[k] !== undefined ? String(vars[k]) : m)); }
+  function upper(s) { return String(s || '').toUpperCase(); }
+
+  /* ================================================================== core state (lives across runs) */
+  const S = {
+    canvas: null, ctx: null, hooks: {}, inited: false,
+    cssW: 960, cssH: 540, dpr: 1, view: { w: 960, h: 540, scale: 1, originY: 0, offsetX: 0, offsetY: 0 },
+    phone: false, coarse: false, lowDpr: false, reducedMotion: false,
+    lastNow: 0, acc: 0, raf: 0, frameDt: 1 / 60,
+    perf: { sum: 0, n: 0, t: 0, upT: 0, fpsT: 0, fpsN: 0 }, fps: 60, enemyCap: 80, enemyCapBase: 80,
+    debugSpeed: 1, god: false, nextSeed: null,
+    settings: null, settingsFromCfg: false, settingsT: 0,
+    keys: {}, drag: null, touches: {}, touchCount: 0, lastTouchDown: 0,
+    idleT: 0, idleScroll: 0, idleBiome: 'argos',
+    lastHud: null, vignette: null, vignetteKey: '',
+  };
+  let R = null;            // the current run (null before the first run)
+  const W = {};            // the world object, built once (CONTRACT)
+
+  /* ================================================================== settings */
+  function getSave() {
+    try {
+      if (G.UI && typeof G.UI.getSave === 'function') return G.UI.getSave();
+      if (G.UI && G.UI.debug && typeof G.UI.debug.getSave === 'function') return G.UI.debug.getSave();
+    } catch (err) { /* no save available */ }
+    return null;
+  }
+  function uiSettings() {
+    try { if (G.UI && typeof G.UI.getSettings === 'function') return G.UI.getSettings(); } catch (err) { /* ignore */ }
+    const sv = getSave();
+    return sv && sv.settings ? sv.settings : null;
+  }
+  function readSettings(cfg) {
+    const base = Object.assign({ sfx: 0.8, music: 0.7, shake: 'on', flashes: 'on', shortTurnings: false, autopilot: false, touchSens: 1.25, damageNumbers: true }, dget('SETTINGS_DEFAULTS', {}));
+    let s = null;
+    if (cfg && cfg.settings && typeof cfg.settings === 'object') { s = cfg.settings; S.settingsFromCfg = true; }
+    else {
+      S.settingsFromCfg = false;
+      s = uiSettings();
+    }
+    S.settings = Object.assign(base, S.settings && !s ? S.settings : {}, s || {});
+  }
+  function refreshSettings(dt) {
+    S.settingsT -= dt;
+    if (S.settingsT > 0 || S.settingsFromCfg) return;
+    S.settingsT = 1.5;
+    const st = uiSettings();
+    if (st) S.settings = Object.assign(S.settings || {}, st);
+  }
+  function setting(k, d) { const s = S.settings; return s && s[k] !== undefined ? s[k] : d; }
+  function shakeFactor() {
+    const v = setting('shake', 'on');
+    if (v === 'off' || v === false) return 0;
+    if (v === 'reduced' || S.reducedMotion) return num(dget('JUICE.shake.reduced', 0.5), 0.5);
+    return 1;
+  }
+  function flashesOn() { const v = setting('flashes', 'on'); return v !== 'reduced' && v !== 'off' && v !== false; }
+
+  /* ================================================================== view sizing (DESIGN §3.3) */
+  function fallbackComputeView(cssW, cssH) {
+    const a = cssW / cssH;
+    let w, h, scale;
+    if (a >= 1) { h = 540; w = clamp(Math.round(540 * a), 540, 960); scale = cssH / 540; if (540 * a >= 960) scale = Math.min(cssW / 960, cssH / 540); }
+    else { w = 540; scale = cssW / 540; h = clamp(cssH / scale, 540, 840); }
+    if (cssH / scale < 540) scale = cssH / 540;
+    const originY = 540 - h;
+    return { w, h, scale, originY, offsetX: (cssW - w * scale) / 2, offsetY: (cssH - h * scale) / 2 - originY * scale };
+  }
+  function resize() {
+    const cv = S.canvas;
+    if (!cv) return;
+    let cssW = 0, cssH = 0;
+    try { const r = cv.getBoundingClientRect(); cssW = r.width; cssH = r.height; } catch (err) { /* detached canvas */ }
+    if (!(cssW > 2) || !(cssH > 2)) { cssW = cv.clientWidth || (HAS_DOM ? window.innerWidth : 960) || 960; cssH = cv.clientHeight || (HAS_DOM ? window.innerHeight : 540) || 540; }
+    S.cssW = cssW; S.cssH = cssH;
+    let v = null;
+    try { v = G.DATA && G.DATA.computeView ? G.DATA.computeView(cssW, cssH) : null; } catch (err) { warn('computeView', err); }
+    if (!v) v = fallbackComputeView(cssW, cssH);
+    S.view = v;
+    const VV = G.DATA && G.DATA.VIEW;
+    if (VV) { VV.w = v.w; VV.h = v.h; VV.top = v.originY; }
+    let coarse = false;
+    try { coarse = HAS_DOM && window.matchMedia ? window.matchMedia('(pointer:coarse)').matches : false; } catch (err) { coarse = false; }
+    S.coarse = coarse;
+    const phoneW = num(dget('CAPS.phoneWidth', 600), 600);
+    const wasPhone = S.phone;
+    S.phone = cssW < phoneW || coarse;
+    const base = S.phone ? num(dget('CAPS.enemies.phone', 50), 50) : num(dget('CAPS.enemies.desktop', 80), 80);
+    if (base !== S.enemyCapBase || wasPhone !== S.phone) { S.enemyCapBase = base; S.enemyCap = base; }
+    applyDpr();
+    S.vignetteKey = '';
+    if (R && R.runner) clampRunnerToBox(R.runner, true);
+  }
+  function applyDpr() {
+    const cv = S.canvas;
+    if (!cv) return;
+    let dpr = HAS_DOM ? num(window.devicePixelRatio, 1) : 1;
+    dpr = Math.min(dpr, num(dget('PERF.dprCap', 2), 2));
+    if (S.phone && S.lowDpr) dpr = Math.min(dpr, num(dget('PERF.phoneDpr', 1.5), 1.5));
+    dpr = Math.max(0.5, dpr);
+    S.dpr = dpr;
+    const bw = Math.max(1, Math.round(S.cssW * dpr)), bh = Math.max(1, Math.round(S.cssH * dpr));
+    if (cv.width !== bw) cv.width = bw;
+    if (cv.height !== bh) cv.height = bh;
+  }
+  /** The chariot box (DESIGN §3.4), shrunk to the bridge while one is crossed (§8.4). */
+  function getBox() {
+    const vw = V().w;
+    const C = dget('CHARIOT', null) || { boxX0: 0.12, boxX1: 0.55, boxY0: 312, boxY1: 500 };
+    let y0 = C.boxY0, y1 = C.boxY1;
+    if (R && R.bridge > 0) {
+      const ev = dget('EVENTS.bridge', null);
+      const top = ev ? num(ev.roadTop, 342) : 342, bot = ev ? num(ev.roadBottom, 468) : 468;
+      const k = smooth(R.bridge);
+      y0 = lerp(y0, top + 12, k); y1 = lerp(y1, bot - 10, k);
+    }
+    return { x0: C.boxX0 * vw, x1: C.boxX1 * vw, y0, y1 };
+  }
+  function clampRunnerToBox(r, hard) {
+    const b = getBox();
+    if (hard || !(r.freeMove > 0)) {
+      r.x = clamp(r.x, b.x0, b.x1); r.y = clamp(r.y, b.y0, b.y1);
+    }
+  }
+
+  /* ================================================================== audio and events */
+  function sfx(name, opts) {
+    if (!name) return;
+    try { if (G.SFX && typeof G.SFX.play === 'function') G.SFX.play(name, opts); } catch (err) { warn('sfx', err); }
+  }
+  function sfxStop(name) { try { if (G.SFX && typeof G.SFX.stop === 'function') G.SFX.stop(name); } catch (err) { warn('sfx.stop', err); } }
+  function music(track) {
+    if (R) R.musicTrack = track;
+    try { if (G.SFX && typeof G.SFX.music === 'function') G.SFX.music(track); } catch (err) { warn('music', err); }
+  }
+  function musicState() {
+    if (!R) return;
+    try {
+      if (G.SFX && typeof G.SFX.setMusicState === 'function') {
+        G.SFX.setMusicState({ leg: R.leg, runnerId: R.runnerId, bossId: R.boss ? R.boss.id : null, enemies: R.enemyCount, airborne: R.boss ? bossAirborne(R.boss) : false });
+      }
+    } catch (err) { warn('setMusicState', err); }
+  }
+  function emit(evt) {
+    const h = S.hooks && S.hooks.onEvent;
+    if (typeof h === 'function') safe('hooks.onEvent', h, S.hooks, evt);
+  }
+  function banner(text, kind, life) {
+    if (!R || !text) return;
+    R.banners.push({ text: String(text), kind: kind || 'banner', t: 0, life: num(life, 2.6) });
+    if (R.banners.length > 4) R.banners.shift();
+    if (kind !== 'caption' && kind !== 'name') emit({ type: 'banner', text: String(text) });
+  }
+
+  /* ================================================================== runner stats (DESIGN §4.0 stacking) */
+  function oathLevel(rid) {
+    if (!R) return 0;
+    const ru = R.runnerUpgrades && R.runnerUpgrades[rid];
+    if (!ru) return 0;
+    return Math.max(0, num(ru['oath_' + rid], num(ru.oath, 0)));
+  }
+  function oathFx(rid) {
+    const d = { maxHpMult: 1, slotABonus: 0, alkaiosStartLevel: 1, damageBonus: 0, abilityChargeMult: 1, shadeDamageMult: 1 };
+    const lvl = oathLevel(rid);
+    if (!lvl || !G.DATA || !G.DATA.oathEffects) return d;
+    return Object.assign(d, safe('oathEffects', G.DATA.oathEffects, G.DATA, rid, lvl) || {});
+  }
+  function blessingSum() {
+    const out = {};
+    if (!G.DATA || !G.DATA.blessingEffect) return out;
+    for (const id in R.blessings) {
+      const lv = R.blessings[id];
+      if (!(lv > 0)) continue;
+      const e = safe('blessingEffect', G.DATA.blessingEffect, G.DATA, id, lv) || {};
+      for (const k in e) out[k] = (out[k] || 0) + num(e[k], 0);
+    }
+    return out;
+  }
+  function computeStats() {
+    if (!R) return;
+    const r = R.runner;
+    const def = runnerDef(R.runnerId) || {};
+    const bs = def.stats || {};
+    const cs = R.cfgStats || {};
+    const B = blessingSum();
+    const oath = oathFx(R.runnerId);
+    const s = r.stats;
+    const momentum = G.DATA && G.DATA.momentum ? G.DATA.momentum(R.turnings) : 0;
+    s.might = num(bs.might, 1);
+    s.haste = num(bs.haste, 1);
+    s.momentum = momentum;
+    s.damageSum = (num(cs.damageMult, 1) - 1) + num(B.damageMult, 0) + num(oath.damageBonus, 0) + momentum;
+    s.damageBase = s.might;
+    s.damageMult = s.damageBase * (1 + s.damageSum);
+    const red = (1 - num(cs.cooldownMult, 1)) - num(B.cooldownMult, 0);
+    const capRed = num(dget('RUNNER_RULES.cooldownReductionCap', 0.5), 0.5);
+    s.cooldownMult = s.haste * Math.max(1 - capRed, 1 - red);
+    s.speedMult = num(cs.speedMult, 1) + num(B.speedMult, 0);
+    s.move = num(bs.move, num(bs.speed, 200)) * s.speedMult;
+    s.speed = s.move;
+    s.areaMult = num(cs.areaMult, 1) + num(B.areaMult, 0);
+    const cm = cs.magnetMult != null ? num(cs.magnetMult, 1) : (num(cs.magnet, 1) <= 5 ? num(cs.magnet, 1) : 1);
+    s.magnetMult = cm + num(B.magnetMult, 0);
+    s.magnet = num(bs.magnet, 80) * s.magnetMult;
+    s.coinMult = num(cs.coinMult, 1) + num(B.coinMult, 0);
+    s.xpMult = num(cs.xpMult, 1) + num(B.xpMult, 0);
+    s.armor = num(bs.armor, num(bs.armour, 0)) + num(cs.armor, num(cs.armour, 0)) + num(B.armor, 0);
+    s.armour = s.armor;
+    s.regen = num(cs.regen, 0) + num(B.regen, 0);
+    s.luck = num(bs.luck, 0) + num(cs.luck, 0) + num(B.luck, 0);
+    s.critChance = num(bs.crit, num(dget('RUNNER_RULES.defaultCrit', 0.05), 0.05)) + num(B.critChance, 0);
+    s.critMult = num(dget('RUNNER_RULES.critMult', 2), 2);
+    s.countAdd = num(B.countAdd, 0);
+    s.pierceAdd = num(B.pierceAdd, 0);
+    s.knockMult = 1 + num(B.knockMult, 0);
+    s.projSpeedMult = 1 + num(B.projSpeedMult, 0);
+    s.durationMult = 1 + num(B.durationMult, 0);
+    s.eliteDamageMult = num(B.eliteDamageMult, 0);
+    s.cheatDeath = num(B.cheatDeath, 0);
+    s.bossDamageMult = num(def.bossDamageMult, 1);
+    s.abilityChargeMult = num(oath.abilityChargeMult, 1);
+    s.bossCoinMult = num(cs.bossCoinMult, 1);
+    s.shadeMult = 1;
+    s.fireRateMult = 1;
+    // temporary buffs from abilities (world.addBuff)
+    for (let i = 0; i < R.buffs.length; i++) {
+      const b = R.buffs[i];
+      if (!b.stat) continue;
+      if (b.stat === 'fireRate' || b.stat === 'fireRateMult') { s.fireRateMult *= 1 + num(b.add, 0) + (num(b.mult, 1) - 1); continue; }
+      if (typeof s[b.stat] !== 'number') s[b.stat] = 0;
+      s[b.stat] = s[b.stat] * num(b.mult, 1) + num(b.add, 0);
+      if (b.stat === 'damageSum') s.damageMult = s.damageBase * (1 + s.damageSum);
+    }
+    if (s.fireRateMult !== 1) s.cooldownMult /= Math.max(0.1, s.fireRateMult);
+    const hpMult = num(cs.maxHpMult, 1) + num(B.maxHpMult, 0) + (num(oath.maxHpMult, 1) - 1);
+    const newMax = Math.max(1, Math.round(num(bs.hp, 100) * hpMult));
+    if (r.maxHp && newMax > r.maxHp) r.hp += newMax - r.maxHp;
+    r.maxHp = newMax;
+    if (r.hp > r.maxHp) r.hp = r.maxHp;
+    r.speed = s.move;
+    R.statsDirty = false;
+  }
+
+  /* ================================================================== weapons owned by the runner */
+  const SLOT_ORDER = { A: 0, B: 1, C: 2, D: 3 };
+  function makeWeapon(id, level, evolved) {
+    const E = dget('EVOLUTIONS', {});
+    if (E[id] && E[id].base) { id = E[id].base; evolved = true; }
+    const def = weaponDef(id);
+    const evoId = def && def.evolution ? def.evolution.id : null;
+    const w = { id, level: clamp(Math.floor(num(level, 1)), 1, def ? num(def.maxLevel, 5) : 5), evolved: !!(evolved && evoId), timer: 0.3, stats: null, mem: {}, slot: def ? def.slot : null, def, evoId };
+    refreshWeaponStats(w);
+    return w;
+  }
+  function refreshWeaponStats(w) {
+    let st = null;
+    if (G.DATA && G.DATA.weaponStats) st = safe('weaponStats', G.DATA.weaponStats, G.DATA, w.id, w.level, w.evolved);
+    w.stats = st || { damage: 10, cooldown: 1, speed: 600, pierce: 0, radius: 6, count: 1, area: 60, range: 520, tick: 0.5, duration: 2 };
+    w.kind = w.evolved && w.evoId ? w.evoId : w.id;
+  }
+  function weaponImpl(w) {
+    const I = G.WEAPONS_IMPL;
+    if (!I || typeof I !== 'object') return null;
+    return (w.evolved && w.evoId && I[w.evoId] && !I[w.evoId].__shared ? I[w.evoId] : null) || I[w.id] || (w.evoId ? I[w.evoId] : null) || null;
+  }
+  function findWeapon(id) {
+    if (!R) return null;
+    for (let i = 0; i < R.weapons.length; i++) if (R.weapons[i].id === id) return R.weapons[i];
+    return null;
+  }
+  function sortWeapons() { R.weapons.sort((a, b) => num(SLOT_ORDER[a.slot], 9) - num(SLOT_ORDER[b.slot], 9)); }
+  function resetWeapon(w, wrld) {
+    const impl = weaponImpl(w);
+    if (impl && impl.reset) safe('weapon.reset:' + w.id, impl.reset, impl, w, wrld || W);
+  }
+  /** Sets a weapon of the current runner to a level (0 removes it); returns the weapon or null. */
+  function setWeaponLevel(id, level, evolved) {
+    const E = dget('EVOLUTIONS', {});
+    if (E[id] && E[id].base) { id = E[id].base; evolved = true; }
+    const def = weaponDef(id);
+    if (!def) return null;
+    let w = findWeapon(id);
+    level = Math.floor(num(level, 1));
+    if (level <= 0) {
+      if (w) {
+        R.weapons.splice(R.weapons.indexOf(w), 1);
+        // weapons.js tags what it makes with weapon: <base id> (Shade and Borrowed Gift copies carry shade/borrowed)
+        const mine = o => o._weapon === w || (o.weapon === w.id && !o.shade && !o.borrowed);
+        compact(R.allies, a => !mine(a));
+        compact(R.pshots, p => !mine(p));
+      }
+      return null;
+    }
+    if (!w) { w = makeWeapon(id, level, evolved); R.weapons.push(w); sortWeapons(); }
+    else {
+      w.level = clamp(level, 1, num(def.maxLevel, 5));
+      if (evolved != null) w.evolved = !!(evolved && w.evoId);
+      refreshWeaponStats(w);
+    }
+    resetWeapon(w, W);
+    return w;
+  }
+  function slotLevels() {
+    const out = {};
+    for (let i = 0; i < R.weapons.length; i++) { const w = R.weapons[i]; if (w.slot) out[w.slot] = { id: w.id, level: w.level, evolved: w.evolved }; }
+    return out;
+  }
+
+  /* ================================================================== abilities */
+  function makeAbility(rid, charged) {
+    const def = runnerDef(rid);
+    const ad = def && def.ability ? (abilityDef(def.ability.id) || def.ability) : null;
+    if (!ad) return null;
+    return { id: ad.id, runnerId: rid, name: ad.name || ad.id, charge: charged ? 1 : 0, active: false, timeLeft: 0, mem: {}, def: ad };
+  }
+  function abilityImpl(a) { const I = G.ABILITIES_IMPL; return a && I && typeof I === 'object' ? I[a.id] || null : null; }
+  function useAbility() {
+    if (!R || R.ended || R.modal || R.turning || R.runnerDead) return false;
+    const a = R.ability;
+    if (!a || a.charge < 1) return false;
+    const impl = abilityImpl(a);
+    if (!impl || typeof impl.use !== 'function') return false;
+    const ok = safe('ability.use:' + a.id, impl.use, impl, a, W);
+    if (ok) {
+      a.charge = 0;
+      R.abilityUses++;
+      // weapons.js plays ability_<runnerId> itself (its use() wrapper)
+      R.runner.anim = 'ability'; R.runner.animT = 0;
+      return true;
+    }
+    return false;
+  }
+
+  /* ================================================================== the boss bag (DESIGN §5.6) */
+  function bagWeight(id) {
+    try { return G.DATA.bossBagWeight ? G.DATA.bossBagWeight(id, R.met) : 1; } catch (err) { return 1; }
+  }
+  function canBeBoss(id) { return !!bossDef(id) && dget('BOSS_BAG.never', ['alkaios']).indexOf(id) < 0; }
+  function drawFromBag(exclude) {
+    let pool = R.bag.filter(id => id !== exclude && canBeBoss(id));
+    if (!pool.length) {
+      R.bag = dget('BOSS_BAG.refill', Object.keys(dget('BOSSES', {}))).filter(id => id !== exclude && canBeBoss(id));
+      pool = R.bag.slice();
+    }
+    if (!pool.length) return null;
+    let tot = 0;
+    for (let i = 0; i < pool.length; i++) tot += bagWeight(pool[i]);
+    let x = R.rng() * tot, pick = pool[pool.length - 1];
+    for (let i = 0; i < pool.length; i++) { x -= bagWeight(pool[i]); if (x < 0) { pick = pool[i]; break; } }
+    R.bag.splice(R.bag.indexOf(pick), 1);
+    return pick;
+  }
+  function planBoss() {
+    const first = dget('BOSS_BAG.first', 'deianira');
+    if (R.leg === 1 && R.runnerId !== first && canBeBoss(first)) { R.plannedBoss = first; if (R.bag.indexOf(first) >= 0) R.bag.splice(R.bag.indexOf(first), 1); }
+    else R.plannedBoss = drawFromBag(R.runnerId);
+  }
+
+  /* ================================================================== legs, biomes and events (DESIGN §8) */
+  function biomeFor(n) {
+    try { if (G.DATA.biomeForLeg) return G.DATA.biomeForLeg(n); } catch (err) { warn('biomeForLeg', err); }
+    const B = dget('BIOMES', [{ id: 'argos', name: 'Argos', events: [] }]);
+    return B[(n - 1) % B.length];
+  }
+  function setupLeg(n, fromTurning) {
+    R.leg = n;
+    R.legStart = R.distance;
+    R.legRoad = 0;
+    R.legLen = G.DATA.legLength ? G.DATA.legLength(n, R.firstRunEver) : Math.min(2600, 1400 + 200 * (n - 1));
+    R.warned = false;
+    R.warnT = 0;
+    R.stage = 'road';
+    R.mercyUsed = 0;
+    R.cheatDeathUsed = false;
+    const prev = R.biome;
+    R.biome = biomeFor(n);
+    if (fromTurning && prev && prev.id !== R.biome.id) { R.biomeFrom = prev.id; R.biomeBlendT = 0; }
+    else { R.biomeFrom = null; R.biomeBlendT = 99; }
+    R.events = rollEvents(n);
+    emit({ type: 'biome', biomeId: R.biome.id });
+  }
+  function eventType(id) { const e = dget('EVENTS.' + id, null); return e ? e.type : null; }
+  function rollEvents(n) {
+    const EV = dget('EVENTS', {}), ER = dget('EVENT_RULES', {}), order = dget('EVENT_ORDER', Object.keys(EV));
+    const at = Array.isArray(ER.at) ? ER.at : [0.25, 0.5, 0.75];
+    const hazards = ER.hazardTypes || ['hazard'], gifts = ER.giftTypes || ['gift'];
+    const forced = (ER.forced || {})[R.biome && R.biome.id];
+    const out = [];
+    let last = R.lastEventType || null, giftN = 0;
+    for (let i = 0; i < at.length; i++) {
+      const dAt = R.distance + at[i] * R.legLen;
+      let id = null;
+      if (forced && Math.abs(num(forced.at, -1) - at[i]) < 1e-6 && EV[forced.id]) id = forced.id;
+      else {
+        const cands = [];
+        let tot = 0;
+        for (let k = 0; k < order.length; k++) {
+          const eid = order[k];
+          const ty = eventType(eid);
+          if (ER.noHazardsInARow !== false && hazards.indexOf(last) >= 0 && hazards.indexOf(ty) >= 0) continue;
+          if (i === at.length - 1 && giftN < num(ER.minGiftsPerLeg, 1) && gifts.indexOf(ty) < 0) continue;
+          if (forced && forced.id === eid) continue;
+          let wgt = 0;
+          try { wgt = G.DATA.eventWeight ? G.DATA.eventWeight(eid, R.biome.id, dAt) : num(EV[eid].weight, 1); } catch (err) { wgt = 0; }
+          if (wgt > 0) { cands.push([eid, wgt]); tot += wgt; }
+        }
+        if (cands.length) {
+          let x = R.rng() * tot;
+          id = cands[cands.length - 1][0];
+          for (let k = 0; k < cands.length; k++) { x -= cands[k][1]; if (x < 0) { id = cands[k][0]; break; } }
+        }
+      }
+      if (!id) continue;
+      const ty = eventType(id);
+      if (gifts.indexOf(ty) >= 0) giftN++;
+      last = ty;
+      out.push({ at: at[i], id, fired: false });
+    }
+    R.lastEventType = last;
+    return out;
+  }
+
+  /* ================================================================== run start */
+  function newRunner() {
+    return { id: null, name: '', x: 0, y: 405, px: 0, py: 405, vx: 0, vy: 0, radius: num(dget('RUNNER_RULES.hitRadius', 16), 16), hp: 1, maxHp: 1, stats: {}, facing: 1, invuln: 0, blinkHz: 10, status: {}, shield: 0, shieldT: 0, freeMove: 0, pushX: 0, pushY: 0, anim: 'ride', animT: 0, flashT: 0, zoneSlow: 0, isRunner: true };
+  }
+  function startRun(cfg) {
+    if (!G.DATA) { warn('startRun', 'G.DATA is missing; cannot start a run'); return false; }
+    cfg = cfg || {};
+    if (R && !R.ended) { cleanupLoops(); }
+    readSettings(cfg);
+    const DD = G.DATA;
+    const sv = getSave();
+    const base = safe('runConfigStats', DD.runConfigStats, DD, {}) || {};
+    const cs = Object.assign({}, base, cfg.stats || {});
+    let seed = cfg.seed != null ? cfg.seed : S.nextSeed != null ? S.nextSeed : ((Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0);
+    seed = (num(Number(seed), 1) >>> 0) || 1;
+    S.nextSeed = null;
+    const runsPlayed = cfg.runsPlayed != null ? num(cfg.runsPlayed, 0) : sv ? num(sv.runsPlayed, num(sv.stats && sv.stats.runs, 0)) : 0;
+    const firstRunEver = cfg.firstRunEver != null ? !!cfg.firstRunEver : runsPlayed === 0;
+    const startRunner = runnerDef(cfg.startRunner) ? cfg.startRunner : DD.FIRST_RUNNER || 'alkaios';
+    const met = Array.isArray(cfg.metRunners) ? cfg.metRunners.slice() : (sv && Array.isArray(sv.met) ? sv.met.slice() : [DD.FIRST_RUNNER || 'alkaios']);
+    const seenB = Object.assign({}, (sv && sv.seenBetrayal) || {}, cfg.seenBetrayal || {});
+    const rng = DD.makeRng ? DD.makeRng(seed) : Math.random;
+    R = {
+      cfg, seed, rng, cfgStats: cs, runnerUpgrades: cfg.runnerUpgrades || (sv && sv.runnerUpgrades) || {},
+      met, metAtStart: met.slice(), seenBetrayal: seenB, firstRunEver, runsPlayed,
+      t: 0, timeSec: 0, stepId: 0, distance: 0, leg: 1, legStart: 0, legRoad: 0, legLen: 1400, stage: 'road', warned: false, warnT: 0,
+      runner: newRunner(), runnerId: null, level: 1, xp: 0, coins: 0, kills: 0, chain: [], chainSpans: [], shades: [], blessings: {}, weapons: [], ability: null,
+      rerolls: Math.max(0, Math.floor(num(cs.rerolls, num(dget('LEVELUP.baseRerolls', 2), 2)))), revives: Math.max(0, Math.floor(num(cs.revives, 0))), turnings: 0,
+      bag: dget('BOSS_BAG.pool', []).slice(), plannedBoss: null, boss: null, biome: null, biomeFrom: null, biomeBlendT: 99, lastEventType: null, events: [],
+      enemies: [], eshots: [], pshots: [], allies: [], pickups: [], tgs: [], zones: [], rings: [], fx: [], nums: [], incoming: [], banners: [],
+      buffs: [], instances: {}, tgLog: [], tempo: {}, uid: 1, enemyCount: 0, delayed: [], props: {},
+      dir: { budget: 0, pending: null, pendingCost: 0, pendingT: 0, roadTime: 0, surgeLeft: 0, rampT: 99, pauseT: 0, ambushLead: 0 },
+      offers: [], urns: [], offerDelay: 0, choices: null, choiceOffer: null, levelEase: -1,
+      modal: null, turning: null, nameCard: null,
+      trauma: 0, killTrauma: 0, hitstop: 0, flash: 0, slow: 1, scroll: 0, scrollX: 0,
+      runnerDead: false, killedBy: null, ended: false, result: null,
+      autopilot: !!cfg.autopilot || !!setting('autopilot', false), ap: { frame: 0, tx: null, ty: null, safeY: null, abilityT: 0, pickT: 0 }, manualT: 0,
+      storm: 0, stormT: 0, bridge: 0, bridgeT: 0, amphoraT: 0, ambushT: 0, oasisRegenT: 0, sirens: null, giftBearer: false,
+      mercyUsed: 0, mercyT: 0, cheatDeathUsed: false, mercyMinHp: firstRunEver, milestoneNext: num(dget('ROAD.milestoneEvery', 500), 500),
+      coinsBy: { enemies: 0, bosses: 0, freeings: 0, milestones: 0, events: 0, chain: 0, other: 0 },
+      abilityUses: 0, statsDirty: true, musicTrack: null, bossIntroSeen: !!(cfg.seenBossIntro != null ? cfg.seenBossIntro : sv && sv.seenBossIntro),
+      debugAuto: false, lastHurtT: -9, heartbeatT: 0, clewT: 0, prevPhase: null,
+    };
+    W.rng = R.rng;
+    W.runner = R.runner;
+    W.enemies = R.enemies;
+    W.projectiles = R.pshots;
+    W.enemyShots = R.eshots; W.hostileShots = R.eshots; W.enemyProjectiles = R.eshots;
+    W.allies = R.allies;
+    W.pickups = R.pickups;
+    W.telegraphs = R.tgs;
+    W.zones = R.zones;
+    W.rings = R.rings;
+    W.boss = null;
+    takeReins(startRunner, null);
+    R.chain.push(startRunner);
+    R.chainSpans.push({ id: startRunner, from: 0, to: null });
+    if (met.indexOf(startRunner) < 0) met.push(startRunner);
+    setupLeg(1, false);
+    planBoss();
+    // Victor's Laurel: free level-ups at 0 m (DESIGN §11.3)
+    const startLevel = Math.max(1, Math.floor(num(cs.startLevel, 1)));
+    if (startLevel > 1) { R.level = startLevel; for (let i = 1; i < startLevel; i++) R.offers.push({ type: 'level' }); R.offerDelay = 0.6; }
+    R.runner.hp = R.runner.maxHp;
+    music('run');
+    musicState();
+    S.acc = 0;
+    return true;
+  }
+  /** Puts runner rid at the reins. carry: null at run start, else the hand-off carry {slots, evolvedA}. */
+  function takeReins(rid, carry) {
+    const def = runnerDef(rid);
+    R.runnerId = rid;
+    const r = R.runner;
+    r.id = rid; r.name = def ? def.name : rid;
+    r.status = {}; r.shield = 0; r.shieldT = 0; r.freeMove = 0; r.pushX = 0; r.pushY = 0; r.vx = 0; r.vy = 0;
+    const vw = V().w;
+    r.x = num(dget('CHARIOT.startX', 0.3), 0.3) * vw; r.y = num(dget('CHARIOT.startY', 405), 405);
+    r.px = r.x; r.py = r.y;
+    R.buffs.length = 0;
+    R.weapons.length = 0;
+    const slots = def && def.slots ? def.slots : {};
+    const oath = oathFx(rid);
+    if (!carry) {
+      const a = def && (def.startWeapon || slots.A);
+      if (a) R.weapons.push(makeWeapon(a, Math.max(1, num(oath.alkaiosStartLevel, 1)), false));
+    } else {
+      const maxL = num(dget('HANDOFF.carry.slotMaxLevel', 5), 5);
+      ['A', 'B', 'C', 'D'].forEach(sl => {
+        const wid = slots[sl];
+        if (!wid) return;
+        const old = carry.slots[sl];
+        let lvl = old ? old.level : 0;
+        let evo = false;
+        if (sl === 'A') {
+          lvl = Math.max(num(dget('HANDOFF.carry.slotAMinLevel', 1), 1), lvl);
+          if (old && old.evolved) { lvl = maxL; evo = true; }
+          lvl = Math.min(maxL, lvl + num(oath.slotABonus, 0));
+        }
+        if (lvl > 0) R.weapons.push(makeWeapon(wid, lvl, evo));
+      });
+    }
+    sortWeapons();
+    R.statsDirty = true;
+    computeStats();
+    r.hp = r.maxHp;
+    R.ability = makeAbility(rid, !!carry);
+    R.trait = def && def.trait ? def.trait.id : null;
+    R.traitDef = def && def.trait ? Object.assign({}, def.trait, dget('TRAITS.' + (def.trait.id || ''), {})) : null;
+    R.giftBearer = R.trait === 'gift_bearer';
+    R.tempo = {};
+    for (let i = 0; i < R.weapons.length; i++) resetWeapon(R.weapons[i], W);
+    r.traitFx = {};
+    R.traitObj = R.trait ? { id: R.trait, runnerId: rid, charge: 0, active: false, timeLeft: 0, mem: {} } : null;
+    const ti = traitImpl();
+    if (ti && ti.passive) safe('trait.passive:' + R.trait, ti.passive, ti, R.traitObj, W);
+    const ai = abilityImpl(R.ability);
+    if (ai && ai.passive) safe('ability.passive:' + R.ability.id, ai.passive, ai, R.ability, W);
+    R.firstLevelUpDone = false;
+  }
+  /** The weapons.js implementation of the current runner's trait, or null (core then runs its own fallback). */
+  function traitImpl() {
+    const I = G.ABILITIES_IMPL;
+    return R && R.trait && I && typeof I === 'object' && I[R.trait] && !BROKEN['trait.update:' + R.trait] ? I[R.trait] : null;
+  }
+  function traitFx() { return (R && R.runner.traitFx) || EMPTY; }
+  function cleanupLoops() {
+    sfxStop('storm'); sfxStop('siren_song'); sfxStop('atk_siren_song');
+  }
+
+  /* ================================================================== world queries (CONTRACT world API) */
+  function targetable(e) {
+    return e && !e.dead && !e.untargetable && !e.fleeing && !e.noTarget && !e.pig && !(e.invuln === true || e.invuln > 0) && !e.defeated;
+  }
+  function onScreen(e, m) {
+    const vw = V().w;
+    m = num(m, 30);
+    return e.x > -m - e.radius && e.x < vw + m + e.radius;
+  }
+  function nearest(x, y, range, filter) {
+    if (!R) return null;
+    const rr = num(range, Infinity);
+    let best = null, bd = Infinity;
+    const es = R.enemies;
+    for (let i = 0; i < es.length; i++) {
+      const e = es[i];
+      if (!targetable(e) || !onScreen(e)) continue;
+      if (filter && !filter(e)) continue;
+      const d = dist(x, y, e.x, e.y) - (e.isBoss ? e.radius * 0.5 : 0);
+      if (d <= rr && d < bd) { bd = d; best = e; }
+    }
+    return best;
+  }
+  function inRadius(x, y, r, filter) {
+    const out = [];
+    if (!R) return out;
+    const es = R.enemies;
+    for (let i = 0; i < es.length; i++) {
+      const e = es[i];
+      if (!targetable(e)) continue;
+      if (filter && !filter(e)) continue;
+      const rr = num(r, 0) + e.radius;
+      if (dist2(x, y, e.x, e.y) <= rr * rr || (e.hitCircles && hitCirclesTouch(e, x, y, num(r, 0)))) out.push(e);
+    }
+    return out;
+  }
+  function hitCirclesTouch(e, x, y, r) {
+    const hc = e.hitCircles;
+    for (let k = 0; k < hc.length; k++) { const c = hc[k]; if (c && dist2(x, y, c.x, c.y) <= (r + num(c.r, 0)) * (r + num(c.r, 0))) return c; }
+    return null;
+  }
+  function inLine(x1, y1, x2, y2, width, filter) {
+    const out = [];
+    if (!R) return out;
+    const hw = num(width, 10) / 2;
+    const es = R.enemies;
+    for (let i = 0; i < es.length; i++) {
+      const e = es[i];
+      if (!targetable(e)) continue;
+      if (filter && !filter(e)) continue;
+      const rr = hw + e.radius;
+      if (segDist2(e.x, e.y, x1, y1, x2, y2) <= rr * rr) out.push(e);
+    }
+    return out;
+  }
+  function strongest(range) {
+    if (!R) return null;
+    const r = R.runner, rr = num(range, Infinity);
+    let best = null;
+    for (let i = 0; i < R.enemies.length; i++) {
+      const e = R.enemies[i];
+      if (!targetable(e) || !onScreen(e, 0)) continue;
+      if (dist(r.x, r.y, e.x, e.y) > rr) continue;
+      if (!best || e.hp > best.hp) best = e;
+    }
+    return best;
+  }
+  function randomEnemy(range) {
+    if (!R) return null;
+    const r = R.runner, rr = num(range, Infinity);
+    const list = [];
+    for (let i = 0; i < R.enemies.length; i++) {
+      const e = R.enemies[i];
+      if (targetable(e) && onScreen(e, 0) && dist(r.x, r.y, e.x, e.y) <= rr) list.push(e);
+    }
+    return list.length ? list[Math.floor(R.rng() * list.length) % list.length] : null;
+  }
+  /** Centre of the 160 u grid cell with the most enemies within range (DESIGN §4.0 "densest"). */
+  function densest(x, y, range, cell) {
+    if (!R) return null;
+    cell = num(cell, 160);
+    const rr = num(range, 520);
+    const counts = {};
+    let best = null, bn = 0;
+    for (let i = 0; i < R.enemies.length; i++) {
+      const e = R.enemies[i];
+      if (!targetable(e) || !onScreen(e, 0) || dist(x, y, e.x, e.y) > rr) continue;
+      const k = Math.floor(e.x / cell) + ',' + Math.floor(e.y / cell);
+      const c = counts[k] || (counts[k] = { n: 0, sx: 0, sy: 0 });
+      c.n++; c.sx += e.x; c.sy += e.y;
+      if (c.n > bn) { bn = c.n; best = c; }
+    }
+    return best ? { x: best.sx / best.n, y: best.sy / best.n, count: best.n } : null;
+  }
+
+  /* ================================================================== player projectiles */
+  const KIND_SRC = {};
+  /** The weapon id (or ability or other source id) a projectile kind belongs to. */
+  function sourceOfKind(kind) {
+    if (!kind) return null;
+    if (KIND_SRC[kind] !== undefined) return KIND_SRC[kind];
+    let src = null;
+    const WD = dget('WEAPONS', {}), E = dget('EVOLUTIONS', {}), A = dget('ABILITIES', {});
+    if (WD[kind] || A[kind]) src = kind;
+    else if (E[kind]) src = E[kind].base;
+    else {
+      let i = kind.lastIndexOf('_');
+      while (i > 0 && !src) {
+        const b = kind.slice(0, i);
+        if (WD[b] || A[b]) src = b; else if (E[b]) src = E[b].base;
+        i = kind.lastIndexOf('_', i - 1);
+      }
+    }
+    KIND_SRC[kind] = src || kind;
+    return KIND_SRC[kind];
+  }
+  function addPlayerProjectile(p, wrld) {
+    if (!p || !R) return p;
+    if (p.hostile) return enemyShot(p);
+    if (R.pshots.length >= num(dget('CAPS.playerShots', 200), 200)) { p.dead = true; return p; }
+    p.x = num(p.x, R.runner.x); p.y = num(p.y, R.runner.y);
+    p.px = p.x; p.py = p.y;
+    p.vx = num(p.vx, 0); p.vy = num(p.vy, 0); p.ax = num(p.ax, 0); p.ay = num(p.ay, 0);
+    p.radius = num(p.radius, 6);
+    p.damage = num(p.damage, 0);
+    p._pl = isPierceAll(p.pierce) ? Infinity : Math.max(0, Math.floor(num(p.pierce, 0)));
+    p.life = p.life === Infinity ? Infinity : num(p.life, 2);
+    p.hitCooldown = num(p.hitCooldown, 0.4);
+    p.homing = num(p.homing, 0);
+    p.bounce = Math.max(0, Math.floor(num(p.bounce, 0)));
+    p.t = 0;
+    p.hits = p.hits || {};
+    p.kind = p.kind || 'shot';
+    p.source = p.source || sourceOfKind(p.kind);
+    p._w = wrld || W;
+    p.dead = false;
+    if (p.returns) {
+      const sp = Math.hypot(p.vx, p.vy) || 400;
+      p._outT = num(p.outTime, p.range ? num(p.range, 300) / sp : (p.life === Infinity ? 1 : p.life * 0.5));
+      p._ret = false;
+      if (p.life === Infinity || p.life < p._outT * 2.6) p.life = Math.max(num(p.life, 0), p._outT * 3 + 0.5);
+    }
+    if (p.angle == null) p.angle = Math.atan2(p.vy, p.vx) || 0;
+    R.pshots.push(p);
+    return p;
+  }
+  function updatePlayerProjectiles(dt) {
+    const ps = R.pshots;
+    for (let i = 0; i < ps.length; i++) {
+      const p = ps[i];
+      if (p.dead) continue;
+      p.px = p.x; p.py = p.y;
+      p.t += dt;
+      if (p._fade != null) {
+        // the Turning: the player's side fades out and deals no damage, but its hook still runs (weapons.js liveRef)
+        p.fading = true; p.noDamage = true;
+        p._fade -= dt;
+        if (typeof p.update === 'function') safe('proj.update:' + p.kind, p.update, p, p, dt, p._w);
+        p.x += p.vx * dt; p.y += p.vy * dt;
+        if (p._fade <= 0) p.dead = true;
+        continue;
+      }
+      if (typeof p.update === 'function') safe('proj.update:' + p.kind, p.update, p, p, dt, p._w);
+      if (p.dead) continue;
+      if (p.homing > 0 && !p.selfSteer) {
+        const tgt = nearest(p.x, p.y, num(p.homingRange, 600));
+        if (tgt) {
+          const sp = Math.hypot(p.vx, p.vy);
+          if (sp > 1) {
+            const cur = Math.atan2(p.vy, p.vx), want = Math.atan2(tgt.y - p.y, tgt.x - p.x);
+            const d = angNorm(want - cur), mx = p.homing * dt;
+            const na = cur + clamp(d, -mx, mx);
+            p.vx = Math.cos(na) * sp; p.vy = Math.sin(na) * sp;
+          }
+        }
+      }
+      if (p.returns && !p.selfSteer) {
+        const o = p.returnTo || p._w.runner || R.runner;
+        if (!p._ret && p.t >= p._outT) { p._ret = true; p.hits = {}; }
+        if (p._ret) {
+          const sp = Math.max(Math.hypot(p.vx, p.vy), 300);
+          const dx = o.x - p.x, dy = (o.y - 10) - p.y, d = Math.hypot(dx, dy) || 1;
+          p.vx = dx / d * sp; p.vy = dy / d * sp;
+          if (d < Math.max(18, sp * dt * 1.2)) {
+            if (typeof p.onReturn === 'function') safe('proj.onReturn:' + p.kind, p.onReturn, p, p, p._w);
+            p.dead = true;
+            continue;
+          }
+        }
+      }
+      p.vx += p.ax * dt; p.vy += p.ay * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      if (p.spin) p.angle = num(p.angle, 0) + p.spin * dt;
+      else if (!p.fixedAngle && (p.vx || p.vy)) p.angle = Math.atan2(p.vy, p.vx);
+      if (p.scrollWithRoad) p.x -= R.scroll * dt;
+      if (p.life !== Infinity) {
+        p.life -= dt;
+        if (p.life <= 0) { expire(p); continue; }
+      }
+      if (p.noHit || p.noCollide || p.noDamage || R.turning) {
+        if (p.x < -400 || p.x > V().w + 400 || p.y < V().top - 400 || p.y > 1000) p.dead = true;
+        continue;
+      }
+      collideProjectile(p);
+      const vw = V().w;
+      if (!p.returns && (p.x < -300 || p.x > vw + 300 || p.y < V().top - 300 || p.y > 900)) p.dead = true;
+    }
+    compact(ps, p => !p.dead);
+  }
+  function expire(p) {
+    if (p.dead) return;
+    p.dead = true;
+    if (typeof p.onExpire === 'function') safe('proj.onExpire:' + p.kind, p.onExpire, p, p, p._w);
+  }
+  function collideProjectile(p) {
+    const es = R.enemies;
+    const t = R.t;
+    for (let i = 0; i < es.length && !p.dead; i++) {
+      const e = es[i];
+      if (!targetable(e)) continue;
+      let hit = false, hx = p.x, hy = p.y, circle = null;
+      if (p.len > 0) {
+        const a = num(p.angle, 0), x2 = p.x + Math.cos(a) * p.len, y2 = p.y + Math.sin(a) * p.len;
+        const rr = p.radius + e.radius;
+        hit = segDist2(e.x, e.y, p.x, p.y, x2, y2) <= rr * rr;
+      } else {
+        const rr = p.radius + e.radius;
+        hit = dist2(p.x, p.y, e.x, e.y) <= rr * rr;
+        if (!hit && e.hitCircles && e.hitCircles.length) { circle = hitCirclesTouch(e, p.x, p.y, p.radius); hit = !!circle; }
+      }
+      if (!hit) continue;
+      const last = p.hits[e.uid];
+      if (last !== undefined && t - last < p.hitCooldown) continue;
+      p.hits[e.uid] = t;
+      let dmg = p.damage;
+      if (circle && circle.mult) dmg *= num(circle.mult, 1);
+      const opts = { crit: p.crit === undefined ? null : p.crit, knock: p.knock, status: p.status, source: p.source, type: p.type, bonusXp: p.bonusXp, dirX: p.vx > 20 ? 1 : p.vx < -20 ? -1 : 0, hitX: hx, hitY: hy, proj: p, noNumber: p.noNumber };
+      if (dmg > 0 || p.status) p._w.damage(e, dmg, opts);
+      if (typeof p.onHit === 'function') safe('proj.onHit:' + p.kind, p.onHit, p, p, e, p._w);
+      if (p.dead) break;
+      if (p.bounce > 0) {
+        const nx = nearest(p.x, p.y, num(p.bounceRange, 400), en => en !== e && p.hits[en.uid] === undefined);
+        if (nx) {
+          p.bounce--;
+          const sp = Math.hypot(p.vx, p.vy) || 500;
+          const dx = nx.x - p.x, dy = nx.y - p.y, d = Math.hypot(dx, dy) || 1;
+          p.vx = dx / d * sp; p.vy = dy / d * sp;
+          continue;
+        }
+      }
+      if (p._pl !== Infinity) {
+        p._pl--;
+        if (p._pl < 0) { expire(p); break; }
+      }
+    }
+  }
+
+  /* ================================================================== damage to enemies */
+  function sourceInfo(src) {
+    const out = { weapon: null, ability: null, bossMult: 1, summon: false };
+    if (!src) return out;
+    const wd = weaponDef(src) || weaponDef(sourceOfKind(src));
+    if (wd) { out.weapon = wd; out.bossMult = num(wd.bossMult, 1); out.summon = wd.archetype === 'summon' || wd.behaviour === 'summon'; return out; }
+    const ad = abilityDef(src) || abilityDef(sourceOfKind(src));
+    if (ad) out.ability = ad;
+    return out;
+  }
+  function vulnMult(e) {
+    let m = 1;
+    const st = e.status;
+    const kinds = {};
+    if (e.vulns) for (const k in e.vulns) { const v = e.vulns[k]; if (v && v.sec > 0) kinds[k] = Math.max(kinds[k] || 0, num(v.b, 0)); }
+    if (st.mark && st.mark.sec > 0) { const mm = num(st.mark.mult, 0); kinds.mark = Math.max(kinds.mark || 0, mm > 1 ? mm - 1 : mm); }
+    if (st.burn && st.burn.sec > 0 && st.burn.vuln) kinds.burn = Math.max(kinds.burn || 0, num(st.burn.vuln, 0));
+    for (const k in kinds) m *= 1 + Math.max(0, kinds[k]);
+    return Math.min(num(dget('RUNNER_RULES.vulnerabilityCap', 1.6), 1.6), m);
+  }
+  /** CONTRACT world.damage, with the stats of the world that deals it (the live runner or a Shade). */
+  function dealDamage(e, amount, opts, rs, wrld) {
+    if (!R || !e || e.dead || e.defeated) return 0;
+    opts = opts || EMPTY;
+    wrld = wrld || W;
+    if (R.turning && !opts.internal) return 0;
+    if (!opts.internal && !targetable(e)) return 0;
+    amount = opts.statusOnly ? 0 : num(amount, 0);
+    rs = rs || R.runner.stats;
+    const src = opts.source || null;
+    const info = sourceInfo(src);
+    const dotKind = opts.dot || (opts.type === 'poison' || opts.type === 'burn' ? opts.type : null);
+    let dmg = 0, crit = false;
+    if (amount > 0) {
+      let sum = num(rs.damageSum, 0);
+      if ((e.elite || e.isBoss) && rs.eliteDamageMult) sum += rs.eliteDamageMult;
+      if (!wrld.isShade) {
+        const tfx = traitFx();
+        if (tfx.damageBonus > 0) sum += num(tfx.damageBonus, 0);
+        else if (R.battleQueen > 0 && !traitImpl()) sum += R.battleQueen;
+      }
+      let mult = num(rs.damageBase, 1) * (1 + sum) * num(rs.shadeMult, 1);
+      // weapons.js already scales ability damage by character level (DESIGN §4.0); only an explicit request scales here
+      if (opts.abilityScale) mult *= G.DATA && G.DATA.abilityDamageMult ? G.DATA.abilityDamageMult(R.level) : 1 + 0.05 * R.level;
+      if (e.isBoss) mult *= info.bossMult * num(rs.bossDamageMult, 1);
+      mult *= vulnMult(e);
+      const prm = e.def && e.def.params;
+      if (prm && prm.frontResist && !dotKind && opts.dirX > 0) {
+        const ank = num(prm.ankleR, 0);
+        if (ank > 0 && opts.hitX != null && dist(opts.hitX, opts.hitY, e.x, e.y) <= ank) mult *= num(prm.ankleMult, 1);
+        else mult *= 1 - num(prm.frontResist, 0);
+      }
+      if (opts.crit === true) crit = true;
+      else if (opts.crit !== false && !dotKind) crit = R.rng() < num(rs.critChance, 0.05);
+      // Tempo: core's fallback only when weapons.js's trait is missing (it counts hits itself)
+      if (!dotKind && R.trait === 'tempo' && info.weapon && !wrld.isShade && !traitImpl()) {
+        const k = info.weapon.id;
+        R.tempo[k] = (R.tempo[k] || 0) + 1;
+        if (R.tempo[k] % Math.max(1, num(R.traitDef && R.traitDef.everyNth, 4)) === 0) crit = true;
+      }
+      dmg = amount * mult * (crit ? num(rs.critMult, 2) : 1);
+      if (e.dmgTakenMult != null) dmg *= num(e.dmgTakenMult, 1);
+      if (opts.mult) dmg *= num(opts.mult, 1);
+      if (dmg > 0) {
+        e.hp -= dmg;
+        e.flashT = num(dget('JUICE.hitFlashSec', 0.06), 0.06);
+        e.lastHit = { source: src, dot: dotKind, t: R.t, crit, summon: info.summon || !!opts.ally };
+        if (e.isBoss) (e.hitLog || (e.hitLog = [])).push(R.t);
+        if (!opts.noNumber && setting('damageNumbers', true) !== false) damageNumber(e.x, e.y - e.radius - 8, dmg, crit ? 'crit' : dotKind || 'hit');
+        if (!dotKind && !opts.noEffect) addEffect('hit', e.x + (R.rng() - 0.5) * e.radius * 0.6, e.y - e.radius * 0.6, { life: 0.18, r: Math.min(18, 6 + dmg * 0.3) });
+        if (!dotKind && !opts.noSfx) sfx('hit', { vol: 0.5 });
+      }
+    }
+    if (opts.knock && !e.isBoss) applyKnock(e, opts.knock, rs, opts);
+    if (opts.status) applyStatus(e, opts.status, src, rs, wrld);
+    if (e.hp <= 0) {
+      if (e.isBoss) { e.hp = 0; startTurning(e); }
+      else killEnemy(e, { source: src, dot: dotKind, summon: info.summon || !!opts.ally, wrld, bonusXp: num(opts.bonusXp, 0), bonusCoins: num(opts.bonusCoins, 0), coinBonus: num(opts.coinBonus, 0), pig: !!opts.pig });
+    }
+    return dmg;
+  }
+  function applyKnock(e, k, rs, opts) {
+    const mass = clamp(num(e.mass, 0), 0, 1);
+    if (mass >= 1) return;
+    let kx = 0, ky = 0;
+    if (typeof k === 'number') {
+      let dx = e.x - R.runner.x, dy = e.y - R.runner.y;
+      if (opts && opts.dirX) { dx = opts.dirX; dy = 0; }
+      const d = Math.hypot(dx, dy) || 1;
+      kx = dx / d * k; ky = dy / d * k;
+    } else if (k && typeof k === 'object') { kx = num(k.x, 0); ky = num(k.y, 0); }
+    const f = (1 - mass) * num(rs && rs.knockMult, 1) * 6;
+    e.kx = num(e.kx, 0) + kx * f; e.ky = num(e.ky, 0) + ky * f;
+  }
+  function applyStatus(e, st, src, rs, wrld) {
+    if (!st || typeof st !== 'object') return;
+    const boss = !!e.isBoss;
+    const dm = num(rs && rs.durationMult, 1);
+    const S2 = e.status;
+    const secOf = v => (typeof v === 'number' ? v : num(v && (v.sec != null ? v.sec : v.duration), 1)) * dm;
+    for (const k in st) {
+      const v = st[k];
+      if (v == null || v === false) continue;
+      switch (k) {
+        case 'burn': {
+          const o = S2.burn || (S2.burn = { dps: 0, sec: 0, acc: 0 });
+          o.dps = Math.max(o.dps, num(v.dps, 4)); o.sec = Math.max(o.sec, secOf(v)); o.src = src; o.rs = rs; o.wrld = wrld;
+          if (v.vuln) o.vuln = Math.max(num(o.vuln, 0), num(v.vuln, 0));
+          break;
+        }
+        case 'poison': {
+          const o = S2.poison || (S2.poison = { dps: 0, sec: 0, n: 0, acc: 0 });
+          const mx = Math.max(1, Math.floor(num(v.stacks, 1)));
+          o.n = Math.min(mx, o.n + 1); o.max = mx;
+          o.dps = Math.max(o.dps, num(v.dps, 3)); o.sec = Math.max(o.sec, secOf(v)); o.src = src; o.rs = rs; o.wrld = wrld;
+          break;
+        }
+        case 'slow': {
+          // the slow fraction: {frac|pct|slow} as given; else {mult} read as a speed multiplier (weapons.js: mult = 1 - frac)
+          let m;
+          if (typeof v === 'number') m = v < 1 ? v : 1 - 1 / v;
+          else if (v.frac != null || v.pct != null || v.slow != null) m = num(v.frac, num(v.pct, num(v.slow, 0.3)));
+          else m = 1 - num(v.mult, 0.7);
+          if (boss) m *= num(dget('STATUS.bossSlowFactor', 0.5), 0.5);
+          const o = S2.slow || (S2.slow = { mult: 0, sec: 0 });
+          o.mult = Math.max(o.mult, clamp(m, 0, 0.95)); o.sec = Math.max(o.sec, secOf(v));
+          break;
+        }
+        case 'stun': case 'charm': case 'root': {
+          if (boss) break;
+          const o = S2[k] || (S2[k] = { sec: 0 });
+          o.sec = Math.max(o.sec, secOf(v));
+          if (v && typeof v === 'object') { if (v.stillness) o.stillness = true; if (v.kinMult != null) o.kinMult = v.kinMult; }
+          if (k === 'charm') e.charmed = true;
+          break;
+        }
+        case 'petrify': {
+          if (boss) {
+            const o = S2.slow || (S2.slow = { mult: 0, sec: 0 });
+            o.mult = Math.max(o.mult, num(dget('STATUS.bossPetrifyAsSlow', 0.3), 0.3)); o.sec = Math.max(o.sec, secOf(v));
+          } else { const o = S2.petrify || (S2.petrify = { sec: 0 }); o.sec = Math.max(o.sec, secOf(v)); }
+          break;
+        }
+        case 'mark': {
+          const o = S2.mark || (S2.mark = { mult: 0, sec: 0 });
+          const mv = typeof v === 'number' ? v : v.vuln != null ? 1 + num(v.vuln, 0) : num(v.mult, 1.15);
+          o.mult = Math.max(num(o.mult, 0), mv); o.sec = Math.max(o.sec, secOf(v));
+          if (v && v.kind) o.kind = v.kind;
+          break;
+        }
+        case 'vuln': {
+          const kind = v.kind || src || 'vuln';
+          const b = v.bonus != null ? num(v.bonus, 0) : (num(v.mult, 1) > 1 ? num(v.mult, 1) - 1 : num(v.mult, 0));
+          const vv = e.vulns || (e.vulns = {});
+          const o = vv[kind] || (vv[kind] = { b: 0, sec: 0 });
+          o.b = Math.max(o.b, b); o.sec = Math.max(o.sec, secOf(v));
+          break;
+        }
+        case 'pig': { if (!boss) pigify(e, src); break; }
+        default: {
+          const o = S2[k] || (S2[k] = {});
+          if (typeof v === 'object') Object.assign(o, v); else o.value = v;
+          o.sec = Math.max(num(o.sec, 0), secOf(v));
+        }
+      }
+    }
+  }
+  function tickStatuses(e, dt) {
+    const st = e.status;
+    for (const k in st) {
+      const o = st[k];
+      if (!o || typeof o !== 'object') { delete st[k]; continue; }
+      if (k === 'burn' || k === 'poison') {
+        o.acc = num(o.acc, 0) + dt;
+        if (o.acc >= 0.5) {
+          o.acc -= 0.5;
+          const amt = o.dps * 0.5 * (k === 'poison' ? Math.max(1, o.n) : 1);
+          const wr = o.wrld || W;
+          dealDamage(e, amt, { source: o.src, dot: k, crit: false }, o.rs || R.runner.stats, wr);
+          if (e.dead) return;
+        }
+      }
+      o.sec = num(o.sec, 0) - dt;
+      if (o.sec <= 0) { delete st[k]; if (k === 'charm') e.charmed = false; }
+    }
+    if (e.vulns) for (const k in e.vulns) { const v = e.vulns[k]; v.sec -= dt; if (v.sec <= 0) delete e.vulns[k]; }
+  }
+  /** Circe's pigs (DESIGN §4.5): the enemy turns into a harmless pig that flees left; it counts as a kill now, with 100% coin drop. */
+  function pigify(e, src, o) {
+    if (!e || e.dead || e.isBoss || e.prop || e.pig) return false;
+    e.pigged = true;
+    killEnemy(e, { source: src || 'swine_wand', pig: true, coinBonus: num(o && o.coinBonus, 0) });
+    e.dead = false; e.pig = true; e.untargetable = true; e.noContact = true; e.status = {};
+    e.vx = -num(dget('STATUS.pig.fleeSpeed', 200), 200); e.vy = 0;
+    return true;
+  }
+  function killEnemy(e, info) {
+    if (!e || e.dead) return;
+    info = info || EMPTY;
+    e.dead = true;
+    e.hp = Math.min(e.hp, 0);
+    const def = e.def || {};
+    if (!e.prop && !e.noCredit) {
+      R.kills++;
+      if (R.ability) R.ability.charge = Math.min(1, R.ability.charge + num(dget('RUNNER_RULES.abilityKillCharge', 0.004), 0.004));
+      if (e.elite) {
+        R.hitstop = Math.max(R.hitstop, num(dget('JUICE.hitstop.elite', 0.04), 0.04));
+        addTrauma(num(dget('JUICE.shake.eliteKill', 0.2), 0.2));
+        sfx('elite_die');
+      } else {
+        const add = num(dget('JUICE.shake.regularKill', 0.02), 0.02), mx = num(dget('JUICE.shake.killMax', 0.15), 0.15);
+        if (R.killTrauma < mx) { const a = Math.min(add, mx - R.killTrauma); R.killTrauma += a; addTrauma(a); }
+        sfx('enemy_die');
+      }
+    }
+    if (!e.noDrops) drops(e, info);
+    if (!info.pig) {
+      addEffect(def.deathPop || (e.prop ? 'dust' : 'death'), e.x, e.y - e.radius * 0.5, { life: 0.5, r: e.radius * 1.4 });
+      if (!e.prop) addEffect('soul_wisp', e.x, e.y - e.radius, { life: 0.6, r: num(dget('JUICE.soulWisp.r', 32), 32) });
+    }
+    if (info.bonusXp > 0) spawnShard(e.x, e.y, info.bonusXp);
+    if (R.trait === 'venom_bloom' && !traitImpl() && e.status && e.status.poison && !info.pig) {
+      const td = R.traitDef || {};
+      addPlayerProjectile({ kind: 'robe_of_nessus_cloud', x: e.x, y: e.y, vx: 0, vy: 0, radius: num(td.cloudR, 34), damage: num(td.dps, 6) * 0.5, pierce: Infinity, life: num(td.sec, 1), hitCooldown: 0.5, source: 'venom_bloom', noNumber: false, status: null }, W);
+    }
+    if (info.summon && (traitFx().summonKillXp > 0 || (R.trait === 'witchs_bargain' && !traitImpl()))) spawnShard(e.x, e.y, num(traitFx().summonKillXp, num(R.traitDef && R.traitDef.summonKillShards, 1)));
+    const impl = foeImpl(e);
+    if (impl && impl.onDeath) safe('foe.onDeath:' + e.behaviour, impl.onDeath, impl, e, W);
+    else if (!impl && def.params && def.params.riseChance && !e.risen && !(info.dot && (def.params.noRiseDamageTypes || []).indexOf(info.dot) >= 0) && R.rng() < def.params.riseChance) {
+      R.delayed.push({ t: num(def.params.riseDelay, 1), fn: () => { const n = spawnEnemyAt(e.id, e.x, e.y, { touched: e.touched, noBudget: true }); if (n) { n.hp = n.maxHp * num(def.params.riseHpFrac, 0.5); n.risen = true; n.riseT = 0; } } });
+    }
+    if (typeof e.onKilled === 'function') safe('prop.onKilled', e.onKilled, e, e, info);
+  }
+  function eventCoinMult() {
+    let m = 1;
+    if (R.storm > 0) m *= num(dget('EVENTS.dust_storm.coinMult', 1.25), 1.25);
+    if (R.amphoraT > 0) m *= 1 + num(dget('EVENTS.cursed_amphora.coinBonus', 0.5), 0.5);
+    return m;
+  }
+  function chainMult() { return G.DATA && G.DATA.chainBounty ? G.DATA.chainBounty(R.turnings) : 1 + 0.1 * R.turnings; }
+  function drops(e, info) {
+    if (e.prop) return;
+    const rs = R.runner.stats;
+    const tfx = traitFx();
+    let charmBonus = 1;
+    if (info.pig || e.pigged) charmBonus += num(info.coinBonus, 0) > 0 ? num(info.coinBonus, 0) : num(tfx.pigCoinBonus, R.trait === 'enchantress' && !traitImpl() ? num(R.traitDef && R.traitDef.coinBonus, 0.25) : 0);
+    else if (e.charmed) charmBonus += num(tfx.charmCoinBonus, R.trait === 'enchantress' && !traitImpl() ? num(R.traitDef && R.traitDef.coinBonus, 0.25) : 0);
+    const ch = chainMult();
+    if (info.pig || num(e.coinChance, 0) >= 1 || R.rng() < num(e.coinChance, 0)) {
+      const base = num(e.coins, 0) * num(rs.coinMult, 1) * eventCoinMult() * charmBonus;
+      const v = base * ch;
+      if (v > 0) {
+        R.coinsBy.chain += v - base;
+        coinBurst(e.x, e.y, v, 'enemies');
+      }
+    }
+    if (info.bonusCoins > 0) coinBurst(e.x, e.y, info.bonusCoins * num(rs.coinMult, 1), 'enemies');
+    const xp = num(e.xp, 0);
+    if (xp > 0) spawnXp(e.x, e.y, xp);
+    if (e.touched && R.rng() < num(dget('GRAVE_TOUCHED.urnChance', 0.1), 0.1)) spawnPickup('urn', e.x, e.y, 0, { urn: true, pop: true });
+  }
+
+  /* ================================================================== pickups (DESIGN §10.1, §14.6) */
+  function spawnPickup(kind, x, y, value, o) {
+    if (!R) return null;
+    const cap = num(dget('CAPS.pickups', 150), 150);
+    const isXp = kind.indexOf('xp') === 0, isCoin = !isXp && kind.indexOf('coin') >= 0;
+    if (R.pickups.length >= cap && (isXp || isCoin)) {
+      let best = null, bd = Infinity;
+      for (let i = 0; i < R.pickups.length; i++) {
+        const q = R.pickups[i];
+        if ((isXp && q.xp) || (isCoin && q.coin)) { const d = dist2(q.x, q.y, x, y); if (d < bd) { bd = d; best = q; } }
+      }
+      if (best) {
+        best.value += value;
+        if (isCoin && best.value >= num(dget('CAPS.pickupMergeValue', 5), 5)) best.kind = 'merged_coin';
+        if (isXp) best.kind = best.value >= 20 ? 'xp_big' : best.value >= 5 ? 'xp_med' : best.kind;
+        return best;
+      }
+    }
+    const road = V();
+    const p = Object.assign({ kind, x, y, px: x, py: y, vx: 0, vy: 0, value: num(value, 0), xp: isXp, coin: isCoin, t: 0, gy: clamp(y, road.roadTop + 14, road.roadBottom - 6), bounced: false, magnetAfter: 0.2, mag: false, vac: false }, o || {});
+    if (p.pop) {
+      const a = R.rng() * TAU, d = num(dget('XP.popOut', 40), 40);
+      p.popX = x + Math.cos(a) * d; p.popY = clamp(y + Math.sin(a) * d * 0.5, road.roadTop + 14, road.roadBottom - 6);
+      p.popT = 0.25;
+    }
+    R.pickups.push(p);
+    return p;
+  }
+  function coinBurst(x, y, value, bucket) {
+    const n = clamp(Math.ceil(value / 4), 1, 6);
+    const each = value / n;
+    const cb = dget('JUICE.coinBurst', {});
+    const road = V();
+    for (let i = 0; i < n; i++) {
+      const a = (num(cb.angleMin, -150) + R.rng() * (num(cb.angleMax, -30) - num(cb.angleMin, -150))) * DEG;
+      const sp = num(cb.speedMin, 120) + R.rng() * (num(cb.speedMax, 220) - num(cb.speedMin, 120));
+      const gy = clamp((y > road.roadTop ? y : R.runner.y + (R.rng() - 0.5) * 80) + R.rng() * 18, road.roadTop + 14, road.roadBottom - 6);
+      spawnPickup(each >= 5 ? 'coin_big' : 'coin', x, Math.min(y, gy), each, { vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, gy, phys: true, magnetAfter: num(cb.magnetAfter, 0.35), bucket: bucket || 'enemies' });
+    }
+  }
+  function spawnShard(x, y, value) {
+    const kind = value >= 20 ? 'xp_big' : value >= 5 ? 'xp_med' : 'xp';
+    return spawnPickup(kind, x, y, value, { pop: true, magnetAfter: 0.25 });
+  }
+  function spawnXp(x, y, v) {
+    let big = Math.min(4, Math.floor(v / 20));
+    let rest = v - big * 20;
+    for (let i = 0; i < big; i++) spawnShard(x, y, 20);
+    if (big === 4 && rest > 0) { R.pickups.length && spawnShard(x, y, rest); return; }
+    if (rest >= 0.5 || big === 0) spawnShard(x, y, Math.max(rest, 0.5));
+  }
+  function updatePickups(dt) {
+    const r = R.runner;
+    const mag = num(r.stats.magnet, 80);
+    const mspeed = num(dget('XP.magnetSpeed', 560), 560);
+    const drift = R.scroll * num(dget('XP.driftFrac', 0.5), 0.5);
+    const g = num(dget('JUICE.coinBurst.gravity', 600), 600), rest = num(dget('JUICE.coinBurst.restitution', 0.4), 0.4);
+    const ps = R.pickups;
+    const tr = R.turning;
+    for (let i = 0; i < ps.length; i++) {
+      const p = ps[i];
+      p.px = p.x; p.py = p.y;
+      p.t += dt;
+      if (tr && tr.T < 1.2) {
+        if (!p.vac) { p.vac = true; p.vx0 = p.x; p.vy0 = p.y; p.vacT0 = tr.T; }
+        const k = smooth((tr.T - p.vacT0) / Math.max(0.05, 1 - p.vacT0));
+        p.x = lerp(p.vx0, r.x, k); p.y = lerp(p.vy0, r.y - 10, k);
+        if (k >= 0.999) collect(p);
+        continue;
+      }
+      const d = dist(p.x, p.y, r.x, r.y - 8);
+      if (!R.runnerDead && (p.mag || (p.t >= p.magnetAfter && d < mag + 12))) {
+        p.mag = true;
+        const sp = Math.max(mspeed, d * 6);
+        const mv = Math.min(d, sp * dt);
+        p.x += (r.x - p.x) / (d || 1) * mv; p.y += (r.y - 8 - p.y) / (d || 1) * mv;
+        if (d < 18 + mv) collect(p);
+        continue;
+      }
+      if (p.popT > 0) {
+        p.popT -= dt;
+        const k = 1 - Math.max(0, p.popT) / 0.25;
+        p.x = lerp(p.x, p.popX, Math.min(1, k * 0.6 + 0.2)); p.y = lerp(p.y, p.popY, Math.min(1, k * 0.6 + 0.2));
+      } else if (p.phys) {
+        p.vy += g * dt;
+        p.x += p.vx * dt; p.y += p.vy * dt;
+        if (p.y >= p.gy && p.vy > 0) {
+          if (!p.bounced) { p.bounced = true; p.y = p.gy; p.vy = -p.vy * rest; p.vx *= 0.6; }
+          else { p.y = p.gy; p.vy = 0; p.vx = 0; p.phys = false; }
+        }
+      }
+      if (!p.phys || p.bounced) p.x -= drift * dt;
+      if (p.x < -40) p.dead = true;
+    }
+    compact(ps, p => !p.dead);
+  }
+  function collect(p) {
+    if (p.dead) return;
+    p.dead = true;
+    if (p.coin) { addCoins(p.value, p.bucket || 'enemies'); sfx('coin'); }
+    else if (p.xp) { addXp(p.value); sfx('xp'); }
+    else if (p.urn) {
+      if (p.bossUrn || R.rng() < num(dget('GRAVE_TOUCHED.urnLevelUpChance', 0.15), 0.15)) queueOffer({ type: 'urn' });
+      else { addCoins(num(dget('GRAVE_TOUCHED.urnCoins', 20), 20) * num(R.runner.stats.coinMult, 1), 'events'); banner('+' + Math.round(num(dget('GRAVE_TOUCHED.urnCoins', 20), 20)) + ' DRACHMAE', 'whisper', 1.2); }
+      sfx('coin');
+    } else if (p.kind === 'heal') { healRunner(R.runner.maxHp * num(p.value, 0.2)); }
+  }
+  function addCoins(v, bucket) {
+    if (!R || !(v > 0)) return;
+    R.coins += v;
+    const b = bucket && R.coinsBy[bucket] !== undefined ? bucket : 'other';
+    R.coinsBy[b] += v;
+  }
+
+  /* ================================================================== XP and level-ups (DESIGN §10) */
+  function xpToNext(L) { return G.DATA && G.DATA.xpToNext ? G.DATA.xpToNext(L) : Math.round(4 + 3.5 * L + 0.25 * L * L); }
+  function addXp(v, raw) {
+    if (!R || !(v > 0)) return;
+    R.xp += raw ? v : v * num(R.runner.stats.xpMult, 1);
+    let guard = 0;
+    while (R.xp >= xpToNext(R.level) && guard++ < 200) {
+      R.xp -= xpToNext(R.level);
+      R.level++;
+      queueOffer({ type: 'level' });
+    }
+  }
+  function queueOffer(o) {
+    if (!R) return;
+    if (R.turning && o.type === 'urn') { R.urns.push(o); return; }
+    R.offers.push(o);
+  }
+
+  /* ================================================================== enemies */
+  function foeImpl(e) {
+    const I = G.FOES_IMPL;
+    if (!I || typeof I !== 'object' || !e || e.prop) return null;
+    return I[e.behaviour] || I[e.id] || null;
+  }
+  /** Creates an enemy of type id at (x, y) with spawn-time scaling (DESIGN §6, §15.2). */
+  function spawnEnemyAt(id, x, y, opts) {
+    if (!R) return null;
+    opts = opts || EMPTY;
+    const def = enemyDef(id);
+    if (!def) { warn('spawnEnemy', 'unknown enemy id ' + id); return null; }
+    if (!opts.force && countEnemies() >= S.enemyCap) return null;
+    let sc = null;
+    try { sc = G.DATA.enemyAt ? G.DATA.enemyAt(id, R.distance, !!opts.touched) : null; } catch (err) { sc = null; }
+    if (!sc) sc = { hp: def.hp, damage: def.damage, speed: def.speed, coins: def.coins, coinChance: def.coinChance, xp: def.xp, radius: def.radius, size: def.size, cost: def.cost };
+    const e = {
+      uid: R.uid++, id, x: num(x, V().w + 40), y: num(y, 405), px: 0, py: 0, vx: 0, vy: 0, kx: 0, ky: 0,
+      radius: sc.radius, size: sc.size, hp: sc.hp, maxHp: sc.hp, flying: !!def.flying, elite: def.kind === 'elite' || !!opts.touched, touched: !!opts.touched,
+      isBoss: false, status: {}, dead: false, mem: {}, phase: 0, attack: null, attackT: 0, telegraph: 0, scale: 1,
+      def, behaviour: def.behaviour || id, damage: sc.damage, contactDamage: sc.damage, speed: sc.speed, coins: sc.coins, coinChance: sc.coinChance, xp: sc.xp,
+      mass: num(def.mass, 0), kind: def.kind, side: opts.side || def.side, born: R.t, age: 0, contactT: 0, flashT: 0, facing: -1, anim: null, animT: 0,
+      heavy: !!def.heavy, heavyElite: !!def.heavyElite, cost: sc.cost, noBudget: !!opts.noBudget, summonedBy: opts.summonedBy || null,
+    };
+    if (def.body) { e.w = def.body.w; e.h = def.body.h; }
+    if (opts.targetY != null) e.targetY = opts.targetY;
+    e.px = e.x; e.py = e.y;
+    R.enemies.push(e);
+    const impl = foeImpl(e);
+    if (impl && impl.spawn) safe('foe.spawn:' + e.behaviour, impl.spawn, impl, e, W);
+    if (opts.rise) e.riseT = 0;
+    return e;
+  }
+  function countEnemies() {
+    let n = 0;
+    for (let i = 0; i < R.enemies.length; i++) { const e = R.enemies[i]; if (!e.dead && !e.prop && !e.isBoss && !e.pig && !e.fleeing) n++; }
+    return n;
+  }
+  function defaultFoeUpdate(e, dt) {
+    // CONTRACT fallback: an unknown behaviour walks toward the runner
+    const r = R.runner;
+    const tx = r.x, ty = e.flying ? clamp(r.y - 140, V().skyTop + 20, V().skyBottom) : (e.targetY != null ? e.targetY : r.y);
+    const dx = tx - e.x, dy = ty - e.y, d = Math.hypot(dx, dy) || 1;
+    const sp = num(e.speed, 120);
+    e.vx = dx / d * sp; e.vy = dy / d * sp;
+  }
+  function updateEnemies(dt) {
+    const es = R.enemies;
+    const vw = V().w;
+    const r = R.runner;
+    let count = 0;
+    for (let i = 0; i < es.length; i++) {
+      const e = es[i];
+      if (e.dead || e.isBoss) continue;
+      e.px = e.x; e.py = e.y;
+      e.age += dt;
+      if (e.flashT > 0) e.flashT -= dt;
+      if (e.riseT != null) { e.riseT += dt * 1.6; if (e.riseT >= 1) e.riseT = null; }
+      if (e.prop) { updateProp(e, dt); continue; }
+      if (e.fleeing || e.pig) {
+        e.x += e.vx * dt; e.y += e.vy * dt;
+        if (e.x < -120 || e.x > vw + 160) e.dead = true;
+        continue;
+      }
+      count++;
+      const st = e.status;
+      const frozen = (st.stun && st.stun.sec > 0) || (st.petrify && st.petrify.sec > 0);
+      if (!frozen) {
+        const impl = foeImpl(e);
+        if (impl && impl.update) safe('foe.update:' + e.behaviour, impl.update, impl, e, dt, W);
+        else defaultFoeUpdate(e, dt);
+      }
+      if (e.dead) continue;
+      tickStatuses(e, dt);
+      if (e.dead) continue;
+      let vx = num(e.vx, 0), vy = num(e.vy, 0);
+      if (frozen || (st.root && st.root.sec > 0)) { vx = 0; vy = 0; }
+      if (e.charmed && st.charm) {
+        const tgt = nearest(e.x, e.y, 400, o => o !== e && !o.charmed && !o.isBoss && !o.prop);
+        if (tgt) { const dx = tgt.x - e.x, dy = tgt.y - e.y, d = Math.hypot(dx, dy) || 1; vx = dx / d * num(e.speed, 120); vy = dy / d * num(e.speed, 120); }
+        else { vx = -num(e.speed, 120) * 0.5; vy = 0; }
+      }
+      if (st.slow && st.slow.sec > 0) { vx *= 1 - st.slow.mult; vy *= 1 - st.slow.mult; }
+      e.x += (vx + e.kx) * dt; e.y += (vy + e.ky) * dt;
+      const kd = Math.max(0, 1 - 9 * dt);
+      e.kx *= kd; e.ky *= kd;
+      if (Math.abs(vx) > 4) e.facing = vx > 0 ? 1 : -1;
+      if (!e.flying) e.y = clamp(e.y, V().roadTop - 30, V().roadBottom + 25);
+      if (e.age > 2.5 && !e.keepOffscreen && (e.x < -320 || e.x > vw + 340 || e.y < V().top - 300 || e.y > 860)) { e.dead = true; e.culled = true; }
+      // Sirens' Rock: the horde near the rock heals (DESIGN §8.4)
+      if (R.sirens && R.sirens.rock && !R.sirens.rock.dead && dist2(e.x, e.y, R.sirens.rock.x, R.sirens.rock.y) < Math.pow(num(dget('EVENTS.sirens_rock.healRadius', 200), 200), 2)) {
+        e.hp = Math.min(e.maxHp, e.hp + num(dget('EVENTS.sirens_rock.healPerSec', 5), 5) * dt);
+      }
+      // contact with the runner
+      if (!e.noContact && !e.charmed && !R.turning) {
+        e.contactT -= dt;
+        const air = e.flying && !e.diving && num(e.alt, 0) > 30;
+        if (!air && e.contactT <= 0) {
+          const rr = e.radius + r.radius;
+          if (dist2(e.x, e.y, r.x, r.y) <= rr * rr) {
+            e.contactT = num(dget('RUNNER_RULES.contactInterval', 0.5), 0.5);
+            hurtRunner(num(e.contactDamage, e.damage), e.summonedBy || e.id, { contact: true, enemy: e });
+            e.touchedRunnerT = R.t;
+          }
+        }
+      }
+      // charmed enemies fight the horde: contact ×2 (DESIGN §4.0 statuses)
+      if (e.charmed) {
+        e.charmHitT = num(e.charmHitT, 0) - dt;
+        if (e.charmHitT <= 0) {
+          const o = nearest(e.x, e.y, e.radius + 30, q => q !== e && !q.charmed && !q.isBoss && !q.prop);
+          if (o && dist(o.x, o.y, e.x, e.y) <= e.radius + o.radius + 4) { e.charmHitT = 0.5; dealDamage(o, num(e.damage, 5) * 2, { source: 'charm', crit: false, noNumber: false }, R.runner.stats, W); }
+        }
+      }
+    }
+    compact(es, e => !e.dead || e === R.boss);
+    R.enemyCount = count;
+  }
+
+  /* ================================================================== props (event set-pieces) */
+  function addProp(id, x, y, o) {
+    const e = Object.assign({
+      uid: R.uid++, id, x, y, px: x, py: y, vx: 0, vy: 0, kx: 0, ky: 0, radius: 24, hp: 1, maxHp: 1, flying: false, elite: false, isBoss: false,
+      status: {}, dead: false, mem: {}, prop: true, scroll: true, noContact: true, noTarget: false, def: { params: {} }, mass: 1, age: 0, flashT: 0, facing: -1, behaviour: id,
+    }, o || {});
+    e.maxHp = e.hp;
+    R.enemies.push(e);
+    return e;
+  }
+  function updateProp(e, dt) {
+    if (e.scroll) e.x -= R.scroll * dt;
+    e.x += num(e.vx, 0) * dt; e.y += num(e.vy, 0) * dt;
+    if (typeof e.tick === 'function') safe('prop.tick:' + e.id, e.tick, e, e, dt);
+    if (e.dead) return;
+    tickStatuses(e, dt);
+    if (e.dead) return;
+    if (e.x < -220 || e.x > V().w + 400) { e.dead = true; e.culled = true; if (typeof e.onGone === 'function') safe('prop.onGone', e.onGone, e, e); }
+  }
+
+  /* ================================================================== hostile projectiles, telegraphs, zones, rings */
+  function bossAttackId(src) {
+    if (!src || !R || !R.boss) return null;
+    const B = bossDef(R.boss.id);
+    return B && B.attacks && B.attacks[src] ? src : null;
+  }
+  function enemyShot(p) {
+    if (!p || !R) return p;
+    if (R.eshots.length >= num(dget('CAPS.enemyShots', 120), 120)) { p.dead = true; return p; }
+    p.hostile = true;
+    p.x = num(p.x, V().w); p.y = num(p.y, 405); p.px = p.x; p.py = p.y;
+    p.vx = num(p.vx, 0); p.vy = num(p.vy, 0); p.ax = num(p.ax, 0); p.ay = num(p.ay, 0);
+    p.radius = num(p.radius, 6);
+    p.damage = num(p.damage, 5);
+    p.life = p.life === Infinity ? Infinity : num(p.life, 4);
+    p.homing = num(p.homing, 0);
+    p.t = 0; p.dead = false;
+    p.kind = p.kind || 'enemy_shot';
+    if (p.boss == null) p.boss = !!bossAttackId(p.kind) || !!(p.owner && p.owner.isBoss);
+    if (p.boss && p.instance == null && R.boss) p.instance = 'b' + R.boss.uid + ':' + p.kind + ':' + num(R.boss.attackSerial, 0);
+    if (p.angle == null) p.angle = Math.atan2(p.vy, p.vx) || 0;
+    R.eshots.push(p);
+    return p;
+  }
+  function updateEnemyShots(dt) {
+    const r = R.runner;
+    const ps = R.eshots;
+    const vw = V().w;
+    for (let i = 0; i < ps.length; i++) {
+      const p = ps[i];
+      if (p.dead) continue;
+      p.px = p.x; p.py = p.y;
+      p.t += dt;
+      if (p.harmlessT > 0) p.harmlessT -= dt;
+      if (typeof p.update === 'function') safe('eshot.update:' + p.kind, p.update, p, p, dt, W);
+      if (p.dead) continue;
+      if (p.homing > 0) {
+        const sp = Math.hypot(p.vx, p.vy);
+        if (sp > 1) {
+          const cur = Math.atan2(p.vy, p.vx), want = Math.atan2(r.y - 20 - p.y, r.x - p.x);
+          const d = angNorm(want - cur), mx = p.homing * dt;
+          const na = cur + clamp(d, -mx, mx);
+          p.vx = Math.cos(na) * sp; p.vy = Math.sin(na) * sp;
+        }
+      }
+      p.vx += p.ax * dt; p.vy += p.ay * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      if (p.spin) p.angle = num(p.angle, 0) + p.spin * dt; else if (!p.fixedAngle && (p.vx || p.vy)) p.angle = Math.atan2(p.vy, p.vx);
+      if (p.scrollWithRoad) p.x -= R.scroll * dt;
+      if (p.life !== Infinity) { p.life -= dt; if (p.life <= 0) { p.dead = true; if (typeof p.onExpire === 'function') safe('eshot.onExpire:' + p.kind, p.onExpire, p, p, W); continue; } }
+      if (p.x < -200 || p.x > vw + 200 || p.y < V().top - 200 || p.y > 760) { p.dead = true; continue; }
+      if (R.turning || p.harmlessT > 0 || p.noHit) continue;
+      const rr = p.radius + r.radius;
+      // shots travel in the ground plane at the runner's height band: compare to the runner's body centre too
+      if (dist2(p.x, p.y, r.x, r.y) <= rr * rr || dist2(p.x, p.y, r.x, r.y - 24) <= (p.radius + 12) * (p.radius + 12)) {
+        const hit = hurtRunner(p.damage, p.source || p.owner && p.owner.id || p.kind, { projectile: true, status: p.status, knock: p.knock, instance: p.instance, kind: p.kind });
+        if (typeof p.onHit === 'function') safe('eshot.onHit:' + p.kind, p.onHit, p, p, r, W);
+        if (hit !== null && !p.persist && !(p.pierce > 0)) p.dead = true;
+      }
+    }
+    compact(ps, p => !p.dead);
+  }
+  /** Removes hostile projectiles within r of (x, y) (abilities that destroy enemy shots). Returns the number removed. */
+  function clearEnemyShots(x, y, r) {
+    if (!R) return 0;
+    let n = 0;
+    const rr = num(r, Infinity);
+    for (let i = 0; i < R.eshots.length; i++) {
+      const p = R.eshots[i];
+      if (!p.dead && (rr === Infinity || dist(p.x, p.y, num(x, 0), num(y, 0)) <= rr)) { p.dead = true; n++; addEffect('spark', p.x, p.y, { life: 0.2, r: 8 }); }
+    }
+    compact(R.eshots, p => !p.dead);
+    return n;
+  }
+  function shotsToCoins(list) {
+    const mx = num(dget('BOSS_RULES.shotsToCoinsMax', 10), 10);
+    const v = coinScale(R.distance / 1000) * num(R.runner.stats.coinMult, 1);
+    let n = 0;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (p.dead) continue;
+      p.dead = true;
+      if (n < mx) { n++; spawnPickup('coin', p.x, p.y, v, { pop: true, magnetAfter: 0.1, bucket: 'bosses' }); }
+    }
+  }
+
+  function isBossTg(tg) {
+    if (tg.boss != null) return !!tg.boss;
+    const o = tg.owner || tg.follow;
+    if (o && o.isBoss) return true;
+    return !!bossAttackId(tg.attack || tg.source || tg.kind || tg.id);
+  }
+  const STRIPE_SHAPES = { stripe: 1, lane: 1, line: 1, band: 1 };
+  function telegraph(tg) {
+    if (!tg || !R) return tg;
+    tg.shape = tg.shape || 'circle';
+    tg.delay = Math.max(0, num(tg.delay, num(tg.sec, 0.8)));
+    tg.elapsed = 0; tg.t = 0; tg.wait = 0; tg.done = false;
+    tg.x = num(tg.x, tg.follow ? tg.follow.x : 0); tg.y = num(tg.y, tg.follow ? tg.follow.y : 0);
+    tg.isBoss = isBossTg(tg);
+    tg.info = !!(tg.info || tg.safe || tg.shape === 'safe' || tg.shape === 'chevron' || tg.shape === 'glow' || tg.shape === 'spawn' || tg.shape === 'edge');
+    if (tg.isBoss && R.boss && tg.instance == null) tg.instance = 'b' + R.boss.uid + ':' + (tg.attack || tg.source || tg.kind || 'tg') + ':' + num(R.boss.attackSerial, 0);
+    tg.born = R.stepId;
+    if (!tg.info) {
+      if (!tg.isBoss && regularStripeBlocked(tg)) tg.wait = 0.3;
+      else if (!tg.isBoss && telegraphWindowFull()) tg.wait = num(dget('SPAWN.rules.telegraphWait', 0.3), 0.3);
+      if (tg.wait <= 0) R.tgLog.push(R.t);
+    }
+    R.tgs.push(tg);
+    return tg;
+  }
+  function telegraphWindowFull() {
+    const win = num(dget('SPAWN.rules.telegraphWindow', 0.5), 0.5), mx = num(dget('SPAWN.rules.maxTelegraphsPerWindow', 3), 3);
+    let n = 0;
+    for (let i = R.tgLog.length - 1; i >= 0; i--) { if (R.t - R.tgLog[i] < win) n++; else break; }
+    return n >= mx;
+  }
+  /** No regular Unicorn or Cyclops stripe while a Sentinel or roadblock is on screen or a boss stripe-like telegraph shows (DESIGN §15.6). */
+  function regularStripeBlocked(tg) {
+    const o = tg.owner || tg.follow;
+    const id = o && o.id ? o.id : tg.enemy || null;
+    const list = dget('SPAWN.rules.noStripeWhileBlocker', ['monokeros', 'cyclops']);
+    if (!id || list.indexOf(id) < 0 || !(tg.shape === 'stripe' || tg.shape === 'lane')) return false;
+    for (let i = 0; i < R.tgs.length; i++) { const q = R.tgs[i]; if (q.isBoss && !q.done && STRIPE_SHAPES[q.shape] && q.wait <= 0) return true; }
+    for (let i = 0; i < R.enemies.length; i++) {
+      const e = R.enemies[i];
+      if (e.dead || !onScreen(e, 0)) continue;
+      if (e.id === 'khalkeos' || e.id === 'roadblock') return true;
+    }
+    return false;
+  }
+  function updateTelegraphs(dt) {
+    const ts = R.tgs;
+    for (let i = 0; i < ts.length; i++) {
+      const tg = ts[i];
+      if (tg.done) continue;
+      if (tg.cancelled) { tg.done = true; continue; }
+      if (tg.wait > 0) {
+        tg.wait -= dt;
+        if (tg.wait <= 0) {
+          if (!tg.isBoss && (regularStripeBlocked(tg) || telegraphWindowFull())) tg.wait = 0.3;
+          else R.tgLog.push(R.t);
+        }
+        continue;
+      }
+      const o = tg.owner || tg.follow;
+      if (o && o.dead && !o.isBoss && !tg.keepIfOwnerDies) { tg.done = true; continue; }
+      if (tg.follow && !tg.follow.dead) { tg.x = tg.follow.x + num(tg.fx, 0); tg.y = tg.follow.y + num(tg.fy, 0); }
+      if (typeof tg.update === 'function') safe('tg.update', tg.update, tg, tg, dt, W);
+      tg.elapsed += dt;
+      tg.t = tg.delay > 0 ? clamp01(tg.elapsed / tg.delay) : 1;
+      if (tg.elapsed >= tg.delay) {
+        if (tg.life != null && tg.info) { tg.life -= dt; if (tg.life > 0) continue; }
+        tg.done = true;
+        if (typeof tg.onFire === 'function') safe('tg.onFire', tg.onFire, tg, tg, W);
+      }
+    }
+    compact(ts, tg => !tg.done);
+    while (R.tgLog.length && R.t - R.tgLog[0] > 2) R.tgLog.shift();
+  }
+  function enemyZone(z) {
+    if (!z || !R) return z;
+    z.shape = z.shape || 'circle';
+    z.tick = num(z.tick, 0.5);
+    z.tickT = 0;
+    z.life = z.life === Infinity ? Infinity : num(z.life, 3);
+    z.t = 0; z.dead = false;
+    z.x = num(z.x, 0); z.y = num(z.y, 0);
+    if (z.boss == null) z.boss = !!bossAttackId(z.source || z.kind || z.attack) || !!(z.owner && z.owner.isBoss);
+    if (z.boss && R.boss && z.instance == null) z.instance = 'b' + R.boss.uid + ':' + (z.source || z.kind || 'zone') + ':' + num(R.boss.attackSerial, 0);
+    z.born = R.stepId;
+    R.zones.push(z);
+    return z;
+  }
+  function updateZones(dt) {
+    const r = R.runner;
+    let slow = 0;
+    for (let i = 0; i < R.zones.length; i++) {
+      const z = R.zones[i];
+      if (z.dead) continue;
+      z.t += dt;
+      if (typeof z.update === 'function') safe('zone.update', z.update, z, z, dt, W);
+      if (z.scrollWithRoad) z.x -= R.scroll * dt;
+      if (z.life !== Infinity) { z.life -= dt; if (z.life <= 0) { z.dead = true; continue; } }
+      if (R.turning) continue;
+      if (insideShape(z.shape, z, r.x, r.y, r.radius * 0.6)) {
+        if (z.slow) slow = Math.max(slow, clamp(num(z.slow, 0) > 1 ? 1 - 1 / z.slow : num(z.slow, 0), 0, 0.9));
+        z.tickT -= dt;
+        if (z.tickT <= 0) {
+          z.tickT = z.tick;
+          if (num(z.tickDamage, 0) > 0) hurtRunner(z.tickDamage, z.source || z.kind || (z.owner && z.owner.id) || 'zone', { dot: true, instance: z.instance, status: z.status });
+        }
+      } else z.tickT = Math.min(z.tickT, 0);
+    }
+    r.zoneSlow = slow;
+    compact(R.zones, z => !z.dead);
+  }
+  function enemyRing(rg) {
+    if (!rg || !R) return rg;
+    rg.x = num(rg.x, 0); rg.y = num(rg.y, 0); rg.r = num(rg.r, 0); rg.speed = num(rg.speed, 200); rg.maxR = num(rg.maxR, 900);
+    rg.gaps = Array.isArray(rg.gaps) ? rg.gaps.map(g => [angU(g[0], 0), angU(g[1], 0)]) : [];
+    rg.hit = false; rg.dead = false;
+    if (rg.boss == null) rg.boss = !!bossAttackId(rg.source || rg.kind) || !!(rg.owner && rg.owner.isBoss);
+    if (rg.boss && R.boss && rg.instance == null) rg.instance = 'b' + R.boss.uid + ':' + (rg.source || rg.kind || 'ring') + ':' + num(R.boss.attackSerial, 0);
+    rg.born = R.stepId;
+    R.rings.push(rg);
+    return rg;
+  }
+  function inGap(rg, ang) {
+    for (let i = 0; i < rg.gaps.length; i++) {
+      const g = rg.gaps[i];
+      let a0 = g[0], a1 = g[1];
+      const span = angNorm(a1 - a0) < 0 ? angNorm(a1 - a0) + TAU : angNorm(a1 - a0);
+      const off = angNorm(ang - a0) < 0 ? angNorm(ang - a0) + TAU : angNorm(ang - a0);
+      if (off <= span) return true;
+    }
+    return false;
+  }
+  function updateRings(dt) {
+    const r = R.runner;
+    for (let i = 0; i < R.rings.length; i++) {
+      const rg = R.rings[i];
+      if (rg.dead) continue;
+      if (typeof rg.update === 'function') safe('ring.update', rg.update, rg, rg, dt, W);
+      rg.r += rg.speed * dt;
+      if (rg.r > rg.maxR) { rg.dead = true; continue; }
+      if (R.turning || rg.hit) continue;
+      const d = dist(r.x, r.y, rg.x, rg.y);
+      if (Math.abs(d - rg.r) < 10 + r.radius * 0.4 && !inGap(rg, Math.atan2(r.y - rg.y, r.x - rg.x))) {
+        rg.hit = true;
+        hurtRunner(num(rg.damage, 10), rg.source || rg.kind || (rg.owner && rg.owner.id) || 'ring', { instance: rg.instance, status: rg.status });
+      }
+    }
+    compact(R.rings, rg => !rg.dead);
+  }
+
+  /** Point-in-shape for telegraphs, zones and hitArea (shape conventions in the report). pad = extra radius. */
+  function insideShape(shape, q, x, y, pad) {
+    pad = num(pad, 0);
+    const vw = V().w;
+    switch (shape) {
+      case 'circle': case 'glow': case 'spawn': return dist2(x, y, q.x, q.y) <= Math.pow(num(q.r, 40) + pad, 2);
+      case 'ring': { const d = dist(x, y, q.x, q.y); return d <= num(q.r, 60) + pad && d >= num(q.r0, num(q.r, 60) - num(q.width, 20)) - pad; }
+      case 'cone': {
+        const L = num(q.len, num(q.r, 240));
+        const d = dist(x, y, q.x, q.y);
+        if (d > L + pad) return false;
+        if (d < pad + 4) return true;
+        return angDiff(Math.atan2(y - q.y, x - q.x), angU(q.angle, 0)) <= spreadU(q.spread, Math.PI / 3) / 2 + Math.atan2(pad, Math.max(1, d));
+      }
+      case 'arc': {
+        const d = dist(x, y, q.x, q.y);
+        if (d > num(q.r, 120) + pad || d < num(q.r0, 0) - pad) return false;
+        const sp = spreadU(q.spread, 0);
+        if (!(sp > 0)) return true;
+        return angDiff(Math.atan2(y - q.y, x - q.x), angU(q.angle, 0)) <= sp / 2 + Math.atan2(pad, Math.max(1, d));
+      }
+      case 'stripe': case 'lane': case 'safe': case 'chevron': {
+        let cy = q.y, h = num(q.width, shape === 'lane' ? num(V().laneHeight, 70) : 50);
+        if (shape === 'lane' && typeof q.lane === 'number') { const L = V().lanes || [335, 405, 475]; if (L[q.lane | 0] !== undefined) cy = L[q.lane | 0]; }
+        if (Math.abs(y - cy) > h / 2 + pad) return false;
+        const L = num(q.len, 0);
+        if (L > 0) { const dir = num(q.dir, -1) < 0 ? -1 : 1; const x0 = dir < 0 ? q.x - L : q.x, x1 = dir < 0 ? q.x : q.x + L; return x >= x0 - pad && x <= x1 + pad; }
+        return x >= -pad - 20 && x <= vw + pad + 20;
+      }
+      case 'column': return Math.abs(x - q.x) <= num(q.width, num(q.r, 30) * 2) / 2 + pad;
+      case 'line': {
+        let x2 = q.x2, y2 = q.y2;
+        if (typeof x2 !== 'number' || typeof y2 !== 'number') { const a = angU(q.angle, 0), L = num(q.len, 600); x2 = q.x + Math.cos(a) * L; y2 = q.y + Math.sin(a) * L; }
+        const hw = Math.max(6, num(q.width, 20) / 2) + pad;
+        return segDist2(x, y, q.x, q.y, x2, y2) <= hw * hw;
+      }
+      case 'band': {
+        const L = num(q.len, vw), h = num(q.width, 120);
+        return Math.abs(x - q.x) <= L / 2 + pad && Math.abs(y - q.y) <= h / 2 + pad;
+      }
+      case 'bracket': {
+        const L = num(q.len, vw * 0.6), h = num(q.width, 60);
+        const dir = num(q.dir, -1) === 0 ? -1 : (num(q.dir, -1) < 0 ? -1 : 1);
+        const x0 = dir < 0 ? q.x - L : q.x, x1 = dir < 0 ? q.x : q.x + L;
+        return x >= x0 - pad && x <= x1 + pad && Math.abs(y - q.y) <= h / 2 + pad;
+      }
+      case 'path': {
+        const pts = q.points;
+        if (!Array.isArray(pts) || pts.length < 2) return false;
+        const hw = num(q.width, 36) / 2 + pad;
+        for (let i = 1; i < pts.length; i++) {
+          const a = pts[i - 1], b = pts[i];
+          const ax = Array.isArray(a) ? a[0] : a.x, ay = Array.isArray(a) ? a[1] : a.y, bx = Array.isArray(b) ? b[0] : b.x, by = Array.isArray(b) ? b[1] : b.y;
+          if (segDist2(x, y, ax, ay, bx, by) <= hw * hw) return true;
+        }
+        return false;
+      }
+      case 'rect': {
+        if (q.x0 != null) return x >= q.x0 - pad && x <= q.x1 + pad && y >= q.y0 - pad && y <= q.y1 + pad;
+        const w2 = num(q.w, num(q.width, 100)) / 2, h2 = num(q.h, num(q.height, 60)) / 2;
+        return Math.abs(x - q.x) <= w2 + pad && Math.abs(y - q.y) <= h2 + pad;
+      }
+      default: return dist2(x, y, q.x, q.y) <= Math.pow(num(q.r, 40) + pad, 2);
+    }
+  }
+  function hitArea(shape, params, damage, opts) {
+    if (!R || !params) return false;
+    const r = R.runner;
+    if (!insideShape(shape, params, r.x, r.y, r.radius * 0.6)) return false;
+    opts = opts || EMPTY;
+    const src = opts.source || params.source || params.attack || params.kind || (params.owner && params.owner.id) || 'hazard';
+    const o = Object.assign({}, opts);
+    if (o.instance == null && params.instance != null) o.instance = params.instance;
+    if (o.instance == null && bossAttackId(src) && R.boss) o.instance = 'b' + R.boss.uid + ':' + src + ':' + num(R.boss.attackSerial, 0);
+    hurtRunner(num(damage, 0), src, o);
+    return true;
+  }
+
+  /* ================================================================== damage to the runner (DESIGN §4.0 Taking damage) */
+  function killerOf(src) {
+    if (!src) return R.killedBy;
+    if (enemyDef(src) || bossDef(src) || dget('HAZARD_KILLERS.' + src, null)) return src;
+    if (R.boss && bossAttackId(src)) return R.boss.id;
+    const base = String(src).split('_');
+    for (let i = base.length - 1; i > 0; i--) { const id = base.slice(0, i).join('_'); if (enemyDef(id) || bossDef(id)) return id; }
+    return R.boss ? R.boss.id : src;
+  }
+  /** Returns the damage dealt, 0 when blocked, or null when the hit was ignored entirely (invulnerable). */
+  function hurtRunner(amount, source, opts) {
+    if (!R || R.ended || R.runnerDead) return null;
+    opts = opts || EMPTY;
+    const r = R.runner;
+    if (R.turning || (R.modal && R.modal.type === 'handoff')) return null;
+    const dot = !!opts.dot;
+    if (!dot && (r.invuln === true || r.invuln > 0)) return null;
+    amount = num(amount, 0);
+    if (!(amount > 0)) { if (opts.status) runnerStatus(opts.status); if (opts.knock) runnerKnock(opts.knock); return 0; }
+    const tfx = traitFx();
+    const dodge = tfx.dodgeChance != null ? num(tfx.dodgeChance, 0) : (R.trait === 'fleetfoot' ? num(R.traitDef && R.traitDef.dodgeChance, 0.1) : 0);
+    if (!dot && dodge > 0 && R.rng() < dodge) {
+      damageNumber(r.x, r.y - 70, 0, 'miss', tfx.missText || 'MISS');
+      r.invuln = Math.max(r.invuln, 0.15);
+      return 0;
+    }
+    let dmg = amount;
+    if (R.amphoraT > 0) dmg *= 1 + num(dget('EVENTS.cursed_amphora.enemyDamageBonus', 0.3), 0.3);
+    if (r.vulns) { let m = 1; for (const k in r.vulns) { const v = r.vulns[k]; if (v.sec > 0) m *= 1 + num(v.b, 0); } dmg *= Math.min(num(dget('RUNNER_RULES.vulnerabilityCap', 1.6), 1.6), m); }
+    if (opts.projectile) dmg *= tfx.projDamageTakenMult != null ? num(tfx.projDamageTakenMult, 1) : (R.trait === 'lion_pelt' ? num(R.traitDef && R.traitDef.projectileDamageMult, 0.85) : 1);
+    if (!dot) dmg = Math.max(num(dget('RUNNER_RULES.minHitDamage', 1), 1), dmg - num(r.stats.armor, 0));
+    // one boss attack instance deals at most 35% of max HP
+    if (opts.instance != null) {
+      const cap = num(dget('RUNNER_RULES.attackInstanceCap', 0.35), 0.35) * r.maxHp;
+      const rec = R.instances[opts.instance] || (R.instances[opts.instance] = { sum: 0, t: R.t });
+      rec.t = R.t;
+      dmg = Math.min(dmg, Math.max(0, cap - rec.sum));
+      rec.sum += dmg;
+      if (dmg <= 0) return 0;
+    }
+    if (r.shield > 0) { const a = Math.min(r.shield, dmg); r.shield -= a; dmg -= a; }
+    if (opts.status) runnerStatus(opts.status);
+    if (opts.knock) runnerKnock(opts.knock);
+    if (!dot) {
+      r.invuln = Math.max(r.invuln, num(dget('RUNNER_RULES.invulnAfterHit', 0.4), 0.4));
+      r.blinkHz = num(dget('RUNNER_RULES.blinkHz', 10), 10);
+      r.flashT = 0.12; r.anim = 'hurt'; r.animT = 0;
+      addTrauma(num(dget('JUICE.shake.hitTaken', 0.35), 0.35));
+      sfx('hurt');
+    }
+    if (dmg <= 0) return 0;
+    if (S.god) { damageNumber(r.x, r.y - 70, dmg, 'taken'); return dmg; }
+    r.hp -= dmg;
+    R.lastHurtT = R.t;
+    R.killedBy = killerOf(source) || R.killedBy;
+    damageNumber(r.x + (R.rng() - 0.5) * 16, r.y - 70, dmg, 'taken');
+    if (r.hp <= 0) {
+      if (R.mercyMinHp) r.hp = num(dget('FIRST_RUN.minHp', 1), 1);
+      else if (num(r.stats.cheatDeath, 0) > 0 && !R.cheatDeathUsed) {
+        R.cheatDeathUsed = true; r.hp = 1;
+        r.invuln = Math.max(r.invuln, num(dget('BLESSINGS.hades_helm.cheatDeath.invulnSec', 0.8), 0.8));
+        addEffect('shield', r.x, r.y - 30, { life: 0.8, r: 40 });
+        banner('HADES\u2019 HELM', 'whisper', 1.2);
+      } else { r.hp = 0; R.runnerDead = true; }
+    }
+    return dmg;
+  }
+  function runnerStatus(st) {
+    const r = R.runner;
+    for (const k in st) {
+      const v = st[k];
+      if (v == null) continue;
+      if (k === 'vuln') {
+        const kind = v.kind || 'vuln';
+        const vv = r.vulns || (r.vulns = {});
+        const o = vv[kind] || (vv[kind] = { b: 0, sec: 0 });
+        o.b = Math.max(o.b, v.bonus != null ? num(v.bonus, 0) : num(v.mult, 1) - 1); o.sec = Math.max(o.sec, num(v.sec, 1));
+        continue;
+      }
+      const o = r.status[k] || (r.status[k] = { sec: 0 });
+      if (typeof v === 'object') { for (const kk in v) if (kk !== 'sec') o[kk] = v[kk]; o.sec = Math.max(num(o.sec, 0), num(v.sec, num(v.duration, 1))); }
+      else o.sec = Math.max(num(o.sec, 0), num(v, 1));
+    }
+  }
+  function runnerKnock(k) {
+    const r = R.runner;
+    if (typeof k === 'number') { r.pushX += -Math.abs(k) * 8; return; }
+    r.pushX += num(k.x, 0) * 8; r.pushY += num(k.y, 0) * 8;
+  }
+  function pushRunner(dx, dy, sec) {
+    if (!R) return;
+    const s = Math.max(0.05, num(sec, 0.15));
+    R.runner.pushX += num(dx, 0) / s * 0.5 * 2.2; R.runner.pushY += num(dy, 0) / s * 0.5 * 2.2;
+  }
+  function healRunner(amount) {
+    if (!R || !(amount > 0)) return 0;
+    const r = R.runner;
+    const before = r.hp;
+    r.hp = Math.min(r.maxHp, r.hp + amount);
+    const got = r.hp - before;
+    if (got >= 1) { damageNumber(r.x, r.y - 78, got, 'heal'); if (got >= 5) sfx('heal'); }
+    return got;
+  }
+  function shieldRunner(amount, sec) {
+    if (!R) return;
+    const r = R.runner;
+    r.shield = Math.max(r.shield, num(amount, 0));
+    r.shieldT = Math.max(r.shieldT, num(sec, 3));
+  }
+
+  /* ================================================================== bosses (DESIGN §7.1) */
+  function bossImpl(b) { const I = G.BOSSES_IMPL; return b && I && typeof I === 'object' ? I[b.id] || null : null; }
+  function bossAirborne(b) {
+    if (!b) return false;
+    if (b.airborne != null) return typeof b.airborne === 'number' ? b.airborne > 0.5 : !!b.airborne;
+    const B = bossDef(b.id);
+    const ph = B && B.phases ? B.phases[clamp(num(b.phase, 0), 0, B.phases.length - 1)] : null;
+    return !!(ph && ph.airborne);
+  }
+  function isMountMoving(att) { return !!att && dget('BOSS_RULES.mountMoving', []).indexOf(att) >= 0; }
+  function spawnBoss(id) {
+    if (!R) return null;
+    const B = bossDef(id);
+    const vw = V().w;
+    const dkm = R.distance / 1000;
+    let k = 1;
+    try { k = G.DATA.bossDrawScale ? G.DATA.bossDrawScale(vw) : (vw < 700 ? 0.8 : 1); } catch (err) { k = 1; }
+    let hp = 2000;
+    try {
+      const firstMercy = R.firstRunEver && R.leg === 1;
+      hp = G.DATA.bossHp(R.leg, dkm, G.DATA.bossHpMult(id, firstMercy), G.DATA.bossStars(R.leg));
+    } catch (err) { warn('bossHp', err); }
+    const size = B ? num(B.size, 200) : 200;
+    const radius = (B ? num(B.radius, 0.28 * size) : 56) * k;
+    const b = {
+      uid: R.uid++, id, runnerId: B ? B.runner || id : id, x: vw + 0.3 * size * k + 90, y: num(dget('CHARIOT.startY', 405), 405), px: 0, py: 0, vx: 0, vy: 0, kx: 0, ky: 0,
+      radius, size, hp, maxHp: hp, flying: false, elite: true, isBoss: true, status: {}, dead: false, mem: {}, phase: 0, attack: null, attackT: 0, telegraph: 0, scale: k,
+      def: B || { params: {} }, mountId: B ? B.mountId : null, name: bossTitleOf(id), damage: Dm(dkm), contactDamage: num(dget('RUNNER_RULES.bossTouchDamage', 10), 10) * Dm(dkm),
+      mass: 1, thrall: 1, mountGone: 0, airborne: undefined, fightT: 0, enraged: false, cdMult: 1, recentHits: 0, hitLog: [], hitCircles: [], stars: G.DATA.bossStars ? G.DATA.bossStars(R.leg) : 0,
+      contactT: 0, flashT: 0, facing: -1, attackSerial: 0, born: R.t, age: 0, dkm, entering: true, behaviour: id,
+    };
+    b.px = b.x; b.py = b.y;
+    // the thrall reclaims the Shade of a runner who comes back as a boss (DESIGN §5.5)
+    for (let i = R.shades.length - 1; i >= 0; i--) {
+      const sh = R.shades[i];
+      if (sh.runnerId === id) {
+        addEffect('thread_yank', sh.runner.x, sh.runner.y - 40, { life: 0.8, r: 30, x2: sh.runner.x, y2: V().top, color: '#5CF2D6' });
+        compact(R.allies, a => a._shade !== sh);
+        R.shades.splice(i, 1);
+      }
+    }
+    R.boss = b; W.boss = b;
+    R.enemies.push(b);
+    R.stage = 'boss';
+    R.bossMax = hp;
+    b._lastPhase = 0;
+    const impl = bossImpl(b);
+    if (impl && impl.start) safe('boss.start:' + id, impl.start, impl, b, W);
+    else { b.mem.fbEnter = num(dget('BOSS_RULES.entranceSec', 2), 2); b.mem.fbX0 = b.x; }
+    if (!impl) b.entering = true;
+    music('boss');
+    sfx(B && B.mountVoice ? B.mountVoice : 'boss_warn');
+    // CONTRACT: boss_intro pauses core until UI resumes (auto-resumes after 1.8 s without a UI)
+    if (!S.silentBoss) {
+      openModal('boss_intro', { bossId: id, runnerId: b.runnerId, mountId: b.mountId });
+      emit({ type: 'boss_intro', bossId: id, runnerId: b.runnerId, mountId: b.mountId });
+    }
+    musicState();
+    return b;
+  }
+  function bossTitleOf(id) {
+    try { if (G.DATA.bossTitle) return G.DATA.bossTitle(id); } catch (err) { warn('bossTitle', err); }
+    const B = bossDef(id);
+    return B ? upper(B.name) + ' ON ' + upper(B.mountName) : upper(id);
+  }
+  function fallbackBossUpdate(b, dt) {
+    // CONTRACT fallback: slow aimed shots and a sine walk; phases by HP, one at a time
+    const r = R.runner, vw = V().w;
+    const m = b.mem;
+    let hx = vw * 0.78;
+    try { hx = G.DATA.bossHoldX(r.x, vw, b.id); } catch (err) { hx = vw * 0.78; }
+    if (m.fbEnter > 0) {
+      m.fbEnter -= dt;
+      const k = 1 - Math.max(0, m.fbEnter) / num(dget('BOSS_RULES.entranceSec', 2), 2);
+      b.x = lerp(m.fbX0, hx, smooth(k)); b.vx = 0; b.vy = 0;
+      if (m.fbEnter <= 0) b.entering = false;
+      return;
+    }
+    b.entering = false;
+    m.fbT = num(m.fbT, 0) + dt;
+    const ty = 405 + Math.sin(m.fbT * 0.9) * 55;
+    const fs = num(dget('BOSS_RULES.followSpeed', 60), 60);
+    b.vx = clamp((hx - b.x) * 2, -fs, fs);
+    b.vy = clamp((ty - b.y) * 2, -fs, fs);
+    const want = G.DATA.bossPhaseAt ? G.DATA.bossPhaseAt(b.id, b.hp / b.maxHp) : 0;
+    m.phaseHold = num(m.phaseHold, 0) - dt;
+    if (want > b.phase && m.phaseHold <= 0) { b.phase++; m.phaseHold = 1.2; b.attack = null; }
+    const B = bossDef(b.id);
+    const ph = B && B.phases ? B.phases[b.phase] : null;
+    b.airborne = ph && ph.airborne ? 1 : 0;
+    m.shotT = num(m.shotT, 1.5) - dt * (b.enraged ? 1.5 : 1);
+    if (m.shotT <= 0) {
+      m.shotT = 1.6;
+      const atk = ph && ph.attacks && ph.attacks.length ? ph.attacks[(m.atkI = (num(m.atkI, -1) + 1)) % ph.attacks.length] : 'boss_shot';
+      b.attack = atk; b.attackT = 0;
+      const n = 3 + b.phase;
+      const a0 = Math.atan2(r.y - b.y, r.x - b.x);
+      for (let i = 0; i < n; i++) {
+        const a = a0 + (i - (n - 1) / 2) * 0.16;
+        enemyShot({ kind: atk, x: b.x - b.radius * 0.6, y: b.y - 20, vx: Math.cos(a) * 260, vy: Math.sin(a) * 260, radius: 7, damage: 8 * b.damage, life: 4, owner: b, boss: true });
+      }
+    }
+    b.attackT = Math.min(1, num(b.attackT, 0) + dt / 0.8);
+  }
+  function updateBoss(dt) {
+    const b = R.boss;
+    if (!b || b.defeated) return;
+    b.px = b.x; b.py = b.y;
+    b.age += dt;
+    if (b.flashT > 0) b.flashT -= dt;
+    b.fightT += dt;
+    if (!b.enraged && b.fightT >= num(dget('BOSS_RULES.enrageAt', 75), 75)) { b.enraged = true; b.cdMult = num(dget('BOSS_RULES.enrageCdMult', 0.67), 0.67); b.enrageFlashT = 1; }
+    if (b.enrageFlashT > 0) b.enrageFlashT -= dt;
+    const n0 = { t: R.tgs.length, z: R.zones.length, r: R.rings.length, s: R.eshots.length };
+    const prevPhase = b.phase;
+    const impl = bossImpl(b);
+    if (impl && impl.update && !BROKEN['boss.update:' + b.id]) safe('boss.update:' + b.id, impl.update, impl, b, dt, W);
+    else fallbackBossUpdate(b, dt);
+    tickStatuses(b, dt);
+    let vx = num(b.vx, 0), vy = num(b.vy, 0);
+    if (b.status.slow && b.status.slow.sec > 0) { vx *= 1 - b.status.slow.mult; vy *= 1 - b.status.slow.mult; }
+    b.x += vx * dt; b.y += vy * dt;
+    if (Math.abs(vx) > 8) b.facing = vx > 0 ? 1 : -1;
+    if (b.attack && b.attack !== b._lastAttack) b.attackSerial++;
+    b._lastAttack = b.attack;
+    while (b.hitLog.length && R.t - b.hitLog[0] > 1.5) b.hitLog.shift();
+    b.recentHits = b.hitLog.length;
+    if (b.phase !== prevPhase && b.phase != null) onPhaseChange(b, n0);
+    // touching the boss: 10 × Dm(D) and a knock 120 u left, never during a mount-moving attack (§4.0)
+    const r = R.runner;
+    b.contactT -= dt;
+    if (!b.entering && b.contactT <= 0 && !isMountMoving(b.attack) && !bossAirborne(b) && !b.noContact) {
+      const rr = b.radius + r.radius;
+      if (dist2(b.x, b.y, r.x, r.y) <= rr * rr) {
+        b.contactT = num(dget('RUNNER_RULES.contactInterval', 0.5), 0.5);
+        hurtRunner(b.contactDamage, b.id, { contact: true, knock: { x: -num(dget('RUNNER_RULES.bossTouchKnock', 120), 120), y: 0 } });
+      }
+    }
+  }
+  /** Phase change: hitstop, flash, shake, mount voice; old boss shots turn to coins, old zones, rings and telegraphs clear (§7.1). */
+  function onPhaseChange(b, n0) {
+    R.hitstop = Math.max(R.hitstop, num(dget('BOSS_RULES.phaseHitstop', 0.12), 0.12));
+    b.flashT = 0.25;
+    addTrauma(num(dget('BOSS_RULES.phaseShake', 0.5), 0.5));
+    const B = bossDef(b.id);
+    sfx(B && B.mountVoice ? B.mountVoice : 'boss_warn');
+    const oldShots = R.eshots.slice(0, n0.s).filter(p => p.boss || (p.owner && p.owner.isBoss));
+    shotsToCoins(oldShots);
+    compact(R.eshots, p => !p.dead);
+    let i = 0;
+    compact(R.tgs, tg => i++ >= n0.t || !tg.isBoss);
+    i = 0; compact(R.zones, () => i++ >= n0.z);
+    i = 0; compact(R.rings, () => i++ >= n0.r);
+    if (bossAirborne(b) && !b._wasAir) addTrauma(0.2);
+    if (!bossAirborne(b) && b._wasAir) addTrauma(num(dget('JUICE.shake.crashLanding', 0.6), 0.6) - 0.5);
+    b._wasAir = bossAirborne(b);
+    musicState();
+  }
+
+  /* ================================================================== the Turning (DESIGN §8.5) */
+  function startTurning(b) {
+    if (!R || R.turning || R.ended) return;
+    b.defeated = true; b.hp = 0; b.untargetable = true;
+    const freed = b.runnerId || b.id;
+    const fdef = runnerDef(freed) || {};
+    const moveId = fdef.betrayMove || null;
+    const seen = !!(R.seenBetrayal[moveId] || R.seenBetrayal[freed]);
+    R.turning = { T: 0, b, bossId: b.id, freed, victim: R.runnerId, moveId, seen, fx: { x: b.x, y: b.y }, shadeDone: false, cardShown: false, snip: false, drone: false, skip: false, bonusLeft: 0, fountainLeft: 0, fountainT: 0, lines: { freed: (fdef.lines && fdef.lines.freed) || '', betray: (fdef.lines && fdef.lines.betray) || '' }, cardT: 0 };
+    R.stage = 'turning';
+    // the runner dying on the frame the boss breaks: the Turning wins (DESIGN §8.5)
+    R.runnerDead = false;
+    if (R.runner.hp <= 0) R.runner.hp = 1;
+    R.hitstop = Math.max(R.hitstop, num(dget('BOSS_RULES.defeatHitstop', 0.12), 0.12));
+    if (flashesOn()) R.flash = 1;
+    b.flashT = 0.3;
+    emit({ type: 'boss_defeated', bossId: b.id, runnerId: freed });
+    sfx('boss_defeated');
+    const impl = bossImpl(b);
+    if (impl && impl.onDefeat) safe('boss.onDefeat:' + b.id, impl.onDefeat, impl, b, W);
+    // player side fades out, deals no damage
+    const fade = num(dget('HANDOFF.fadeOutSec', 0.3), 0.3);
+    for (let i = 0; i < R.pshots.length; i++) R.pshots[i]._fade = fade;
+    for (let i = 0; i < R.allies.length; i++) R.allies[i]._fade = fade;
+    // enemy side: shots to coins, hazards cleared, the horde flees
+    shotsToCoins(R.eshots); R.eshots.length = 0;
+    R.zones.length = 0; R.rings.length = 0; R.tgs.length = 0; R.incoming.length = 0;
+    const fs = num(dget('HANDOFF.fleeSpeed', 400), 400);
+    const vw = V().w;
+    for (let i = 0; i < R.enemies.length; i++) {
+      const e = R.enemies[i];
+      if (e === b || e.dead) continue;
+      if (e.prop) { e.fleeing = true; e.noContact = true; continue; }
+      e.fleeing = true; e.untargetable = true; e.noContact = true; e.status = {};
+      const left = e.x < R.runner.x || e.x < vw * 0.4;
+      e.vx = left ? -fs : fs; e.vy = e.flying ? -fs * 0.3 : 0;
+    }
+    if (R.sirens) R.sirens = null;
+    cleanupLoops();
+    // drops: coins fountain, XP in large shards, one urn; the freeing bonus counts up (§7.1, §11.2)
+    const dkm = R.distance / 1000;
+    const rs = R.runner.stats;
+    let coins = 50;
+    try { coins = G.DATA.bossCoins(R.leg, dkm, rs.bossCoinMult); } catch (err) { coins = 50; }
+    R.turning.fountainLeft = coins * num(rs.coinMult, 1);
+    R.turning.fountainT = num(dget('BOSS_RULES.fountainSec', 0.8), 0.8);
+    const xp = G.DATA.bossXp ? G.DATA.bossXp(R.leg) : 40 * R.leg;
+    const shards = Math.max(1, Math.round(xp / 20));
+    for (let i = 0; i < shards; i++) spawnShard(b.x + (R.rng() - 0.5) * 60, b.y + (R.rng() - 0.5) * 40, xp / shards);
+    R.urns.push({ type: 'urn' });
+    const fb = (G.DATA.freeingBonus ? G.DATA.freeingBonus(R.leg) : 25 * R.leg) * chainMult() * num(rs.bossCoinMult, 1) * num(rs.coinMult, 1);
+    R.turning.bonusLeft = fb;
+    R.turning.bonusRate = fb / num(dget('HANDOFF.vacuumSec', 1), 1);
+    R.runner.invuln = 99;
+    R.runner.vx = 0; R.runner.vy = 0;
+    if (S.drag) S.drag = null;
+    musicState();
+  }
+  function updateTurning(dtReal) {
+    const tr = R.turning;
+    if (!tr || tr.cardShown) return;
+    const T0 = tr.T;
+    tr.T += dtReal;
+    const b = tr.b;
+    const H0 = dget('HANDOFF', {});
+    // skip (once seen) or Short Turnings: jump from 1.0 s to 3.8 s
+    const skipTo = num(H0.skipTo, 3.8), skipAfter = num(H0.skipAfter, 1);
+    if (tr.T >= skipAfter && tr.T < skipTo && (setting('shortTurnings', false) === true || (tr.skip && tr.seen))) tr.T = skipTo;
+    // 0.0 - 1.0: slow motion, freeing bonus counts up, thrall fades, the mount flees or crumbles
+    if (tr.bonusLeft > 0) {
+      const a = Math.min(tr.bonusLeft, tr.bonusRate * dtReal + (tr.T >= 1 ? tr.bonusLeft : 0));
+      tr.bonusLeft -= a; addCoins(a, 'freeings');
+    }
+    if (tr.fountainLeft > 0) {
+      tr.fountainT -= dtReal;
+      const chunk = tr.fountainT <= 0 ? tr.fountainLeft : Math.min(tr.fountainLeft, tr.fountainLeft * dtReal / Math.max(0.05, tr.fountainT + dtReal));
+      if (chunk > 0) { tr.fountainLeft -= chunk; if (tr.T < 1) coinBurst(b.x, b.y - 30, chunk, 'bosses'); else addCoins(chunk, 'bosses'); }
+    }
+    b.thrall = 1 - clamp01(tr.T / num(H0.crossfadeSec, 0.5));
+    const B = bossDef(b.id);
+    if (B && B.freed === 'flee') {
+      b.vx = num(H0.fleeSpeed, 400); b.vy = bossAirborne(b) || b.mountId === 'colchian_drakon' ? -160 : 0;
+      b.x += b.vx * dtReal * (tr.T < 1 ? 0.6 : 1); b.y += b.vy * dtReal * 0.6;
+      b.mountGone = clamp01((b.x - V().w) / 200);
+    } else b.mountGone = clamp01(tr.T / num(dget('BOSS_RULES.crumbleSec', 0.6), 0.6));
+    if (tr.T >= 1.0 && !tr.mountRemoved) {
+      tr.mountRemoved = true;
+      b.dead = true;
+      compact(R.enemies, e => e !== b);
+      R.boss = null; W.boss = null;
+      musicState();
+    }
+    if (tr.T >= 1.8 && !tr.drone) { tr.drone = true; music('betrayal'); }
+    if (tr.T >= 2.35 && T0 < 2.35 && !tr.snip) { tr.snip = true; sfx('betrayal'); }
+    if (tr.T >= 2.6 && T0 < 2.6) { sfx('runner_die'); }
+    if (tr.T >= skipTo && !tr.shadeDone) {
+      tr.shadeDone = true;
+      const sl = slotLevels();
+      tr.carry = { slots: sl };
+      const a = sl.A;
+      if (a) addShade(tr.victim, a.id, a.level, a.evolved);
+      if (R.chainSpans.length) R.chainSpans[R.chainSpans.length - 1].to = R.distance;
+      banner(fmt(dget('HANDOFF.captionFalls', '{NAME} FALLS.'), { NAME: upper((runnerDef(tr.victim) || {}).name || tr.victim) }), 'caption', 3);
+    }
+    if (tr.T >= num(H0.cutsceneSec, 4.6) && !tr.cardShown) {
+      tr.cardShown = true;
+      if (!tr.carry) tr.carry = { slots: slotLevels() };
+      const info = handoffInfo(tr);
+      openModal('handoff', info);
+      const h = S.hooks && S.hooks.onHandoff;
+      if (typeof h === 'function' && !R.debugAuto) safe('hooks.onHandoff', h, S.hooks, info);
+      else R.modal.autoT = R.debugAuto ? 0.3 : num(H0.autopilotConfirmSec, 2.5);
+    }
+  }
+  function handoffInfo(tr) {
+    const from = tr.victim, to = tr.freed;
+    const fdef = runnerDef(from) || {}, tdef = runnerDef(to) || {};
+    const kit = [];
+    ['A', 'B', 'C', 'D'].forEach(sl => {
+      const old = tr.carry.slots[sl];
+      const nid = tdef.slots ? tdef.slots[sl] : null;
+      let lvl = old ? old.level : 0, evo = false;
+      if (sl === 'A') { lvl = Math.max(1, lvl); if (old && old.evolved) { lvl = 5; evo = true; } lvl = Math.min(5, lvl + num(oathFx(to).slotABonus, 0)); }
+      kit.push({ slot: sl, from: old ? { id: old.id, level: old.level, evolved: !!old.evolved } : null, to: nid ? { id: nid, level: lvl, evolved: evo } : null });
+    });
+    const nb = Object.keys(R.blessings).filter(k => R.blessings[k] > 0).length;
+    return {
+      from, to, leg: R.leg, nextLeg: R.leg + 1,
+      lines: { freed: tr.lines.freed, betray: tr.lines.betray },
+      captions: { falls: fmt(dget('HANDOFF.captionFalls', '{NAME} FALLS.'), { NAME: upper(fdef.name || from) }), takes: fmt(dget('HANDOFF.captionTakes', '{NAME} TAKES THE REINS.'), { NAME: upper(tdef.name || to) }) },
+      kit, firstTurningEver: !R.metAtStart || (R.runsPlayed === 0 && R.turnings === 0),
+      summary: { level: R.level, blessings: nb, coins: Math.floor(R.coins), chain: Math.round(chainMult() * 10 + 1) / 10 + 0, chainNext: Math.round((1 + 0.1 * (R.turnings + 1)) * 10) / 10, momentum: Math.round(100 * (G.DATA.momentum ? G.DATA.momentum(R.turnings + 1) : 0.05 * (R.turnings + 1))) },
+      moveId: tr.moveId, seen: tr.seen,
+    };
+  }
+  function addShade(rid, wid, level, evolved) {
+    const mx = num(dget('SHADES.max', 3), 3);
+    const sh = { runnerId: rid, w: makeWeapon(wid, level, evolved), runner: newRunner(), world: null, bobPh: R.rng() * TAU, riseT: 0 };
+    sh.runner.id = rid; sh.runner.isShade = true; sh.runner.stats = {}; sh.runner.traitFx = {};
+    sh.w.timer = 0.6;
+    sh.w.origin = sh.runner; sh.w.shade = true;
+    sh.world = makeShadeWorld(sh);
+    R.shades.unshift(sh);
+    while (R.shades.length > mx) { const old = R.shades.pop(); compact(R.allies, a => a._shade !== old); }
+    syncShades(0);
+    resetWeapon(sh.w, sh.world);
+    return sh;
+  }
+  function makeShadeWorld(sh) {
+    const sw = Object.create(W);
+    sw.runner = sh.runner;
+    sw.isShade = true;
+    sw.shade = sh;
+    sw.addProjectile = function (p) {
+      if (!p) return p;
+      if (p.hostile) return enemyShot(p);
+      p._shade = sh;
+      if (sh.w.def && sh.w.def.alwaysOn) p.hitCooldown = num(p.hitCooldown, 0.4) * num(dget('SHADES.alwaysOnRehitMult', 1.5), 1.5);
+      return addPlayerProjectile(p, sw);
+    };
+    sw.damage = function (e, amount, opts) { return dealDamage(e, amount, opts, sh.runner.stats, sw); };
+    sw.addAlly = function (a) {
+      if (!a) return a;
+      let n = 0;
+      for (let i = 0; i < R.allies.length; i++) if (R.allies[i]._shade === sh && !R.allies[i].dead) n++;
+      if (n >= num(dget('SHADES.summonMax', 1), 1)) { a.life = 0; a.dead = true; return a; }
+      a._shade = sh;
+      return addAlly(a, sw);
+    };
+    sw.sfx = function (name, opts) { sfx(name, Object.assign({}, opts || {}, { vol: num(opts && opts.vol, 1) * 0.45 })); };
+    sw.heal = function () { return 0; };
+    sw.shield = function () { };
+    return sw;
+  }
+  function syncShades(dt) {
+    const r = R.runner;
+    const offs = dget('SHADES.offsets', [-26, -40, -54]);
+    const base = num(R.cfgStats.shadeMult, num(dget('SHADES.damageBase', 0.3), 0.3));
+    for (let i = 0; i < R.shades.length; i++) {
+      const sh = R.shades[i];
+      sh.riseT = Math.min(1, sh.riseT + dt * 2);
+      const sr = sh.runner;
+      sr.px = sr.x; sr.py = sr.y;
+      sr.x = r.x + num(offs[i], -26 - 14 * i);
+      sr.y = r.y - 2 + Math.sin(R.t * 2.2 + sh.bobPh) * num(dget('SHADES.bob', 2), 2);
+      sr.vx = r.vx; sr.vy = r.vy; sr.hp = r.hp; sr.maxHp = r.maxHp; sr.facing = 1; sr.invuln = 99; sr.radius = r.radius;
+      Object.assign(sr.stats, r.stats);
+      let m = Math.min(num(dget('SHADES.damageMax', 0.7), 0.7), base);
+      if (oathLevel(sh.runnerId) >= 3) m *= num(dget('OATH_LEVELS.2.shadeDamageMult', 2), 2);
+      sr.stats.shadeMult = m;
+      sr.stats.damageMult = r.stats.damageMult * m;
+      sr.stats.cooldownMult = r.stats.cooldownMult * num(dget('SHADES.cdMult', 1.5), 1.5);
+    }
+  }
+  /** "Take the reins": the hand-off carry-over (§5), then the next leg. */
+  function confirmHandoff() {
+    const tr = R.turning;
+    if (!tr) return;
+    const oldId = R.runnerId, newId = tr.freed;
+    R.seenBetrayal[tr.moveId || newId] = true;
+    R.seenBetrayal[newId] = true;
+    if (R.met.indexOf(newId) < 0) R.met.push(newId);
+    R.turnings++;
+    R.chain.push(newId);
+    R.chainSpans.push({ id: newId, from: R.distance, to: null });
+    R.rerolls += num(dget('LEVELUP.rerollPerTurning', 1), 1);
+    // clean up what was left of the old leg (§5.4)
+    compact(R.enemies, e => !e.fleeing && !e.dead && !e.isBoss);
+    for (let i = 0; i < R.enemies.length; i++) if (R.enemies[i].prop) R.enemies[i].dead = true;
+    compact(R.enemies, e => !e.dead);
+    R.pshots.length = 0; R.allies.length = 0; R.eshots.length = 0; R.zones.length = 0; R.rings.length = 0; R.tgs.length = 0;
+    R.boss = null; W.boss = null;
+    R.storm = 0; R.bridge = 0; R.bridgeT = 0; R.ambushT = 0; R.amphoraT = 0; R.oasisRegenT = 0; R.sirens = null;
+    takeReins(newId, tr.carry || { slots: {} });
+    const r = R.runner;
+    r.invuln = num(dget('HANDOFF.invulnSec', 3), 3);
+    r.blinkHz = num(dget('HANDOFF.blinkHz', 8), 8);
+    R.ability.charge = 1;
+    R.turning = null;
+    R.modal = null;
+    setupLeg(R.leg + 1, true);
+    planBoss();
+    R.dir.rampT = 0; R.dir.budget = 0; R.dir.pending = null; R.dir.roadTime = 0; R.dir.surgeLeft = 0;
+    compact(R.banners, bn => bn.kind !== 'caption');
+    R.nameCard = { text: fmt(dget('HANDOFF.captionTakes', '{NAME} TAKES THE REINS.'), { NAME: upper((runnerDef(newId) || {}).name || newId) }), t: 0, life: num(dget('HANDOFF.nameCardSec', 0.8), 0.8) + 0.6 };
+    R.mercyMinHp = false;
+    // Betrayer's Due first, then queued level-ups, then the boss's urn (§8.5)
+    R.offers.unshift({ type: 'due' });
+    for (let i = 0; i < R.urns.length; i++) R.offers.push(R.urns[i]);
+    R.urns.length = 0;
+    R.offerDelay = num(dget('HANDOFF.betrayersDueDelay', 0.5), 0.5);
+    R.flash = 0;
+    music('run');
+    musicState();
+    void oldId;
+  }
+
+  /* ================================================================== modals (pause, level-up, boss intro, hand-off) */
+  function openModal(type, data) {
+    R.modal = { type, t: 0, data: data || null, autoT: null, lockT: num(dget('CONTROLS.cardInputLockSec', 0.35), 0.35) };
+    S.acc = 0;
+    if (S.drag) S.drag = null;
+    if (type === 'boss_intro') {
+      const hook = S.hooks && S.hooks.onEvent;
+      R.modal.autoT = typeof hook === 'function' ? null : num(dget('BOSS_RULES.introSec', 1.8), 1.8);
+    }
+  }
+  function closeModal() { if (R) { R.modal = null; S.acc = 0; } }
+  function resume() {
+    if (!R || !R.modal) return;
+    const m = R.modal;
+    if (m.type === 'pause') { closeModal(); refreshSettings(99); return; }
+    if (m.type === 'boss_intro') { closeModal(); R.bossIntroSeen = true; return; }
+    if (m.type === 'handoff') { closeModal(); confirmHandoff(); return; }
+    // a level-up is resolved by applyChoice, not by resume
+  }
+  function pause() {
+    if (!R || R.ended || R.modal || R.turning) return false;
+    openModal('pause');
+    return true;
+  }
+
+  /* ================================================================== visual effects, damage numbers, shake (DESIGN §14.6) */
+  function fxCap() { return S.phone ? num(dget('CAPS.particles.phone', 150), 150) : num(dget('CAPS.particles.desktop', 250), 250); }
+  function addEffect(kind, x, y, s) {
+    if (!R || !kind) return null;
+    s = s || EMPTY;
+    const cap = fxCap();
+    if (R.fx.length >= cap) R.fx.splice(0, R.fx.length - cap + 1); // oldest recycled
+    const e = { kind: String(kind), x: num(x, 0), y: num(y, 0), age: 0, life: Math.max(0.05, num(s.life, num(s.sec, 0.4))), s: {}, follow: s.follow || null, seed: (R.uid++ * 2654435761) >>> 0 };
+    for (const k in s) if (k !== 'follow') e.s[k] = s[k];
+    e.s.seed = e.seed;
+    if (e.follow) { e.fx = num(s.fx, 0); e.fy = num(s.fy, 0); }
+    R.fx.push(e);
+    return e;
+  }
+  function updateEffects(dt) {
+    const L = R.fx;
+    for (let i = 0; i < L.length; i++) {
+      const e = L[i];
+      e.age += dt;
+      if (e.follow && !e.follow.dead) { e.x = e.follow.x + e.fx; e.y = e.follow.y + e.fy; }
+      if (e.s.vy) e.y += num(e.s.vy, 0) * dt;
+      if (e.s.vx) e.x += num(e.s.vx, 0) * dt;
+      if (e.s.scroll) e.x -= R.scroll * dt;
+      if (e.age >= e.life) e.dead = true;
+    }
+    compact(L, e => !e.dead);
+  }
+  /** style: 'hit' | 'crit' | 'poison' | 'burn' | 'heal' | 'taken' | 'miss' | 'text'. */
+  function damageNumber(x, y, v, style, text) {
+    if (!R) return;
+    const cap = num(dget('UI.damageNumbers.max', num(dget('CAPS.damageNumbers', 40), 40)), 40);
+    if (R.nums.length >= cap) R.nums.shift();
+    let txt = text;
+    if (txt == null) {
+      if (style === 'miss') txt = 'MISS';
+      else {
+        const n = Math.max(0, num(v, 0));
+        txt = n >= 10000 ? (Math.round(n / 100) / 10) + 'k' : n >= 10 ? String(Math.round(n)) : String(Math.max(1, Math.round(n)));
+        if (style === 'heal') txt = '+' + txt;
+        if (style === 'taken') txt = '\u2212' + txt;
+      }
+    }
+    R.nums.push({ x: num(x, 0) + (R.rng() - 0.5) * 10, y: num(y, 0), t: 0, life: num(dget('UI.damageNumbers.sec', 0.6), 0.6) * (style === 'crit' ? 1.3 : 1), text: String(txt), style: style || 'hit' });
+  }
+  function updateNumbers(dt) {
+    const rise = num(dget('UI.damageNumbers.rise', 40), 40);
+    for (let i = 0; i < R.nums.length; i++) {
+      const n = R.nums[i];
+      n.t += dt;
+      n.y -= rise / Math.max(0.1, n.life) * dt;
+      if (n.t >= n.life) n.dead = true;
+    }
+    compact(R.nums, n => !n.dead);
+  }
+  function floatText(text, x, y, style) { damageNumber(x, y, 0, style || 'text', String(text)); }
+  function addTrauma(a) { if (R) R.trauma = Math.min(1, R.trauma + Math.max(0, num(a, 0))); }
+
+  /* ================================================================== allies and summons */
+  function addAlly(a, wrld) {
+    if (!a || !R) return a;
+    if (R.turning) { a.dead = true; a.life = 0; return a; }
+    const cap = num(dget('CAPS.allies', 12), 12);
+    if (R.allies.length >= cap) {
+      // the oldest summon of the same owner makes room; otherwise the new one is refused
+      let idx = -1;
+      for (let i = 0; i < R.allies.length; i++) if (R.allies[i]._shade === a._shade) { idx = i; break; }
+      if (idx < 0) { a.dead = true; a.life = 0; return a; }
+      const old = R.allies[idx];
+      old.dead = true; old.life = 0;
+      R.allies.splice(idx, 1);
+    }
+    a.x = num(a.x, R.runner.x); a.y = num(a.y, R.runner.y); a.px = a.x; a.py = a.y;
+    a.life = a.life === Infinity ? Infinity : num(a.life, 10);
+    a.hp = num(a.hp, 1);
+    a.kind = a.kind || 'ally';
+    a.t = 0; a.dead = false;
+    a._w = wrld || W;
+    R.allies.push(a);
+    return a;
+  }
+  function updateAllies(dt) {
+    const L = R.allies;
+    for (let i = 0; i < L.length; i++) {
+      const a = L[i];
+      if (a.dead) continue;
+      a.px = a.x; a.py = a.y;
+      a.t += dt;
+      if (a._fade != null) {
+        a.fading = true; a.noDamage = true;
+        a._fade -= dt;
+        if (typeof a.update === 'function') safe('ally.update:' + a.kind, a.update, a, a, dt, a._w);
+        if (a._fade <= 0) a.dead = true;
+        continue;
+      }
+      if (typeof a.update === 'function') safe('ally.update:' + a.kind, a.update, a, a, dt, a._w);
+      if (a.life !== Infinity) a.life -= dt;
+      if (a.life <= 0 || a.hp <= 0 || a.dead) { a.dead = true; continue; }
+      if (a.x < -300 || a.x > V().w + 300) a.dead = true;
+    }
+    compact(L, a => !a.dead);
+  }
+
+  /* ================================================================== weapons, Shades, ability and trait each step */
+  function isAlwaysOn(w) { return !!((w.stats && w.stats.alwaysOn) || (w.def && w.def.alwaysOn)); }
+  function weaponCooldown(w, rs) {
+    const base = num(w.stats && w.stats.cooldown, 1);
+    const cm = num(rs && rs.cooldownMult, 1);
+    try { if (G.DATA && G.DATA.effectiveCooldown) return G.DATA.effectiveCooldown(base, cm); } catch (err) { /* fall through */ }
+    return Math.max(num(dget('RUNNER_RULES.cooldownFloor', 0.1), 0.1), base * cm);
+  }
+  /** CONTRACT fallback for a weapon with no implementation: a plain straight shot at the nearest enemy. */
+  function fallbackFire(w, wrld) {
+    const o = w.origin || wrld.runner;
+    const st = w.stats || EMPTY;
+    const range = num(st.range, num(dget('TARGETING.nearest.range', 560), 560));
+    const tgt = nearest(o.x, o.y, range);
+    if (!tgt) return false;
+    const n = Math.max(1, Math.floor(num(st.count, 1)) + Math.floor(num(wrld.runner.stats.countAdd, 0)));
+    const a0 = Math.atan2(tgt.y - 10 - (o.y - 20), tgt.x - o.x);
+    const sp = num(st.speed, 600) * num(wrld.runner.stats.projSpeedMult, 1);
+    for (let i = 0; i < n; i++) {
+      const a = a0 + (i - (n - 1) / 2) * 0.12;
+      wrld.addProjectile({ kind: w.kind, x: o.x + 10, y: o.y - 20, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, radius: num(st.radius, 6), damage: num(st.damage, 10), pierce: num(st.pierce, 0) + num(wrld.runner.stats.pierceAdd, 0), life: Math.max(0.4, range / Math.max(50, sp) + 0.2), level: w.level, evolved: w.evolved, source: w.id, scale: 1 });
+    }
+    sfx('fire_' + w.id, { vol: wrld.isShade ? 0.45 : 1 });
+    return true;
+  }
+  function tickWeapon(w, dt, wrld) {
+    const impl = weaponImpl(w);
+    const key = 'weapon:' + w.id;
+    if (impl && impl.update && !BROKEN[key + '.update']) safe(key + '.update', impl.update, impl, w, dt, wrld);
+    if (isAlwaysOn(w) && impl) return;
+    const rs = wrld.runner.stats;
+    if (w.timer > 0) { w.timer -= dt; if (w.timer > 0) return; }
+    if (w.mem && w.mem.pending && impl) {
+      // weapons.js holds a targeted weapon at 0 and fires it from update() the moment a target appears (DESIGN §4.0)
+      w.timer = 0;
+      w._holdT = num(w._holdT, 0) + dt;
+      if (w._holdT < 0.25) return;
+    }
+    w._holdT = 0;
+    let ok;
+    if (impl && impl.fire && !BROKEN[key + '.fire']) ok = safe(key + '.fire', impl.fire, impl, w, wrld);
+    else ok = fallbackFire(w, wrld);
+    if (ok === false) { w.timer = 0; if (!impl) w.timer = 0.15; return; }
+    if (!(w.timer > 0)) w.timer = weaponCooldown(w, rs);
+  }
+  function updateWeapons(dt) {
+    for (let i = 0; i < R.weapons.length; i++) tickWeapon(R.weapons[i], dt, W);
+  }
+  function updateShades(dt) {
+    syncShades(dt);
+    if (R.turning) return;
+    for (let i = 0; i < R.shades.length; i++) {
+      const sh = R.shades[i];
+      if (sh.riseT < 1) continue;
+      tickWeapon(sh.w, dt, sh.world);
+    }
+  }
+  function chargeTime() {
+    const a = R.ability;
+    if (!a) return 20;
+    const base = num(a.def && (a.def.charge != null ? a.def.charge : a.def.chargeSec), 20);
+    return Math.max(1, base * num(R.runner.stats.haste, 1) * num(R.runner.stats.abilityChargeMult, 1));
+  }
+  function updateAbility(dt) {
+    const a = R.ability;
+    if (a) {
+      if (a.charge < 1 && !a.active) a.charge = Math.min(1, a.charge + dt / chargeTime());
+      const impl = abilityImpl(a);
+      if (impl && impl.update && !BROKEN['ability.update:' + a.id]) safe('ability.update:' + a.id, impl.update, impl, a, dt, W);
+      if (a.active && a.timeLeft > 0) { a.timeLeft -= dt; if (a.timeLeft <= 0 && !impl) { a.active = false; a.timeLeft = 0; } }
+    }
+    const ti = traitImpl();
+    if (ti && ti.update) safe('trait.update:' + R.trait, ti.update, ti, R.traitObj, dt, W);
+    else fallbackTrait(dt);
+  }
+  /** Core's own version of the traits weapons.js normally runs (CONTRACT fallbacks). */
+  function fallbackTrait(dt) {
+    const td = R.traitDef || EMPTY;
+    if (R.trait === 'battle_queen') {
+      const rr = num(td.range, 160);
+      let n = 0;
+      for (let i = 0; i < R.enemies.length; i++) { const e = R.enemies[i]; if (targetable(e) && dist2(e.x, e.y, R.runner.x, R.runner.y) <= rr * rr) n++; }
+      R.battleQueen = Math.min(num(td.max, 0.12), num(td.perEnemy, 0.015) * n);
+    } else if (R.trait === 'clew') {
+      R.clewT += dt;
+      const every = num(td.every, 4);
+      if (R.clewT >= every) { R.clewT -= every; reelPickups(R.runner.x, R.runner.y, num(td.range, 400)); }
+    }
+  }
+  /** Pulls every pickup within r toward the chariot now (Ariadne's Clew, Swift Foot's vacuum). */
+  function reelPickups(x, y, r) {
+    if (!R) return 0;
+    const rr = num(r, 400);
+    let n = 0;
+    for (let i = 0; i < R.pickups.length; i++) {
+      const p = R.pickups[i];
+      if (p.dead || p.mag) continue;
+      if (dist2(p.x, p.y, num(x, R.runner.x), num(y, R.runner.y)) <= rr * rr) {
+        p.mag = true; p.popT = 0; p.phys = false;
+        if (n++ < 10) addEffect('clew', p.x, p.y, { life: 0.4, x2: R.runner.x, y2: R.runner.y - 20, color: '#D3242E' });
+      }
+    }
+    return n;
+  }
+  /** Temporary stat buffs (an ability's Battle Cry etc.): {stat, mult, add, sec}. */
+  function addBuff(b) {
+    if (!R || !b || !b.stat) return null;
+    const o = { stat: b.stat, mult: num(b.mult, 1), add: num(b.add, 0), sec: num(b.sec, num(b.duration, 5)), id: b.id || null };
+    if (o.id) compact(R.buffs, q => q.id !== o.id);
+    R.buffs.push(o);
+    R.statsDirty = true;
+    return o;
+  }
+  function updateBuffs(dt) {
+    let changed = false;
+    for (let i = 0; i < R.buffs.length; i++) { const b = R.buffs[i]; b.sec -= dt; if (b.sec <= 0) { b.dead = true; changed = true; } }
+    if (changed) { compact(R.buffs, b => !b.dead); R.statsDirty = true; }
+    if (R.statsDirty) computeStats();
+  }
+  /** Delayed callbacks (risen dead and similar), in simulation time. */
+  function updateDelayed(dt) {
+    if (!R.delayed.length) return;
+    const due = [];
+    for (let i = 0; i < R.delayed.length; i++) { const d = R.delayed[i]; d.t -= dt; if (d.t <= 0) { due.push(d); d.dead = true; } }
+    compact(R.delayed, d => !d.dead);
+    for (let i = 0; i < due.length; i++) safe('delayed', due[i].fn, null);
+  }
+
+  /* ================================================================== spawn director (DESIGN §15) */
+  function dkmNow() { return R.distance / 1000; }
+  function aliveOf(id) {
+    let n = 0;
+    for (let i = 0; i < R.enemies.length; i++) { const e = R.enemies[i]; if (e.id === id && !e.dead && !e.fleeing && !e.pig) n++; }
+    for (let i = 0; i < R.incoming.length; i++) if (R.incoming[i].id === id) n += R.incoming[i].n;
+    return n;
+  }
+  function heavyElitesAlive() {
+    const list = dget('SPAWN.heavyElites', []);
+    let n = 0;
+    for (let i = 0; i < list.length; i++) n += aliveOf(list[i]);
+    return n;
+  }
+  /** Can the director spawn type id now (heavy limits, boss rules, §15.4 and §15.6)? */
+  function typeAllowed(id) {
+    const def = enemyDef(id);
+    if (!def) return false;
+    const heavyCost = num(dget('CAPS.heavyCost', 10), 10);
+    if (num(def.cost, 1) >= heavyCost && aliveOf(id) >= num(dget('CAPS.heavyTypeAlive', 2), 2)) return false;
+    if (dget('SPAWN.heavyElites', []).indexOf(id) >= 0) {
+      if (R.stage === 'boss') return false;
+      const p = def.params || EMPTY;
+      let mx = num(p.maxAlive, 1);
+      if (p.maxAliveLate != null && R.distance >= num(p.lateFrom, 10000)) mx = num(p.maxAliveLate, mx);
+      if (aliveOf(id) >= mx) return false;
+      if (heavyElitesAlive() >= num(dget('CAPS.heavyElitesTotal', 2), 2)) return false;
+    }
+    if (R.stage === 'boss' && R.boss && sideOf(id) === 'ahead' && R.boss.hp / R.boss.maxHp <= num(dget('SPAWN.rules.bossLastFrac', 0.1), 0.1) && id !== 'spartos') return false;
+    return true;
+  }
+  function sideOf(id) { const d = enemyDef(id); return d ? d.side || 'behind' : 'behind'; }
+  function rollType() {
+    let ws = null;
+    try { ws = G.DATA.spawnWeights ? G.DATA.spawnWeights(dkmNow()) : null; } catch (err) { ws = null; }
+    if (!ws) {
+      ws = {};
+      const T = dget('SPAWN.table', Object.keys(dget('ENEMIES', {})));
+      for (let i = 0; i < T.length; i++) { const w = G.DATA.spawnWeight ? G.DATA.spawnWeight(T[i], dkmNow()) : 1; if (w > 0) ws[T[i]] = w; }
+    }
+    let tot = 0;
+    const c = [];
+    for (const id in ws) { if (ws[id] > 0 && typeAllowed(id)) { c.push([id, ws[id]]); tot += ws[id]; } }
+    if (!c.length) return null;
+    let x = R.rng() * tot;
+    for (let i = 0; i < c.length; i++) { x -= c[i][1]; if (x < 0) return c[i][0]; }
+    return c[c.length - 1][0];
+  }
+  function budgetMult(dt) {
+    const SP = dget('SPAWN', {});
+    let m = 1;
+    if (R.stage === 'road' && R.warned) m *= lerp(1, num(SP.warnMult, 0.3), clamp01(R.warnT / num(SP.warnRampSec, 5)));
+    if (R.stage === 'boss') m *= R.boss && R.boss.fightT >= num(SP.bossFullAfter, 120) ? 1 : num(SP.bossMult, 0.3);
+    const rampSec = num(SP.turningRampSec, 8);
+    if (R.dir.rampT < rampSec) m *= lerp(num(SP.turningRampFrom, 0.3), 1, clamp01(R.dir.rampT / rampSec));
+    if (R.dir.surgeLeft > 0) m *= num(SP.surgeMult, 2);
+    const EM = SP.eventMult || EMPTY;
+    if (R.storm > 0) m *= num(EM.dust_storm, 1.3);
+    if (R.ambushT > 0) m *= num(EM.grave_ambush, 2.5);
+    if (R.bridge > 0.5) m *= num(EM.bridge, 0.8);
+    const r = R.runner, mc = SP.mercy || EMPTY;
+    if (r.hp < r.maxHp * num(mc.hpFrac, 0.25) && R.mercyUsed < num(mc.maxSecPerLeg, 10)) { m *= num(mc.mult, 0.8); R.mercyUsed += dt; }
+    return m;
+  }
+  function updateDirector(dt) {
+    const d = R.dir;
+    d.rampT += dt;
+    if (d.pauseT > 0) { d.pauseT -= dt; return; }
+    if (R.stage === 'road') {
+      d.roadTime += dt;
+      const every = num(dget('SPAWN.surgeEvery', 45), 45);
+      if (d.surgeLeft > 0) d.surgeLeft -= dt;
+      else if (d.roadTime >= every && !R.warned) {
+        d.roadTime -= every;
+        d.surgeLeft = num(dget('SPAWN.surgeSec', 8), 8);
+        banner(dget('SPAWN.surgeCaption', 'THE DEAD SURGE'), 'whisper', 2.2);
+      }
+    } else if (d.surgeLeft > 0) d.surgeLeft = 0;
+    let rate = 1;
+    try { rate = G.DATA.budgetRate ? G.DATA.budgetRate(dkmNow(), R.leg) : 1; } catch (err) { rate = 1; }
+    d.budget += rate * budgetMult(dt) * dt;
+    const bank = num(dget('CAPS.bankedBudgetMax', 40), 40);
+    if (!d.pending) {
+      d.pending = rollType();
+      d.touched = false;
+      if (d.pending) {
+        const def = enemyDef(d.pending);
+        let cost = num(def.cost, 1);
+        const pack = Math.max(1, num(def.pack, 1));
+        const eligible = def.kind === 'regular' && (pack <= 1 || R.distance >= num(dget('GRAVE_TOUCHED.packMinDist', 3000), 3000));
+        let ch = 0;
+        try { ch = G.DATA.eliteChance ? G.DATA.eliteChance(dkmNow()) : 0.02; } catch (err) { ch = 0; }
+        if (eligible && R.rng() < ch) { d.touched = true; cost *= pack > 1 ? 1 + (num(dget('GRAVE_TOUCHED.costMult', 3), 3) - 1) / pack : num(dget('GRAVE_TOUCHED.costMult', 3), 3); }
+        d.pendingCost = cost;
+      }
+    }
+    d.budget = Math.min(d.budget, Math.max(bank, num(d.pendingCost, 0)));
+    if (!d.pending || d.budget < d.pendingCost) return;
+    // spawns that would pass the enemy cap stay banked
+    const def = enemyDef(d.pending);
+    const pack = Math.max(1, num(def.pack, 1));
+    if (countEnemies() + incomingCount() + pack > S.enemyCap) return;
+    if (!typeAllowed(d.pending)) { d.pending = null; return; }
+    d.budget -= d.pendingCost;
+    if (R.ambushT > 0 && dget('EVENTS.grave_ambush.spawns', ['spartos', 'vrykolakas']).indexOf(d.pending) >= 0) ambushSpawn(d.pending, pack, d.touched);
+    else queueSideSpawn(d.pending, pack, d.touched);
+    d.pending = null;
+  }
+  function incomingCount() { let n = 0; for (let i = 0; i < R.incoming.length; i++) n += R.incoming[i].n; return n; }
+  /** A side entry: a chevron at the screen edge for 0.8 s, then the enemy (or pack) enters there (DESIGN §3.4). */
+  function queueSideSpawn(id, n, touched, opts) {
+    const def = enemyDef(id);
+    if (!def) return null;
+    opts = opts || EMPTY;
+    let side = opts.side || def.side || 'behind';
+    const p = def.params || EMPTY;
+    if (id === 'spartos' && !opts.side) {
+      let rs = 12;
+      try { rs = G.DATA.roadSpeed(R.leg); } catch (err) { rs = 12; }
+      if (rs >= num(p.aheadFromRoadSpeed, 15) && R.rng() < num(p.aheadChance, 0.2)) side = 'ahead';
+    }
+    const VV = V();
+    const sd = dget('SPAWN.sides.' + side, EMPTY);
+    let y;
+    if (opts.y != null) y = opts.y;
+    else if (def.flying) {
+      const hi = !!sd.high;
+      y = hi ? VV.skyTop + 10 + R.rng() * 50 : VV.skyTop + 30 + R.rng() * (VV.skyBottom - VV.skyTop - 60);
+    } else if (side === 'behind' && R.rng() < num(sd.nearChariotChance, 0.6)) {
+      y = clamp(R.runner.y + (R.rng() * 2 - 1) * num(sd.nearChariotRange, 80), VV.roadTop + 14, VV.roadBottom - 10);
+    } else y = VV.roadTop + 14 + R.rng() * (VV.roadBottom - VV.roadTop - 24);
+    if (R.bridge > 0.5 && !def.flying) y = clamp(y, num(dget('EVENTS.bridge.roadTop', 342), 342) + 10, num(dget('EVENTS.bridge.roadBottom', 468), 468) - 8);
+    const left = side === 'behind' || side === 'sky_behind';
+    const x = left ? num(sd.xOffset, -40) : VV.w + num(sd.xOffset, 40);
+    const inc = { id, n, touched: !!touched, side, x, y, t: num(opts.lead, num(dget('SPAWN.rules.chevronSec', 0.8), 0.8)), life: 0, left, opts, flying: !!def.flying };
+    inc.life = inc.t;
+    R.incoming.push(inc);
+    return inc;
+  }
+  function updateIncoming(dt) {
+    for (let i = 0; i < R.incoming.length; i++) {
+      const inc = R.incoming[i];
+      inc.t -= dt;
+      if (inc.t > 0) continue;
+      inc.done = true;
+      spawnGroup(inc);
+    }
+    compact(R.incoming, inc => !inc.done);
+  }
+  function spawnGroup(inc) {
+    const def = enemyDef(inc.id);
+    const sep = num(def.params && def.params.separation, 22);
+    const out = [];
+    for (let k = 0; k < inc.n; k++) {
+      let x = inc.x, y = inc.y;
+      if (inc.n > 1) {
+        if (def.formation === 'V') { const row = Math.ceil(k / 2), sgn = k % 2 ? -1 : 1; x += (inc.left ? -1 : 1) * row * 26; y += sgn * row * 18; }
+        else { x += (inc.left ? -1 : 1) * (k % 3) * sep * 1.2; y += ((k % 2 ? -1 : 1) * Math.ceil(k / 2)) * sep; }
+        if (!def.flying) y = clamp(y, V().roadTop + 10, V().roadBottom - 6);
+      }
+      const o = Object.assign({ side: inc.side, force: true }, inc.opts || EMPTY);
+      o.touched = inc.touched && (k === 0 || inc.n === 1);
+      const e = spawnEnemyAt(inc.id, x, y, o);
+      if (e) { e.entrySide = inc.side; out.push(e); }
+    }
+    return out;
+  }
+  /** Grave Ambush: the dead claw up from both verges, never within 160 u of the chariot (DESIGN §8.4). */
+  function ambushSpawn(id, n, touched) {
+    const VV = V();
+    const minD = num(dget('EVENTS.grave_ambush.minDistFromChariot', 160), 160);
+    for (let k = 0; k < n; k++) {
+      let x = 0, y = 0, tries = 0;
+      do {
+        x = 30 + R.rng() * (VV.w - 60);
+        y = R.rng() < 0.5 ? VV.roadTop + 8 : VV.roadBottom - 4;
+        tries++;
+      } while (dist(x, y, R.runner.x, R.runner.y) < minD && tries < 12);
+      if (dist(x, y, R.runner.x, R.runner.y) < minD) x = R.runner.x + (x < R.runner.x ? -minD - 20 : minD + 20);
+      const e = spawnEnemyAt(id, x, y, { touched: touched && k === 0, force: true, rise: true, side: 'verge' });
+      if (e) { e.riseT = 0; addEffect('dust', x, y, { life: 0.6, r: 26 }); }
+    }
+  }
+
+  /* ================================================================== the leg: milestones, warning, boss arrival, events (DESIGN §2.2, §8) */
+  function roadSpeedNow() { try { return G.DATA.roadSpeed ? G.DATA.roadSpeed(R.leg) : 12; } catch (err) { return 12; } }
+  function scrollSpeedNow() { try { return G.DATA.scrollSpeed ? G.DATA.scrollSpeed(R.leg) : roadSpeedNow() * 10; } catch (err) { return roadSpeedNow() * 10; } }
+  function advanceDistance(m) {
+    R.distance += m;
+    R.legRoad = R.stage === 'road' ? R.distance - R.legStart : R.legRoad;
+    milestones();
+  }
+  function milestones() {
+    const every = num(dget('ROAD.milestoneEvery', 500), 500);
+    let guard = 0;
+    while (R.distance >= R.milestoneNext && guard++ < 50) {
+      let c = 10;
+      try { c = G.DATA.milestoneCoins(R.milestoneNext / 1000); } catch (err) { c = 10 * coinScale(R.milestoneNext / 1000); }
+      c *= num(R.runner.stats.coinMult, 1) * chainMult();
+      addCoins(c, 'milestones');
+      floatText('+' + Math.round(c), R.runner.x + 40, R.runner.y - 90, 'coin');
+      sfx('coin', { pitch: 1.3 });
+      R.milestoneNext += every;
+    }
+  }
+  function updateLeg(dt) {
+    if (R.stage === 'road') {
+      R.legRoad = R.distance - R.legStart;
+      if (R.warned) R.warnT += dt;
+      const warnAt = R.legLen - num(dget('BOSS_RULES.warnBefore', num(dget('ROAD.warnBefore', 150), 150)), 150);
+      if (!R.warned && R.legRoad >= warnAt) bossWarning();
+      // events at 25%, 50% and 75% of the road; never during the warning (DESIGN §8.4)
+      for (let i = 0; i < R.events.length; i++) {
+        const ev = R.events[i];
+        if (ev.fired) continue;
+        if (R.legRoad >= ev.at * R.legLen) {
+          ev.fired = true;
+          if (!R.warned) startEvent(ev.id);
+        }
+      }
+      if (R.legRoad >= R.legLen && R.plannedBoss) spawnBoss(R.plannedBoss);
+      else if (R.legRoad >= R.legLen && !R.plannedBoss) { planBoss(); if (!R.plannedBoss) { setupLeg(R.leg + 1, true); planBoss(); } }
+    }
+  }
+  function bossWarning() {
+    R.warned = true;
+    R.warnT = 0;
+    const B = bossDef(R.plannedBoss);
+    const name = B ? upper(B.name) : upper(R.plannedBoss || '');
+    banner(fmt(dget('BOSS_RULES.warnBanner', 'THRALL AHEAD: {NAME}'), { NAME: name }), 'thrall', 3);
+    sfx('boss_warn');
+    // hazards in progress end at the warning (events never overlap it)
+    if (R.stormT > 0) R.stormT = Math.min(R.stormT, 1);
+    R.ambushT = 0;
+    // let the art module build the mount's sprite cache now (DESIGN §7.1, §14.5)
+    try { if (G.ART && typeof G.ART.prepareBoss === 'function') G.ART.prepareBoss(R.plannedBoss); } catch (err) { warn('ART.prepareBoss', err); }
+  }
+
+  /* ================================================================== events and set-pieces (DESIGN §8.4) */
+  function evd(id) { return dget('EVENTS.' + id, EMPTY); }
+  function eventH() { return H(dkmNow()); }
+  function startEvent(id) {
+    const E = evd(id);
+    const VV = V();
+    const r = R.runner;
+    const nLeg = R.leg;
+    switch (id) {
+      case 'dust_storm':
+        R.stormT = num(E.durationSec, 12);
+        banner('DUST STORM', 'whisper', 1.6);
+        break;
+      case 'grave_ambush':
+        banner(E.banner || 'THE GRAVES OPEN!', 'warn', 2);
+        R.ambushLead = num(E.bannerLead, 1);
+        break;
+      case 'roadblock': {
+        if (R.distance < num(E.columnsUntil, 5300)) {
+          const lanes = VV.lanes || [335, 405, 475];
+          const open = Math.floor(R.rng() * lanes.length) % lanes.length;
+          const x = VV.w + 70;
+          const hp = num(E.segmentHp, 250) * eventH();
+          const segs = [];
+          for (let i = 0; i < lanes.length; i++) {
+            if (i === open) continue;
+            if (segs.length >= num(E.lanesBlocked, 2)) break;
+            const seg = addProp('roadblock', x, lanes[i] + 14, { hp, radius: num(VV.laneHeight, 70) / 2, noTarget: false, killerId: 'roadblock', touch: num(E.damage, 15) * Dm(dkmNow()), push: num(E.push, 120), lane: i });
+            seg.tick = propContact;
+            segs.push(seg);
+          }
+          telegraph({ shape: 'lane', lane: open, x: VV.w, y: lanes[open], width: num(VV.laneHeight, 70), safe: true, info: true, delay: 0, life: num(E.chevronLead, 2) + VV.w / Math.max(60, R.scroll || 120), color: 'safe' });
+          banner('ROADBLOCK', 'whisper', 1.4);
+        } else {
+          const sn = Array.isArray(E.sentinels) ? E.sentinels : [1, 2];
+          const count = sn[0] + Math.floor(R.rng() * (sn[sn.length - 1] - sn[0] + 1));
+          for (let i = 0; i < count; i++) queueSideSpawn(E.sentinelId || 'khalkeos', 1, false, { side: 'ahead', lead: num(E.chevronLead, 2), y: (VV.lanes || [335, 405, 475])[i % 3] + 10 });
+          banner('BRONZE SENTINELS', 'warn', 1.6);
+        }
+        break;
+      }
+      case 'unicorn_stampede': {
+        banner(E.banner || 'HOOVES!', 'warn', 2);
+        R.stampede = { wave: 0, waves: num(E.waves, 3), per: num(E.perWave, 3), gap: num(E.waveGap, 1.5), t: 0, id: E.enemyId || 'monokeros', free: num(E.minFreeGap, 60) };
+        break;
+      }
+      case 'sirens_rock': {
+        const x = VV.w + 90, y = VV.roadTop - 22;
+        const rock = addProp('sirens_rock', x, y, { radius: 40, noTarget: true, hp: 1 });
+        const hp = num(E.sirenHp, 50) * eventH();
+        const sir = [];
+        for (let i = 0; i < num(E.sirens, 2); i++) {
+          const s2 = addProp('siren', x - 22 + i * 44, y - 16 - (i % 2) * 10, { hp, radius: num(E.sirenR, 16), noTarget: false, flying: true });
+          s2.onKilled = (e) => { const c = num(E.sirenCoins, 10) * coinScale(dkmNow()) * num(R.runner.stats.coinMult, 1); coinBurst(e.x, e.y, c, 'events'); };
+          sir.push(s2);
+        }
+        R.sirens = { rock, sirens: sir, songT: 0 };
+        break;
+      }
+      case 'bridge':
+        R.bridgeT = num(E.durationSec, 20);
+        banner('THE NARROW BRIDGE', 'whisper', 1.6);
+        break;
+      case 'oasis': {
+        const lane = (VV.lanes || [335, 405, 475])[clamp(num(E.strip && E.strip.lane, 2), 0, 2)];
+        const p = addProp('oasis', VV.w + 120, lane, { noTarget: true, radius: 30, w: num(E.strip && E.strip.w, 200), h: num(E.strip && E.strip.h, 40), used: false });
+        p.tick = (e) => {
+          if (e.used || R.turning) return;
+          const rr = R.runner;
+          if (Math.abs(rr.x - e.x) <= e.w / 2 && Math.abs(rr.y - e.y) <= e.h / 2 + rr.radius * 0.5) {
+            e.used = true;
+            healRunner(rr.maxHp * num(E.healFrac, 0.3));
+            R.oasisRegenT = num(E.regenSec, 10);
+            addEffect('heal', rr.x, rr.y - 30, { life: 0.8, r: 40 });
+          }
+        };
+        break;
+      }
+      case 'oracle_shrine': {
+        const p = addProp('oracle_shrine', VV.w + 80, Math.min(VV.roadBottom - 12, num(dget('CHARIOT.boxY1', 500), 500)), { noTarget: true, radius: 26, used: false });
+        p.tick = (e) => {
+          if (e.used || R.turning) return;
+          if (dist(R.runner.x, R.runner.y, e.x, e.y) <= num(E.radius, 80)) { e.used = true; queueOffer({ type: 'oracle', n: num(E.choices, 2) }); addEffect('shield', e.x, e.y - 30, { life: 0.6, r: 50, color: '#FFD54A' }); }
+        };
+        break;
+      }
+      case 'hermes_cart': {
+        const cost = num(E.costPerLeg, 30) * nLeg;
+        const ly = (VV.lanes || [335, 405, 475])[Math.floor(R.rng() * 3) % 3];
+        const p = addProp('hermes_cart', VV.w + 60, ly, { noTarget: true, radius: 30, scroll: false, used: false, life: num(E.durationSec, 10), cost });
+        p.tick = (e, dt) => {
+          e.life -= dt;
+          const hold = V().w * 0.66;
+          e.vx = e.life > 0 ? clamp((hold - e.x) * 1.5, -160, 160) : 260;
+          if (e.used || R.turning) return;
+          if (dist(R.runner.x, R.runner.y, e.x, e.y) <= e.radius + R.runner.radius) {
+            if (R.coins >= e.cost) {
+              e.used = true;
+              R.coins -= e.cost;
+              R.coinsBy.events -= e.cost;
+              floatText('\u2212' + Math.round(e.cost), e.x, e.y - 40, 'coin');
+              queueOffer({ type: 'level', floor: E.floor || 'rare', free: true });
+              sfx('coin', { pitch: 0.8 });
+            } else if (!e.toldPoor) { e.toldPoor = true; floatText('NOT ENOUGH DRACHMAE', e.x, e.y - 40, 'text'); }
+          }
+        };
+        banner('HERMES\u2019 CART: ' + Math.round(cost) + ' DRACHMAE', 'whisper', 2);
+        break;
+      }
+      case 'golden_ram': {
+        const p = addProp('golden_ram', VV.w * 0.72, VV.roadTop - 6, { hp: num(E.hp, 300) * eventH(), radius: num(E.r, 22), noTarget: false, scroll: false, life: num(E.windowSec, 8) });
+        p.vy = (VV.roadBottom - VV.roadTop + 20) / Math.max(1, num(E.windowSec, 8));
+        p.tick = (e, dt) => { e.life -= dt; e.vx = -R.scroll * 0.35 + Math.sin(e.age * 3) * 30; e.facing = 1; if (e.life <= 0) { e.vy = 0; e.vx = 320; } };
+        p.onKilled = (e) => {
+          const c = num(E.coinsPerLeg, 50) * nLeg * num(R.runner.stats.coinMult, 1);
+          coinBurst(e.x, e.y, c, 'events');
+          for (let i = 0; i < num(E.levelUps, 1); i++) queueOffer({ type: 'level', free: true });
+        };
+        banner('THE GOLDEN RAM', 'whisper', 1.6);
+        break;
+      }
+      case 'tomb_hoard': {
+        const y = VV.roadTop + 30 + R.rng() * (VV.roadBottom - VV.roadTop - 60);
+        const p = addProp('tomb_hoard', VV.w + 70, y, { hp: num(E.hp, 150) * eventH(), radius: num(E.r, 28), noTarget: false });
+        p.onKilled = (e) => {
+          const n = num(E.coinsMin, 15) + Math.floor(R.rng() * (num(E.coinsMax, 25) - num(E.coinsMin, 15) + 1));
+          coinBurst(e.x, e.y, n * coinScale(dkmNow()) * num(R.runner.stats.coinMult, 1), 'events');
+          addEffect('dust', e.x, e.y, { life: 0.6, r: 40 });
+        };
+        break;
+      }
+      case 'cursed_amphora': {
+        const y = clamp(r.y + (R.rng() - 0.5) * 120, VV.roadTop + 20, VV.roadBottom - 10);
+        const p = addProp('cursed_amphora', VV.w + 60, y, { noTarget: true, radius: num(E.r, 18), used: false });
+        p.tick = (e) => {
+          if (e.used || R.turning) return;
+          if (dist(R.runner.x, R.runner.y, e.x, e.y) <= e.radius + R.runner.radius) {
+            e.used = true; e.dead = true;
+            R.amphoraT = num(E.durationSec, 60);
+            banner('CURSED AMPHORA: +50% DRACHMAE, +30% ENEMY DAMAGE', 'warn', 2.4);
+            addEffect('smoke', e.x, e.y - 10, { life: 0.8, r: 40, color: '#2A1E3A' });
+          }
+        };
+        break;
+      }
+      default: break;
+    }
+    R.lastEvent = id;
+  }
+  /** Roadblock columns: touching one deals 15 × Dm(D) and pushes back (DESIGN §8.4). */
+  function propContact(e, dt) {
+    e.contactT = num(e.contactT, 0) - dt;
+    if (e.contactT > 0 || R.turning) return;
+    const r = R.runner;
+    const rr = e.radius + r.radius;
+    if (Math.abs(e.x - r.x) <= rr && Math.abs(e.y - r.y) <= rr * 0.8) {
+      e.contactT = 0.5;
+      hurtRunner(num(e.touch, 15), e.killerId || e.id, { contact: true, knock: { x: -num(e.push, 120), y: 0 } });
+    }
+  }
+  function updateEvents(dt) {
+    const VV = V();
+    // dust storm
+    if (R.stormT > 0) {
+      R.stormT -= dt;
+      R.storm = Math.min(1, R.storm + dt);
+      R.stormSfxT = num(R.stormSfxT, 0) - dt;
+      if (R.stormSfxT <= 0) { R.stormSfxT = 0.5; sfx(evd('dust_storm').sound || 'storm'); }
+    } else if (R.storm > 0) { R.storm = Math.max(0, R.storm - dt); if (R.storm <= 0) sfxStop('storm'); }
+    // grave ambush: the banner leads by 1 s
+    if (R.ambushLead > 0) { R.ambushLead -= dt; if (R.ambushLead <= 0) { R.ambushLead = 0; R.ambushT = num(evd('grave_ambush').durationSec, 10); } }
+    if (R.ambushT > 0) R.ambushT -= dt;
+    // stampede waves
+    const st = R.stampede;
+    if (st) {
+      st.t -= dt;
+      if (st.t <= 0) {
+        const lo = VV.roadTop + 16, hi = VV.roadBottom - 10;
+        const gapY = lo + R.rng() * (hi - lo - st.free);
+        const ys = [];
+        let tries = 0;
+        while (ys.length < st.per && tries++ < 40) {
+          const y = lo + R.rng() * (hi - lo);
+          if (y > gapY - 18 && y < gapY + st.free + 18) continue;
+          if (ys.some(q => Math.abs(q - y) < 34)) continue;
+          ys.push(y);
+        }
+        for (let i = 0; i < ys.length; i++) queueSideSpawn(st.id, 1, false, { side: 'ahead', y: ys[i], stampede: true });
+        st.wave++;
+        st.t = st.gap;
+        if (st.wave >= st.waves) R.stampede = null;
+      }
+    }
+    // Sirens' Rock: pull toward the rock while it is on screen, sing
+    const sr = R.sirens;
+    if (sr) {
+      const rock = sr.rock;
+      if (!rock || rock.dead) { R.sirens = null; sfxStop('atk_siren_song'); }
+      else if (rock.x < VV.w + 20 && rock.x > -40 && !R.turning) {
+        const alive = sr.sirens.some(s2 => !s2.dead);
+        if (alive) {
+          const r = R.runner, dx = rock.x - r.x, dy = rock.y - r.y, d = Math.hypot(dx, dy) || 1;
+          const pull = num(evd('sirens_rock').pull, 60);
+          r.x += dx / d * pull * dt; r.y += dy / d * pull * dt;
+          sr.songT -= dt;
+          if (sr.songT <= 0) { sr.songT = 0.5; sfx(evd('sirens_rock').sound || 'atk_siren_song'); }
+        }
+      }
+    }
+    // bridge
+    if (R.bridgeT > 0) { R.bridgeT -= dt; R.bridge = Math.min(1, R.bridge + dt); }
+    else if (R.bridge > 0) R.bridge = Math.max(0, R.bridge - dt);
+    // oasis regen, amphora
+    if (R.oasisRegenT > 0) { R.oasisRegenT -= dt; healRunnerQuiet(num(evd('oasis').regen, 2) * dt); }
+    if (R.amphoraT > 0) R.amphoraT -= dt;
+  }
+  function healRunnerQuiet(a) { const r = R.runner; r.hp = Math.min(r.maxHp, r.hp + Math.max(0, a)); }
+
+  /* ================================================================== level-up cards (DESIGN §10.2, §10.3) */
+  function blessingDef(id) { return dget('BLESSINGS.' + id, null); }
+  function rarityDef(id) { return dget('RARITY.' + id, null) || { levels: 1, heal: 0, fullHeal: false, evolve: false }; }
+  function slotAWeapon() { for (let i = 0; i < R.weapons.length; i++) if (R.weapons[i].slot === 'A') return R.weapons[i]; return null; }
+  /** Slot A can evolve: at max level, not evolved, its paired blessing owned at any level (DESIGN §4.0). */
+  function apotheosisReady() {
+    const w = slotAWeapon();
+    if (!w || w.evolved || !w.def || !w.def.evolution) return false;
+    if (w.level < num(w.def.maxLevel, 5)) return false;
+    const b = w.def.evolution.blessing;
+    return !b || num(R.blessings[b], 0) > 0;
+  }
+  function evolveSlotA() {
+    const w = slotAWeapon();
+    if (!w || w.evolved || !w.evoId) return false;
+    w.level = num(w.def && w.def.maxLevel, 5);
+    w.evolved = true;
+    refreshWeaponStats(w);
+    resetWeapon(w, W);
+    banner('APOTHEOSIS: ' + upper((w.def.evolution && w.def.evolution.name) || w.evoId), 'banner', 2.4);
+    sfx('level_up', { pitch: 1.25 });
+    if (flashesOn()) R.flash = Math.max(R.flash, 0.5);
+    addEffect('betray_flash', R.runner.x, R.runner.y - 30, { life: 0.5, r: 80, color: '#FFD54A' });
+    return true;
+  }
+  function weaponTitle(id) { const d = weaponDef(id); return d ? d.name || id : id; }
+  function weaponDesc(id, lvl) {
+    const d = weaponDef(id);
+    if (!d) return '';
+    const lt = d.levelText || (Array.isArray(d.levels) ? d.levels.map(l => l && l.text) : null);
+    if (lvl > 1 && Array.isArray(lt) && lt[lvl - 1]) return String(lt[lvl - 1]);
+    return d.desc || '';
+  }
+  /** Builds one offer of cards. offer: {type:'level'|'urn'|'due'|'oracle', floor, n}. */
+  function genChoices(offer) {
+    const L = dget('LEVELUP', EMPTY);
+    const WT = L.weights || { weapon_up: 1.4, weapon_new: 1, blessing_up: 1.2, blessing_new: 1 };
+    const rs = R.runner.stats;
+    const floor = offer.type === 'due' ? (dget('HANDOFF.betrayersDueFloor', 'rare')) : (offer.floor || null);
+    let n = Math.max(1, num(L.cards, 3));
+    const tfx = traitFx();
+    const firstCards = tfx.firstLevelUpCards != null ? num(tfx.firstLevelUpCards, 0) : (R.trait === 'gift_bearer' ? num(R.traitDef && R.traitDef.firstLevelUpCards, 4) : 0);
+    if (firstCards > n && !R.firstLevelUpDone && offer.type !== 'oracle') n = firstCards;
+    if (offer.type === 'oracle') n = Math.max(1, num(offer.n, 2));
+    if (offer.cards > 0) n = offer.cards;
+    offer.cards = n;
+    const pool = [];
+    if (offer.type !== 'oracle') {
+      const def = runnerDef(R.runnerId) || {};
+      const slots = def.slots || {};
+      ['A', 'B', 'C', 'D'].forEach(sl => {
+        const id = slots[sl];
+        const wd = weaponDef(id);
+        if (!wd) return;
+        const w = findWeapon(id);
+        const mx = num(wd.maxLevel, 5);
+        if (w && w.level >= mx) return;
+        pool.push({ kind: w ? 'weapon_up' : 'weapon_new', id, cur: w ? w.level : 0, max: mx, w: num(w ? WT.weapon_up : WT.weapon_new, 1), slot: sl });
+      });
+    }
+    const held = Object.keys(R.blessings).filter(k => R.blessings[k] > 0);
+    const maxB = num(L.maxBlessings, 6);
+    const order = dget('BLESSING_ORDER', Object.keys(dget('BLESSINGS', {})));
+    for (let i = 0; i < order.length; i++) {
+      const id = order[i];
+      const bd = blessingDef(id);
+      if (!bd) continue;
+      const cur = num(R.blessings[id], 0);
+      const mx = num(bd.maxLevel, 5);
+      if (cur >= mx) continue;
+      if (!cur && held.length >= maxB) continue;
+      pool.push({ kind: cur ? 'blessing_up' : 'blessing_new', id, cur, max: mx, w: num(cur ? WT.blessing_up : WT.blessing_new, 1) });
+    }
+    const picks = [];
+    if (offer.type !== 'oracle' && apotheosisReady()) {
+      const w = slotAWeapon();
+      picks.push({ kind: 'evolve', id: w.evoId, cur: w.level, max: w.level, base: w.id });
+    }
+    const avail = pool.slice();
+    while (picks.length < n && avail.length) {
+      let tot = 0;
+      for (let i = 0; i < avail.length; i++) tot += avail[i].w;
+      let x = R.rng() * tot, k = avail.length - 1;
+      for (let i = 0; i < avail.length; i++) { x -= avail[i].w; if (x < 0) { k = i; break; } }
+      picks.push(avail[k]);
+      avail.splice(k, 1);
+    }
+    if (picks.length < n && offer.type !== 'oracle') {
+      const F = L.fillers || {};
+      const fl = [{ kind: 'heal', id: (F.heal && F.heal.id) || 'honey_cake' }, { kind: 'coins', id: (F.coins && F.coins.id) || 'drachma_pouch' }];
+      for (let i = 0; picks.length < n && i < fl.length; i++) picks.push(fl[i]);
+    }
+    const out = [];
+    for (let i = 0; i < picks.length; i++) {
+      const p = picks[i];
+      let rar = 'common';
+      try { rar = G.DATA.rollRarity ? G.DATA.rollRarity(R.rng(), num(rs.luck, 0), R.level, floor) : (floor || 'common'); } catch (err) { rar = floor || 'common'; }
+      if (p.kind === 'evolve') rar = 'legendary';
+      const rd = rarityDef(rar);
+      const c = { kind: p.kind, id: p.id, level: 0, rarity: rar, title: '', desc: '' };
+      if (p.kind === 'weapon_new' || p.kind === 'weapon_up') {
+        c.level = Math.min(p.max, p.cur + num(rd.levels, 1));
+        c.title = weaponTitle(p.id);
+        c.desc = weaponDesc(p.id, c.level);
+        c.slot = p.slot;
+      } else if (p.kind === 'blessing_new' || p.kind === 'blessing_up') {
+        c.kind = 'blessing';
+        c.isNew = p.kind === 'blessing_new';
+        c.level = Math.min(p.max, p.cur + num(rd.levels, 1));
+        const bd = blessingDef(p.id) || {};
+        c.title = bd.name || p.id;
+        c.desc = bd.desc || '';
+      } else if (p.kind === 'evolve') {
+        const wd = weaponDef(p.base) || {};
+        c.level = p.max; c.base = p.base;
+        c.title = (wd.evolution && wd.evolution.name) || p.id;
+        c.desc = (wd.evolution && wd.evolution.desc) || '';
+      } else if (p.kind === 'heal') {
+        const F = (L.fillers && L.fillers.heal) || {};
+        c.title = F.name || 'Honey Cake'; c.desc = F.desc || 'Heal 30% of max HP';
+        c.amount = num(F.amount, 0.3);
+      } else if (p.kind === 'coins') {
+        const F = (L.fillers && L.fillers.coins) || {};
+        let amt = 25 * R.leg;
+        try { amt = G.DATA.pouchCoins ? G.DATA.pouchCoins(R.leg) : amt; } catch (err) { /* default */ }
+        c.amount = amt;
+        c.title = F.name || 'Drachma Pouch'; c.desc = fmt(F.desc || '+{n} drachmae', { n: Math.round(amt) });
+      }
+      out.push(c);
+    }
+    out.rerolls = R.rerolls;
+    out.reason = offer.type;
+    if (offer.type === 'due') { out.due = true; out.betrayersDue = true; }
+    if (offer.type === 'oracle') out.blessingsOnly = true;
+    out.takeCoins = takeCoinsAmount();
+    return out;
+  }
+  function takeCoinsAmount() { try { return G.DATA.takeCoins ? G.DATA.takeCoins(R.leg) : 20 * R.leg; } catch (err) { return 20 * R.leg; } }
+  /** Opens the next queued offer once play allows it (0.15 s ease into the pause, §10.2). */
+  function updateOffers(dtReal) {
+    if (!R.offers.length || R.modal || R.turning || R.ended || R.runnerDead) { R.levelEase = -1; return; }
+    if (R.offerDelay > 0) { R.offerDelay -= dtReal; return; }
+    if (R.levelEase < 0) { R.levelEase = num(dget('LEVELUP.slowmoSec', 0.15), 0.15); return; }
+    R.levelEase -= dtReal;
+    if (R.levelEase > 0) return;
+    R.levelEase = -1;
+    openOffer(R.offers.shift());
+  }
+  function openOffer(offer) {
+    const choices = genChoices(offer);
+    R.choiceOffer = offer;
+    R.choices = choices;
+    if (offer.type !== 'oracle') R.firstLevelUpDone = true;
+    openModal('levelup', { offer, choices });
+    sfx('level_up');
+    const h = S.hooks && S.hooks.onLevelUp;
+    if (R.debugAuto) R.modal.autoT = 0.25;
+    else if (typeof h === 'function') {
+      safe('hooks.onLevelUp', h, S.hooks, choices);
+    } else R.modal.autoT = num(dget('LEVELUP.autopilotPickSec', 2.5), 2.5);
+  }
+  /** Autopilot card priority (DESIGN §3.7). */
+  function autoPickIndex(choices) {
+    const pr = dget('LEVELUP.autopilotPriority', ['evolve', 'weapon_up_slotA', 'weapon_up', 'weapon_new', 'blessing_up', 'blessing_new', 'filler']);
+    let best = 0, br = 99;
+    for (let i = 0; i < choices.length; i++) {
+      const c = choices[i];
+      let key = c.kind;
+      if (c.kind === 'weapon_up' && c.slot === 'A') key = 'weapon_up_slotA';
+      else if (c.kind === 'blessing') key = c.isNew ? 'blessing_new' : 'blessing_up';
+      else if (c.kind === 'heal' || c.kind === 'coins') key = 'filler';
+      let rk = pr.indexOf(key);
+      if (rk < 0) rk = pr.length;
+      if (rk < br) { br = rk; best = i; }
+    }
+    return best;
+  }
+  function applyChoice(choice) {
+    if (!R || R.ended) return false;
+    const m = R.modal;
+    // a card only counts against an open level-up (a stale card screen must not grant a free pick)
+    if (!m || m.type !== 'levelup') return false;
+    const offer = m && m.type === 'levelup' ? m.data && m.data.offer : null;
+    const c = choice || null;
+    if (c) {
+      const rd = rarityDef(c.rarity || 'common');
+      const r = R.runner;
+      let overflow = 0;
+      switch (c.kind) {
+        case 'weapon_new': case 'weapon_up': case 'weapon': {
+          const def = weaponDef(c.id);
+          if (!def || !(runnerDef(R.runnerId) || {}).slots || Object.values(runnerDef(R.runnerId).slots).indexOf(def.id) < 0) break;
+          const w = findWeapon(def.id);
+          const cur = w ? w.level : 0;
+          const mx = num(def.maxLevel, 5);
+          const target = c.level > cur ? c.level : cur + num(rd.levels, 1);
+          overflow = Math.max(0, target - mx);
+          setWeaponLevel(def.id, Math.min(mx, target));
+          sfx('level_up', { pitch: 1.1 });
+          break;
+        }
+        case 'evolve': evolveSlotA(); break;
+        case 'blessing': case 'blessing_new': case 'blessing_up': {
+          const bd = blessingDef(c.id);
+          if (!bd) break;
+          const cur = num(R.blessings[c.id], 0);
+          const mx = num(bd.maxLevel, 5);
+          const target = c.level > cur ? c.level : cur + num(rd.levels, 1);
+          overflow = Math.max(0, target - mx);
+          R.blessings[c.id] = Math.min(mx, target);
+          R.statsDirty = true;
+          computeStats();
+          break;
+        }
+        case 'heal': healRunner(r.maxHp * num(c.amount, num(dget('LEVELUP.fillers.heal.amount', 0.3), 0.3))); break;
+        case 'coins': {
+          let amt = num(c.amount, 0);
+          if (!(amt > 0)) amt = c.skip || c.id === 'take_drachmae' ? takeCoinsAmount() : (G.DATA.pouchCoins ? G.DATA.pouchCoins(R.leg) : 25 * R.leg);
+          addCoins(amt, 'other');
+          floatText('+' + Math.round(amt), r.x, r.y - 90, 'coin');
+          break;
+        }
+        default: break;
+      }
+      const isCard = c.kind !== 'coins' || !c.skip;
+      if (isCard && c.kind !== 'heal' && c.kind !== 'coins') {
+        if (rd.fullHeal) healRunner(r.maxHp);
+        else if (num(rd.heal, 0) > 0) healRunner(r.maxHp * num(rd.heal, 0));
+        if (overflow > 0) healRunner(r.maxHp * num(dget('RARITY.overflowHealFrac', 0.1), 0.1) * overflow);
+        if (rd.evolve && c.kind !== 'evolve' && apotheosisReady()) evolveSlotA();
+      }
+    }
+    if (m && m.type === 'levelup') closeModal();
+    R.choices = null; R.choiceOffer = null;
+    if (offer && offer.type === 'due') { R.offerDelay = Math.max(R.offerDelay, 0.25); R.debugAuto = false; }
+    return true;
+  }
+  function reroll() {
+    if (!R || !R.modal || R.modal.type !== 'levelup' || R.rerolls <= 0) return null;
+    R.rerolls--;
+    const offer = R.modal.data.offer;
+    const ch = genChoices(offer);
+    R.modal.data.choices = ch;
+    R.choices = ch;
+    sfx('ui_click');
+    return ch;
+  }
+
+  /* ================================================================== regen, revives and run end */
+  function updateRegen(dt) {
+    const r = R.runner;
+    if (r.stats.regen > 0 && r.hp > 0 && r.hp < r.maxHp) r.hp = Math.min(r.maxHp, r.hp + r.stats.regen * dt);
+    if (r.shieldT > 0) { r.shieldT -= dt; if (r.shieldT <= 0) r.shield = 0; }
+    for (const k in r.status) { const o = r.status[k]; o.sec = num(o.sec, 0) - dt; if (o.sec <= 0) delete r.status[k]; }
+    if (r.vulns) for (const k in r.vulns) { const v = r.vulns[k]; v.sec -= dt; if (v.sec <= 0) delete r.vulns[k]; }
+  }
+  function tryRevive() {
+    if (R.revives <= 0 || R.forceDeath) return false;
+    R.revives--;
+    const rv = dget('UPGRADES.breath_of_asclepius.revive', { hpFrac: 0.5, invulnSec: 2, push: 250 });
+    const r = R.runner;
+    R.runnerDead = false;
+    r.hp = r.maxHp * num(rv.hpFrac, 0.5);
+    r.invuln = Math.max(num(r.invuln, 0), num(rv.invulnSec, 2));
+    r.blinkHz = 10;
+    const push = num(rv.push, 250);
+    for (let i = 0; i < R.enemies.length; i++) {
+      const e = R.enemies[i];
+      if (e.dead || e.prop || e.isBoss) continue;
+      const dx = e.x - r.x, dy = e.y - r.y, d = Math.hypot(dx, dy) || 1;
+      if (d < push) { e.kx += dx / d * (push - d) * 6 * (1 - clamp01(num(e.mass, 0))); e.ky += dy / d * (push - d) * 3 * (1 - clamp01(num(e.mass, 0))); }
+    }
+    compact(R.eshots, p => dist(p.x, p.y, r.x, r.y) > push);
+    addEffect('shield', r.x, r.y - 30, { life: 1, r: 90, color: '#FFD54A' });
+    banner('BREATH OF ASCLEPIUS', 'whisper', 1.6);
+    sfx('heal');
+    return true;
+  }
+  function killerName(id) {
+    try { if (G.DATA.killerText) return G.DATA.killerText(id); } catch (err) { /* fall through */ }
+    return id;
+  }
+  function endRun(reason) {
+    if (!R || R.ended) return null;
+    R.ended = true;
+    R.modal = null;
+    R.turning = null;
+    cleanupLoops();
+    if (R.chainSpans.length) R.chainSpans[R.chainSpans.length - 1].to = R.distance;
+    const sv = getSave();
+    const st = sv && sv.stats ? sv.stats : {};
+    const legs = R.leg;
+    const killedBy = reason === 'quit' ? 'quit' : (R.killedBy || (R.boss ? R.boss.id : 'spartos'));
+    const by = {};
+    for (const k in R.coinsBy) by[k] = Math.max(0, Math.floor(R.coinsBy[k]));
+    const result = {
+      distance: Math.floor(R.distance), timeSec: Math.floor(R.timeSec), coins: Math.max(0, Math.floor(R.coins)), kills: R.kills, legs,
+      chain: R.chain.slice(), killedBy, killedByText: killerName(killedBy), level: R.level,
+      best: { distance: R.distance > num(st.bestDistance, 0), legs: legs > num(st.bestLegs, 0) },
+      breakdown: by, reason: reason || 'death', turnings: R.turnings, chainSpans: R.chainSpans.map(s => ({ id: s.id, from: Math.floor(s.from), to: Math.floor(s.to == null ? R.distance : s.to) })),
+      seenBetrayal: Object.assign({}, R.seenBetrayal), met: R.met.slice(), seed: R.seed,
+    };
+    R.result = result;
+    music(reason === 'quit' ? 'results' : 'results');
+    if (reason !== 'quit') sfx('run_over');
+    S.idleBiome = R.biome ? R.biome.id : S.idleBiome;
+    const h = S.hooks && S.hooks.onRunEnd;
+    if (typeof h === 'function') safe('hooks.onRunEnd', h, S.hooks, result);
+    return result;
+  }
+  function checkDeath(dtReal) {
+    if (!R.runnerDead || R.ended) return;
+    if (R.turning) { R.runnerDead = false; if (R.runner.hp <= 0) R.runner.hp = 1; return; }
+    if (!R.deathT) {
+      if (tryRevive()) return;
+      R.deathT = 0.001;
+      R.runner.anim = 'killed'; R.runner.animT = 0;
+      sfx('runner_die');
+      addTrauma(0.6);
+      if (flashesOn()) R.flash = Math.max(R.flash, 0.6);
+      return;
+    }
+    R.deathT += dtReal;
+    if (R.deathT >= 1.2) endRun('death');
+  }
+
+  /* ================================================================== input (DESIGN §3.5; core owns it on the canvas and window) */
+  const KEYS = {
+    up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'],
+    ability: ['Space', 'KeyE', 'ShiftLeft', 'ShiftRight'], pause: ['KeyP', 'Escape'], autopilot: ['KeyT'],
+    pick: ['Digit1', 'Digit2', 'Digit3', 'Digit4'], reroll: ['KeyR'], skip: ['KeyX'],
+  };
+  function keyList(name) { const k = dget('CONTROLS.keys.' + name, null); return Array.isArray(k) ? k : KEYS[name]; }
+  function isKey(name, code) { return keyList(name).indexOf(code) >= 0; }
+  function typingTarget(ev) {
+    const t = ev && ev.target;
+    if (!t || !t.tagName) return false;
+    const tg = t.tagName.toUpperCase();
+    return tg === 'INPUT' || tg === 'TEXTAREA' || tg === 'SELECT' || !!t.isContentEditable;
+  }
+  function hasHook(name) { return !!(S.hooks && typeof S.hooks[name] === 'function'); }
+  function onKeyDown(ev) {
+    if (typingTarget(ev)) return;
+    const code = ev.code || '';
+    const moveKey = isKey('up', code) || isKey('down', code) || isKey('left', code) || isKey('right', code);
+    if (moveKey) { S.keys[code] = true; if (R && !R.ended) { markManual(); if (!(ev.target && ev.target.tagName === 'BUTTON')) ev.preventDefault(); } return; }
+    if (!R || R.ended || ev.repeat) return;
+    const m = R.modal;
+    if (isKey('ability', code)) {
+      if (ev.target && ev.target.tagName === 'BUTTON' && code === 'Space') return;
+      ev.preventDefault();
+      if (R.turning) { requestSkip(); return; }
+      if (m && m.type === 'handoff' && !hasHook('onHandoff')) { resume(); return; }
+      if (m && m.type === 'boss_intro' && !hasHook('onEvent')) { resume(); return; }
+      if (!m) useAbility();
+      return;
+    }
+    if (isKey('pause', code)) {
+      if (m && m.type === 'pause') { if (!hasHook('onEvent')) resume(); return; }
+      if (!m && !R.turning && pause()) emit({ type: 'pause' });
+      return;
+    }
+    if (isKey('autopilot', code)) { setAutopilot(!R.autopilot); return; }
+    // card keys are the UI's; core answers them only when no UI is listening (headless harness)
+    if (m && m.type === 'levelup' && !hasHook('onLevelUp') && m.t >= m.lockT) {
+      const i = keyList('pick').indexOf(code);
+      if (i >= 0 && R.choices && R.choices[i]) { applyChoice(R.choices[i]); return; }
+      if (isKey('reroll', code)) { reroll(); return; }
+      if (isKey('skip', code)) { applyChoice({ kind: 'coins', id: 'take_drachmae', skip: true, amount: takeCoinsAmount(), rarity: 'common', level: 0, title: '', desc: '' }); return; }
+    }
+  }
+  function onKeyUp(ev) { if (ev.code) S.keys[ev.code] = false; }
+  function onBlur() { S.keys = {}; S.drag = null; S.touches = {}; S.touchCount = 0; }
+  function markManual() { if (R) R.manualT = num(dget('AUTOPILOT.manualHoldSec', 1.5), 1.5); }
+  function cssToWorld(cx, cy) {
+    const v = S.view;
+    let rx = 0, ry = 0;
+    try { const b = S.canvas.getBoundingClientRect(); rx = b.left; ry = b.top; } catch (err) { /* detached */ }
+    const sc = num(v.scale, 1) || 1;
+    return { x: (cx - rx - num(v.offsetX, 0)) / sc, y: (cy - ry - num(v.offsetY, 0)) / sc };
+  }
+  function onPointerDown(ev) {
+    if (!R || R.ended) return;
+    const touch = ev.pointerType === 'touch' || ev.pointerType === 'pen';
+    if (R.turning) { requestSkip(); return; }
+    const m = R.modal;
+    if (m) {
+      if (m.type === 'handoff' && !hasHook('onHandoff') && m.t > 0.35) resume();
+      else if (m.type === 'boss_intro' && !hasHook('onEvent')) resume();
+      return;
+    }
+    if (!touch && ev.button === 2) { if (dget('CONTROLS.rightClickAbility', true) !== false) useAbility(); ev.preventDefault(); return; }
+    if (!touch && ev.button !== 0) return;
+    if (touch) {
+      S.touches[ev.pointerId] = { t: nowMs(), x: ev.clientX, y: ev.clientY };
+      S.touchCount = Object.keys(S.touches).length;
+      if (S.touchCount === 2 && dget('CONTROLS.twoFingerAbility', true) !== false) { useAbility(); S.twoFinger = true; return; }
+      if (S.touchCount > 1) return;
+    }
+    const r = R.runner;
+    const sens = touch ? clamp(num(setting('touchSens', num(dget('CONTROLS.touchSens.default', 1.25), 1.25)), 1.25), 0.5, 3) : num(dget('CONTROLS.dragMult', 1.25), 1.25);
+    S.drag = { id: ev.pointerId, cx: ev.clientX, cy: ev.clientY, rx: r.x, ry: r.y, sens, tx: r.x, ty: r.y };
+    try { if (S.canvas.setPointerCapture) S.canvas.setPointerCapture(ev.pointerId); } catch (err) { /* ignore */ }
+    markManual();
+    if (ev.cancelable) ev.preventDefault();
+  }
+  function onPointerMove(ev) {
+    const d = S.drag;
+    if (!d || d.id !== ev.pointerId || !R) return;
+    const sc = num(S.view.scale, 1) || 1;
+    d.tx = d.rx + (ev.clientX - d.cx) / sc * d.sens;
+    d.ty = d.ry + (ev.clientY - d.cy) / sc * d.sens;
+    markManual();
+    if (ev.cancelable) ev.preventDefault();
+  }
+  function onPointerUp(ev) {
+    if (S.touches[ev.pointerId]) { delete S.touches[ev.pointerId]; S.touchCount = Object.keys(S.touches).length; if (!S.touchCount) S.twoFinger = false; }
+    if (S.drag && S.drag.id === ev.pointerId) S.drag = null;
+    try { if (S.canvas.releasePointerCapture) S.canvas.releasePointerCapture(ev.pointerId); } catch (err) { /* ignore */ }
+  }
+  function requestSkip() {
+    const tr = R && R.turning;
+    if (!tr) return false;
+    if (tr.seen && tr.T >= num(dget('HANDOFF.skipAfter', 1), 1)) { tr.skip = true; return true; }
+    return false;
+  }
+  let inputBound = false;
+  function bindInput() {
+    if (inputBound || !HAS_DOM || !S.canvas) return;
+    inputBound = true;
+    const cv = S.canvas;
+    try { cv.style.touchAction = 'none'; } catch (err) { /* ignore */ }
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    cv.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove, { passive: false });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    cv.addEventListener('contextmenu', ev => { if (R && !R.ended) ev.preventDefault(); });
+    window.addEventListener('resize', () => resize());
+    try {
+      const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+      S.reducedMotion = !!mq.matches;
+      if (mq.addEventListener) mq.addEventListener('change', e => { S.reducedMotion = !!e.matches; });
+    } catch (err) { S.reducedMotion = false; }
+  }
+
+  /* ================================================================== runner movement */
+  function keyDir() {
+    const k = S.keys;
+    let x = 0, y = 0;
+    if (keyList('left').some(c => k[c])) x -= 1;
+    if (keyList('right').some(c => k[c])) x += 1;
+    if (keyList('up').some(c => k[c])) y -= 1;
+    if (keyList('down').some(c => k[c])) y += 1;
+    if (x && y) { x *= Math.SQRT1_2; y *= Math.SQRT1_2; }
+    return { x, y, any: !!(x || y) };
+  }
+  function runnerSpeedNow() {
+    const r = R.runner;
+    let sp = num(r.stats.move, 200);
+    const sl = r.status.slow;
+    if (sl) sp *= sl.frac != null || sl.pct != null ? 1 - clamp(num(sl.frac, num(sl.pct, 0)), 0, 0.9) : clamp(num(sl.mult, 1) > 1 ? 1 / sl.mult : num(sl.mult, 0.7), 0.1, 1);
+    if (r.zoneSlow > 0) sp *= 1 - r.zoneSlow;
+    if (r.status.stun || r.status.root || r.status.bind || r.status.petrify) sp = 0;
+    return sp;
+  }
+  function updateRunner(dt) {
+    const r = R.runner;
+    r.px = r.x; r.py = r.y;
+    if (r.invuln !== true && r.invuln > 0) r.invuln = Math.max(0, r.invuln - dt);
+    if (r.flashT > 0) r.flashT -= dt;
+    r.animT += dt;
+    if (r.anim !== 'ride' && r.anim !== 'killed' && r.animT > 0.45) { r.anim = 'ride'; r.animT = 0; }
+    if (R.manualT > 0) R.manualT -= dt;
+    if (R.turning || R.runnerDead) { r.vx *= Math.max(0, 1 - 8 * dt); r.vy *= Math.max(0, 1 - 8 * dt); return; }
+    const C = dget('CHARIOT', EMPTY);
+    const accel = num(C.accel, 2200), drag = num(C.drag, 10);
+    const sp = runnerSpeedNow();
+    const kd = keyDir();
+    // manual desire: keys (acceleration model) or a drag target
+    let mvx = null, mvy = null;
+    if (S.drag) {
+      const dx = S.drag.tx - r.x, dy = S.drag.ty - r.y, d = Math.hypot(dx, dy);
+      const want = Math.min(sp, d * 12);
+      mvx = d > 0.5 ? dx / d * want : 0; mvy = d > 0.5 ? dy / d * want : 0;
+    }
+    let avx = null, avy = null;
+    if (R.autopilot) {
+      autopilotThink();
+      const ap = R.ap;
+      if (ap.tx != null) {
+        const dx = ap.tx - r.x, dy = ap.ty - r.y, d = Math.hypot(dx, dy);
+        const want = Math.min(sp, d * 10);
+        avx = d > 1 ? dx / d * want : 0; avy = d > 1 ? dy / d * want : 0;
+      }
+      autopilotAbility(dt);
+    }
+    if (kd.any) {
+      let vx = r.vx + kd.x * accel * dt, vy = r.vy + kd.y * accel * dt;
+      const s = Math.hypot(vx, vy);
+      if (s > sp) { vx = vx / s * sp; vy = vy / s * sp; }
+      if (avx != null && R.manualT > 0) { const mx = num(dget('AUTOPILOT.manualMix', 0.7), 0.7); vx = vx * mx + avx * (1 - mx); vy = vy * mx + avy * (1 - mx); }
+      r.vx = vx; r.vy = vy;
+    } else if (mvx != null) {
+      if (avx != null) { const mx = num(dget('AUTOPILOT.manualMix', 0.7), 0.7); mvx = mvx * mx + avx * (1 - mx); mvy = mvy * mx + avy * (1 - mx); }
+      r.vx = approach(r.vx, mvx, accel * 1.6 * dt); r.vy = approach(r.vy, mvy, accel * 1.6 * dt);
+    } else if (avx != null) {
+      if (R.manualT > 0) { const mx = num(dget('AUTOPILOT.manualMix', 0.7), 0.7); avx *= 1 - mx; avy *= 1 - mx; }
+      r.vx = approach(r.vx, avx, accel * dt); r.vy = approach(r.vy, avy, accel * dt);
+    } else {
+      const k = Math.max(0, 1 - drag * dt);
+      r.vx *= k; r.vy *= k;
+      if (Math.abs(r.vx) < 2) r.vx = 0;
+      if (Math.abs(r.vy) < 2) r.vy = 0;
+    }
+    if (!r.dashing) { r.x += r.vx * dt; r.y += r.vy * dt; }
+    if (r.pushX || r.pushY) {
+      r.x += r.pushX * dt; r.y += r.pushY * dt;
+      const k = Math.max(0, 1 - 8 * dt);
+      r.pushX *= k; r.pushY *= k;
+      if (Math.abs(r.pushX) < 1) r.pushX = 0;
+      if (Math.abs(r.pushY) < 1) r.pushY = 0;
+    }
+    if (r.freeMove > 0) r.freeMove -= dt;
+    if (r.unclamped || r.surging) {
+      r.x = clamp(r.x, 12, V().w - 12);
+      r.y = clamp(r.y, V().roadTop + 8, V().roadBottom - 2);
+    } else clampRunnerToBox(r, false);
+    r.facing = 1;
+  }
+  function approach(v, target, maxStep) { const d = target - v; return Math.abs(d) <= maxStep ? target : v + Math.sign(d) * maxStep; }
+
+  /* ================================================================== autopilot (DESIGN §3.7) */
+  function autopilotThink() {
+    const ap = R.ap;
+    ap.frame++;
+    if (ap.tx != null && ap.frame % Math.max(1, num(dget('AUTOPILOT.thinkEveryFrames', 6), 6)) !== 0) return;
+    const A = dget('AUTOPILOT', EMPTY);
+    const DG = A.danger || EMPTY;
+    const r = R.runner;
+    const box = r.unclamped || r.surging ? { x0: 12, x1: V().w - 12, y0: V().roadTop + 8, y1: V().roadBottom - 2 } : getBox();
+    const step = num(A.step, 55), dirs = num(A.dirs, 8);
+    const home = R.stage === 'boss' ? (A.bossHome || { xFrac: 0.5, y: 405 }) : (A.home || { xFrac: 0.3, y: 405 });
+    const hx = clamp(num(home.xFrac, 0.3) * V().w, box.x0, box.x1), hy = clamp(num(home.y, 405), box.y0, box.y1);
+    const magR = num(r.stats.magnet, 80) * num(A.pickupRangeMult, 3);
+    // the safe lane under a green chevron, and any push band
+    let safeY = null, band = false;
+    for (let i = 0; i < R.tgs.length; i++) {
+      const tg = R.tgs[i];
+      if (tg.done || tg.wait > 0) continue;
+      if (tg.safe) { safeY = tg.shape === 'lane' && typeof tg.lane === 'number' ? (V().lanes || [335, 405, 475])[tg.lane | 0] : tg.y; }
+      else if (tg.shape === 'band') band = true;
+    }
+    let best = null, bs = -Infinity;
+    for (let k = -1; k < dirs; k++) {
+      let cx = r.x, cy = r.y;
+      if (k >= 0) { const a = (k / dirs) * TAU; cx += Math.cos(a) * step; cy += Math.sin(a) * step; }
+      cx = clamp(cx, box.x0, box.x1); cy = clamp(cy, box.y0, box.y1);
+      let danger = dangerScore(cx, cy, DG, safeY);
+      let pull = 0;
+      for (let i = 0; i < R.pickups.length; i++) {
+        const p = R.pickups[i];
+        const d = dist(p.x, p.y, cx, cy);
+        if (d < magR) pull += 1 / Math.max(8, d);
+      }
+      let score = -danger + num(A.pickupWeight, 0.25) * pull * 100 - 0 + num(A.centreWeight, 0.1) * (-dist(cx, cy, hx, hy) / 100);
+      if (safeY != null) score += num(A.safeWeight, 0.5) * (-Math.abs(cy - safeY) / 100);
+      if (band) score += 0.6 * (cx - r.x) / step;
+      if (score > bs + 1e-6) { bs = score; best = { x: cx, y: cy }; }
+    }
+    ap.tx = best ? best.x : r.x; ap.ty = best ? best.y : r.y;
+  }
+  /** Danger at a candidate point: projectiles, bodies, telegraphs, zones and rings (DESIGN §3.7). */
+  function dangerScore(x, y, DG, safeY) {
+    let s = 0;
+    const r = R.runner;
+    const pr = num(DG.projectileRange, 120), pk = num(DG.projectileK, 40), mt = num(DG.minTti, 0.15);
+    for (let i = 0; i < R.eshots.length; i++) {
+      const p = R.eshots[i];
+      if (p.dead || p.harmlessT > 0) continue;
+      const dx = x - p.x, dy = y - p.y;
+      if (dx * dx + dy * dy > pr * pr) continue;
+      const v2 = p.vx * p.vx + p.vy * p.vy;
+      let tti = 0;
+      if (v2 > 1) {
+        const tc = Math.max(0, (dx * p.vx + dy * p.vy) / v2);
+        const mx = p.x + p.vx * tc - x, my = p.y + p.vy * tc - y;
+        if (mx * mx + my * my > Math.pow(p.radius + r.radius + 10, 2)) continue;
+        tti = tc;
+      } else if (dx * dx + dy * dy > Math.pow(p.radius + r.radius + 10, 2)) continue;
+      s += pk / Math.max(mt, tti);
+    }
+    const br = num(DG.bodyRange, 75), bw = num(DG.body, 25);
+    for (let i = 0; i < R.enemies.length; i++) {
+      const e = R.enemies[i];
+      if (e.dead || e.fleeing || e.pig || e.charmed || (e.prop && !e.touch)) continue;
+      if (e.flying && !e.diving && !e.isBoss) continue;
+      const rr = br + (e.isBoss ? e.radius : e.radius * 0.5);
+      if (dist2(x, y, e.x, e.y) <= rr * rr) s += bw * (e.isBoss ? 2 : 1);
+    }
+    for (let i = 0; i < R.tgs.length; i++) {
+      const tg = R.tgs[i];
+      if (tg.done || tg.wait > 0 || tg.info || tg.safe) continue;
+      const sh = tg.shape;
+      if (sh === 'band') continue;
+      if (!insideShape(sh, tg, x, y, r.radius * 0.8)) continue;
+      if (sh === 'circle' || sh === 'cone' || sh === 'arc' || sh === 'ring') s += num(DG.areaTelegraph, 200);
+      else if (safeY != null && Math.abs(y - safeY) < num(V().laneHeight, 70) / 2) s += 0;
+      else s += num(DG.lineTelegraph, 300);
+    }
+    for (let i = 0; i < R.zones.length; i++) { const z = R.zones[i]; if (!z.dead && insideShape(z.shape, z, x, y, r.radius * 0.6)) s += num(DG.zone, 150); }
+    const win = num(DG.ringWindow, 0.5);
+    for (let i = 0; i < R.rings.length; i++) {
+      const rg = R.rings[i];
+      if (rg.dead || rg.hit) continue;
+      const d = dist(x, y, rg.x, rg.y);
+      if (rg.r <= d + 12 && rg.r + rg.speed * win >= d - 12 && !inGap(rg, Math.atan2(y - rg.y, x - rg.x))) s += num(DG.ring, 150);
+    }
+    return s;
+  }
+  function autopilotAbility(dt) {
+    const ap = R.ap;
+    ap.abilityT -= dt;
+    if (ap.abilityT > 0) return;
+    ap.abilityT = 0.25;
+    const a = R.ability;
+    if (!a || a.charge < 1 || R.modal || R.turning) return;
+    const impl = abilityImpl(a);
+    if (!impl || typeof impl.autoWanted !== 'function') return;
+    if (safe('ability.autoWanted:' + a.id, impl.autoWanted, impl, a, W)) useAbility();
+  }
+  function setAutopilot(on) {
+    if (!R) { S.autopilotPref = !!on; return; }
+    R.autopilot = !!on;
+    R.ap.tx = null;
+  }
+
+  /* ================================================================== the simulation step */
+  function syncWorld(sdt) {
+    W.t = R.t; W.dt = sdt; W.time = R.t;
+    W.distance = R.distance; W.leg = R.leg; W.level = R.level; W.charLevel = R.level;
+    W.scrollSpeed = R.scroll; W.roadScroll = R.scroll; W.roadSpeed = roadSpeedNow();
+    W.inHandoff = !!R.turning || !!(R.modal && R.modal.type === 'handoff');
+    W.handoff = W.inHandoff;
+    W.frozen = !!R.modal;
+    W.boss = R.boss && !R.boss.defeated ? R.boss : null;
+    W.chain = R.chain; W.metRunners = R.met; W.met = R.met;
+    W.coins = R.coins; W.kills = R.kills; W.stage = R.stage; W.turnings = R.turnings;
+    W.view = V();
+    if (!W.difficulty || R.stepId % 30 === 0) {
+      try { W.difficulty = G.DATA.difficulty ? G.DATA.difficulty(R.distance, R.leg) : { hp: H(dkmNow()), damage: Dm(dkmNow()), speed: 1, budget: 1 }; } catch (err) { W.difficulty = { hp: 1, damage: 1, speed: 1, budget: 1 }; }
+    }
+  }
+  /** Runs one subsystem of the step; an error is logged and the rest of the step still runs (never switched off). */
+  function sub(key, fn, a) {
+    try { fn(a); } catch (err) { warn('step.' + key, err); }
+  }
+  function step(dt) {
+    R.stepId++;
+    const m = R.modal;
+    if (m) {
+      m.t += dt;
+      if (m.autoT != null) {
+        m.autoT -= dt;
+        if (m.autoT <= 0) {
+          m.autoT = null;
+          if (m.type === 'levelup') { const ch = R.choices || []; applyChoice(ch.length ? ch[autoPickIndex(ch)] : null); }
+          else if (m.type === 'handoff' || m.type === 'boss_intro') resume();
+        }
+      }
+      if (m.type === 'handoff' || m.type === 'boss_intro') { sub('effects', updateEffects, dt * 0.5); }
+      return;
+    }
+    if (R.hitstop > 0) { R.hitstop -= dt; sub('effects', updateEffects, dt); return; }
+    const tr = R.turning;
+    let slow = 1;
+    if (tr && tr.T < 1) slow = num(dget('HANDOFF.slowmo', 0.3), 0.3);
+    else if (R.levelEase >= 0) slow = 0.3;
+    const sdt = dt * slow;
+    R.t += sdt;
+    R.timeSec += dt;
+    let sc = scrollSpeedNow();
+    if (tr && tr.T < 1) sc *= num(dget('HANDOFF.slowmo', 0.3), 0.3);
+    R.scroll = sc;
+    R.scrollX += sc * sdt;
+    if (!tr) advanceDistance(roadSpeedNow() * sdt);
+    syncWorld(sdt);
+    if (R.biomeBlendT < 99) R.biomeBlendT += dt;
+    sub('banners', updateBanners, dt);
+    if (tr) {
+      sub('turning', updateTurning, dt);
+      sub('runner', updateRunner, sdt);
+      sub('syncShades', syncShades, sdt);
+      sub('playerprojectiles', updatePlayerProjectiles, sdt);
+      sub('allies', updateAllies, sdt);
+      sub('enemies', updateEnemies, sdt);
+      sub('pickups', updatePickups, dt);
+      sub('effects', updateEffects, dt);
+      sub('numbers', updateNumbers, dt);
+      sub('decayJuice', decayJuice, dt);
+      return;
+    }
+    sub('buffs', updateBuffs, sdt);
+    sub('runner', updateRunner, sdt);
+    sub('leg', updateLeg, sdt);
+    if (R.stage === 'road' || R.stage === 'boss') sub('director', updateDirector, sdt);
+    sub('incoming', updateIncoming, sdt);
+    sub('events', updateEvents, sdt);
+    sub('weapons', updateWeapons, sdt);
+    sub('shades', updateShades, sdt);
+    sub('ability', updateAbility, sdt);
+    sub('playerprojectiles', updatePlayerProjectiles, sdt);
+    sub('allies', updateAllies, sdt);
+    sub('boss', updateBoss, sdt);
+    if (R.turning) return;
+    sub('enemies', updateEnemies, sdt);
+    sub('enemyshots', updateEnemyShots, sdt);
+    sub('telegraphs', updateTelegraphs, sdt);
+    sub('zones', updateZones, sdt);
+    sub('rings', updateRings, sdt);
+    sub('pickups', updatePickups, sdt);
+    sub('regen', updateRegen, sdt);
+    sub('delayed', updateDelayed, sdt);
+    sub('effects', updateEffects, sdt);
+    sub('numbers', updateNumbers, dt);
+    sub('decayJuice', decayJuice, dt);
+    if (R.nameCard) { R.nameCard.t += dt; if (R.nameCard.t >= R.nameCard.life) R.nameCard = null; }
+    // instance records of boss attacks (35% cap) are forgotten after 3 s
+    if (R.stepId % 60 === 0) for (const k in R.instances) if (R.t - R.instances[k].t > 3) delete R.instances[k];
+    // low HP heartbeat (DESIGN §14.6)
+    const r = R.runner;
+    if (r.hp > 0 && r.hp < r.maxHp * num(dget('JUICE.lowHp.frac', 0.3), 0.3)) {
+      R.heartbeatT -= dt;
+      if (R.heartbeatT <= 0) { R.heartbeatT = num(dget('JUICE.lowHp.heartbeatSec', 0.8), 0.8); sfx('heartbeat'); }
+    } else R.heartbeatT = 0;
+    if (R.stepId % 60 === 0) musicState();
+    sub('checkDeath', checkDeath, dt);
+    if (R && !R.ended) sub('offers', updateOffers, dt);
+  }
+  function decayJuice(dt) {
+    const dec = num(dget('JUICE.shake.decay', 1.6), 1.6) * dt;
+    R.trauma = Math.max(0, R.trauma - dec);
+    R.killTrauma = Math.max(0, R.killTrauma - dec);
+    if (R.flash > 0) R.flash = Math.max(0, R.flash - dt * 3);
+  }
+  function updateBanners(dt) {
+    for (let i = 0; i < R.banners.length; i++) { const b = R.banners[i]; b.t += dt; if (b.t >= b.life) b.dead = true; }
+    compact(R.banners, b => !b.dead);
+  }
+
+  /* ================================================================== HUD state (CONTRACT HudState, polled by the UI) */
+  function getHud() {
+    if (!R) return null;
+    const r = R.runner;
+    const a = R.ability;
+    const b = R.boss && !R.boss.dead ? R.boss : null;
+    const B = b ? bossDef(b.id) : null;
+    const bn = R.biome ? R.biome.name || R.biome.id : '';
+    let legProgress = R.stage === 'road' ? clamp01(R.legRoad / Math.max(1, R.legLen)) : 1;
+    const pb = R.plannedBoss ? bossDef(R.plannedBoss) : null;
+    return {
+      runner: { id: R.runnerId, name: r.name }, hp: Math.max(0, r.hp), maxHp: r.maxHp, level: R.level, xp: R.xp, xpNext: xpToNext(R.level),
+      coins: Math.floor(R.coins), distance: R.distance, leg: R.leg, legProgress, biomeName: bn, biomeId: R.biome ? R.biome.id : null, timeSec: R.timeSec,
+      weapons: R.weapons.map(w => ({ id: w.evolved && w.evoId ? w.evoId : w.id, base: w.id, level: w.level, evolved: !!w.evolved, slot: w.slot })),
+      blessings: Object.keys(R.blessings).filter(k => R.blessings[k] > 0).map(k => ({ id: k, level: R.blessings[k] })),
+      ability: a ? { id: a.id, name: a.name, charge: clamp01(a.charge), ready: a.charge >= 1 && !R.turning && !R.modal, active: !!a.active } : null,
+      boss: b ? { id: b.id, runnerId: b.runnerId, name: B ? B.name : b.name, mount: B ? B.mountName : '', title: b.name, hp: Math.max(0, b.hp), maxHp: b.maxHp, phase: b.phase, airborne: bossAirborne(b), enraged: !!b.enraged } : null,
+      autopilot: !!R.autopilot, paused: !!R.modal || R.ended, rerolls: R.rerolls, revives: R.revives, kills: R.kills, turnings: R.turnings,
+      chain: R.chain.slice(), chainMult: Math.round(chainMult() * 100) / 100, momentum: Math.round((G.DATA.momentum ? G.DATA.momentum(R.turnings) : 0) * 100),
+      plannedBoss: R.plannedBoss, plannedBossName: pb ? pb.name : null, warned: !!R.warned, stage: R.stage, inHandoff: !!R.turning || !!(R.modal && R.modal.type === 'handoff'),
+      shades: R.shades.map(s2 => s2.runnerId), lowHp: r.hp < r.maxHp * 0.3, surge: R.dir.surgeLeft > 0, ended: !!R.ended,
+    };
+  }
+
+  /* ================================================================== rendering (CONTRACT draw order) */
+  function art(name) { const A = G.ART; return A && typeof A[name] === 'function' && !BROKEN['art.' + name] ? A[name] : null; }
+  function drawCall(name, a, b, c, d, e, f, g) {
+    const fn = art(name);
+    if (!fn) return false;
+    try { fn.call(G.ART, a, b, c, d, e, f, g); return true; } catch (err) {
+      if (warn('art.' + name, err) >= 30) BROKEN['art.' + name] = true;
+      return false;
+    }
+  }
+  function ip(o, a, k) { const p = o['p' + k]; return p == null ? o[k] : lerp(p, o[k], a); }
+  const ENEMY_DRAW = [], FLYER_DRAW = [];
+  function render(alpha) {
+    const ctx = S.ctx, cv = S.canvas;
+    if (!ctx || !cv) return;
+    const v = S.view, dpr = S.dpr;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#120C10';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    const sc = num(v.scale, 1) * dpr;
+    let ox = num(v.offsetX, 0) * dpr, oy = num(v.offsetY, 0) * dpr;
+    const VV = V();
+    if (R && !R.ended && R.trauma > 0) {
+      const tr2 = R.trauma * R.trauma * num(dget('JUICE.shake.perTrauma', 10), 10) * shakeFactor();
+      if (tr2 > 0.05) { const a = Math.random() * TAU; ox += Math.cos(a) * tr2 * sc; oy += Math.sin(a) * tr2 * sc; }
+    }
+    ctx.setTransform(sc, 0, 0, sc, ox, oy);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, VV.top || 0, VV.w, VV.h);
+    ctx.clip();
+    if (!R || R.ended) drawIdle(ctx);
+    else drawRun(ctx, alpha);
+    ctx.restore();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+  function weatherFor(biomeId) {
+    const r = R.runner;
+    const w = { storm: R.storm, bridge: R.bridge, focusX: r.x, focusY: r.y, distance: R.distance, speed: R.scroll, leg: R.leg };
+    if (R.biomeFrom && R.biomeBlendT < num(dget('ROAD.biomeCrossfadeSec', 3), 3)) { w.fromBiome = R.biomeFrom; w.blend = clamp01(R.biomeBlendT / num(dget('ROAD.biomeCrossfadeSec', 3), 3)); }
+    void biomeId;
+    return w;
+  }
+  function drawIdle(ctx) {
+    const VV = V();
+    const t = S.idleT;
+    const w = { storm: 0, bridge: 0, distance: S.idleScroll / 10, speed: 120, focusX: VV.w * 0.3, focusY: 405 };
+    if (!drawCall('drawBackground', ctx, S.idleScroll, t, S.idleBiome, w)) fallbackBackground(ctx, S.idleScroll);
+    drawCall('drawForeground', ctx, S.idleScroll, t, S.idleBiome, w);
+  }
+  function fallbackBackground(ctx, scrollX) {
+    const VV = V();
+    const top = VV.top || 0;
+    const g = ctx.createLinearGradient(0, top, 0, VV.horizonY);
+    g.addColorStop(0, '#2B1B3D'); g.addColorStop(1, '#F08A4B');
+    ctx.fillStyle = g; ctx.fillRect(0, top, VV.w, VV.horizonY - top);
+    ctx.fillStyle = '#8C5A32'; ctx.fillRect(0, VV.horizonY, VV.w, VV.roadTop - VV.horizonY);
+    ctx.fillStyle = '#D9A066'; ctx.fillRect(0, VV.roadTop, VV.w, VV.roadBottom - VV.roadTop);
+    ctx.fillStyle = '#8C5A32'; ctx.fillRect(0, VV.roadBottom, VV.w, VV.h + top - VV.roadBottom);
+    ctx.strokeStyle = 'rgba(185,122,69,0.8)'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    const off = scrollX % 80;
+    for (let x = -off; x < VV.w; x += 80) { ctx.moveTo(x, VV.lanes[0] + 35); ctx.lineTo(x + 36, VV.lanes[0] + 35); ctx.moveTo(x + 40, VV.lanes[1] + 35); ctx.lineTo(x + 76, VV.lanes[1] + 35); }
+    ctx.stroke();
+  }
+  function enemyS(e) {
+    const s = e._s || (e._s = { uid: e.uid, seed: e.uid });
+    s.t = R.t; s.flash = e.flashT > 0 ? clamp01(e.flashT / num(dget('JUICE.hitFlashSec', 0.06), 0.06)) : 0; s.hp = e.maxHp > 0 ? clamp01(e.hp / e.maxHp) : 1;
+    s.anim = e.anim || (e.riseT != null ? 'rise' : e.pig ? 'pig' : null); s.animT = e.riseT != null ? e.riseT : e.animT;
+    s.facing = e.facing; s.vx = e.vx; s.telegraph = num(e.telegraph, 0); s.scale = num(e.scale, 1);
+    s.touched = !!e.touched; s.elite = !!e.elite; s.pig = !!e.pig; s.status = e.status; s.heads = e.heads; s.frame = e.frame;
+    s.dive = !!e.diving; s.state = e.state; s.charmed = !!e.charmed; s.stunned = !!(e.status.stun || e.status.petrify);
+    s.petrified = !!e.status.petrify; s.slowed = !!e.status.slow; s.poisoned = !!e.status.poison; s.burning = !!e.status.burn;
+    s.alt = e.alt; s.pitch = e.pitch; s.used = e.used;
+    return s;
+  }
+  function groundYOf(e) {
+    const VV = V();
+    if (e.groundY != null) return e.groundY;
+    if (!e.flying || e.y >= VV.roadTop) return e.y;
+    const k = clamp01((e.y - VV.skyTop) / Math.max(1, VV.skyBottom - VV.skyTop));
+    return VV.roadTop + 20 + k * (VV.roadBottom - VV.roadTop - 40);
+  }
+  function drawRun(ctx, a) {
+    const VV = V();
+    const biomeId = R.biome ? R.biome.id : 'argos';
+    const wx = weatherFor(biomeId);
+    if (!drawCall('drawBackground', ctx, R.scrollX, R.t, biomeId, wx)) fallbackBackground(ctx, R.scrollX);
+    const tr = R.turning;
+    // ground layer: zones, rings and telegraphs on the road
+    for (let i = 0; i < R.zones.length; i++) {
+      const z = R.zones[i];
+      const look = z.look || (z.shape === 'rect' ? 'strip' : z.shape === 'cone' ? 'cone' : 'cloud');
+      const s = z._s || (z._s = { seed: R.uid++ });
+      const tot = z.life === Infinity ? 0 : z.t + z.life;
+      s.t = tot > 0 ? clamp01(z.t / tot) : 0.5; s.r = num(z.r, 40); s.look = look; s.hostile = true; s.w = z.w; s.h = z.h; s.angle = z.angle; s.spread = z.spread; s.len = z.len || z.r;
+      const zx = z.shape === 'rect' && z.x0 != null ? (z.x0 + z.x1) / 2 : z.x, zy = z.shape === 'rect' && z.y0 != null ? (z.y0 + z.y1) / 2 : z.y;
+      drawCall('drawEffect', ctx, z.effect || 'zone', zx, zy, s);
+    }
+    for (let i = 0; i < R.rings.length; i++) {
+      const rg = R.rings[i];
+      const s = rg._s || (rg._s = { seed: R.uid++ });
+      s.t = clamp01(rg.r / Math.max(1, rg.maxR)); s.r = rg.r; s.gaps = rg.gaps; s.hostile = true;
+      if (!drawCall('drawEffect', ctx, 'enemy_ring', rg.x, rg.y, s)) { ctx.strokeStyle = '#FF3D7F'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(rg.x, rg.y, rg.r, 0, TAU); ctx.stroke(); }
+    }
+    for (let i = 0; i < R.tgs.length; i++) {
+      const tg = R.tgs[i];
+      if (tg.wait > 0 || tg.hidden) continue;
+      if (!drawCall('drawTelegraph', ctx, tg)) fallbackTelegraph(ctx, tg);
+    }
+    // pickups
+    for (let i = 0; i < R.pickups.length; i++) {
+      const p = R.pickups[i];
+      let k = p.kind;
+      if (k === 'merged_coin') k = 'coin_big';
+      else if (k === 'urn') k = 'chest';
+      const x = ip(p, a, 'x'), y = ip(p, a, 'y');
+      if (!drawCall('drawPickup', ctx, k, x, y, R.t + (p.t || 0))) { ctx.fillStyle = p.coin ? '#FFD54A' : '#4DA3FF'; ctx.beginPath(); ctx.arc(x, y - 6, p.coin ? 5 : 4, 0, TAU); ctx.fill(); }
+    }
+    // entities: ground sorted by y, then flyers (art_world's draw order)
+    ENEMY_DRAW.length = 0; FLYER_DRAW.length = 0;
+    for (let i = 0; i < R.enemies.length; i++) {
+      const e = R.enemies[i];
+      if (e.dead && e !== R.boss) continue;
+      const air = !e.isBoss && !!e.flying && !e.prop;
+      e._dy = ip(e, a, 'y');
+      (air ? FLYER_DRAW : ENEMY_DRAW).push(e);
+    }
+    const chariot = { isChariot: true, _dy: ip(R.runner, a, 'y') };
+    ENEMY_DRAW.push(chariot);
+    for (let i = 0; i < R.allies.length; i++) { const al = R.allies[i]; if (!al.flying) { al._dy = ip(al, a, 'y'); ENEMY_DRAW.push(al); } }
+    ENEMY_DRAW.sort((p, q) => p._dy - q._dy);
+    for (let i = 0; i < ENEMY_DRAW.length; i++) {
+      const e = ENEMY_DRAW[i];
+      if (e.isChariot) drawChariot(ctx, a);
+      else if (e.isBoss) drawBossEntity(ctx, e, a);
+      else if (e._w !== undefined && !e.uidEnemy && R.allies.indexOf(e) >= 0) drawAllyEntity(ctx, e, a);
+      else drawEnemyEntity(ctx, e, a, false);
+    }
+    FLYER_DRAW.sort((p, q) => p._dy - q._dy);
+    for (let i = 0; i < FLYER_DRAW.length; i++) drawEnemyEntity(ctx, FLYER_DRAW[i], a, true);
+    for (let i = 0; i < R.allies.length; i++) if (R.allies[i].flying) drawAllyEntity(ctx, R.allies[i], a);
+    // projectiles: the player's, then the enemy's on top so threats always read
+    for (let i = 0; i < R.pshots.length; i++) {
+      const p = R.pshots[i];
+      if (p.hidden || p.noDraw) continue;
+      const x = ip(p, a, 'x'), y = ip(p, a, 'y');
+      if (p._fade != null) ctx.globalAlpha = clamp01(p._fade / num(dget('HANDOFF.fadeOutSec', 0.3), 0.3));
+      if (!drawCall('drawProjectile', ctx, p.kind, x, y, num(p.angle, 0), p)) { ctx.fillStyle = '#FFE9A8'; ctx.beginPath(); ctx.arc(x, y, Math.max(2, p.radius), 0, TAU); ctx.fill(); }
+      ctx.globalAlpha = 1;
+    }
+    for (let i = 0; i < R.eshots.length; i++) {
+      const p = R.eshots[i];
+      if (p.hidden || p.noDraw) continue;
+      const x = ip(p, a, 'x'), y = ip(p, a, 'y');
+      if (!drawCall('drawProjectile', ctx, p.kind, x, y, num(p.angle, 0), p)) { ctx.fillStyle = '#FF3D7F'; ctx.beginPath(); ctx.arc(x, y, Math.max(3, p.radius), 0, TAU); ctx.fill(); }
+    }
+    // effects
+    for (let i = 0; i < R.fx.length; i++) {
+      const e = R.fx[i];
+      e.s.t = clamp01(e.age / e.life);
+      e.s.life = e.life;
+      if (e.kind === 'betray_flash' && !flashesOn()) e.s.reduced = true;
+      drawCall('drawEffect', ctx, e.kind, e.x, e.y, e.s);
+    }
+    drawCall('drawForeground', ctx, R.scrollX, R.t, biomeId, wx);
+    drawChevrons(ctx);
+    drawNumbers(ctx);
+    if (tr || (R.modal && R.modal.type === 'handoff')) drawTurningOverlay(ctx, a);
+    drawVignette(ctx);
+    drawBannersAndCaptions(ctx);
+    if (R.flash > 0 && flashesOn()) { ctx.fillStyle = 'rgba(255,255,255,' + (R.flash * 0.55).toFixed(3) + ')'; ctx.fillRect(0, VV.top || 0, VV.w, VV.h); }
+    if (R.boss && R.boss.enrageFlashT > 0) { ctx.fillStyle = 'rgba(226,59,59,' + (R.boss.enrageFlashT * 0.25).toFixed(3) + ')'; ctx.fillRect(0, VV.top || 0, VV.w, VV.h); }
+  }
+  function fallbackTelegraph(ctx, tg) {
+    ctx.save();
+    ctx.globalAlpha = 0.25 + 0.35 * num(tg.t, 0);
+    ctx.strokeStyle = tg.safe ? '#6BE36B' : '#E23B3B'; ctx.fillStyle = tg.safe ? 'rgba(107,227,107,0.25)' : 'rgba(226,59,59,0.25)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    if (tg.shape === 'stripe' || tg.shape === 'lane' || tg.shape === 'band') { const h = num(tg.width, 50); ctx.rect(0, tg.y - h / 2, V().w, h); }
+    else ctx.arc(tg.x, tg.y, num(tg.r, 40), 0, TAU);
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+  function drawEnemyEntity(ctx, e, a, air) {
+    const x = ip(e, a, 'x'), y = ip(e, a, 'y');
+    const s = enemyS(e);
+    let gy = y;
+    // flyers: art_world draws from the ground point (shadow) and lifts the body by s.alt, so the body lands on core's y
+    if (air) { gy = Math.max(y, groundYOf(e)); s.bodyY = y; s.alt = e.alt != null ? e.alt : gy - y; }
+    if (!drawCall('drawEnemy', ctx, e.id, x, gy, s)) {
+      ctx.fillStyle = e.touched ? '#5CF2D6' : e.prop ? '#9A8A70' : '#6E5238';
+      ctx.beginPath(); ctx.arc(x, y - e.radius, e.radius, 0, TAU); ctx.fill();
+    }
+  }
+  function drawAllyEntity(ctx, al, a) {
+    const x = ip(al, a, 'x'), y = ip(al, a, 'y');
+    if (al._fade != null) ctx.globalAlpha = clamp01(al._fade / 0.3);
+    if (!drawCall('drawAlly', ctx, al.kind, x, y, al)) { ctx.fillStyle = '#FFE9A8'; ctx.beginPath(); ctx.arc(x, y - 10, 8, 0, TAU); ctx.fill(); }
+    ctx.globalAlpha = 1;
+  }
+  const RIDER_LEAP = 0.5;
+  function drawBossEntity(ctx, b, a) {
+    const x = ip(b, a, 'x'), y = ip(b, a, 'y');
+    const s = b._s || (b._s = { uid: b.uid, seed: b.uid });
+    // a hit flashes the boss at 55% so a stream of hits never strobes; phase changes and the defeat flash fully
+    s.t = R.t; s.flash = b.flashT > 0.1 ? 1 : b.flashT > 0 ? 0.55 * clamp01(b.flashT / num(dget('JUICE.hitFlashSec', 0.06), 0.06)) : 0; s.hp = clamp01(b.hp / b.maxHp); s.anim = b.anim || null; s.facing = b.facing; s.telegraph = num(b.telegraph, 0);
+    s.scale = num(b.scale, 1); s.phase = b.phase; s.attack = b.attack; s.attackT = clamp01(num(b.attackT, 0)); s.thrall = clamp01(num(b.thrall, 1));
+    s.mountGone = clamp01(num(b.mountGone, 0)); s.airborne = typeof b.airborne === 'number' ? clamp01(b.airborne) : (bossAirborne(b) ? 1 : 0);
+    s.enraged = !!b.enraged; s.vx = b.vx; s.alt = b.alt; s.heads = b.heads; s.state = b.state; s.status = b.status;
+    // the freed rider leaves the mount for the chariot (drawn by drawChariot from then on)
+    s.rider = R.turning && R.turning.b === b && R.turning.T >= RIDER_LEAP ? false : undefined;
+    if (!drawCall('drawBoss', ctx, b.id, x, y, s)) {
+      ctx.fillStyle = '#3A2F45'; ctx.beginPath(); ctx.arc(x, y - b.radius, b.radius, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#5CF2D6'; ctx.beginPath(); ctx.arc(x - b.radius * 0.4, y - b.radius * 1.4, 4, 0, TAU); ctx.fill();
+    }
+  }
+  function drawChariot(ctx, a) {
+    const r = R.runner;
+    const x = ip(r, a, 'x'), y = ip(r, a, 'y');
+    const tr = R.turning;
+    // invulnerability blink (8 Hz after a Turning, 10 Hz after a hit)
+    let vis = 1;
+    if (r.invuln > 0 && r.invuln < 50 && !tr) { const hz = num(r.blinkHz, 10); vis = Math.floor(R.t * hz * 2) % 2 ? 0.45 : 1; }
+    ctx.globalAlpha = vis;
+    const vs = R._vs || (R._vs = {});
+    const hitFl = r.flashT > 0 ? 0.7 * clamp01(r.flashT / 0.12) : 0;
+    vs.t = R.t; vs.speed = R.scroll; vs.tilt = clamp(r.vy / 900, -0.2, 0.2); vs.flash = hitFl; vs.damage = clamp01(1 - r.hp / Math.max(1, r.maxHp));
+    vs.runnerId = R.runnerId;
+    vs.shades = R.shades.slice().reverse().map(s2 => s2.runnerId);
+    if (!drawCall('drawVehicle', ctx, x, y, vs)) { ctx.fillStyle = '#B8862E'; ctx.fillRect(x - 30, y - 24, 60, 20); ctx.fillStyle = '#120C10'; ctx.beginPath(); ctx.arc(x - 16, y - 4, 9, 0, TAU); ctx.arc(x + 16, y - 4, 9, 0, TAU); ctx.fill(); }
+    const rs = R._rs || (R._rs = {});
+    rs.t = R.t; rs.flash = hitFl; rs.facing = 1; rs.onFoot = false;
+    if (tr) {
+      const T = tr.T;
+      if (T >= 3.8) {
+        rs.anim = 'ride'; rs.animT = 0;
+        drawCall('drawRunner', ctx, tr.freed, x, y, rs);
+      } else {
+        const fs = R._fs || (R._fs = {});
+        fs.t = R.t; fs.flash = 0;
+        // art_chars: the betrayer stands at x - 16 on the deck (BETRAYER_DX); drawBetrayal draws the victim and the car front over it
+        const bdx = num(G.ART && G.ART.BETRAYER_DX, -16);
+        if (T >= 2.6) {
+          fs.anim = 'betray'; fs.animT = clamp01((T - 2.6) / 1.2); fs.facing = 1;
+          drawCall('drawRunner', ctx, tr.freed, x + bdx, y, fs);
+        }
+        if (!(T >= 2.6 && tr.moveId && drawCall('drawBetrayal', ctx, tr.moveId, tr.victim, x, y, clamp01((T - 2.6) / 1.2)))) {
+          rs.anim = T >= 2.6 ? 'killed' : 'ride'; rs.animT = T >= 2.6 ? clamp01((T - 2.6) / 1.2) : 0;
+          drawCall('drawRunner', ctx, tr.victim, x, y, rs);
+        }
+        if (T >= RIDER_LEAP && T < 2.6) {
+          // the freed hero leaps off the mount (0.5 - 1.0 s, once the thrall has faded) and stands beside the runner until the betrayal
+          const k = clamp01((T - RIDER_LEAP) / (1.0 - RIDER_LEAP));
+          const sx = tr.fx.x, sy = tr.fx.y - 60 * num(tr.b && tr.b.scale, 1);
+          const lx = lerp(sx, x + bdx, smooth(k)), ly = lerp(sy, y, k) - Math.sin(k * Math.PI) * 70;
+          fs.anim = 'freed'; fs.animT = k < 1 ? 0.25 : clamp01((T - 1.0) / 0.8); fs.facing = k < 1 ? -1 : 1;
+          drawCall('drawRunner', ctx, tr.freed, lx, ly, fs);
+        }
+      }
+    } else if (R.modal && R.modal.type === 'handoff' && R.modal.data) {
+      rs.anim = 'ride'; rs.animT = 0;
+      drawCall('drawRunner', ctx, R.modal.data.to, x, y, rs);
+    } else if (!R.runnerDead || !R.deathT) {
+      rs.anim = r.anim || 'ride'; rs.animT = clamp01(r.animT / 0.45);
+      if (!drawCall('drawRunner', ctx, R.runnerId, x, y, rs)) { ctx.fillStyle = '#E0A040'; ctx.fillRect(x - 6, y - 56, 12, 30); }
+    } else {
+      rs.anim = 'killed'; rs.animT = clamp01(R.deathT / 1.2);
+      drawCall('drawRunner', ctx, R.runnerId, x, y, rs);
+    }
+    ctx.globalAlpha = 1;
+  }
+  function drawChevrons(ctx) {
+    const VV = V();
+    const pulse = 0.55 + 0.45 * Math.sin(R.t * 14);
+    const size = num(dget('CHARIOT.edgeChevron.size', 24), 24);
+    ctx.save();
+    ctx.fillStyle = '#FF3D7F';
+    ctx.strokeStyle = '#120C10';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < R.incoming.length; i++) {
+      const inc = R.incoming[i];
+      ctx.globalAlpha = pulse;
+      const x = inc.left ? 6 : VV.w - 6, y = inc.y - (inc.flying ? 0 : 16);
+      const d = inc.left ? 1 : -1;
+      ctx.beginPath();
+      ctx.moveTo(x, y - size / 2); ctx.lineTo(x + d * size * 0.6, y); ctx.lineTo(x, y + size / 2); ctx.lineTo(x + d * size * 0.25, y);
+      ctx.closePath();
+      ctx.stroke(); ctx.fill();
+    }
+    ctx.restore();
+  }
+  const NUM_STYLE = {
+    hit: ['#F5ECD9', 14], crit: ['#FFD54A', 19], poison: ['#7CFF6B', 12], burn: ['#FF9A3D', 12], heal: ['#6BE36B', 15],
+    taken: ['#FF4A4A', 16], miss: ['#C8C2B4', 14], text: ['#F5ECD9', 13], coin: ['#FFD54A', 15],
+  };
+  function drawNumbers(ctx) {
+    if (!R.nums.length) return;
+    ctx.save();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    for (let i = 0; i < R.nums.length; i++) {
+      const n = R.nums[i];
+      const st = NUM_STYLE[n.style] || NUM_STYLE.hit;
+      const k = n.t / n.life;
+      ctx.globalAlpha = k > 0.7 ? (1 - k) / 0.3 : 1;
+      const pop = n.style === 'crit' ? 1 + 0.35 * Math.max(0, 1 - k * 5) : 1;
+      ctx.font = '700 ' + Math.round(st[1] * pop) + 'px Cinzel, "Times New Roman", serif';
+      ctx.lineWidth = 3; ctx.strokeStyle = '#120C10';
+      ctx.strokeText(n.text, n.x, n.y);
+      ctx.fillStyle = st[0];
+      ctx.fillText(n.text, n.x, n.y);
+    }
+    ctx.restore();
+  }
+  function vignetteCanvas() {
+    const VV = V();
+    const key = VV.w + 'x' + VV.h;
+    if (S.vignette && S.vignetteKey === key) return S.vignette;
+    if (!HAS_DOM) return null;
+    try {
+      const c = document.createElement('canvas');
+      c.width = Math.max(2, Math.round(VV.w / 4)); c.height = Math.max(2, Math.round(VV.h / 4));
+      const g = c.getContext('2d');
+      const cx = c.width / 2, cy = c.height / 2;
+      const gr = g.createRadialGradient(cx, cy, Math.min(cx, cy) * 0.55, cx, cy, Math.hypot(cx, cy));
+      gr.addColorStop(0, 'rgba(160,0,0,0)'); gr.addColorStop(1, 'rgba(160,0,0,1)');
+      g.fillStyle = gr; g.fillRect(0, 0, c.width, c.height);
+      S.vignette = c; S.vignetteKey = key;
+      return c;
+    } catch (err) { return null; }
+  }
+  function drawVignette(ctx) {
+    const r = R.runner;
+    const fr = num(dget('JUICE.lowHp.frac', 0.3), 0.3);
+    if (!(r.hp < r.maxHp * fr) || r.hp <= 0 && R.ended) return;
+    const k = 1 - r.hp / (r.maxHp * fr);
+    const beat = 0.85 + 0.15 * Math.sin(R.t * TAU / num(dget('JUICE.lowHp.heartbeatSec', 0.8), 0.8));
+    const c = vignetteCanvas();
+    if (!c) return;
+    const VV = V();
+    ctx.globalAlpha = clamp01(k) * num(dget('JUICE.lowHp.vignetteMax', 0.5), 0.5) * beat;
+    ctx.drawImage(c, 0, VV.top || 0, VV.w, VV.h);
+    ctx.globalAlpha = 1;
+  }
+  function drawBannersAndCaptions(ctx) {
+    // the UI's cards (level-up, boss intro, hand-off, pause) cover the middle of the screen: no in-world text under them
+    if (R.modal) return;
+    const VV = V();
+    const uiHasBanners = hasHook('onEvent');
+    let row = 0;
+    ctx.save();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (let i = 0; i < R.banners.length; i++) {
+      const b = R.banners[i];
+      const mine = b.kind === 'caption' || b.kind === 'name';
+      if (uiHasBanners && !mine) continue;
+      const k = b.t / b.life;
+      const al = k < 0.12 ? k / 0.12 : k > 0.8 ? (1 - k) / 0.2 : 1;
+      ctx.globalAlpha = clamp01(al);
+      const big = b.kind === 'caption' || b.kind === 'thrall' || b.kind === 'warn';
+      const size = b.kind === 'whisper' ? 15 : big ? (VV.w < 700 ? 22 : 28) : 20;
+      ctx.font = (b.kind === 'whisper' ? 'italic 600 ' : '700 ') + size + 'px Cinzel, "Times New Roman", serif';
+      const y = b.kind === 'caption' ? (VV.top || 0) + VV.h * 0.2 : (VV.top || 0) + 70 + row * 34;
+      if (b.kind !== 'caption') row++;
+      ctx.lineWidth = 4; ctx.strokeStyle = '#120C10'; ctx.strokeText(b.text, VV.w / 2, y);
+      ctx.fillStyle = b.kind === 'thrall' ? '#5CF2D6' : b.kind === 'warn' ? '#FF6A4A' : b.kind === 'whisper' ? '#E8DCC0' : '#FFD54A';
+      ctx.fillText(b.text, VV.w / 2, y);
+    }
+    if (R.nameCard) {
+      const n = R.nameCard;
+      const k = n.t / n.life;
+      ctx.globalAlpha = clamp01(k < 0.15 ? k / 0.15 : k > 0.75 ? (1 - k) / 0.25 : 1);
+      ctx.font = '700 ' + (VV.w < 700 ? 22 : 30) + 'px Cinzel, "Times New Roman", serif';
+      ctx.lineWidth = 4; ctx.strokeStyle = '#120C10';
+      const y = (VV.top || 0) + VV.h * 0.28;
+      ctx.strokeText(n.text, VV.w / 2, y);
+      ctx.fillStyle = '#FFD54A'; ctx.fillText(n.text, VV.w / 2, y);
+    }
+    ctx.restore();
+  }
+  /** The Turning in the world (DESIGN §8.5): darkened sky, the Fates and their thread, the snip, letterbox bars. */
+  function drawTurningOverlay(ctx, a) {
+    const VV = V();
+    const tr = R.turning;
+    const top = VV.top || 0;
+    const T = tr ? tr.T : 99;
+    const Hh = dget('HANDOFF', EMPTY);
+    // the freed line, 1.0 - 1.8 s
+    if (tr && T >= 1.0 && T < 2.0 && tr.lines.freed) {
+      ctx.save();
+      ctx.globalAlpha = clamp01((T - 1.0) / 0.15) * clamp01((2.0 - T) / 0.2);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = 'italic 600 ' + (VV.w < 700 ? 15 : 18) + 'px Cinzel, "Times New Roman", serif';
+      const x = clamp(R.runner.x + 40, 150, VV.w - 150), y = R.runner.y - 120;
+      const w = Math.min(VV.w - 40, ctx.measureText('\u201C' + tr.lines.freed + '\u201D').width + 28);
+      ctx.fillStyle = 'rgba(26,18,32,0.85)'; ctx.fillRect(x - w / 2, y - 18, w, 36);
+      ctx.fillStyle = '#F5ECD9'; ctx.fillText('\u201C' + tr.lines.freed + '\u201D', x, y);
+      ctx.restore();
+    }
+    // letterbox bars from 1.8 s and behind the hand-off card
+    const lb = num(Hh.letterboxFrac, 0.12) * VV.h * (tr ? clamp01((T - 1.8) / 0.5) : 1);
+    // the sky darkens 40% and the Fates appear (1.8 s on)
+    const dk = tr ? clamp01((T - 1.8) / 0.4) : 1;
+    if (dk > 0) {
+      ctx.fillStyle = 'rgba(8,6,14,' + (num(Hh.skyDarken, 0.4) * dk).toFixed(3) + ')';
+      ctx.fillRect(0, top, VV.w, VV.h);
+      if (tr && T < 3.8) drawFates(ctx, tr, dk * num(Hh.fatesAlpha, 0.3), a, lb);
+    }
+    if (lb > 0.5) {
+      ctx.fillStyle = '#05040A';
+      ctx.fillRect(0, top, VV.w, lb);
+      ctx.fillRect(0, top + VV.h - lb, VV.w, lb);
+    }
+  }
+  /** Eurynomos' blue-black clawed hand holding Atropos' shears: the pivot sits at (px, py - 6), the blades point left across the thread. */
+  function drawThiefHand(ctx, px, py, top, open, col) {
+    const SKIN = '#1B2240', EDGE = '#0A0D1C', SHEEN = '#3B4C7E', CLAW = '#E6DDC4', S = 1.6;
+    const sx = px, sy = py - 6;
+    ctx.save();
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    // the forearm, long and thin, reaching down from beyond the top of the sky
+    const wx = sx + 21 * S, wy = sy - 13 * S, ax = wx + 34, ay = top - 60;
+    const dl = Math.max(1, Math.hypot(wx - ax, wy - ay)), ux = (wx - ax) / dl, uy = (wy - ay) / dl, nx = -uy, ny = ux;
+    const r0 = 6.5 * S, r1 = 4.5 * S, qx = (ax + wx) / 2, qy = (ay + wy) / 2;
+    ctx.fillStyle = SKIN; ctx.strokeStyle = EDGE; ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(ax + nx * r0, ay + ny * r0);
+    ctx.quadraticCurveTo(qx + nx * r0, qy + ny * r0, wx + nx * r1, wy + ny * r1);
+    ctx.lineTo(wx - nx * r1, wy - ny * r1);
+    ctx.quadraticCurveTo(qx - nx * r1, qy - ny * r1, ax - nx * r0, ay - ny * r0);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = SHEEN; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(ax + nx * r0 * 0.45, ay + ny * r0 * 0.45); ctx.quadraticCurveTo(qx + nx * r0 * 0.4, qy + ny * r0 * 0.4, wx + nx * r1 * 0.4, wy + ny * r1 * 0.4); ctx.stroke();
+    // from here on: local units around the shears' pivot
+    ctx.translate(sx, sy); ctx.scale(S, S);
+    // the shears: two steel blades opening to the left, gold shanks and rings to the right
+    for (let side = -1; side <= 1; side += 2) {
+      const ang = Math.PI + side * open, ca = Math.cos(ang), sa = Math.sin(ang), bx = -sa * side, by = ca * side;
+      ctx.fillStyle = '#DCE1EA'; ctx.strokeStyle = '#454A5C'; ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(bx * 2.6, by * 2.6); ctx.lineTo(ca * 27, sa * 27); ctx.lineTo(-bx * 0.8, -by * 0.8);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = col; ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(8, side * 4); ctx.stroke();
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(11.5, side * 5.5, 3.6, 0, TAU); ctx.stroke();
+    }
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(0, 0, 1.6, 0, TAU); ctx.fill();
+    // the palm and the knobbed wrist
+    ctx.fillStyle = SKIN; ctx.strokeStyle = EDGE; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.ellipse(18, -7, 8.5, 6.5, -0.6, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(21, -13, 3.2, 0, TAU); ctx.fill();
+    // four long jointed fingers wrapped round the rings, each ending in a pale hooked claw
+    const claw = (x0, y0, x1, y1) => {
+      const d = Math.max(0.01, Math.hypot(x1 - x0, y1 - y0)), dx = (x1 - x0) / d, dy = (y1 - y0) / d;
+      const cx = dx * Math.cos(0.5) - dy * Math.sin(0.5), cy = dx * Math.sin(0.5) + dy * Math.cos(0.5);
+      ctx.fillStyle = CLAW;
+      ctx.beginPath();
+      ctx.moveTo(x1 - dy * 1.3, y1 + dx * 1.3); ctx.lineTo(x1 + cx * 4.8, y1 + cy * 4.8); ctx.lineTo(x1 + dy * 1.3, y1 - dx * 1.3);
+      ctx.closePath(); ctx.fill();
+    };
+    const finger = (pts) => {
+      for (let pass = 0; pass < 2; pass++) {
+        ctx.strokeStyle = pass ? SKIN : EDGE; ctx.lineWidth = pass ? 2.6 : 3.9;
+        ctx.beginPath(); ctx.moveTo(pts[0], pts[1]);
+        for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+        ctx.stroke();
+      }
+      const n = pts.length;
+      claw(pts[n - 4], pts[n - 3], pts[n - 2], pts[n - 1]);
+    };
+    for (let i = 3; i >= 0; i--) {
+      const bx = 12 + i * 3.2, by = -3 + i * 0.8;
+      const kx = bx - 0.5 + i * 0.4, ky = by + 7.5 + i * 0.6;
+      finger([bx, by, kx, ky, kx - 6 - i * 0.4, ky + 3 - i * 0.6]);
+    }
+    // the thumb, hooked over the upper ring
+    finger([12, -10, 7, -11.5, 4, -8]);
+    ctx.restore();
+  }
+  function drawFates(ctx, tr, alpha, a, lb) {
+    const VV = V();
+    const top = (VV.top || 0) + lb;
+    const r = R.runner;
+    const x = ip(r, a, 'x'), y = ip(r, a, 'y');
+    const T = tr.T;
+    ctx.save();
+    // three tall veiled silhouettes across the sky, watching (30% alpha)
+    ctx.globalAlpha = clamp01(alpha);
+    ctx.fillStyle = '#E8E0F4';
+    const skyH = Math.max(80, VV.horizonY - top);
+    const fh = Math.min(170, skyH * 0.8);
+    for (let i = 0; i < 3; i++) {
+      const fx = VV.w * (0.25 + 0.25 * i), fy = top + 12 + (i === 1 ? 0 : 10);
+      const w = fh * 0.3;
+      ctx.beginPath();
+      ctx.moveTo(fx, fy);
+      ctx.quadraticCurveTo(fx + w * 0.55, fy + 2, fx + w * 0.45, fy + fh * 0.25);
+      ctx.quadraticCurveTo(fx + w * 0.8, fy + fh * 0.7, fx + w, fy + fh);
+      ctx.lineTo(fx - w, fy + fh);
+      ctx.quadraticCurveTo(fx - w * 0.8, fy + fh * 0.7, fx - w * 0.45, fy + fh * 0.25);
+      ctx.quadraticCurveTo(fx - w * 0.55, fy + 2, fx, fy);
+      ctx.fill();
+    }
+    // the golden thread from the top of the sky to the runner's head; snipped at 2.35 s
+    const col = dget('HANDOFF.threadColor', '#FFD66B');
+    const hx = x + 2, hy = y - 62;
+    const tx = hx + 40, ty = top;
+    const mx = lerp(tx, hx, 0.42), my = lerp(ty, hy, 0.42);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = col; ctx.lineWidth = 1.8;
+    const cut = T >= 2.35;
+    const fall = cut ? clamp01((T - 2.35) / 0.6) : 0;
+    ctx.globalAlpha = 1 - fall;
+    ctx.beginPath(); ctx.moveTo(tx, ty);
+    if (!cut) ctx.lineTo(hx, hy);
+    else { ctx.lineTo(mx, my - fall * 10); ctx.moveTo(mx + 3, my + 4 + fall * 60); ctx.lineTo(hx, hy + fall * 20); }
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    // Eurynomos' blue-black clawed hand reaches down with Atropos' shears and closes on the thread
+    const reach = smooth(clamp01((T - 1.85) / 0.4)) * (1 - smooth(clamp01((T - 2.45) / 0.35)));
+    if (reach > 0.01) {
+      const px = mx + 26, py = lerp(top - 40, my - 6, reach);
+      const open = T < 2.35 ? 0.5 * (1 - smooth(clamp01((T - 2.15) / 0.2))) : 0;
+      drawThiefHand(ctx, px, py, top, open, col);
+    }
+    ctx.restore();
+  }
+
+  /* ================================================================== the frame loop (fixed step, interpolated render) */
+  function frame(ts) {
+    S.raf = HAS_DOM ? requestAnimationFrame(frame) : 0;
+    const now = num(ts, nowMs());
+    let realDt = S.lastNow ? (now - S.lastNow) / 1000 : 1 / 60;
+    S.lastNow = now;
+    if (!(realDt > 0)) realDt = 0;
+    const frameMs = realDt * 1000;
+    realDt = Math.min(realDt, 0.1);
+    perfTrack(frameMs, realDt);
+    refreshSettings(realDt);
+    let alpha = 1;
+    if (R && !R.ended) {
+      S.acc += realDt * S.debugSpeed;
+      const maxSteps = 5 * Math.max(1, Math.ceil(S.debugSpeed));
+      let n = 0;
+      while (S.acc >= STEP && n < maxSteps) {
+        safe('step', step, null, STEP);
+        n++;
+        if (!R || R.ended) break;
+        S.acc -= STEP;
+      }
+      if (n >= maxSteps) S.acc = 0;
+      alpha = clamp01(S.acc / STEP);
+      if (R && R.modal) alpha = 1;
+    } else {
+      S.idleT += realDt;
+      S.idleScroll += realDt * 120;
+    }
+    safe('render', render, null, alpha);
+  }
+  /** Adaptive caps and the phone DPR drop (DESIGN §6.4, CONTRACT perf rules). */
+  function perfTrack(ms, dt) {
+    const P = S.perf;
+    if (ms > 0 && ms < 1000) { P.sum += ms; P.n++; }
+    P.t += dt;
+    P.fpsN++; P.fpsT += dt;
+    if (P.fpsT >= 0.5) { S.fps = Math.round(P.fpsN / P.fpsT); P.fpsN = 0; P.fpsT = 0; }
+    const C = dget('CAPS.enemies', EMPTY);
+    const win = num(C.downWindowSec, 2);
+    if (P.t >= win && P.n > 0) {
+      const avg = P.sum / P.n;
+      P.sum = 0; P.n = 0; P.t = 0;
+      S.lastAvgMs = avg;
+      const hidden = HAS_DOM && document.hidden;
+      if (!hidden && R && !R.ended && !R.modal) {
+        if (avg > num(C.downFrameMs, 20)) { S.enemyCap = Math.max(num(C.floor, 30), S.enemyCap - num(C.downStep, 10)); P.upT = 0; }
+        else if (avg < num(C.upFrameMs, 15)) {
+          P.upT += win;
+          if (P.upT >= num(C.upEverySec, 5)) { P.upT = 0; S.enemyCap = Math.min(S.enemyCapBase, S.enemyCap + num(C.upStep, 5)); }
+        } else P.upT = 0;
+      }
+      if (S.phone && !S.lowDpr && avg > num(dget('PERF.phoneFrameMs', 18), 18) && !hidden) { S.lowDpr = true; applyDpr(); }
+    }
+  }
+
+  /* ================================================================== the world object (CONTRACT world API, plus the extensions weapons.js and foes.js look for) */
+  (function buildWorld() {
+    const VV = V();
+    Object.assign(W, {
+      t: 0, dt: STEP, time: 0, distance: 0, leg: 1, level: 1, charLevel: 1, view: VV, lanes: VV.lanes || [335, 405, 475],
+      rng: Math.random, runner: newRunner(), enemies: [], boss: null, projectiles: [], enemyShots: [], hostileShots: [], enemyProjectiles: [],
+      allies: [], pickups: [], telegraphs: [], zones: [], rings: [], chain: [], metRunners: [], met: [],
+      scrollSpeed: 0, roadScroll: 0, roadSpeed: 0, inHandoff: false, handoff: false, frozen: false, stage: 'road', coins: 0, kills: 0, turnings: 0,
+      difficulty: { hp: 1, damage: 1, speed: 1, budget: 1 },
+    });
+    // queries
+    W.nearest = function (x, y, range, filter) { return R ? nearest(x, y, range, filter) : null; };
+    W.inRadius = function (x, y, r, filter) { return R ? inRadius(x, y, r, filter) : []; };
+    W.inLine = function (x1, y1, x2, y2, width, filter) { return R ? inLine(x1, y1, x2, y2, width, filter) : []; };
+    W.strongest = function (range) { return R ? strongest(range) : null; };
+    W.random = function (range) { return R ? randomEnemy(range) : null; };
+    W.randomEnemy = W.random;
+    W.densest = function (x, y, range, cell) { return R ? densest(x, y, range, cell) : null; };
+    W.dangerAt = function (x, y) { return R ? dangerScore(num(x, R.runner.x), num(y, R.runner.y), dget('AUTOPILOT', EMPTY), null) : 0; };
+    // actions
+    W.addProjectile = function (p) { if (!p || !R) return p; if (p.hostile) return enemyShot(p); return addPlayerProjectile(p, W); };
+    W.damage = function (e, amount, opts) { return R ? dealDamage(e, amount, opts, R.runner.stats, W) : 0; };
+    W.heal = function (amount) { return R ? healRunner(amount) : 0; };
+    W.shield = function (amount, sec) { if (R) shieldRunner(amount, sec); };
+    W.addEffect = function (kind, x, y, s) { return R ? addEffect(kind, x, y, s) : null; };
+    W.addAlly = function (a) { return R ? addAlly(a, W) : a; };
+    W.sfx = function (name, opts) { sfx(name, opts); };
+    W.shake = function (amount) { if (R) addTrauma(num(amount, 0.2)); };
+    W.applyStatus = function (e, st, o) { if (R && e && !e.dead) applyStatus(e, st, (o && o.source) || 'weapon', R.runner.stats, W); };
+    W.push = function (e, kx, ky) { if (R && e && !e.dead && !e.isBoss) applyKnock(e, { x: num(kx, 0), y: num(ky, 0) }, R.runner.stats); };
+    W.pig = function (e, o) { return R ? pigify(e, (o && o.source) || 'swine_wand', o) : false; };
+    W.dropCoins = function (x, y, n) { if (R && n > 0) coinBurst(num(x, R.runner.x), num(y, R.runner.y), n, 'other'); };
+    W.spawnPickup = function (kind, x, y, value, o) { return R ? spawnPickup(kind, x, y, value, o) : null; };
+    W.dropPickup = W.spawnPickup;
+    W.addPickup = function (p) { return R && p ? spawnPickup(p.kind || 'coin', p.x, p.y, p.value, p) : null; };
+    W.reelPickups = function (x, y, r) { return reelPickups(x, y, r); };
+    W.vacuumPickups = W.reelPickups;
+    W.addCoins = function (n) { if (R && n > 0) addCoins(n, 'other'); };
+    W.addXp = function (n) { if (R && n > 0) addXp(n); };
+    W.setInvuln = function (sec) { if (R) R.runner.invuln = Math.max(num(R.runner.invuln, 0), num(sec, 0)); };
+    W.removeShot = function (p) { if (p) { p.dead = true; p.life = 0; } };
+    W.clearEnemyShots = function (x, y, r) { return clearEnemyShots(x, y, r); };
+    W.floatText = function (text, x, y, style) { if (R) floatText(text, x, y, style); };
+    W.addBuff = function (b) { return addBuff(b); };
+    W.pauseSpawns = function (sec) { if (R) R.dir.pauseT = Math.max(R.dir.pauseT, num(sec, 0)); };
+    W.cfg = W.runConfig = W.config = null;
+    // hostile systems (foes.js)
+    W.enemyShot = function (p) { return R ? enemyShot(p) : p; };
+    W.telegraph = function (tg) { return R ? telegraph(tg) : tg; };
+    W.enemyZone = function (z) { return R ? enemyZone(z) : z; };
+    W.enemyRing = function (rg) { return R ? enemyRing(rg) : rg; };
+    W.hitArea = function (shape, params, damage, opts) { return R ? hitArea(shape, params, damage, opts) : false; };
+    W.hurtRunner = function (amount, source, opts) { return R ? hurtRunner(amount, source, opts) : null; };
+    W.pushRunner = function (dx, dy, sec) { if (R) pushRunner(dx, dy, sec); };
+    W.spawnEnemy = function (id, x, y, opts) { return R ? spawnEnemyAt(id, x, y, Object.assign({ noBudget: true }, opts || {})) : null; };
+  })();
+
+  /* ================================================================== debug API (DESIGN §17) */
+  function screenId() {
+    try { if (G.UI && typeof G.UI.screen === 'function') { const s = G.UI.screen(); if (s) return s; } } catch (err) { /* fall through */ }
+    if (!R) return 'title';
+    if (R.ended) return 'results';
+    if (R.modal) return R.modal.type;
+    return 'run';
+  }
+  function getState() {
+    const run = !!(R && !R.ended);
+    const b = R && R.boss && !R.boss.dead ? R.boss : null;
+    const st = {
+      running: run, paused: !!(R && R.modal), screen: screenId(), fps: S.fps,
+      distance: R ? Math.floor(R.distance) : 0, leg: R ? R.leg : 0, runnerId: R ? R.runnerId : null,
+      hp: R ? Math.round(R.runner.hp * 10) / 10 : 0, maxHp: R ? Math.round(R.runner.maxHp) : 0, level: R ? R.level : 0, xp: R ? Math.floor(R.xp) : 0, coins: R ? Math.floor(R.coins) : 0,
+      enemies: R ? countEnemies() : 0, bossId: b ? b.runnerId : null, bossHp: b ? Math.max(0, Math.round(b.hp)) : 0, bossMaxHp: b ? Math.round(b.maxHp) : 0,
+      bossPhase: b ? b.phase : null, bossAirborne: b ? bossAirborne(b) : false, plannedBossId: R ? R.plannedBoss : null,
+      inHandoff: !!(R && (R.turning || (R.modal && R.modal.type === 'handoff'))),
+      chain: R ? R.chain.slice() : [], weapons: {}, blessings: {}, shades: R ? R.shades.map(s2 => s2.runnerId) : [],
+      // extras
+      stage: R ? R.stage : null, modal: R && R.modal ? R.modal.type : null, turningT: R && R.turning ? Math.round(R.turning.T * 100) / 100 : null,
+      kills: R ? R.kills : 0, turnings: R ? R.turnings : 0, timeSec: R ? Math.round(R.timeSec) : 0, legRoad: R ? Math.floor(R.legRoad) : 0, legLength: R ? R.legLen : 0,
+      ability: R && R.ability ? { id: R.ability.id, charge: Math.round(R.ability.charge * 100) / 100, active: !!R.ability.active } : null,
+      rerolls: R ? R.rerolls : 0, revives: R ? R.revives : 0, autopilot: R ? !!R.autopilot : !!S.autopilotPref, god: S.god, speed: S.debugSpeed,
+      projectiles: R ? R.pshots.length : 0, enemyShots: R ? R.eshots.length : 0, pickups: R ? R.pickups.length : 0, allies: R ? R.allies.length : 0, effects: R ? R.fx.length : 0,
+      enemyCap: S.enemyCap, ended: !!(R && R.ended), result: R && R.result ? R.result : null, seed: R ? R.seed : null,
+      biome: R && R.biome ? R.biome.id : null, offersQueued: R ? R.offers.length : 0, broken: Object.keys(BROKEN),
+      x: R ? Math.round(R.runner.x) : 0, y: R ? Math.round(R.runner.y) : 0, view: { w: V().w, h: V().h, top: V().top || 0, dpr: S.dpr },
+    };
+    if (R) {
+      for (let i = 0; i < R.weapons.length; i++) { const w = R.weapons[i]; st.weapons[w.evolved && w.evoId ? w.evoId : w.id] = w.level; }
+      for (const k in R.blessings) if (R.blessings[k] > 0) st.blessings[k] = R.blessings[k];
+    }
+    return st;
+  }
+  function dbgWarn(msg) { try { console.warn('[__GAME_DEBUG] ' + msg); } catch (err) { /* ignore */ } }
+  /** Parks an open level-up (its offer goes back to the front of the queue) or closes a pause/boss intro, so a debug jump never loses a card. */
+  function dbgClearModal() {
+    const m = R.modal;
+    if (!m || m.type === 'handoff') return;
+    if (m.type === 'levelup' && m.data && m.data.offer) R.offers.unshift(m.data.offer);
+    if (m.type === 'boss_intro') R.bossIntroSeen = true;
+    R.choices = null; R.choiceOffer = null;
+    closeModal();
+    // the UI is showing this modal: tell it to drop it, so its screens stay in step with the run
+    emit({ type: 'modal_cleared', modal: m.type });
+  }
+  /** The boss a debug call brings (§17 refusals and bag rules). */
+  function dbgBossPick(id) {
+    let pick = id || R.plannedBoss;
+    if (id && (!canBeBoss(id) || id === R.runnerId)) {
+      dbgWarn((bossDef(id) ? id + ' cannot be the boss now' : 'unknown boss ' + id) + '; the planned boss comes instead');
+      pick = R.plannedBoss;
+    }
+    if (!pick || pick === R.runnerId || !canBeBoss(pick)) pick = drawFromBag(R.runnerId);
+    if (!pick) return null;
+    if (pick !== R.plannedBoss) {
+      if (R.plannedBoss && R.bag.indexOf(R.plannedBoss) < 0) R.bag.push(R.plannedBoss);
+      const i = R.bag.indexOf(pick);
+      if (i >= 0) R.bag.splice(i, 1);
+      R.plannedBoss = pick;
+    }
+    return pick;
+  }
+  function dbgRemoveBoss() {
+    const b = R.boss;
+    if (!b) return;
+    b.dead = true;
+    compact(R.enemies, e => e !== b);
+    if (R.bag.indexOf(b.id) < 0 && b.id !== R.plannedBoss) R.bag.push(b.id);
+    R.boss = null; W.boss = null;
+    R.eshots.length = 0; R.tgs.length = 0; R.zones.length = 0; R.rings.length = 0;
+  }
+  function dbgToBossPoint() {
+    if (R.stage === 'road') {
+      const need = R.legStart + R.legLen - R.distance;
+      if (need > 0) advanceDistance(need);
+      R.legRoad = R.legLen;
+    }
+    R.warned = true;
+    R.incoming.length = 0;
+  }
+  function dbgSpawnBoss(id, silent) {
+    const pick = dbgBossPick(id);
+    if (!pick) { dbgWarn('no boss available'); return null; }
+    dbgRemoveBoss();
+    dbgToBossPoint();
+    S.silentBoss = !!silent;
+    let b = null;
+    try { b = spawnBoss(pick); } finally { S.silentBoss = false; }
+    return b;
+  }
+  function runOk(name) {
+    if (!R || R.ended) { dbgWarn(name + ': no run in progress'); return false; }
+    return true;
+  }
+  const DEBUG = {
+    getState,
+    setDistance(m) {
+      if (!runOk('setDistance')) return getState();
+      m = Math.max(0, num(m, 0));
+      const road = R.legRoad;
+      R.distance = m;
+      if (R.stage === 'road') R.legStart = m - road;
+      const every = num(dget('ROAD.milestoneEvery', 500), 500);
+      R.milestoneNext = (Math.floor(m / every) + 1) * every;
+      syncWorld(0);
+      return getState();
+    },
+    skipRoad(m) {
+      if (!runOk('skipRoad')) return getState();
+      m = Math.max(0, num(m, 0));
+      if (R.turning || (R.modal && R.modal.type === 'handoff')) { dbgWarn('skipRoad: a Turning is playing'); return getState(); }
+      dbgClearModal();
+      advanceDistance(m);
+      if (R.stage === 'road') { R.incoming.length = 0; updateLeg(0); }
+      syncWorld(0);
+      return getState();
+    },
+    godMode(on) { S.god = on === undefined ? true : !!on; return getState(); },
+    addXp(n) { if (runOk('addXp')) addXp(Math.max(0, num(n, 0)), true); return getState(); },
+    addCoins(n) {
+      n = num(n, 0);
+      if (R && !R.ended) addCoins(n, 'other');
+      else {
+        try { if (G.UI && G.UI.debug && typeof G.UI.debug.addBank === 'function') G.UI.debug.addBank(n); else dbgWarn('addCoins: no run and no G.UI.debug.addBank'); } catch (err) { warn('debug.addBank', err); }
+      }
+      return getState();
+    },
+    spawnEnemy(id, n, touched) {
+      if (!runOk('spawnEnemy')) return getState();
+      if (!enemyDef(id)) { dbgWarn('spawnEnemy: unknown enemy ' + id); return getState(); }
+      n = Math.max(1, Math.floor(num(n, 1)));
+      const inc = queueSideSpawn(id, n, !!touched, { force: false, noBudget: true });
+      if (inc) { compact(R.incoming, q => q !== inc); spawnGroup(inc); }
+      return getState();
+    },
+    spawnBoss(id) {
+      if (!runOk('spawnBoss')) return getState();
+      if (R.turning || (R.modal && R.modal.type === 'handoff')) { dbgWarn('spawnBoss: a Turning is playing'); return getState(); }
+      dbgClearModal();
+      dbgSpawnBoss(id, false);
+      syncWorld(0);
+      return getState();
+    },
+    setBossHp(f) {
+      if (!runOk('setBossHp')) return getState();
+      const b = R.boss;
+      if (!b || b.defeated) { dbgWarn('setBossHp: no boss'); return getState(); }
+      b.hp = clamp01(num(f, 1)) * b.maxHp;
+      if (b.hp <= 0) { if (R.modal && R.modal.type === 'boss_intro') dbgClearModal(); startTurning(b); }
+      return getState();
+    },
+    killBoss() {
+      if (!runOk('killBoss')) return getState();
+      const b = R.boss;
+      if (!b || b.defeated) { dbgWarn('killBoss: no boss'); return getState(); }
+      dbgClearModal();
+      b.hp = 0;
+      startTurning(b);
+      return getState();
+    },
+    forceHandoff(id) {
+      if (!runOk('forceHandoff')) return getState();
+      if (R.turning || (R.modal && R.modal.type === 'handoff')) { dbgWarn('forceHandoff: a Turning is already playing'); return getState(); }
+      dbgClearModal();
+      let b = R.boss && !R.boss.defeated ? R.boss : null;
+      const want = id || (b ? b.id : null);
+      if (!b || (want && want !== b.id)) {
+        b = dbgSpawnBoss(want, true);
+        if (!b) return getState();
+        let hx = V().w * 0.72;
+        try { hx = G.DATA.bossHoldX(R.runner.x, V().w, b.id); } catch (err) { hx = V().w * 0.72; }
+        b.x = b.px = hx; b.entering = false;
+        if (b.mem) b.mem.fbEnter = 0;
+      }
+      R.debugAuto = true;
+      b.hp = 0;
+      startTurning(b);
+      return getState();
+    },
+    killAll() {
+      if (!runOk('killAll')) return getState();
+      const list = R.enemies.slice();
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        if (e.dead || e.isBoss || e.prop || e.pig || e.fleeing) continue;
+        e.hp = 0;
+        killEnemy(e, { source: 'debug' });
+      }
+      compact(R.enemies, e => !e.dead || e.pig);
+      return getState();
+    },
+    killRunner() {
+      if (!runOk('killRunner')) return getState();
+      R.forceDeath = true;
+      const r = R.runner;
+      r.hp = 0;
+      R.killedBy = R.killedBy || (R.boss ? R.boss.id : null);
+      if (R.turning || (R.modal && R.modal.type === 'handoff')) { endRun('death'); return getState(); }
+      if (R.modal) { R.offers.length = 0; R.choices = null; R.choiceOffer = null; closeModal(); }
+      R.runnerDead = true;
+      return getState();
+    },
+    setSpeed(mult) { S.debugSpeed = clamp(num(mult, 1), 0.1, 10); S.acc = 0; return getState(); },
+    giveWeapon(id, level) {
+      if (!runOk('giveWeapon')) return getState();
+      if (!weaponDef(id)) { dbgWarn('giveWeapon: unknown weapon ' + id); return getState(); }
+      setWeaponLevel(id, num(level, 1));
+      R.statsDirty = true; computeStats();
+      return getState();
+    },
+    giveBlessing(id, level) {
+      if (!runOk('giveBlessing')) return getState();
+      const bd = blessingDef(id);
+      if (!bd) { dbgWarn('giveBlessing: unknown blessing ' + id); return getState(); }
+      const lv = clamp(Math.floor(num(level, 1)), 0, num(bd.maxLevel, 5));
+      if (lv > 0) R.blessings[id] = lv; else delete R.blessings[id];
+      R.statsDirty = true; computeStats();
+      return getState();
+    },
+    setLevel(n) { if (runOk('setLevel')) { R.level = Math.max(1, Math.floor(num(n, 1))); R.xp = 0; W.level = R.level; } return getState(); },
+    setSeed(n) { S.nextSeed = (num(Number(n), 1) >>> 0) || 1; return getState(); },
+    autopilot(on) { setAutopilot(on === undefined ? true : !!on); return getState(); },
+    startRun(runnerId) {
+      if (runnerId && !runnerDef(runnerId)) { dbgWarn('startRun: unknown runner ' + runnerId); runnerId = null; }
+      let ok = false;
+      if (G.UI && typeof G.UI.startRun === 'function') {
+        S.debugStartRunner = runnerId || null;
+        try { ok = G.UI.startRun({}) !== false; } catch (err) { warn('UI.startRun', err); ok = false; }
+        S.debugStartRunner = null;
+      }
+      if (!ok || !R || R.ended) Game.startRun({ startRunner: runnerId || dget('FIRST_RUNNER', 'alkaios'), autopilot: S.autopilotPref });
+      return getState();
+    },
+    clearSave() {
+      try { if (G.UI && G.UI.debug && typeof G.UI.debug.clearSave === 'function') G.UI.debug.clearSave(); else dbgWarn('clearSave: G.UI.debug.clearSave is missing'); } catch (err) { warn('debug.clearSave', err); }
+      return getState();
+    },
+    simulateOffline(minutes) {
+      try { if (G.UI && G.UI.debug && typeof G.UI.debug.simulateOffline === 'function') G.UI.debug.simulateOffline(minutes); else dbgWarn('simulateOffline: G.UI.debug.simulateOffline is missing'); } catch (err) { warn('debug.simulateOffline', err); }
+      return getState();
+    },
+    errors() { return Object.keys(BROKEN); },
+    // extra (not in §17): starts a road event or set-piece now, for testing (DESIGN §8.4 ids)
+    startEvent(id) {
+      if (!runOk('startEvent')) return getState();
+      if (!dget('EVENTS.' + id, null)) { dbgWarn('startEvent: unknown event ' + id); return getState(); }
+      if (R.stage !== 'road' || R.modal || R.turning) { dbgWarn('startEvent: only on the open road'); return getState(); }
+      startEvent(id);
+      return getState();
+    },
+  };
+
+  /* ================================================================== G.Game (CONTRACT) */
+  function loop() {
+    if (S.raf || !HAS_DOM || typeof requestAnimationFrame !== 'function') return;
+    S.lastNow = 0;
+    S.raf = requestAnimationFrame(frame);
+  }
+  const Game = {
+    init(canvas, hooks) {
+      if (canvas && canvas.getContext) {
+        S.canvas = canvas;
+        try { S.ctx = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d'); } catch (err) { S.ctx = null; warn('getContext', err); }
+      }
+      S.hooks = hooks && typeof hooks === 'object' ? hooks : {};
+      readSettings(null);
+      resize();
+      bindInput();
+      S.inited = true;
+      loop();
+      return true;
+    },
+    startRun(cfg) {
+      cfg = Object.assign({}, cfg || {});
+      if (S.debugStartRunner) { cfg.startRunner = S.debugStartRunner; S.debugStartRunner = null; }
+      if (cfg.autopilot == null && S.autopilotPref != null) cfg.autopilot = S.autopilotPref;
+      let ok = false;
+      try { ok = startRun(cfg) !== false; } catch (err) { warn('startRun', err); ok = false; }
+      if (ok && R) {
+        W.cfg = W.runConfig = W.config = cfg;
+        syncWorld(0);
+        S.acc = 0;
+        S.lastNow = 0;
+        if (!S.raf) loop();
+      }
+      return ok;
+    },
+    pause() { return pause(); },
+    resume() { resume(); },
+    isPaused() { return !!(R && !R.ended && R.modal); },
+    isRunning() { return !!(R && !R.ended); },
+    applyChoice(choice) { return applyChoice(choice); },
+    reroll() { return reroll(); },
+    useAbility() { return useAbility(); },
+    setAutopilot(on) { setAutopilot(on); },
+    getAutopilot() { return R ? !!R.autopilot : !!S.autopilotPref; },
+    getHud() { return getHud(); },
+    endRun(reason) { return endRun(reason || 'quit'); },
+    resize() { resize(); },
+    // optional extras the UI uses when present
+    setSettings(s) { if (s && typeof s === 'object') { S.settings = Object.assign(S.settings || {}, s); S.settingsT = 1.5; } },
+    skipTurning() { return requestSkip(); },
+    skipHandoff() { return requestSkip(); },
+    skip() { return requestSkip(); },
+    getState() { return getState(); },
+  };
+  G.Game = Game;
+  if (HAS_DOM) {
+    try { Object.defineProperty(window, '__GAME_DEBUG', { value: DEBUG, writable: true, configurable: true }); } catch (err) { window.__GAME_DEBUG = DEBUG; }
+  }
+})();

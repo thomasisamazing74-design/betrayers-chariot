@@ -1,0 +1,3222 @@
+/* BETRAYER'S CHARIOT - foes.js
+ * Enemy behaviours (G.FOES_IMPL) and the eight boss forms (G.BOSSES_IMPL), per DESIGN.md §6, §7 and §15.6.
+ * Plain browser script: no modules, no libraries. Every number comes from G.DATA (js/data.js); the few local
+ * fallbacks only keep the game alive when data is missing.
+ *
+ * Conventions used with core (CONTRACT "Enemies and bosses"):
+ *  - Enemies steer through e.vx / e.vy (core integrates them, applies slows, roots and knockback).
+ *  - Flyers: e.y is the ground point (shadow), e.alt the visual altitude (DESIGN §3.1 collision plane).
+ *    e.diving marks the moments a flyer is low enough to touch the runner.
+ *  - Bosses move themselves (b.x / b.y) and leave b.vx = b.vy = 0, so b.facing stays the mount's own;
+ *    b.mvx / b.mvy carry the velocity for anyone who wants it.
+ *  - Every boss telegraph, shot, zone and ring carries owner: b, boss: true and one instance id per attack use.
+ *  - Shootable hostile projectiles (orbs, wisps, spirits, the thread knot, labyrinth walls) carry
+ *    shootable: true, hp, maxHp; foes.js checks player projectiles against them itself unless core sets
+ *    world.hitsHostileShots = true.
+ *  - Runner damage over time (burn, poison, thread) is ticked here (dot: true hits every 0.5 s); the matching
+ *    runner status passed to core is cosmetic only (no dps).
+ */
+window.G = window.G || {};
+(function () {
+  'use strict';
+  const G = window.G;
+  const TAU = Math.PI * 2, DEG = Math.PI / 180;
+  const FALLBACK_VIEW = { w: 960, h: 540, top: 0, skyTop: 70, skyBottom: 270, roadTop: 300, roadBottom: 510, lanes: [335, 405, 475], laneHeight: 70 };
+  const EMPTY = Object.freeze({});
+
+  /* ================================================================== small maths */
+  function N(v, d) { return typeof v === 'number' && v === v && v !== Infinity && v !== -Infinity ? v : d; }
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function smooth(t) { t = clamp01(t); return t * t * (3 - 2 * t); }
+  function dist(ax, ay, bx, by) { const dx = bx - ax, dy = by - ay; return Math.sqrt(dx * dx + dy * dy); }
+  function angTo(ax, ay, bx, by) { return Math.atan2(by - ay, bx - ax); }
+  function angNorm(a) { a = a % TAU; if (a > Math.PI) a -= TAU; else if (a <= -Math.PI) a += TAU; return a; }
+  function sgn(v) { return v > 0 ? 1 : v < 0 ? -1 : 0; }
+  function approach(cur, target, step) { return cur < target ? Math.min(target, cur + step) : Math.max(target, cur - step); }
+  function segDist2(px, py, x1, y1, x2, y2) {
+    const vx = x2 - x1, vy = y2 - y1, l2 = vx * vx + vy * vy;
+    let t = l2 > 0 ? ((px - x1) * vx + (py - y1) * vy) / l2 : 0;
+    t = clamp01(t);
+    const dx = px - (x1 + vx * t), dy = py - (y1 + vy * t);
+    return dx * dx + dy * dy;
+  }
+
+  /* ================================================================== data access */
+  function D() { return G.DATA || null; }
+  function dget(path, d) {
+    const root = D();
+    if (!root) return d;
+    let o = root;
+    const parts = path.split('.');
+    for (let i = 0; i < parts.length; i++) { if (o == null || typeof o !== 'object') return d; o = o[parts[i]]; }
+    return o === undefined || o === null ? d : o;
+  }
+  function enemyDef(id) { const E = dget('ENEMIES', null); return E && E[id] ? E[id] : null; }
+  function prm(e) { return (e && e.def && e.def.params) || ((enemyDef(e && e.id) || EMPTY).params) || EMPTY; }
+  function bossDef(id) { const B = dget('BOSSES', null); return B && B[id] ? B[id] : null; }
+  function view(world) { return (world && world.view) || dget('VIEW', null) || FALLBACK_VIEW; }
+  function VW(world) { return N(view(world).w, 960); }
+  function roadTop(world) { return N(view(world).roadTop, 300); }
+  function roadBot(world) { return N(view(world).roadBottom, 510); }
+  function skyTop(world) { return N(view(world).skyTop, 70); }
+  function skyBot(world) { return N(view(world).skyBottom, 270); }
+  function lanes(world) { const L = view(world).lanes; return Array.isArray(L) && L.length >= 3 ? L : FALLBACK_VIEW.lanes; }
+  function laneH(world) { return N(view(world).laneHeight, 70); }
+  /** Lane membership by ground y (DESIGN §4.0): the lane whose 70 u band holds y. */
+  function laneOf(world, y) {
+    const L = lanes(world), h = laneH(world);
+    for (let i = 0; i < L.length; i++) if (y < L[i] + h / 2) return i;
+    return L.length - 1;
+  }
+  function holdScale(world) {
+    const f = D() && D().holdOffsetScale;
+    try { if (typeof f === 'function') return f(VW(world)); } catch (err) { /* fall through */ }
+    return Math.max(0.6, VW(world) / 960);
+  }
+  /** Hold points and blink targets on narrow views: x in [r + 10, w - r - 10] (DESIGN §6). */
+  function clampX(world, x, r) { const w = VW(world); return clamp(x, r + 10, Math.max(r + 10, w - r - 10)); }
+  function clampRoadY(world, y, m) { m = N(m, 12); return clamp(y, roadTop(world) + m, roadBot(world) - m); }
+  function minTele() { return N(dget('TELEGRAPH.minSec', 0.6), 0.6); }
+  function rng(world) { try { if (world && typeof world.rng === 'function') { const v = world.rng(); if (typeof v === 'number') return v; } } catch (err) { /* ignore */ } return Math.random(); }
+  function rnd(world, a, b) { return a + (b - a) * rng(world); }
+  function runnerOf(world) {
+    const r = world && world.runner;
+    if (r && typeof r.x === 'number') return r;
+    return { x: VW(world) * 0.3, y: 405, radius: 16, hp: 1, maxHp: 1, stats: {}, invuln: 0, vx: 0, vy: 0 };
+  }
+  function runnerMove(world) {
+    const r = runnerOf(world), st = r.stats || EMPTY;
+    let mv = N(st.move, N(st.speed, 200));
+    const sl = r.status && r.status.slow;
+    if (sl && N(sl.sec, 0) > 0) mv *= sl.frac != null ? 1 - clamp(N(sl.frac, 0), 0, 0.9) : clamp(N(sl.mult, 1), 0.1, 1);
+    if (N(r.zoneSlow, 0) > 0) mv *= 1 - r.zoneSlow;
+    return Math.max(1, mv);
+  }
+  function scrollSpeed(world) {
+    if (world && typeof world.scrollSpeed === 'number') return world.scrollSpeed;
+    if (world && typeof world.scroll === 'number') return world.scroll;
+    const f = D() && D().scrollSpeed;
+    try { if (typeof f === 'function') return N(f(N(world && world.leg, 1)), 120); } catch (err) { /* fall through */ }
+    return 120;
+  }
+  function diffHp(world) {
+    const d = world && world.difficulty;
+    if (d && typeof d.hp === 'number') return d.hp;
+    const H = D() && D().H;
+    try { if (typeof H === 'function') return N(H(N(world && world.distance, 0) / 1000), 1); } catch (err) { /* fall through */ }
+    return 1;
+  }
+  function diffDmg(world) {
+    const d = world && world.difficulty;
+    if (d && typeof d.damage === 'number') return d.damage;
+    const f = D() && D().Dm;
+    try { if (typeof f === 'function') return N(f(N(world && world.distance, 0) / 1000), 1); } catch (err) { /* fall through */ }
+    return 1;
+  }
+  /** Damage scale of an enemy's own attacks: its spawn-time damage over the table damage (Dm(D), Grave-touched ×1.25). */
+  function eK(e, world) {
+    const def = (e && e.def) || enemyDef(e && e.id);
+    const base = def ? N(def.damage, 0) : 0;
+    if (base > 0 && typeof e.damage === 'number') return e.damage / base;
+    return diffDmg(world);
+  }
+  /** Speed scale of an enemy: its spawn-time speed over the table speed (Sp(D)). */
+  function sK(e) {
+    const def = (e && e.def) || enemyDef(e && e.id);
+    const base = def ? N(def.speed, 0) : 0;
+    return base > 0 && typeof e.speed === 'number' ? e.speed / base : 1;
+  }
+  function bK(b, world) { return N(b && b.damage, diffDmg(world)); }
+
+  /* ================================================================== world actions (guarded) */
+  function sfx(world, name, opts) { try { if (name && world && typeof world.sfx === 'function') world.sfx(name, opts); } catch (err) { /* ignore */ } }
+  function shake(world, a, s) { try { if (world && typeof world.shake === 'function') world.shake(a, s); } catch (err) { /* ignore */ } }
+  function fx(world, kind, x, y, s) { try { if (world && typeof world.addEffect === 'function') world.addEffect(kind, x, y, s || {}); } catch (err) { /* ignore */ } }
+  function hurt(world, amount, source, opts) {
+    if (!world || typeof world.hurtRunner !== 'function') return null;
+    return world.hurtRunner(amount, source, opts || {});
+  }
+  function shot(world, p) {
+    p.hostile = true;
+    if (world && typeof world.enemyShot === 'function') { const q = world.enemyShot(p); return q || p; }
+    p.dead = true;
+    return p;
+  }
+  function zone(world, z) {
+    z.hostile = true;
+    if (world && typeof world.enemyZone === 'function') { const q = world.enemyZone(z); return q || z; }
+    z.dead = true;
+    return z;
+  }
+  function ring(world, rg) {
+    rg.hostile = true;
+    if (world && typeof world.enemyRing === 'function') { const q = world.enemyRing(rg); return q || rg; }
+    rg.dead = true;
+    return rg;
+  }
+  /** Telegraph through core; without core's telegraph system foes.js runs the timer itself. */
+  function tele(world, tg) {
+    tg.delay = Math.max(0, N(tg.delay, 0.8));
+    if (world && typeof world.telegraph === 'function') { const q = world.telegraph(tg); return q || tg; }
+    tg.elapsed = 0; tg.t = 0; tg.done = false;
+    ST.fbTgs.push(tg);
+    return tg;
+  }
+  function tgLive(tg) { return !!tg && !tg.done && !tg.cancelled; }
+  function tgProg(tg) { return tg ? clamp01(N(tg.t, 0)) : 0; }
+  function cancelTg(tg) { if (tg && !tg.done) { tg.cancelled = true; tg.onFire = null; tg.update = null; } }
+
+  /** Point-in-shape, mirroring core's conventions (stripe/lane 50/70 u bands, rect by centre or x0..x1, cone len|r). */
+  function inShape(world, shape, q, x, y, pad) {
+    pad = N(pad, 0);
+    const w = VW(world);
+    switch (shape) {
+      case 'circle': return dist(x, y, q.x, q.y) <= N(q.r, 40) + pad;
+      case 'ring': { const d = dist(x, y, q.x, q.y); return d <= N(q.r, 60) + pad && d >= N(q.r0, N(q.r, 60) - N(q.width, 20)) - pad; }
+      case 'cone': {
+        const L = N(q.len, N(q.r, 240)), d = dist(x, y, q.x, q.y);
+        if (d > L + pad) return false;
+        if (d < pad + 4) return true;
+        return Math.abs(angNorm(angTo(q.x, q.y, x, y) - N(q.angle, 0))) <= N(q.spread, Math.PI / 3) / 2 + Math.atan2(pad, Math.max(1, d));
+      }
+      case 'arc': {
+        const d = dist(x, y, q.x, q.y);
+        if (d > N(q.r, 120) + pad || d < N(q.r0, 0) - pad) return false;
+        const sp = N(q.spread, 0);
+        if (!(sp > 0)) return true;
+        return Math.abs(angNorm(angTo(q.x, q.y, x, y) - N(q.angle, 0))) <= sp / 2 + Math.atan2(pad, Math.max(1, d));
+      }
+      case 'stripe': case 'lane': {
+        let cy = q.y;
+        const h = N(q.width, shape === 'lane' ? laneH(world) : 50);
+        if (shape === 'lane' && typeof q.lane === 'number') { const L = lanes(world); if (L[q.lane | 0] !== undefined) cy = L[q.lane | 0]; }
+        if (Math.abs(y - cy) > h / 2 + pad) return false;
+        const L = N(q.len, 0);
+        if (L > 0) { const dr = N(q.dir, -1) < 0 ? -1 : 1; const x0 = dr < 0 ? q.x - L : q.x, x1 = dr < 0 ? q.x : q.x + L; return x >= x0 - pad && x <= x1 + pad; }
+        return x >= -pad - 20 && x <= w + pad + 20;
+      }
+      case 'line': {
+        let x2 = q.x2, y2 = q.y2;
+        if (typeof x2 !== 'number' || typeof y2 !== 'number') { const a = N(q.angle, 0), L = N(q.len, 600); x2 = q.x + Math.cos(a) * L; y2 = q.y + Math.sin(a) * L; }
+        const hw = Math.max(6, N(q.width, 20) / 2) + pad;
+        return segDist2(x, y, q.x, q.y, x2, y2) <= hw * hw;
+      }
+      case 'band': return Math.abs(x - q.x) <= N(q.len, w) / 2 + pad && Math.abs(y - q.y) <= N(q.width, 120) / 2 + pad;
+      case 'bracket': {
+        const L = N(q.len, w * 0.6), h = N(q.width, 60), dr = N(q.dir, -1) < 0 ? -1 : 1;
+        const x0 = dr < 0 ? q.x - L : q.x, x1 = dr < 0 ? q.x : q.x + L;
+        return x >= x0 - pad && x <= x1 + pad && Math.abs(y - q.y) <= h / 2 + pad;
+      }
+      case 'path': {
+        const pts = q.points;
+        if (!Array.isArray(pts) || pts.length < 2) return false;
+        const hw = N(q.width, 36) / 2 + pad;
+        for (let i = 1; i < pts.length; i++) if (segDist2(x, y, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y) <= hw * hw) return true;
+        return false;
+      }
+      case 'rect': {
+        if (q.x0 != null) return x >= q.x0 - pad && x <= q.x1 + pad && y >= q.y0 - pad && y <= q.y1 + pad;
+        return Math.abs(x - q.x) <= N(q.w, N(q.width, 100)) / 2 + pad && Math.abs(y - q.y) <= N(q.h, N(q.height, 60)) / 2 + pad;
+      }
+      default: return dist(x, y, q.x, q.y) <= N(q.r, 40) + pad;
+    }
+  }
+  function runnerIn(world, shape, q) { const r = runnerOf(world); return inShape(world, shape, q, r.x, r.y, N(r.radius, 16) * 0.6); }
+  /** Damages the runner when inside the shape now; returns true when inside (core's world.hitArea, or the same rule here). */
+  function hitA(world, shape, q, damage, opts) {
+    if (world && typeof world.hitArea === 'function') return !!world.hitArea(shape, q, damage, opts || {});
+    if (!runnerIn(world, shape, q)) return false;
+    hurt(world, damage, (opts && opts.source) || q.source || 'hazard', opts);
+    return true;
+  }
+
+  /* ================================================================== per-frame state: runner damage over time, fallback telegraphs */
+  const ST = { lastT: null, runnerRef: null, runnerId: null, dots: [], fbTgs: [], frame: 0 };
+  function resetState() { ST.dots.length = 0; ST.fbTgs.length = 0; }
+  function frameTick(world, dt) {
+    if (!world) return;
+    const t = typeof world.t === 'number' ? world.t : null;
+    if (t !== null) {
+      if (ST.lastT !== null && Math.abs(t - ST.lastT) < 1e-9) return;
+      if (ST.lastT !== null && t < ST.lastT - 1e-6) resetState();
+      ST.lastT = t;
+    }
+    ST.frame++;
+    const r = world.runner;
+    if (r && (r !== ST.runnerRef || r.id !== ST.runnerId)) {
+      if (ST.runnerRef) ST.dots.length = 0;
+      ST.runnerRef = r; ST.runnerId = r.id;
+    }
+    dt = N(dt, 0);
+    if (!(dt > 0)) return;
+    // damage over time on the runner (DESIGN §4.0: ticks ignore invulnerability and grant none)
+    const ds = ST.dots;
+    for (let i = 0; i < ds.length; i++) {
+      const d = ds[i];
+      if (d.dead) continue;
+      if (d.stop && d.stop()) { d.dead = true; continue; }
+      d.acc += dt;
+      while (d.acc >= d.tick - 1e-6 && d.n > 0) {
+        d.acc -= d.tick; d.n--;
+        hurt(world, d.dps * d.tick, d.src, { dot: true, instance: d.inst, kind: d.kind });
+      }
+      if (d.n <= 0) d.dead = true;
+    }
+    if (ds.length > 24 || ds.some(d => d.dead)) ST.dots = ds.filter(d => !d.dead);
+    // telegraphs when core has no telegraph system
+    const ts = ST.fbTgs;
+    for (let i = 0; i < ts.length; i++) {
+      const tg = ts[i];
+      if (tg.done) continue;
+      if (tg.cancelled) { tg.done = true; continue; }
+      const o = tg.owner || tg.follow;
+      if (o && o.dead && !o.isBoss) { tg.done = true; continue; }
+      if (tg.follow && !tg.follow.dead) { tg.x = tg.follow.x + N(tg.fx, 0); tg.y = tg.follow.y + N(tg.fy, 0); }
+      if (typeof tg.update === 'function') tg.update(tg, dt, world);
+      tg.elapsed += dt;
+      tg.t = tg.delay > 0 ? clamp01(tg.elapsed / tg.delay) : 1;
+      if (tg.elapsed >= tg.delay) {
+        if (tg.life != null && tg.info) { tg.life -= dt; if (tg.life > 0) continue; }
+        tg.done = true;
+        if (typeof tg.onFire === 'function') tg.onFire(tg, world);
+      }
+    }
+    if (ts.length && ts.some(q => q.done)) ST.fbTgs = ts.filter(q => !q.done);
+  }
+  /** A runner damage-over-time effect (burn, poison, thread): dps for sec, ticking every 0.5 s. */
+  function addDot(world, src, dps, sec, inst, kind, stop) {
+    if (!(dps > 0) || !(sec > 0)) return null;
+    const tick = 0.5;
+    const key = String(kind || src);
+    for (let i = 0; i < ST.dots.length; i++) {
+      const d = ST.dots[i];
+      if (!d.dead && d.key === key) { d.dps = Math.max(d.dps, dps); d.n = Math.max(d.n, Math.round(sec / tick)); d.src = src; d.inst = inst; d.stop = stop || d.stop; return d; }
+    }
+    const d = { key, src, dps, tick, n: Math.max(1, Math.round(sec / tick)), acc: 0, inst, kind, stop: stop || null, dead: false };
+    ST.dots.push(d);
+    return d;
+  }
+
+  /* ================================================================== shootable hostile projectiles */
+  function shotDamageMult(world) {
+    const st = (world && world.runner && world.runner.stats) || EMPTY;
+    return N(st.damageMult, N(st.damageBase, 1));
+  }
+  /** Player projectiles hit a shootable hostile projectile (DESIGN §7.5, §7.8, §7.9). */
+  function shootCheck(p, world) {
+    if (!world || world.hitsHostileShots || !p.shootable || p.dead || !(p.hp > 0)) return;
+    const list = world.projectiles;
+    if (!Array.isArray(list) || !list.length) return;
+    const now = N(world.t, ST.frame / 60);
+    const hb = p._hitBy || (p._hitBy = []);
+    const rect = p.w > 0 && p.h > 0;
+    for (let i = 0; i < list.length && !p.dead; i++) {
+      const q = list[i];
+      if (!q || q.dead || q.hostile || q === p || q._fade) continue;
+      const qr = N(q.radius, 6);
+      let hit;
+      if (rect) hit = Math.abs(q.x - p.x) <= p.w / 2 + qr && Math.abs(q.y - p.y) <= p.h / 2 + qr;
+      else hit = dist(q.x, q.y, p.x, p.y) <= qr + N(p.radius, 8);
+      if (!hit) continue;
+      let rec = null;
+      for (let k = 0; k < hb.length; k++) if (hb[k].q === q) { rec = hb[k]; break; }
+      if (rec && now - rec.t < N(q.hitCooldown, 0.4)) continue;
+      if (rec) rec.t = now; else { hb.push({ q, t: now }); if (hb.length > 16) hb.shift(); }
+      const dmg = Math.max(0, N(q.damage, 0)) * shotDamageMult(world);
+      if (!(dmg > 0)) continue;
+      p.hp -= dmg;
+      p.flash = 0.08;
+      fx(world, 'hit', p.x, p.y, { life: 0.15, r: 8 });
+      if (q.pierce !== Infinity) {
+        if (N(q.pierce, 0) > 0) q.pierce = N(q.pierce, 0) - 1;
+        else if (N(q.vx, 0) !== 0 || N(q.vy, 0) !== 0) q.dead = true;
+      }
+      if (p.hp <= 0) {
+        p.dead = true;
+        fx(world, 'spark', p.x, p.y, { life: 0.3, r: 18 });
+        if (typeof p.onBreak === 'function') p.onBreak(p, world);
+      }
+    }
+  }
+
+  /* ================================================================== enemy helpers */
+  function pre(e, world, dt) {
+    frameTick(world, dt);
+    const m = e.mem || (e.mem = {});
+    m.t = N(m.t, 0) + dt;
+    e.animT = N(e.animT, 0) + dt;
+    return m;
+  }
+  function setAnim(e, a) { if (e.anim !== a) { e.anim = a; e.animT = 0; } }
+  function eTele(e, world, tg) {
+    tg.owner = e; tg.enemy = e.id; tg.boss = false; tg.source = tg.source || e.id;
+    const q = tele(world, tg);
+    return q;
+  }
+  function eShot(e, world, p) {
+    p.owner = e; p.source = p.source || e.id; p.boss = false;
+    return shot(world, p);
+  }
+  function onScreen(e, world, m) { const w = VW(world); m = N(m, 0); return e.x > -m && e.x < w + m; }
+  function frozen(e) {
+    const st = e.status || EMPTY;
+    return !!((st.root && st.root.sec > 0) || (st.stun && st.stun.sec > 0) || (st.petrify && st.petrify.sec > 0));
+  }
+  /**
+   * Steering that keeps a chosen facing: core turns an enemy toward its vx, so motion against the facing
+   * goes through the knock channel (kx), with slows applied here; player knockback in kx is preserved.
+   */
+  function steer(e, vx, vy, face, dt) {
+    const m = e.mem;
+    const kd = Math.max(0, 1 - 9 * N(dt, 0.016));
+    const residual = N(e.kx, 0) - N(m._myKx, 0) * kd;
+    if (face && Math.abs(vx) > 4 && sgn(vx) !== face) {
+      const st = e.status || EMPTY;
+      const slow = st.slow && st.slow.sec > 0 ? 1 - clamp(N(st.slow.mult, 0), 0, 0.95) : 1;
+      const mine = frozen(e) ? 0 : vx * slow;
+      e.vx = 0; e.kx = residual + mine; m._myKx = mine;
+    } else {
+      e.vx = vx; e.kx = residual; m._myKx = 0;
+    }
+    e.vy = vy;
+    if (face) e.facing = face;
+  }
+  /** Damage taken since the last call (HP drops), for dodges and hydra heads. */
+  function hpDrop(e) {
+    const m = e.mem;
+    if (m._hp == null) { m._hp = e.hp; return 0; }
+    const d = m._hp - e.hp;
+    m._hp = e.hp;
+    return d > 0 ? d : 0;
+  }
+  function skyBodyY(world, f) { return lerp(skyTop(world) + 10, skyBot(world) - 20, clamp01(f)); }
+
+  /* ================================================================== G.FOES_IMPL */
+  const FOES = {};
+  let spawningSquad = false;
+
+  /* ---------------------------------------------------------------- spartos: Spartoi Skeleton */
+  FOES.spartos = {
+    spawn(e, world) {
+      const r = runnerOf(world), m = e.mem;
+      m.heading = e.x <= r.x ? angTo(e.x, e.y, r.x, r.y) : Math.PI;
+      m.bounceT = 0; m.bounceCd = 0;
+      setAnim(e, 'run');
+    },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world);
+      if (m.heading == null) m.heading = angTo(e.x, e.y, r.x, r.y);
+      m.bounceCd = N(m.bounceCd, 0) - dt;
+      // after contact it bounces back 55 u (DESIGN §6.1)
+      const touchedNow = e.touchedRunnerT != null && e.touchedRunnerT !== m.lastTouch;
+      if (touchedNow) m.lastTouch = e.touchedRunnerT;
+      const close = dist(e.x, e.y, r.x, r.y) <= N(e.radius, 12) + N(r.radius, 16) + 1;
+      if ((touchedNow || close) && m.bounceCd <= 0) {
+        const a = angTo(r.x, r.y, e.x, e.y);
+        m.bounceT = 0.25; m.bounceCd = 0.5;
+        const sp = N(P.bounceBack, 55) / 0.25;
+        m.bvx = Math.cos(a) * sp; m.bvy = Math.sin(a) * sp * 0.6;
+        m.heading = a;
+      }
+      if (m.bounceT > 0) {
+        m.bounceT -= dt;
+        e.vx = m.bvx; e.vy = m.bvy;
+        setAnim(e, 'hurt');
+        return;
+      }
+      // lane steering: the heading turns toward the chariot at turnRate rad/s
+      const want = angTo(e.x, e.y, r.x, r.y), turn = N(P.turnRate, 2) * dt;
+      m.heading = angNorm(m.heading + clamp(angNorm(want - m.heading), -turn, turn));
+      const sp = N(e.speed, 160);
+      e.vx = Math.cos(m.heading) * sp; e.vy = Math.sin(m.heading) * sp;
+      setAnim(e, 'run');
+    },
+  };
+
+  /* ---------------------------------------------------------------- harpy */
+  FOES.harpy = {
+    spawn(e, world) {
+      const r = runnerOf(world), m = e.mem;
+      const bodyY = clamp(N(e.y, 150), skyTop(world), skyBot(world));
+      const gy = clampRoadY(world, r.y + rnd(world, -40, 40), 14);
+      e.y = gy; e.alt = Math.max(40, gy - bodyY);
+      m.hoverAlt = Math.max(60, gy - rnd(world, skyTop(world) + 50, skyTop(world) + 110));
+      m.state = 'approach'; m.stateT = 0;
+      e.diving = false;
+      setAnim(e, 'fly');
+    },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world);
+      if (m.state == null) FOES.harpy.spawn(e, world);
+      m.stateT += dt;
+      const sp = N(e.speed, 215);
+      e.telegraph = tgProg(m.tg);
+      switch (m.state) {
+        case 'approach': {
+          const tx = r.x + 6, ty = r.y;
+          const dx = tx - e.x, dy = ty - e.y, d = Math.hypot(dx, dy) || 1;
+          const v = Math.min(sp, d * 4);
+          e.vx = dx / d * v; e.vy = dy / d * v;
+          e.alt = approach(e.alt, m.hoverAlt, 150 * dt);
+          setAnim(e, 'fly');
+          if ((Math.abs(dx) < 24 && Math.abs(dy) < 30 && onScreen(e, world, -10)) || m.stateT > 4) {
+            m.state = 'hover'; m.stateT = 0;
+            const tx0 = clamp(r.x, 20, VW(world) - 20), ty0 = clampRoadY(world, r.y, 10);
+            m.tg = eTele(e, world, {
+              shape: 'circle', x: tx0, y: ty0, r: N(P.shadowR, 35), delay: N(P.shadowSec, 0.9),
+              onFire: () => { if (!e.dead && m.state === 'hover') { m.state = 'dive'; m.stateT = 0; m.tx = tx0; m.ty = ty0; m.alt0 = e.alt; } },
+            });
+            sfx(world, 'atk_harpy');
+          }
+          break;
+        }
+        case 'hover': {
+          // hovers over its shadow circle until the dive (the circle may wait for the fairness window)
+          const tg = m.tg, tx = tg ? tg.x : r.x, ty = tg ? tg.y : r.y;
+          e.vx = clamp((tx - e.x) * 4, -sp, sp); e.vy = clamp((ty - e.y) * 4, -sp, sp);
+          e.alt = approach(e.alt, m.hoverAlt, 120 * dt);
+          setAnim(e, 'tele');
+          if (!tgLive(tg) && m.state === 'hover' && m.stateT > 0.2) { m.state = 'climb'; m.stateT = 0; }
+          break;
+        }
+        case 'dive': {
+          const T = 0.25;
+          e.diving = true; e.noContact = true;
+          const k = clamp01(m.stateT / T);
+          e.vx = (m.tx - e.x) / Math.max(dt, T - m.stateT + dt); e.vy = (m.ty - e.y) / Math.max(dt, T - m.stateT + dt);
+          e.alt = m.alt0 * (1 - k);
+          setAnim(e, 'dive'); e.animT = k;
+          if (k >= 1) {
+            hitA(world, 'circle', { x: m.tx, y: m.ty, r: N(P.shadowR, 35) }, N(P.diveDamage, 10) * eK(e, world), { source: 'harpy' });
+            fx(world, 'dust', m.tx, m.ty, { life: 0.4, r: 26 });
+            m.state = 'climb'; m.stateT = 0;
+          }
+          break;
+        }
+        default: { // climb away left
+          e.diving = false; e.noContact = false;
+          e.vx = P.exitSide === 'right' ? sp : -sp; e.vy = 0;
+          e.alt = Math.min(e.alt + 260 * dt, 240);
+          setAnim(e, 'climb');
+        }
+      }
+    },
+  };
+
+  /* ---------------------------------------------------------------- vrykolakas: the Restless Dead */
+  FOES.vrykolakas = {
+    spawn(e, world) {
+      const m = e.mem;
+      m.gait = rng(world) < 0.5 ? 0 : 1;
+      m.gaitT = rnd(world, 0, N(prm(e).gaitSec, 0.5));
+      setAnim(e, 'walk');
+    },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world);
+      // Rise Again: lies still for riseDelay, then claws up (DESIGN §6.1)
+      if (m.riseWait > 0) {
+        m.riseWait -= dt;
+        e.vx = 0; e.vy = 0;
+        e.untargetable = true; e.noContact = true;
+        e.anim = 'rise'; e.animT = 0;
+        if (m.riseWait <= 0) { m.rising = 0; e.untargetable = false; }
+        return;
+      }
+      if (m.rising != null) {
+        m.rising += dt / 0.6;
+        e.vx = 0; e.vy = 0;
+        e.anim = 'rise'; e.animT = clamp01(m.rising);
+        if (m.rising >= 1) { m.rising = null; e.noContact = false; setAnim(e, 'walk'); }
+        return;
+      }
+      m.gaitT = N(m.gaitT, 0) + dt;
+      const gs = N(P.gaitSec, 0.5);
+      if (m.gaitT >= gs) { m.gaitT -= gs; m.gait = m.gait ? 0 : 1; }
+      const sp = (m.gait ? N(P.fastSpeed, 200) : N(P.slowSpeed, 80)) * sK(e);
+      let dx = r.x - e.x, dy = r.y - e.y;
+      const d = Math.hypot(dx, dy) || 1;
+      dx /= d; dy /= d;
+      // loose cluster: separation from pack-mates
+      const sep = N(P.separation, 18);
+      let sx = 0, sy = 0, n = 0;
+      const es = world.enemies;
+      if (Array.isArray(es)) {
+        for (let i = 0; i < es.length && n < 6; i++) {
+          const o = es[i];
+          if (o === e || o.dead || o.id !== e.id) continue;
+          const ox = e.x - o.x, oy = e.y - o.y, od = Math.hypot(ox, oy);
+          if (od > 0.01 && od < sep) { sx += ox / od * (sep - od) / sep; sy += oy / od * (sep - od) / sep; n++; }
+        }
+      }
+      e.vx = (dx + sx * 1.5) * sp; e.vy = (dy + sy * 1.5) * sp;
+      setAnim(e, 'walk');
+    },
+    onDeath(e, world) {
+      const P = prm(e);
+      if (e.risen || e.pigged || e.pig || e.culled || e.fleeing) return;
+      const lh = e.lastHit || EMPTY;
+      const no = Array.isArray(P.noRiseDamageTypes) ? P.noRiseDamageTypes : ['burn', 'poison'];
+      if (lh.dot && no.indexOf(lh.dot) >= 0) return;
+      if (rng(world) >= N(P.riseChance, 0.2)) return;
+      if (!world || typeof world.spawnEnemy !== 'function') return;
+      const n = world.spawnEnemy(e.id, e.x, e.y, { touched: !!e.touched, noBudget: true, force: true, side: 'verge' });
+      if (!n) return;
+      n.risen = true;
+      n.hp = N(n.maxHp, n.hp) * N(P.riseHpFrac, 0.5);
+      n.mem = n.mem || {};
+      n.mem.riseWait = N(P.riseDelay, 1);
+      n.untargetable = true; n.noContact = true;
+      n.anim = 'rise'; n.animT = 0;
+    },
+  };
+
+  /* ---------------------------------------------------------------- monokeros: Unicorn Charger */
+  function squadStripes(world, y0, n) {
+    const out = [], top = roadTop(world) + 25, bot = roadBot(world) - 25;
+    const offs = [70, -70, 140, -140, 210, -210];
+    for (let i = 0; i < offs.length && out.length < n; i++) { const y = y0 + offs[i]; if (y >= top && y <= bot) out.push(y); }
+    while (out.length < n) out.push(clamp(y0 + 70 * (out.length + 1), top, bot));
+    return out;
+  }
+  FOES.monokeros = {
+    spawn(e, world) {
+      const P = prm(e), m = e.mem, w = VW(world);
+      e.keepOffscreen = true;
+      m.state = m.state || 'enter';
+      m.edgeX = clampX(world, w - N(e.radius, 20) - 10, N(e.radius, 20));
+      setAnim(e, 'run');
+      // From 2.5 km, 30% of spawns are a cavalry line of 3 in 3 different stripes, 0.5 s apart (DESIGN §6.1)
+      if (!spawningSquad && !m.squadMember && N(world.distance, 0) >= N(P.cavalryFrom, 2500) && rng(world) < N(P.cavalryChance, 0.3) && typeof world.spawnEnemy === 'function') {
+        spawningSquad = true;
+        m.squad = [];
+        try {
+          for (let i = 1; i < Math.max(1, N(P.cavalryCount, 3)); i++) {
+            const c = world.spawnEnemy(e.id, e.x + 30 * i, e.y, { noBudget: true, force: true, side: 'ahead' });
+            if (!c) continue;
+            c.mem = c.mem || {};
+            c.mem.squadMember = true; c.mem.leader = e; c.mem.squadIndex = i; c.mem.state = 'squad'; c.mem.stateT = 0;
+            m.squad.push(c);
+          }
+        } finally { spawningSquad = false; }
+      }
+    },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world), w = VW(world);
+      if (m.state == null) m.state = 'enter';
+      m.stateT = N(m.stateT, 0) + dt;
+      m.edgeX = clampX(world, w - N(e.radius, 20) - 10, N(e.radius, 20));
+      e.telegraph = tgProg(m.tg);
+      switch (m.state) {
+        case 'squad': {
+          // a cavalry member waits for its leader to call its stripe
+          const L = m.leader;
+          e.vx = clamp((m.edgeX + 40 * m.squadIndex - e.x) * 3, -300, 300); e.vy = 0;
+          setAnim(e, 'tele');
+          if (m.startIn != null) { m.startIn -= dt; if (m.startIn <= 0) { m.state = 'enter'; m.stateT = 0; } }
+          else if (!L || L.dead || m.stateT > 2.5) { m.state = 'enter'; m.stateT = 0; }
+          break;
+        }
+        case 'enter': {
+          e.vx = clamp((m.edgeX - e.x) * 6, -400, 400); e.vy = 0;
+          setAnim(e, 'run');
+          if (Math.abs(m.edgeX - e.x) < 6 || m.stateT > 1.2) {
+            m.state = 'tele'; m.stateT = 0;
+            const sy = clampRoadY(world, m.stripeY != null ? m.stripeY : r.y, 25);
+            m.sy = sy;
+            const fire = () => { if (!e.dead) { m.state = 'charge'; m.stateT = 0; sfx(world, 'atk_monokeros'); } };
+            m.tg = eTele(e, world, { shape: 'stripe', x: m.edgeX, y: sy, width: N(P.stripeWidth, 50), len: m.edgeX + 30, dir: -1, delay: N(P.stripeSec, 1), onFire: fire });
+            if (m.squad && m.squad.length) {
+              const ys = squadStripes(world, sy, m.squad.length);
+              for (let i = 0; i < m.squad.length; i++) { const c = m.squad[i]; if (c && !c.dead && c.mem) { c.mem.stripeY = ys[i]; c.mem.startIn = N(P.cavalryGap, 0.5) * (i + 1); } }
+            }
+          }
+          break;
+        }
+        case 'tele': {
+          e.vx = clamp((m.edgeX - e.x) * 4, -200, 200);
+          e.vy = clamp((m.sy - e.y) * 8, -420, 420);
+          setAnim(e, 'tele');
+          if (!tgLive(m.tg) && m.state === 'tele' && m.stateT > 0.1) { m.state = 'charge'; m.stateT = 0; }
+          break;
+        }
+        default: { // charge left along the stripe and exit
+          e.keepOffscreen = false;
+          e.vx = -N(P.chargeSpeed, 570) * sK(e); e.vy = (m.sy - e.y) * 6;
+          e.charging = true;
+          setAnim(e, 'charge');
+        }
+      }
+    },
+  };
+
+  /* ---------------------------------------------------------------- centaur: Centaur Raider */
+  FOES.centaur = {
+    spawn(e, world) { const m = e.mem; m.shotT = 1.2 + rnd(world, 0, 0.8); m.hits = []; m.ph = rnd(world, 0, TAU); setAnim(e, 'run'); },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world);
+      if (!m.hits) FOES.centaur.spawn(e, world);
+      const sp = N(e.speed, 200);
+      // dodge 70 u up or down when hit twice within 1 s
+      const took = hpDrop(e);
+      if (took > 0) {
+        m.hits.push(m.t);
+        while (m.hits.length && m.t - m.hits[0] > N(P.dodgeWindow, 1)) m.hits.shift();
+        if (m.hits.length >= N(P.dodgeHits, 2) && !(m.dodgeT > 0)) {
+          m.hits.length = 0;
+          const up = e.y > (roadTop(world) + roadBot(world)) / 2 ? -1 : 1;
+          const dir = rng(world) < 0.75 ? up : -up;
+          m.dodgeY = clampRoadY(world, e.y + dir * N(P.dodge, 70), 14);
+          m.dodgeT = 0.25;
+        }
+      }
+      if (m.dodgeT > 0) {
+        m.dodgeT -= dt;
+        steer(e, 0, (m.dodgeY - e.y) / Math.max(dt, m.dodgeT + dt), 1, dt);
+        setAnim(e, 'hurt');
+      } else {
+        const hx = clampX(world, r.x - N(P.holdBehind, 215) * holdScale(world), N(e.radius, 18));
+        const hy = clampRoadY(world, r.y + Math.sin(m.t * 1.3 + m.ph) * N(P.wobble, 20), 14);
+        steer(e, clamp((hx - e.x) * 3, -sp, sp), clamp((hy - e.y) * 3, -sp, sp), 1, dt);
+      }
+      // every 2.2 s: a 0.4 s aim line, then an arrow
+      m.shotT -= dt;
+      e.telegraph = tgProg(m.tg);
+      if (tgLive(m.tg)) { if (!(m.dodgeT > 0)) setAnim(e, 'tele'); }
+      else if (m.atkT > 0) { m.atkT -= dt; if (!(m.dodgeT > 0)) setAnim(e, 'atk'); }
+      else if (!(m.dodgeT > 0)) setAnim(e, 'run');
+      if (m.shotT <= 0 && !tgLive(m.tg) && onScreen(e, world, -10)) {
+        m.shotT = N(P.shotEvery, 2.2);
+        const ox = N(e.radius, 18) * 0.8, oy = -26;
+        const a = angTo(e.x + ox, e.y + oy, r.x, r.y - 14);
+        const L = dist(e.x + ox, e.y + oy, r.x, r.y) + 140;
+        m.tg = eTele(e, world, {
+          shape: 'line', x: e.x + ox, y: e.y + oy, angle: a, len: L, width: 8, delay: N(P.aimSec, 0.4), follow: e, fx: ox, fy: oy,
+          onFire: (tg) => {
+            if (e.dead) return;
+            const s = N(P.arrowSpeed, 510);
+            eShot(e, world, { kind: 'centaur_arrow', x: tg.x, y: tg.y, vx: Math.cos(tg.angle) * s, vy: Math.sin(tg.angle) * s, radius: N(P.arrowR, 5), damage: N(P.arrowDamage, 9) * eK(e, world), life: 2.4 });
+            sfx(world, 'atk_centaur');
+            m.atkT = 0.25;
+          },
+        });
+      }
+    },
+  };
+
+  /* ---------------------------------------------------------------- hellhound */
+  FOES.hellhound = {
+    spawn(e, world) {
+      const m = e.mem, P = prm(e);
+      m.slot = (N(e.uid, 0) % 3) - 1;
+      m.lungeT = N(P.lungeEvery, 2.5) * (0.45 + 0.25 * (m.slot + 1));
+      m.state = 'run';
+      setAnim(e, 'run');
+    },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world);
+      if (m.state == null) FOES.hellhound.spawn(e, world);
+      const sp = N(e.speed, 270);
+      e.telegraph = tgProg(m.tg);
+      switch (m.state) {
+        case 'crouch': {
+          e.vx = 0; e.vy = 0;
+          setAnim(e, 'tele');
+          if (!tgLive(m.tg) && m.state === 'crouch' && N(m.crouchT, 0) > 0.1) { m.state = 'run'; m.lungeT = N(P.lungeEvery, 2.5); }
+          m.crouchT = N(m.crouchT, 0) + dt;
+          break;
+        }
+        case 'lunge': {
+          m.lungeLeft -= dt;
+          const dx = m.tx - e.x, dy = m.ty - e.y, d = Math.hypot(dx, dy);
+          const s = N(P.lungeSpeed, 540) * sK(e);
+          if (d < 4 || m.lungeLeft <= 0) { e.vx = 0; e.vy = 0; m.state = 'run'; m.lungeT = N(P.lungeEvery, 2.5); e.lunging = false; e.contactDamage = e.damage; }
+          else { const v = Math.min(s, d / Math.max(dt, 1e-3)); e.vx = dx / d * v; e.vy = dy / d * v; e.lunging = true; e.contactDamage = N(P.lungeDamage, 12) * eK(e, world); }
+          setAnim(e, 'atk');
+          break;
+        }
+        default: {
+          const hx = r.x - N(P.trail, 160) * holdScale(world) + m.slot * 28;
+          const hy = clampRoadY(world, r.y + m.slot * 36, 12);
+          e.vx = clamp((hx - e.x) * 3, -sp, sp); e.vy = clamp((hy - e.y) * 3, -sp, sp);
+          setAnim(e, 'run');
+          m.lungeT -= dt;
+          if (m.lungeT <= 0 && onScreen(e, world, -10)) {
+            m.state = 'crouch'; m.crouchT = 0;
+            const tx = clamp(r.x, 20, VW(world) - 20), ty = clampRoadY(world, r.y, 10);
+            m.tg = eTele(e, world, {
+              shape: 'circle', x: tx, y: ty, r: N(P.landR, 22), delay: N(P.crouchSec, 0.45),
+              onFire: () => { if (e.dead || m.state !== 'crouch') return; m.state = 'lunge'; m.tx = tx; m.ty = ty; m.lungeLeft = N(P.lungeSec, 0.5); sfx(world, 'atk_hellhound'); },
+            });
+          }
+        }
+      }
+    },
+  };
+
+  /* ---------------------------------------------------------------- gorgon: Gorgon Sister */
+  FOES.gorgon = {
+    spawn(e, world) {
+      const m = e.mem, P = prm(e), r = runnerOf(world);
+      const bodyY = clamp(N(e.y, 130), skyTop(world), skyBot(world));
+      e.y = clampRoadY(world, r.y, 14);
+      e.alt = Math.max(60, e.y - bodyY);
+      m.hold = rnd(world, N(P.holdMin, 300), N(P.holdMax, 380));
+      m.bodyY = rnd(world, skyTop(world) + 30, skyTop(world) + 80);
+      m.gazeT = 1.6 + rnd(world, 0, 0.8);
+      setAnim(e, 'fly');
+    },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world);
+      if (m.hold == null) FOES.gorgon.spawn(e, world);
+      const sp = N(e.speed, 120);
+      const hx = clampX(world, r.x + m.hold * holdScale(world), N(e.radius, 16));
+      const vx = clamp((hx - e.x) * 2, -sp * 1.6, sp * 1.6);
+      const vy = clamp((r.y - e.y) * 2, -sp, sp);
+      steer(e, vx, vy, -1, dt);
+      e.alt = approach(N(e.alt, 200), Math.max(40, e.y - m.bodyY + Math.sin(m.t * 2) * 6), 120 * dt);
+      e.telegraph = tgProg(m.tg);
+      if (tgLive(m.tg)) setAnim(e, 'tele');
+      else if (m.atkT > 0) { m.atkT -= dt; setAnim(e, 'atk'); }
+      else setAnim(e, 'fly');
+      m.gazeT -= dt;
+      if (m.gazeT <= 0 && !tgLive(m.tg) && onScreen(e, world, -10)) {
+        m.gazeT = N(P.gazeEvery, 4);
+        const a = angTo(e.x, e.y, r.x, r.y);
+        const spread = N(P.gazeAngle, 40) * DEG, L = N(P.gazeRange, 520);
+        m.tg = eTele(e, world, {
+          shape: 'cone', x: e.x, y: e.y, angle: a, spread, r: L, len: L, delay: N(P.gazeSec, 0.8), follow: e,
+          onFire: (tg) => {
+            if (e.dead) return;
+            const sec = N(P.stoneSec, 1.5), frac = N(P.stoneSlow, 0.6);
+            hitA(world, 'cone', { x: tg.x, y: tg.y, angle: tg.angle, spread, r: L, len: L }, 0, { source: 'gorgon', dot: true, status: { slow: { frac, mult: 1 - frac, sec }, stone: { sec, tint: P.stoneTint || '#9AA0A6' } } });
+            sfx(world, 'atk_gorgon');
+            m.atkT = 0.35;
+          },
+        });
+      }
+    },
+  };
+
+  /* ---------------------------------------------------------------- pegasos: Pegasus Rider */
+  function quadPts(ax, ay, cx, cy, bx, by, n) {
+    const out = [];
+    for (let i = 0; i <= n; i++) { const t = i / n, u = 1 - t; out.push({ x: u * u * ax + 2 * u * t * cx + t * t * bx, y: u * u * ay + 2 * u * t * cy + t * t * by }); }
+    return out;
+  }
+  function polyLen(pts) { let L = 0; for (let i = 1; i < pts.length; i++) L += dist(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y); return L; }
+  function polyAt(pts, s) {
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i], l = dist(a.x, a.y, b.x, b.y);
+      if (s <= l || i === pts.length - 1) { const t = l > 0 ? clamp01(s / l) : 1; return { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), i }; }
+      s -= l;
+    }
+    const z = pts[pts.length - 1];
+    return { x: z.x, y: z.y, i: pts.length - 1 };
+  }
+  FOES.pegasos = {
+    spawn(e, world) {
+      const m = e.mem, r = runnerOf(world);
+      const bodyY = clamp(N(e.y, 100), skyTop(world), skyBot(world));
+      e.y = clampRoadY(world, r.y, 14);
+      e.alt = Math.max(80, e.y - bodyY);
+      m.state = 'enter'; m.stateT = 0; m.pass = 0; m.lanced = false;
+      e.keepOffscreen = true;
+      setAnim(e, 'fly');
+    },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world), w = VW(world);
+      if (m.state == null) FOES.pegasos.spawn(e, world);
+      m.stateT += dt;
+      const sp = N(e.speed, 240);
+      const highAlt = Math.max(80, e.y - (skyTop(world) + 30));
+      e.telegraph = Math.max(tgProg(m.tg), tgProg(m.ltg));
+      // the rider throws a lance down once per pass (0.5 s red line)
+      if (!m.lanced && (m.state === 'enter' || m.state === 'aim') && m.stateT > 0.5 && onScreen(e, world, -20) && !tgLive(m.ltg)) {
+        m.lanced = true;
+        const sx = e.x, sy = e.y - e.alt;
+        const tx = r.x, ty = r.y - 10;
+        m.ltg = eTele(e, world, {
+          shape: 'line', x: sx, y: sy, x2: tx, y2: ty, width: 8, delay: N(P.lanceSec, 0.5),
+          onFire: (tg) => {
+            if (e.dead) return;
+            const s = N(P.lanceSpeed, 400), ox = e.x, oy = e.y - N(e.alt, 0);
+            const a = angTo(ox, oy, tg.x2, tg.y2), L = dist(ox, oy, tg.x2, tg.y2);
+            eShot(e, world, { kind: 'pegasos_lance', x: ox, y: oy, vx: Math.cos(a) * s, vy: Math.sin(a) * s, radius: 6, damage: N(P.lanceDamage, 9) * eK(e, world), life: L / s + 0.35 });
+          },
+        });
+      }
+      switch (m.state) {
+        case 'enter': case 'return': {
+          const hx = clampX(world, r.x - 130 * holdScale(world), N(e.radius, 20));
+          const dx = hx - e.x;
+          e.vx = clamp(dx * 3, -sp * 1.3, sp * 1.3); e.vy = clamp((r.y - e.y) * 3, -150, 150);
+          e.alt = approach(e.alt, highAlt, 160 * dt);
+          setAnim(e, 'fly');
+          if ((Math.abs(dx) < 24 && m.stateT > 0.4) || m.stateT > 3.5) {
+            m.state = 'aim'; m.stateT = 0;
+            // the dotted dive arc: from itself through a point 40 u past the runner
+            const sx = e.x, sy = e.y - e.alt, tx = r.x, ty = r.y;
+            const dirx = tx >= sx ? 1 : -1;
+            const ex = tx + dirx * N(P.overshoot, 40);
+            const pts = quadPts(sx, sy, sx + (tx - sx) * 0.2, ty - 6, tx, ty, 8);
+            pts.push({ x: ex, y: ty });
+            m.path = pts; m.gy0 = e.y; m.ty = ty; m.reachS = polyLen(pts.slice(0, 9));
+            m.tg = eTele(e, world, {
+              shape: 'path', points: pts, width: 36, x: sx, y: sy, delay: N(P.arcSec, 0.9),
+              onFire: () => { if (!e.dead && m.state === 'aim') { m.state = 'dive'; m.stateT = 0; m.s = 0; sfx(world, 'atk_pegasos'); } },
+            });
+          }
+          break;
+        }
+        case 'aim': {
+          e.vx = 0; e.vy = 0;
+          setAnim(e, 'tele');
+          if (!tgLive(m.tg) && m.state === 'aim' && m.stateT > 0.2) { m.state = 'climb'; m.stateT = 0; }
+          break;
+        }
+        case 'dive': {
+          const pts = m.path, L = polyLen(pts);
+          m.s += N(P.diveSpeed, 510) * dt;
+          const p = polyAt(pts, m.s);
+          const gy = m.s >= m.reachS ? m.ty : lerp(m.gy0, m.ty, clamp01(m.s / Math.max(1, m.reachS)));
+          e.vx = (p.x - e.x) / Math.max(dt, 1e-3); e.vy = (gy - e.y) / Math.max(dt, 1e-3);
+          e.alt = Math.max(0, gy - p.y);
+          e.diving = e.alt < 40;
+          e.contactDamage = N(P.diveDamage, 16) * eK(e, world);
+          setAnim(e, 'dive'); e.animT = clamp01(m.s / L);
+          if (m.s >= L) { m.state = 'climb'; m.stateT = 0; e.diving = false; }
+          break;
+        }
+        case 'climb': { // climbs out to the right
+          e.diving = false;
+          e.vx = sp * 1.5; e.vy = 0;
+          e.alt = Math.min(e.alt + 240 * dt, highAlt + 40);
+          setAnim(e, 'climb');
+          if (e.x > w + 60) {
+            m.pass++;
+            if (m.pass >= 3) { e.keepOffscreen = false; e.vx = sp; m.state = 'gone'; }
+            else { m.state = 'return'; m.stateT = 0; m.lanced = false; e.alt = highAlt + 30; }
+          }
+          break;
+        }
+        default: { e.vx = sp; e.vy = 0; setAnim(e, 'climb'); }
+      }
+    },
+  };
+
+  /* ---------------------------------------------------------------- stymphalian: Stymphalian Flock */
+  FOES.stymphalian = {
+    spawn(e, world) {
+      const m = e.mem, P = prm(e), r = runnerOf(world);
+      const bodyY = clamp(N(e.y, 120), skyTop(world), skyBot(world));
+      e.y = clampRoadY(world, r.y + (bodyY - 150) * 0.25, 14);
+      e.alt = Math.max(40, e.y - bodyY);
+      m.left = Math.max(0, Math.round(N(P.feathers, 2)));
+      m.cd = 0; m.ph = rnd(world, 0, TAU);
+      setAnim(e, 'fly');
+    },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world);
+      if (m.left == null) FOES.stymphalian.spawn(e, world);
+      const dir = P.crossDir === 'right' ? 1 : -1;
+      e.vx = dir * N(e.speed, 270); e.vy = 0;
+      e.alt = Math.max(30, N(e.alt, 120) + Math.sin(m.t * 6 + m.ph) * 8 * dt);
+      m.cd -= dt;
+      e.telegraph = tgProg(m.tg);
+      if (m.atkT > 0) { m.atkT -= dt; setAnim(e, 'atk'); } else setAnim(e, 'fly');
+      // drops its feathers straight down at the runner's x as it passes (0.5 s red line, falls 400 u/s)
+      const ahead = (e.x - r.x) * -dir;
+      if (m.left > 0 && m.cd <= 0 && ahead >= -20 && ahead <= 100 && onScreen(e, world, -10)) {
+        m.left--; m.cd = 0.35;
+        const x = r.x, y0 = e.y - e.alt, y1 = r.y + 24;
+        m.tg = eTele(e, world, {
+          shape: 'line', x, y: y0, x2: x, y2: y1, width: 10, delay: N(P.featherSec, 0.5), keepIfOwnerDies: false,
+          onFire: () => {
+            if (e.dead) return;
+            const s = N(P.featherSpeed, 400);
+            eShot(e, world, { kind: 'stymphalian_feather', x, y: y0, vx: 0, vy: s, radius: N(P.featherR, 5), damage: N(P.featherDamage, 7) * eK(e, world), life: (y1 - y0 + 20) / s, angle: Math.PI / 2 });
+            m.atkT = 0.2;
+            sfx(world, 'atk_stymphalian');
+          },
+        });
+      }
+    },
+  };
+
+  /* ---------------------------------------------------------------- cyclops: Cyclops Hurler */
+  FOES.cyclops = {
+    spawn(e, world) { const m = e.mem; m.state = 'walk'; m.throwT = 1; setAnim(e, 'walk'); },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world), w = VW(world);
+      if (m.state == null) FOES.cyclops.spawn(e, world);
+      const sp = N(e.speed, 80);
+      const stopX = clampX(world, N(P.stopXFrac, 0.8) * w, N(e.radius, 30));
+      e.telegraph = tgProg(m.tg);
+      if (m.state === 'walk') {
+        steer(e, clamp((stopX - e.x) * 3, -sp * 1.5, sp * 1.5), 0, -1, dt);
+        setAnim(e, 'walk');
+        if (Math.abs(stopX - e.x) < 8) { m.state = 'stand'; m.throwT = 1; }
+        return;
+      }
+      const raising = tgLive(m.tg);
+      const ty = raising ? m.sy : r.y;
+      steer(e, clamp((stopX - e.x) * 3, -sp, sp), clamp((ty - e.y) * 2, raising ? -120 : -30, raising ? 120 : 30), -1, dt);
+      if (raising) setAnim(e, 'tele');
+      else if (m.atkT > 0) { m.atkT -= dt; setAnim(e, 'atk'); }
+      else setAnim(e, Math.abs(e.vy) > 6 ? 'walk' : 'idle');
+      m.throwT -= dt;
+      if (m.throwT <= 0 && !raising && onScreen(e, world, -10)) {
+        m.throwT = N(P.throwEvery, 4);
+        const sy = clampRoadY(world, r.y, 25);
+        m.sy = sy;
+        m.tg = eTele(e, world, {
+          shape: 'stripe', x: e.x - N(e.radius, 30), y: sy, width: N(P.stripeWidth, 50), len: e.x, dir: -1, delay: N(P.raiseSec, 1.2),
+          onFire: (tg) => {
+            if (e.dead) return;
+            const s = N(P.boulderSpeed, 650), x0 = e.x - N(e.radius, 30);
+            eShot(e, world, { kind: 'cyclops_boulder', x: x0, y: sy, vx: -s, vy: 0, radius: N(P.boulderR, 18), damage: N(P.boulderDamage, 22) * eK(e, world), life: (x0 + 220) / s, persist: true, spin: -10 });
+            sfx(world, 'atk_cyclops');
+            m.atkT = 0.45;
+          },
+        });
+      }
+    },
+  };
+
+  /* ---------------------------------------------------------------- khalkeos: Bronze Sentinel */
+  FOES.khalkeos = {
+    spawn(e, world) {
+      const m = e.mem, P = prm(e), L = lanes(world), w = VW(world);
+      m.open = rng(world) < 0.5 ? 0 : L.length - 1;
+      const blocked = m.open === 0 ? [1, 2] : [0, 1];
+      e.y = (L[blocked[0]] + L[blocked[1]]) / 2;
+      m.halfH = laneH(world) * N(P.laneBlock, 2) / 2;
+      e.x = Math.max(N(e.x, w + 40), w + N(e.radius, 34));
+      e.noContact = true;
+      m.punchT = 1.2; m.touchCd = 0;
+      e.hitCircles = [];
+      setAnim(e, 'walk');
+    },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world), L = lanes(world);
+      if (m.open == null) FOES.khalkeos.spawn(e, world);
+      e.noContact = true;
+      const rr = N(e.radius, 34);
+      steer(e, -N(e.speed, 55), 0, -1, dt);
+      // its body covers 2 lanes: shots anywhere on it hit (the ankle at the ground point takes ×2, core's rule)
+      const hc = e.hitCircles || (e.hitCircles = []);
+      hc.length = 0;
+      hc.push({ x: e.x, y: e.y - m.halfH * 0.55, r: rr, mult: 1 }, { x: e.x, y: e.y + m.halfH * 0.55, r: rr, mult: 1 });
+      // the green chevron on the open lane
+      if (!tgLive(m.safe) && onScreen(e, world, 60)) {
+        m.safe = eTele(e, world, { shape: 'lane', lane: m.open, x: e.x - rr, y: L[m.open], len: 240, dir: -1, safe: true, info: true, delay: 0, life: 1e6, follow: e, fx: -rr, fy: L[m.open] - e.y, color: 'safe' });
+      }
+      // contact: 15 + push 120 u against the whole 2-lane body
+      m.touchCd -= dt;
+      if (m.touchCd <= 0 && Math.abs(r.x - e.x) <= rr + N(r.radius, 16) && Math.abs(r.y - e.y) <= m.halfH + N(r.radius, 16) * 0.5) {
+        const res = hurt(world, N(e.contactDamage, e.damage), e.id, { contact: true, knock: { x: -N(P.push, 120), y: 0 } });
+        if (res !== null) m.touchCd = 0.5;
+      }
+      // punches into the open lane every 3 s (0.8 s red circle r 50)
+      e.telegraph = tgProg(m.tg);
+      if (tgLive(m.tg)) setAnim(e, 'tele');
+      else if (m.atkT > 0) { m.atkT -= dt; setAnim(e, 'atk'); }
+      else setAnim(e, 'walk');
+      m.punchT -= dt;
+      if (m.punchT <= 0 && !tgLive(m.tg) && onScreen(e, world, -10)) {
+        m.punchT = N(P.punchEvery, 3);
+        const pr = N(P.punchR, 50), fxo = -rr - pr * 0.6, fyo = L[m.open] - e.y;
+        m.tg = eTele(e, world, {
+          shape: 'circle', x: e.x + fxo, y: e.y + fyo, r: pr, delay: N(P.punchSec, 0.8), follow: e, fx: fxo, fy: fyo,
+          onFire: (tg) => {
+            if (e.dead) return;
+            hitA(world, 'circle', { x: tg.x, y: tg.y, r: pr }, N(P.punchDamage, 20) * eK(e, world), { source: 'khalkeos' });
+            shake(world, 0.15, 0.2);
+            sfx(world, 'atk_khalkeos');
+            m.atkT = 0.35;
+          },
+        });
+      }
+    },
+  };
+
+  /* ---------------------------------------------------------------- bone_chariot: Bone Chariot */
+  FOES.bone_chariot = {
+    spawn(e, world) {
+      const m = e.mem, P = prm(e), r = runnerOf(world);
+      m.ramT = N(P.ramEvery, 4) * 0.6; m.spearT = N(P.spearEvery, 3) * 0.5; m.side = e.y < r.y ? -1 : 1;
+      setAnim(e, 'run');
+      // its horde: a pack of Restless Dead runs behind it, free of budget (DESIGN §6.2)
+      const H = P.horde || {};
+      if (typeof world.spawnEnemy === 'function' && H.id && !m.hordeDone) {
+        m.hordeDone = true;
+        for (let i = 0; i < N(H.count, 5); i++) {
+          const y = clampRoadY(world, e.y + ((i % 2) ? -1 : 1) * Math.ceil(i / 2) * 20, 10);
+          world.spawnEnemy(H.id, e.x - 40 - (i % 3) * 22, y, { noBudget: true, force: true, side: 'behind' });
+        }
+      }
+    },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world);
+      if (m.ramT == null) FOES.bone_chariot.spawn(e, world);
+      const sp = N(e.speed, 200);
+      // pulls alongside in an adjacent stripe 60 u above or below, at runner x - 40
+      const off = N(P.offsetY, 60);
+      if (r.y - off < roadTop(world) + 20) m.side = 1;
+      else if (r.y + off > roadBot(world) - 10) m.side = -1;
+      let ty = r.y + m.side * off, tx = r.x + N(P.offsetX, -40);
+      if (m.ram) {
+        m.ram.t += dt;
+        const u = m.ram.t < 0.2 ? m.ram.t / 0.2 : m.ram.t < 0.5 ? 1 - (m.ram.t - 0.2) / 0.3 : 0;
+        ty = m.ram.y0 - m.side * N(P.ramSwerve, 70) * smooth(u);
+        if (m.ram.t >= 0.5) m.ram = null;
+      }
+      steer(e, clamp((tx - e.x) * 3, -sp * 1.4, sp * 1.4), clamp((ty - e.y) * (m.ram ? 14 : 3), -500, 500), 1, dt);
+      const ramming = !!m.ram;
+      e.telegraph = Math.max(tgProg(m.rtg), tgProg(m.stg));
+      if (ramming) setAnim(e, 'atk');
+      else if (tgLive(m.rtg)) setAnim(e, 'tele');
+      else if (m.throwT > 0) { m.throwT -= dt; setAnim(e, 'throw'); }
+      else if (tgLive(m.stg)) setAnim(e, 'aim');
+      else setAnim(e, 'run');
+      if (!onScreen(e, world, -20)) return;
+      // Side Ram: a red bracket on its near side for 0.8 s, then it swerves 70 u toward the runner and back
+      m.ramT -= dt;
+      if (m.ramT <= 0 && !tgLive(m.rtg) && !ramming) {
+        m.ramT = N(P.ramEvery, 4);
+        const bw = N(e.w, 110), bh = N(e.h, 50), sw = N(P.ramSwerve, 70);
+        const fy = -m.side * (bh / 2 + sw / 2);
+        m.rtg = eTele(e, world, {
+          shape: 'bracket', x: e.x + bw / 2, y: e.y + fy, len: bw, width: sw + 10, dir: -1, delay: N(P.ramSec, 0.8), follow: e, fx: bw / 2, fy,
+          onFire: (tg) => {
+            if (e.dead) return;
+            m.ram = { t: 0, y0: e.y };
+            hitA(world, 'bracket', { x: tg.x, y: tg.y, len: bw, width: sw + 10, dir: -1 }, N(P.ramDamage, 20) * eK(e, world), { source: 'bone_chariot' });
+            sfx(world, 'atk_bone_chariot');
+          },
+        });
+      }
+      // the spearman throws a spear every 3 s after a 0.5 s aim line
+      m.spearT -= dt;
+      if (m.spearT <= 0 && !tgLive(m.stg)) {
+        m.spearT = N(P.spearEvery, 3);
+        const ox = 10, oy = -44;
+        const a = angTo(e.x + ox, e.y + oy, r.x, r.y - 14), L = dist(e.x + ox, e.y + oy, r.x, r.y) + 120;
+        m.stg = eTele(e, world, {
+          shape: 'line', x: e.x + ox, y: e.y + oy, angle: a, len: L, width: 8, delay: N(P.spearAim, 0.5), follow: e, fx: ox, fy: oy,
+          onFire: (tg) => {
+            if (e.dead) return;
+            const s = N(P.spearSpeed, 560);
+            eShot(e, world, { kind: 'bone_chariot_spear', x: tg.x, y: tg.y, vx: Math.cos(tg.angle) * s, vy: Math.sin(tg.angle) * s, radius: 6, damage: N(P.spearDamage, 10) * eK(e, world), life: 2.2 });
+            m.throwT = 0.3;
+          },
+        });
+      }
+    },
+  };
+
+  /* ---------------------------------------------------------------- hydra_spawn: Young Hydra */
+  function hydraHeadPos(e, i, n) {
+    const f = n > 1 ? i / (n - 1) : 0.5;
+    return { x: e.x + 28 + 26 * f, y: e.y - 70 - 30 * Math.sin(f * Math.PI) + 12 * (f - 0.5) };
+  }
+  function hydraLiving(m) { let n = 0; for (let i = 0; i < m.heads.length; i++) { const h = m.heads[i]; if (h.state === 'alive') n++; } return n; }
+  function hydraCount(m) { let n = 0; for (let i = 0; i < m.heads.length; i++) { const h = m.heads[i]; if (h.state === 'alive' || h.state === 'stump' || h.state === 'regrow') n++; } return n; }
+  function hydraSync(e, m) {
+    let pool = m.bodyHp, mx = m.bodyMax;
+    for (let i = 0; i < m.heads.length; i++) { const h = m.heads[i]; if (h.state === 'alive') { pool += h.hp; mx += h.max; } }
+    m.pool = pool;
+    e.hp = pool; e.maxHp = Math.max(mx, pool, 1);
+    m._hp = e.hp;
+    // the art reads e.heads: state alive|stump|sealed|regrow, small, aim 0..1, regrow 0..1, flash
+    e.heads = m.heads;
+  }
+  FOES.hydra_spawn = {
+    spawn(e, world) {
+      const m = e.mem, P = prm(e), def = e.def || enemyDef(e.id) || {};
+      const hk = N(def.hp, 0) > 0 ? N(e.maxHp, e.hp) / def.hp : diffHp(world);
+      m.hk = hk;
+      m.bodyMax = N(e.maxHp, e.hp); m.bodyHp = m.bodyMax;
+      m.heads = [];
+      const n = Math.max(1, Math.round(N(P.heads, 3)));
+      for (let i = 0; i < n; i++) m.heads.push({ state: 'alive', hp: N(P.headHp, 80) * hk, max: N(P.headHp, 80) * hk, small: false, aim: 0, regrow: 0, flash: 0, burstT: N(P.burstEvery, 3) * 0.5 + 0.4 * i, seal: 0 });
+      hydraSync(e, m);
+      m.lastHitRef = null;
+      setAnim(e, 'slither');
+    },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world);
+      if (!m.heads) FOES.hydra_spawn.spawn(e, world);
+      // damage since the last step goes to the heads; the body only when no head is alive
+      let took = Math.max(0, N(m.pool, e.hp) - e.hp);
+      const lh = e.lastHit;
+      const newHit = lh && lh !== m.lastHitRef;
+      if (newHit) m.lastHitRef = lh;
+      const fire = newHit && (lh.dot === 'burn' || lh.dot === 'poison');
+      for (let i = 0; i < m.heads.length; i++) {
+        const h = m.heads[i];
+        h.flash = Math.max(0, h.flash - dt);
+        if (h.state === 'stump') {
+          h.deadT += dt;
+          if (h.deadT <= N(P.sealWindow, 3)) {
+            if (newHit) h.seal++;
+            if (fire || h.seal >= N(P.sealHits, 3)) { h.state = 'sealed'; h.regrow = 0; fx(world, 'smoke', e.x + 30, e.y - 60, { life: 0.4, r: 14, color: '#7A7A7A' }); }
+          }
+          if (h.state === 'stump') {
+            h.regrow = clamp01(h.deadT / N(P.regrowSec, 6));
+            if (h.deadT >= N(P.regrowSec, 6)) h.state = 'regrow';
+          }
+        }
+      }
+      while (took > 0.0001) {
+        let best = null;
+        for (let i = 0; i < m.heads.length; i++) { const h = m.heads[i]; if (h.state === 'alive' && (!best || h.hp < best.hp)) best = h; }
+        if (!best) { m.bodyHp -= took; took = 0; break; }
+        const a = Math.min(best.hp, took);
+        best.hp -= a; took -= a; best.flash = 0.1;
+        if (best.hp <= 0.0001) { best.hp = 0; best.state = 'stump'; best.deadT = 0; best.seal = 0; best.aim = 0; best.regrow = 0; }
+      }
+      // a destroyed, unsealed head regrows as 2 small heads (max 5)
+      for (let i = 0; i < m.heads.length; i++) {
+        const h = m.heads[i];
+        if (h.state !== 'regrow') continue;
+        const room = N(P.maxHeads, 5) - (hydraCount(m) - 1);
+        const k = Math.max(0, Math.min(Math.round(N(P.regrowAs, 2)), room));
+        const hp = N(P.smallHeadHp, 30) * m.hk;
+        m.heads.splice(i, 1);
+        for (let j = 0; j < k; j++) m.heads.splice(i, 0, { state: 'alive', hp, max: hp, small: true, aim: 0, regrow: 1, flash: 0.2, burstT: N(P.burstEvery, 3) * 0.6 + 0.3 * j, seal: 0 });
+        i += k - 1;
+        fx(world, 'spark', e.x + 30, e.y - 70, { life: 0.4, r: 20, color: '#5CF2D6' });
+      }
+      if (m.bodyHp <= 0) { m.bodyHp = 0; hydraSync(e, m); e.hp = Math.min(e.hp, 0); if (typeof world.damage === 'function' && !e.dead) world.damage(e, 1, { source: (lh && lh.source) || null, crit: false, noNumber: true }); return; }
+      hydraSync(e, m);
+      // holds 250 u behind
+      const sp = N(e.speed, 190);
+      const hx = clampX(world, r.x - N(P.holdBehind, 250) * holdScale(world), N(e.radius, 40));
+      steer(e, clamp((hx - e.x) * 2.5, -sp, sp), clamp((r.y - e.y) * 2, -sp * 0.6, sp * 0.6), 1, dt);
+      // each head: a 3-shot burst every 3 s after a 0.5 s aim line (450 u/s)
+      let anyAim = 0, anyFire = false;
+      const live = m.heads.filter(h => h.state === 'alive');
+      for (let i = 0; i < live.length; i++) {
+        const h = live[i];
+        h.burstT -= dt;
+        if (tgLive(h.tg)) { h.aim = tgProg(h.tg); anyAim = Math.max(anyAim, h.aim); continue; }
+        h.aim = 0;
+        if (h.fireT > 0) { h.fireT -= dt; anyFire = true; }
+        if (h.burstT > 0 || !onScreen(e, world, -10)) continue;
+        h.burstT = N(P.burstEvery, 3);
+        const hp = hydraHeadPos(e, i, live.length);
+        const fxo = hp.x - e.x, fyo = hp.y - e.y;
+        const a = angTo(hp.x, hp.y, r.x, r.y - 14), L = dist(hp.x, hp.y, r.x, r.y) + 100;
+        h.tg = eTele(e, world, {
+          shape: 'line', x: hp.x, y: hp.y, angle: a, len: L, width: 8, delay: N(P.aimSec, 0.5), follow: e, fx: fxo, fy: fyo,
+          onFire: (tg) => {
+            if (e.dead || h.state !== 'alive') return;
+            const s = N(P.shotSpeed, 450), n = Math.max(1, Math.round(N(P.burstShots, 3)));
+            for (let k = 0; k < n; k++) {
+              const aa = tg.angle + (k - (n - 1) / 2) * 8 * DEG;
+              eShot(e, world, { kind: 'hydra_spawn_shot', x: tg.x, y: tg.y, vx: Math.cos(aa) * s, vy: Math.sin(aa) * s, radius: 6, damage: N(P.shotDamage, 8) * eK(e, world), life: 2.2 });
+            }
+            h.fireT = 0.3;
+            sfx(world, 'atk_hydra_spawn');
+          },
+        });
+      }
+      e.telegraph = anyAim;
+      setAnim(e, anyAim > 0 ? 'tele' : anyFire ? 'atk' : 'slither');
+    },
+  };
+
+  /* ---------------------------------------------------------------- ker_reaper: Ker Reaper */
+  FOES.ker_reaper = {
+    spawn(e, world) { const m = e.mem; m.state = 'float'; m.blinkT = 1.5; setAnim(e, 'float'); },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world);
+      if (m.state == null) FOES.ker_reaper.spawn(e, world);
+      const low = N(r.hp, 1) < N(r.maxHp, 1) * N(P.lowHpFrac, 0.5);
+      const sp = N(e.speed, 215) * (low ? N(P.lowHpSpeedMult, 1.3) : 1);
+      const every = low ? N(P.lowHpBlinkEvery, 2) : N(P.blinkEvery, 3);
+      const face = r.x >= e.x ? 1 : -1;
+      e.telegraph = tgProg(m.tg);
+      switch (m.state) {
+        case 'blink': {
+          m.bt += dt;
+          const T = N(P.blinkSec, 0.4), k = clamp01(m.bt / T);
+          e.invuln = true; e.untargetable = true; e.noContact = true;
+          steer(e, 0, 0, face, dt);
+          e.anim = 'blink'; e.animT = k;
+          if (k >= 0.5 && !m.moved) { m.moved = true; e.x = m.bx; e.y = m.by; e.px = e.x; e.py = e.y; }
+          if (k >= 1) {
+            e.invuln = false; e.untargetable = false; e.noContact = false;
+            m.state = 'windup'; m.st = 0;
+            const a = angTo(e.x, e.y, r.x, r.y), R0 = N(P.sweepR, 120);
+            m.tg = eTele(e, world, {
+              shape: 'arc', x: e.x, y: e.y, r: R0, r0: N(P.sweepR0, 20), angle: a, spread: N(P.sweepAngle, 120) * DEG, delay: N(P.sweepSec, 0.7), follow: e,
+              update: (tg) => { tg.angle = angTo(tg.x, tg.y, r.x, r.y); },
+              onFire: (tg) => {
+                if (e.dead) return;
+                hitA(world, 'arc', { x: tg.x, y: tg.y, r: R0, r0: N(P.sweepR0, 20), angle: tg.angle, spread: N(P.sweepAngle, 120) * DEG }, N(P.sweepDamage, 22) * eK(e, world), { source: 'ker_reaper' });
+                sfx(world, 'atk_ker_reaper');
+                m.state = 'sweep'; m.st = 0;
+              },
+            });
+          }
+          return;
+        }
+        case 'windup': {
+          // glides in while the sickle arc shows (stops 70 u short)
+          m.st += dt;
+          const d = dist(e.x, e.y, r.x, r.y);
+          const v = d > 70 ? Math.min(sp, (d - 70) * 4) : 0;
+          steer(e, (r.x - e.x) / (d || 1) * v, (r.y - e.y) / (d || 1) * v, face, dt);
+          setAnim(e, 'tele');
+          if (!tgLive(m.tg) && m.state === 'windup' && m.st > 0.1) { m.state = 'float'; m.blinkT = every; }
+          return;
+        }
+        case 'sweep': {
+          m.st += dt;
+          steer(e, 0, 0, face, dt);
+          setAnim(e, 'atk');
+          if (m.st >= 0.3) { m.state = 'float'; m.blinkT = every; }
+          return;
+        }
+        default: {
+          const d = dist(e.x, e.y, r.x, r.y);
+          const want = 150;
+          const v = d > want ? sp : d < want - 40 ? -sp * 0.5 : 0;
+          steer(e, (r.x - e.x) / (d || 1) * v, (r.y - e.y) / (d || 1) * v, face, dt);
+          setAnim(e, 'float');
+          m.blinkT -= dt;
+          if (m.blinkT <= 0 && onScreen(e, world, -10)) {
+            // blink to a point 150 u from the runner (clamped on screen and to the road)
+            const rr = N(e.radius, 22), bd = N(P.blinkDist, 150);
+            let best = null, bestS = -1e9;
+            for (let k = 0; k < 8; k++) {
+              const a = rnd(world, 0, TAU);
+              const bx = clampX(world, r.x + Math.cos(a) * bd, rr), by = clampRoadY(world, r.y + Math.sin(a) * bd * 0.7, 12);
+              const s = -Math.abs(dist(bx, by, r.x, r.y) - bd) + (bx < r.x ? 10 : 0) + rng(world) * 5;
+              if (s > bestS) { bestS = s; best = { x: bx, y: by }; }
+            }
+            m.bx = best.x; m.by = best.y; m.bt = 0; m.moved = false; m.state = 'blink';
+            fx(world, 'shimmer', best.x, best.y - 30, { life: N(P.blinkSec, 0.4), r: 30, color: '#5CF2D6' });
+          }
+        }
+      }
+    },
+    onDeath(e) { e.invuln = false; },
+  };
+
+  const BOSSES = {};
+
+  /* ================================================================== G.BOSSES_IMPL: the shared engine (DESIGN §7.1, §7.11, §15.6) */
+  const MOVING_FALLBACK = ['nessus_trample', 'boar_rush', 'thrall_dash', 'strafing_run', 'wing_gust', 'take_off', 'crash_landing',
+    'tail_swipe', 'lion_pounce', 'warhorse_charge', 'horn_charge', 'double_charge', 'scuttle_stomp', 'triple_bite'];
+  /** Rider seat offsets at k = 1 (the rider's hands), x toward the mount's facing. */
+  const RIDER_AT = { deianira: [-10, -150], atalanta: [0, -105], medea: [12, -110], circe: [0, -120], penthesilea: [0, -125], ariadne: [0, -195], pandora: [0, -150], orpheus: [-10, -125] };
+  const SPECS = {};
+
+  function BR(key, d) { return dget('BOSS_RULES.' + key, d); }
+  function isMoving(id) { const L = BR('mountMoving', null); return (Array.isArray(L) ? L : MOVING_FALLBACK).indexOf(id) >= 0; }
+  function bk(b) { return N(b && b.scale, 1); }
+  function bSize(b) { const B = bossDef(b.id); return N(b.size, B ? N(B.size, 200) : 200); }
+  /** Half the mount's body length on the road (0.3 × size × k, the §7.1 clamp margin). */
+  function bHalf(b) { return 0.3 * bSize(b) * bk(b); }
+  function bDm(b, world) { return N(b && b.damage, diffDmg(world)); }
+  function isDrakon(b) { const B = bossDef(b.id); return !!(B && (B.holdClamp === 'drakon' || B.mountId === 'colchian_drakon')) || b.mountId === 'colchian_drakon'; }
+  /** The mount's road hold point (§7.1; the Drakon's own clamp §7.5). */
+  function bHoldX(b, world) {
+    const r = runnerOf(world), w = VW(world), f = D() && D().bossHoldX;
+    try { if (typeof f === 'function') { const v = f(r.x, w, b.id); if (typeof v === 'number' && v === v) return v; } } catch (err) { /* fall through */ }
+    const k = bk(b), size = bSize(b);
+    let lo, hi;
+    if (isDrakon(b)) { lo = 0.55 * w + 20 + 130 * k; hi = w - 80 * k; } else { lo = 0.55 * w + 0.3 * size * k + 20; hi = w - 0.3 * size * k; }
+    if (hi < lo) hi = lo;
+    return clamp(r.x + N(BR('holdOffset', 290), 290), lo, hi);
+  }
+  /** The Drakon's airborne idle x: the hold point clamped to [0.70w, 0.85w]. */
+  function airIdleX(b, world) {
+    const r = runnerOf(world), w = VW(world), f = D() && D().drakonAirX;
+    try { if (typeof f === 'function') { const v = f(r.x, w); if (typeof v === 'number' && v === v) return v; } } catch (err) { /* fall through */ }
+    return clamp(r.x + N(BR('holdOffset', 290), 290), 0.70 * w, 0.85 * w);
+  }
+  function starsOf(b) { return Math.max(0, Math.floor(N(b && b.stars, 0))); }
+  function volleyAdd(b) { return starsOf(b) >= 1 ? Math.round(N(dget('STARS.star1.volleyAdd', 1), 1)) : 0; }
+  function homingAdd(b) { return starsOf(b) >= 1 ? Math.round(N(dget('STARS.star1.homingAdd', 1), 1)) : 0; }
+  function summonAdd(b) { return starsOf(b) >= 1 ? Math.round(N(dget('STARS.star1.summonAdd', 1), 1)) : 0; }
+  function zoneScale(b) { return starsOf(b) >= 1 ? N(dget('STARS.star1.zoneScale', 1.2), 1.2) : 1; }
+  /** Star 3 and up: +10% attack rate per Star above 2, capped at +40% (timers run faster). */
+  function starRate(b) {
+    const s = starsOf(b);
+    if (s < 3) return 1;
+    return 1 + Math.min(N(dget('STARS.star3.rateCap', 0.4), 0.4), N(dget('STARS.star3.ratePerStar', 0.1), 0.1) * (s - 2));
+  }
+  /** An attack's numbers for a phase (G.DATA.bossAttack), plus the Star-2 phase-1 mods. */
+  function bAtk(b, id, phase) {
+    let a = null;
+    const f = D() && D().bossAttack;
+    try { if (typeof f === 'function') a = f(b.id, id, phase); } catch (err) { a = null; }
+    if (!a) {
+      const B = bossDef(b.id), src = B && B.attacks && B.attacks[id];
+      if (!src) return null;
+      a = JSON.parse(JSON.stringify(src));
+      const P = B.phases && B.phases[phase];
+      if (P && P.mods && P.mods[id]) Object.assign(a, P.mods[id]);
+    }
+    const xm = b.mem && b.mem.extraMods && b.mem.extraMods[phase];
+    if (xm && xm[id]) Object.assign(a, xm[id]);
+    return a;
+  }
+  /** A phase's attack list: the data list, plus at Star 2 the phase-2 signature in phase 1 (the Drakon: its own Star-2 entry). */
+  function phaseList(b, phase) {
+    const B = bossDef(b.id);
+    const P = B && B.phases && B.phases[phase];
+    const list = P && Array.isArray(P.attacks) ? P.attacks.slice() : [];
+    if (phase === 0 && starsOf(b) >= 2 && B) {
+      const st2 = B.stars && B.stars.star2;
+      let add = null, mods = null;
+      if (st2 && st2.phase1Add) { add = st2.phase1Add; mods = st2.phase1Mods || null; }
+      else if (B.phases && B.phases[1] && B.phases[1].signature) add = B.phases[1].signature;
+      if (add && list.indexOf(add) < 0) {
+        list.push(add);
+        if (mods) { const m = b.mem; m.extraMods = m.extraMods || {}; m.extraMods[0] = Object.assign({}, m.extraMods[0] || {}, mods); }
+      }
+    }
+    return list;
+  }
+  function wantPhase(b) {
+    const frac = b.maxHp > 0 ? clamp01(b.hp / b.maxHp) : 1;
+    const f = D() && D().bossPhaseAt;
+    try { if (typeof f === 'function') return Math.max(0, Math.floor(N(f(b.id, frac), 0))); } catch (err) { /* fall through */ }
+    const B = bossDef(b.id);
+    if (!B || !B.phases) return 0;
+    for (let i = 0; i < B.phases.length; i++) if (frac > B.phases[i].until) return i;
+    return B.phases.length - 1;
+  }
+  function riderXY(b) {
+    const o = RIDER_AT[b.id] || [0, -130], k = bk(b), f = b.facing < 0 ? -1 : 1;
+    if (isDrakon(b) && N(b.airborne, 0) > 0.5 && typeof b.bodyY === 'number') return { x: b.x + o[0] * k * f, y: b.bodyY - 25 * k };
+    return { x: b.x + o[0] * k * f, y: b.y + o[1] * k };
+  }
+  /** The mount's front on the road, toward the runner. */
+  function frontX(b) { return b.x - bHalf(b) * 0.8; }
+  function tsec(a, d) { return Math.max(minTele(), N(a && a.tele && a.tele.sec, N(d, 1))); }
+  function volleySum(a) {
+    if (!a) return 0;
+    if (a.effects) { let mx = 0; for (const k in a.effects) mx = Math.max(mx, volleySum(a.effects[k])); return mx; }
+    const n = Math.max(1, N(a.count, N(a.drops, N(a.stomps, N(a.walls, N(a.stripes, Array.isArray(a.offsets) ? a.offsets.length : 1))))));
+    return N(a.damage, 0) * n;
+  }
+
+  /* ---- world wrappers for boss attacks: one instance id per attack use */
+  function bTele(b, world, run, tg) {
+    tg.owner = b; tg.boss = true; tg.isBoss = true; tg.attack = run.id; tg.source = tg.source || run.id; tg.instance = run.inst;
+    const q = tele(world, tg);
+    run.own.push(q);
+    return q;
+  }
+  function bInfo(b, world, run, tg) { tg.info = true; return bTele(b, world, run, tg); }
+  function bShot(b, world, run, p) {
+    p.owner = b; p.boss = true; p.attack = run.id; p.source = p.source || run.id; p.kind = p.kind || run.id; p.instance = p.instance || run.inst;
+    if (p.maxLife == null && typeof p.life === 'number' && p.life !== Infinity) p.maxLife = p.life;
+    const q = shot(world, p);
+    run.shots.push(q);
+    return q;
+  }
+  function bZone(b, world, run, z) {
+    z.owner = b; z.boss = true; z.attack = run.id; z.source = z.source || run.id; z.instance = z.instance || run.inst;
+    return zone(world, z);
+  }
+  function bRing(b, world, run, rg) {
+    rg.owner = b; rg.boss = true; rg.attack = run.id; rg.source = rg.source || run.id; rg.instance = rg.instance || run.inst;
+    return ring(world, rg);
+  }
+  /** Hits the runner when inside the shape: undefined when outside, null when the hit was ignored, else the damage dealt. */
+  function strike(world, shape, q, dmg, src, opts) {
+    if (!runnerIn(world, shape, q)) return undefined;
+    return hurt(world, dmg, src, opts || {});
+  }
+  function landed(res) { return res !== undefined && res !== null; }
+  /** A lobbed visual (no hit of its own): flies from (x0, y0) to (x1, y1) in sec along an arc. */
+  function lob(b, world, run, kind, x0, y0, x1, y1, sec, arcH, extra) {
+    const T = Math.max(0.05, sec);
+    const p = Object.assign({ kind, x: x0, y: y0, vx: 0, vy: 0, radius: 8, damage: 0, life: T, noHit: true, spin: 9, fixedAngle: false }, extra || {});
+    const H = N(arcH, 80);
+    p.update = function (q, dt) {
+      const u = clamp01(q.t / T);
+      q.x = lerp(x0, x1, u); q.y = lerp(y0, y1, u) - H * 4 * u * (1 - u);
+      q.vx = 0; q.vy = 0;
+    };
+    return bShot(b, world, run, p);
+  }
+  /** Homing magenta shots under a red spawn glow, harmless until it ends (§7.1). */
+  function homingVolley(b, world, run, a, n, at) {
+    const glow = Math.max(minTele(), N(a.glowSec, 0.6));
+    const sp = N(a.speed, 280), turn = N(a.turn, 2), hp = N(a.hp, 8), r0 = N(a.r, 6);
+    const dmg = N(a.damage, 9) * bDm(b, world);
+    for (let i = 0; i < n; i++) {
+      const ang = -Math.PI / 2 + (i - (n - 1) / 2) * (Math.PI * 0.9 / Math.max(1, n - 1 || 1));
+      const ox = at.x + Math.cos(ang) * 34 * bk(b), oy = at.y + Math.sin(ang) * 22 * bk(b);
+      const p = {
+        kind: run.id, x: ox, y: oy, vx: 0, vy: 0, radius: r0, damage: dmg, life: glow + N(a.life, 4), homing: 0,
+        harmlessT: glow, spawnGlow: glow, shootable: true, hp, maxHp: hp, projectile: true,
+      };
+      p.update = function (q, dt, w) {
+        q.spawnGlow = Math.max(0, N(q.harmlessT, 0));
+        if (q.armed) { shootCheck(q, w); return; }
+        if (N(q.harmlessT, 0) > 0) { q.vx = 0; q.vy = 0; shootCheck(q, w); return; }
+        q.armed = true; q.homing = turn;
+        const rr = runnerOf(w), a0 = angTo(q.x, q.y, rr.x, rr.y - 20);
+        q.vx = Math.cos(a0) * sp; q.vy = Math.sin(a0) * sp;
+        shootCheck(q, w);
+      };
+      bShot(b, world, run, p);
+      bInfo(b, world, run, { shape: 'glow', x: ox, y: oy, delay: glow, r: 14, follow: p });
+    }
+  }
+  /** Points around a target on the road for lobbed volleys: the target itself, then points `spread` u away. */
+  function lobTargets(world, x, y, n, spread) {
+    const out = [{ x, y }];
+    const a0 = rnd(world, 0, TAU);
+    for (let i = 1; i < n; i++) {
+      const a = a0 + (i - 1) * TAU / Math.max(1, n - 1);
+      out.push({ x: clamp(x + Math.cos(a) * spread, 30, VW(world) - 30), y: clampRoadY(world, y + Math.sin(a) * spread * 0.6, 14) });
+    }
+    return out;
+  }
+
+  /* ---- the engine */
+  function bossInit(b, world) {
+    const m = b.mem || (b.mem = {});
+    m.init = true; m.T = 0; m.serial = 0;
+    m.active = []; m.mountA = null; m.trans = null; m.linger = null;
+    m.timers = {}; m.list = []; m.ready = false;
+    m.ret = false; m.driftY = clampRoadY(world, b.y, 30); m.driftWait = 0.5;
+    m.enter = { t: 0, sec: Math.max(0.1, N(BR('entranceSec', 2), 2)), x0: b.x, y0: b.y };
+    m.lastHits = 0; m.lastDash = -99; m.lastHex = -99;
+    b.facing = 1; b.vx = 0; b.vy = 0; b.mvx = 0; b.mvy = 0;
+    b.phase = 0; b.attack = null; b.telegraph = 0; b.attackT = 0;
+    b.entering = true;
+    if (!Array.isArray(b.hitCircles)) b.hitCircles = [];
+    const imp = BOSSES[b.id];
+    if (imp && imp.init) imp.init(b, world);
+  }
+  function specOf(b, id) { const S = SPECS[b.id]; return S && S[id] ? S[id] : null; }
+  function setupPhase(b, world) {
+    const m = b.mem;
+    m.list = phaseList(b, b.phase);
+    m.timers = {}; m.dueAt = {};
+    const fa = N(BR('firstAttackDelay', 1.5), 1.5), stg = N(BR('attackStagger', 1), 1);
+    for (let i = 0; i < m.list.length; i++) {
+      const id = m.list[i], a = bAtk(b, id, b.phase);
+      if (!a || a.alwaysOn || a.reactive || a.transition || !(N(a.cooldown, 0) > 0)) continue;
+      m.timers[id] = fa + stg * i;
+    }
+    m.ready = true;
+    m.phaseT = m.T;
+  }
+  function startRun(b, world, id, a, spec) {
+    const m = b.mem;
+    m.serial++;
+    const run = {
+      id, a, spec, t: 0, tel: 0.01, at: 0, done: false, own: [], shots: [], b, fresh: true,
+      inst: 'b' + N(b.uid, 0) + ':' + id + ':' + m.serial, mount: !!(spec.exclusive || isMoving(id)), state: 'start',
+    };
+    if (spec.transition) m.trans = run;
+    else { m.active.push(run); if (run.mount) m.mountA = run; }
+    if (!spec.silent) sfx(world, 'atk_' + id, spec.sound ? spec.sound(b, run, world) : undefined);
+    if (!spec.noBeep && volleySum(a) >= N(BR('telegraphDamageThreshold', 15), 15)) sfx(world, 'telegraph');
+    spec.start(b, run, world);
+    return run;
+  }
+  function cleanRun(b, world, run, abort) {
+    for (let i = 0; i < run.own.length; i++) cancelTg(run.own[i]);
+    if (abort) {
+      for (let i = 0; i < run.shots.length; i++) { const p = run.shots[i]; if (p && p.attached) { p.dead = true; p.life = 0; } }
+      if (run.spec.abort) run.spec.abort(b, run, world);
+    }
+  }
+  function finishRun(b, world, run) {
+    const m = b.mem;
+    run.done = true;
+    cleanRun(b, world, run, false);
+    if (run.spec.finish) run.spec.finish(b, run, world);
+    const i = m.active.indexOf(run);
+    if (i >= 0) m.active.splice(i, 1);
+    if (m.mountA === run) m.mountA = null;
+    if (m.trans === run) m.trans = null;
+    if (!run.mount && !run.spec.transition) { run.tel = 0; run.at = 1; run.lt = 0.3; m.linger = run; }
+  }
+  function abortAll(b, world) {
+    const m = b.mem;
+    const list = m.active.slice();
+    if (m.trans) list.push(m.trans);
+    for (let i = 0; i < list.length; i++) { const run = list[i]; run.done = true; cleanRun(b, world, run, true); }
+    m.active.length = 0; m.mountA = null; m.trans = null; m.linger = null;
+    b.invuln = false;
+    // a mount caught mid-charge goes straight back to its post
+    m.ret = true;
+  }
+  function atPost(b, world) {
+    const m = b.mem;
+    if (m.ret) return false;
+    const imp = BOSSES[b.id];
+    const hx = imp && imp.postX ? imp.postX(b, world) : bHoldX(b, world);
+    return Math.abs(b.x - hx) <= 60;
+  }
+  function riderVisible(b, world) { return b.x > 20 && b.x < VW(world) - 5; }
+  function busyWith(b, id) { const m = b.mem; for (let i = 0; i < m.active.length; i++) if (m.active[i].id === id) return true; return false; }
+  function tryStart(b, world, id) {
+    const m = b.mem;
+    const a = bAtk(b, id, b.phase), spec = specOf(b, id);
+    if (!a || !spec) return true;
+    if (m.trans || busyWith(b, id)) return false;
+    const excl = !!(spec.exclusive || isMoving(id));
+    if (excl && (m.mountA || !atPost(b, world))) return false;
+    if (!excl && !riderVisible(b, world)) return false;
+    if (spec.can && !spec.can(b, a, world)) return false;
+    startRun(b, world, id, a, spec);
+    return true;
+  }
+  function advancePhase(b, world) {
+    const m = b.mem;
+    abortAll(b, world);
+    b.phase = N(b.phase, 0) + 1;
+    m.timers = {}; m.dueAt = {}; m.list = []; m.ready = false;
+    const B = bossDef(b.id), P = B && B.phases ? B.phases[b.phase] : null;
+    const imp = BOSSES[b.id];
+    if (imp && imp.onPhase) imp.onPhase(b, world, b.phase);
+    const tid = P && P.onEnter;
+    const ts = tid ? specOf(b, tid) : null;
+    if (ts) { m.ret = false; startRun(b, world, tid, bAtk(b, tid, b.phase) || { id: tid }, ts); }
+    else setupPhase(b, world);
+  }
+  function display(b, dt) {
+    const m = b.mem;
+    let r = m.trans || m.mountA || null;
+    if (!r) for (let i = m.active.length - 1; i >= 0; i--) { const q = m.active[i]; if (!q.done && !q.spec.quiet) { r = q; break; } }
+    if (!r && m.linger) { m.linger.lt -= dt; if (m.linger.lt > 0) r = m.linger; else m.linger = null; }
+    // a run past its last hit can stop showing its attack pose (the Drakon flying back after a Strafing Run)
+    if (r && r.hidden) r = null;
+    b.attack = r ? r.id : null;
+    b.telegraph = r ? clamp01(N(r.tel, 0)) : 0;
+    b.attackT = r ? clamp01(N(r.at, 0)) : 0;
+  }
+  /** Follows the hold point at 60 u/s and drifts up and down the road band at 60 u/s (§7.1). */
+  function groundMove(b, world, dt) {
+    const m = b.mem;
+    const hx = bHoldX(b, world);
+    const fs = N(BR('followSpeed', 60), 60), ds = N(BR('driftSpeed', 60), 60);
+    const L = lanes(world);
+    if (m.ret) {
+      const sp = 420;
+      b.x = approach(b.x, hx, sp * dt);
+      b.y = approach(b.y, clamp(m.driftY, L[0] - 10, L[2] + 10), Math.max(ds, 160) * dt);
+      if (Math.abs(b.x - hx) < 2) m.ret = false;
+    } else {
+      b.x = approach(b.x, hx, fs * dt);
+      if (m.driftWait > 0) m.driftWait -= dt;
+      else {
+        b.y = approach(b.y, m.driftY, ds * dt);
+        if (Math.abs(b.y - m.driftY) < 0.5) { m.driftY = rnd(world, L[0] - 10, L[2] + 10); m.driftWait = rnd(world, 0.4, 1.4); }
+      }
+    }
+    turnTo(b, 1, dt);
+  }
+  function turnTo(b, f, dt) {
+    const rate = 2 / Math.max(0.05, N(BR('wheelSec', 0.2), 0.2));
+    b.facing = approach(N(b.facing, 1), f, rate * dt);
+    if (Math.abs(b.facing) < 0.02) b.facing = f > 0 ? 0.02 : -0.02;
+  }
+  function enterStep(b, world, dt) {
+    const m = b.mem, E = m.enter;
+    E.t += dt;
+    const u = smooth(E.t / E.sec);
+    const imp = BOSSES[b.id];
+    if (imp && imp.enter) imp.enter(b, world, u, dt);
+    else { b.x = lerp(E.x0, bHoldX(b, world), u); b.facing = 1; }
+    b.telegraph = 0; b.attack = null; b.attackT = 0;
+    if (E.t >= E.sec) { b.entering = false; setupPhase(b, world); }
+  }
+  function tickTimers(b, world, dt) {
+    const m = b.mem;
+    if (!m.ready) return;
+    const rate = starRate(b);
+    const due = m.dueList || (m.dueList = []);
+    const dueAt = m.dueAt || (m.dueAt = {});
+    due.length = 0;
+    for (let i = 0; i < m.list.length; i++) {
+      const id = m.list[i];
+      if (m.timers[id] == null) continue;
+      m.timers[id] -= dt * rate;
+      if (m.timers[id] > 0) continue;
+      m.timers[id] = 0;
+      if (dueAt[id] == null) dueAt[id] = m.T;
+      due.push(id);
+    }
+    // the attack that has waited longest goes first, so a mount kept busy by one attack cannot starve the others
+    if (due.length > 1) due.sort((p, q) => dueAt[p] - dueAt[q] || m.list.indexOf(p) - m.list.indexOf(q));
+    for (let i = 0; i < due.length; i++) {
+      const id = due[i];
+      if (tryStart(b, world, id)) {
+        const a = bAtk(b, id, b.phase);
+        m.timers[id] = Math.max(0.5, N(a && a.cooldown, 5) * N(b.cdMult, 1));
+        dueAt[id] = null;
+      }
+    }
+  }
+  function hitsInLast(b, world, sec) {
+    const log = b.hitLog, now = N(world && world.t, b.mem.T);
+    if (!Array.isArray(log)) return N(b.recentHits, 0);
+    let n = 0;
+    for (let i = log.length - 1; i >= 0; i--) { const v = log[i], t = typeof v === 'number' ? v : N(v && v.t, -1e9); if (now - t <= sec + 1e-6) n++; }
+    return n;
+  }
+  function reactives(b, world) {
+    const m = b.mem;
+    if (!m.ready || m.list.indexOf('thrall_dash') < 0) return;
+    const a = bAtk(b, 'thrall_dash', b.phase), spec = specOf(b, 'thrall_dash');
+    if (!a || !spec || m.mountA || m.trans || m.ret) return;
+    if (m.T - m.lastDash < N(a.minGap, 4)) return;
+    if (hitsInLast(b, world, N(a.window, 1)) < N(a.hits, 15)) return;
+    m.lastDash = m.T;
+    startRun(b, world, 'thrall_dash', a, spec);
+  }
+  function bossUpdate(b, dt, world) {
+    frameTick(world, dt);
+    if (!b.mem || !b.mem.init) bossInit(b, world);
+    const m = b.mem;
+    dt = Math.max(0, N(dt, 0));
+    m.T += dt;
+    b.vx = 0; b.vy = 0;
+    if (b.defeated) return;
+    const imp = BOSSES[b.id];
+    const x0 = b.x, y0 = b.y;
+    if (b.entering) {
+      enterStep(b, world, dt);
+    } else {
+      if (!m.ready && !m.trans) setupPhase(b, world);
+      const B = bossDef(b.id), nPh = B && B.phases ? B.phases.length : 1;
+      if (!m.trans && wantPhase(b) > b.phase && b.phase < nPh - 1) advancePhase(b, world);
+      if (!m.trans) { tickTimers(b, world, dt); reactives(b, world); }
+      const runs = m.trans ? [m.trans].concat(m.active) : m.active.slice();
+      for (let i = 0; i < runs.length; i++) {
+        const run = runs[i];
+        if (run.done) continue;
+        // the clock starts on the frame after the start, so a warning raised at the start shows for its full time
+        if (run.fresh) run.fresh = false; else run.t += dt;
+        let fin = false;
+        try { fin = !!run.spec.update(b, run, dt, world); } catch (err) { fin = true; if (G.debugFoes) throw err; }
+        if (fin && !run.done) {
+          finishRun(b, world, run);
+          if (run.spec.transition) setupPhase(b, world);
+        }
+      }
+      const moving = (m.trans && m.trans.spec.moves !== false) || (m.mountA && m.mountA.spec.moves);
+      if (!moving) { if (imp && imp.idle) imp.idle(b, world, dt); else groundMove(b, world, dt); }
+    }
+    if (imp && imp.post) imp.post(b, world, dt);
+    display(b, dt);
+    b.mvx = dt > 0 ? (b.x - x0) / dt : 0; b.mvy = dt > 0 ? (b.y - y0) / dt : 0;
+    b.vx = 0; b.vy = 0;
+  }
+  function bossDefeat(b, world) {
+    const m = b.mem || (b.mem = {});
+    if (m.active || m.trans) abortAll(b, world);
+    m.ret = false;
+    const imp = BOSSES[b.id];
+    if (imp && imp.defeat) imp.defeat(b, world);
+    b.attack = null; b.telegraph = 0; b.attackT = 0; b.invuln = false; b.pauseSpawns = false;
+    b.hitCircles = [];
+    b.facing = 1;
+    ST.dots.length = 0;
+  }
+  function makeBoss(id, extra) {
+    const o = Object.assign({
+      start(b, world) { bossInit(b, world); },
+      update(b, dt, world) { bossUpdate(b, dt, world); },
+      onDefeat(b, world) { bossDefeat(b, world); },
+    }, extra || {});
+    o.spawn = o.start;
+    BOSSES[id] = o;
+    return o;
+  }
+
+  /* ================================================================== generic boss attack shapes */
+  /** Charges (Trample, Boar Rush, Warhorse Charge, Horn Charge, Double Charge): stripe, wheel, strike leftward, return (§7.1). */
+  function chargeSpec(opt) {
+    opt = opt || EMPTY;
+    return {
+      exclusive: true, moves: true,
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world);
+        run.w = N(a.tele && a.tele.width, 50);
+        run.ts = tsec(a, 1);
+        run.y1 = clampRoadY(world, r.y, run.w / 2);
+        run.yFrom = b.y;
+        run.state = 'tele';
+        run.tg1 = bTele(b, world, run, { shape: 'stripe', x: 0, y: run.y1, width: run.w, dir: -1, delay: run.ts });
+        run.stripes = Math.max(1, N(a.stripes, opt.stripes || 1));
+        run.gap = N(a.gap, 0.4);
+        run.hit1 = false; run.hit2 = false;
+        run.speed = N(a.speed, 650);
+        run.dmg = N(a.damage, 20) * bDm(b, world);
+        run.knock = N(a.knock, 0);
+      },
+      update(b, run, dt, world) {
+        const w = VW(world), half = bHalf(b), a = run.a;
+        if (run.stripes > 1 && !run.tg2 && run.t >= run.gap) {
+          const r = runnerOf(world);
+          run.y2 = clampRoadY(world, r.y, run.w / 2);
+          run.tg2 = bTele(b, world, run, { shape: 'stripe', x: 0, y: run.y2, width: run.w, dir: 1, delay: run.ts });
+          run.tg2.onFire = () => { if (!run.done) run.warn2 = bInfo(b, world, run, { shape: 'stripe', x: 0, y: run.y2, width: run.w, dir: 1, delay: 0.01, life: 30 }); };
+        }
+        if (run.state === 'tele') {
+          const left = run.ts - run.t;
+          run.tel = clamp01(run.t / run.ts) || 0.01;
+          // the mount lines up on the stripe, then wheels round in the last 0.2 s
+          const need = Math.abs(run.y1 - b.y);
+          b.y = approach(b.y, run.y1, Math.max(60, need / Math.max(0.05, left - 0.25)) * dt);
+          if (left <= N(BR('wheelSec', 0.2), 0.2)) turnTo(b, -1, dt);
+          if (run.t >= run.ts) {
+            run.state = 'charge'; run.tel = 0; b.facing = -1; b.y = run.y1;
+            run.cx0 = b.x; fx(world, run.id, b.x, b.y, { life: 0.5, dir: -1 });
+          }
+          return false;
+        }
+        if (run.state === 'charge') {
+          const px = b.x;
+          b.x -= run.speed * dt;
+          run.at = 0.5 * clamp01((run.cx0 - b.x) / Math.max(1, run.cx0 + half + 60));
+          if (!run.hit1) {
+            const res = strike(world, 'rect', { x0: b.x - half, x1: px + half, y0: run.y1 - run.w / 2, y1: run.y1 + run.w / 2 }, run.dmg, run.id,
+              { contact: true, instance: run.inst, knock: run.knock > 0 ? { x: -run.knock, y: 0 } : undefined });
+            if (landed(res)) run.hit1 = true;
+          }
+          if (b.x < -half - 60) {
+            if (run.stripes > 1) {
+              run.state = 'turn2'; run.st = 0; b.y = run.y2 != null ? run.y2 : b.y;
+            } else {
+              run.state = 'return'; run.st = 0; run.rx0 = b.x; run.ry0 = b.y;
+              const r = runnerOf(world), mid = (roadTop(world) + roadBot(world)) / 2;
+              run.edgeY = r.y < mid ? roadBot(world) - 18 : roadTop(world) + 28;
+            }
+          }
+          return false;
+        }
+        if (run.state === 'turn2') {
+          // off-screen left: wheel round onto the second stripe, then charge back right along it
+          run.st += dt;
+          turnTo(b, 1, dt);
+          if (run.y2 != null) b.y = run.y2;
+          const ready = run.st >= N(BR('wheelSec', 0.2), 0.2) && (!run.tg2 || !tgLive(run.tg2));
+          if (ready) { run.state = 'charge2'; b.facing = 1; run.cx0 = b.x; fx(world, run.id, b.x, b.y, { life: 0.5, dir: 1 }); }
+          return false;
+        }
+        if (run.state === 'charge2') {
+          const px = b.x, hx = bHoldX(b, world);
+          b.x = Math.min(hx, b.x + run.speed * dt);
+          run.at = 0.5 + 0.5 * clamp01((b.x - run.cx0) / Math.max(1, hx - run.cx0));
+          if (!run.hit2) {
+            const res = strike(world, 'rect', { x0: px - half, x1: b.x + half, y0: run.y2 - run.w / 2, y1: run.y2 + run.w / 2 }, run.dmg, run.id,
+              { contact: true, instance: run.inst + ':2', knock: run.knock > 0 ? { x: run.knock, y: 0 } : undefined });
+            if (landed(res)) run.hit2 = true;
+          }
+          if (b.x >= hx - 0.5) { if (run.warn2) cancelTg(run.warn2); b.mem.driftY = b.y; return true; }
+          return false;
+        }
+        if (run.state === 'return') {
+          // wheels back and overtakes the chariot along the road edge farthest from it, back to the hold point
+          run.st += dt;
+          const T = Math.max(0.3, N(a.returnSec, 2)), u = clamp01(run.st / T);
+          turnTo(b, 1, dt);
+          const hx = bHoldX(b, world);
+          b.x = lerp(run.rx0, hx, smooth(u));
+          const yIn = clamp01(u / 0.25), yOut = clamp01((u - 0.7) / 0.3);
+          const yHold = clamp(b.mem.driftY, lanes(world)[0] - 10, lanes(world)[2] + 10);
+          b.y = yOut > 0 ? lerp(run.edgeY, yHold, smooth(yOut)) : lerp(run.ry0, run.edgeY, smooth(yIn));
+          run.at = 0.5 + 0.5 * u;
+          if (u >= 1) { b.facing = 1; return true; }
+          return false;
+        }
+        return true;
+      },
+      abort(b, run) { if (run.warn2) cancelTg(run.warn2); },
+    };
+  }
+  /** Lobbed landing circles that leave a zone (Robe Toss, Black Blood, Kykeon Spill). */
+  function lobZoneSpec(opt) {
+    return {
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world), n = Math.max(1, Math.round(N(a.count, 1)));
+        const T = tsec(a, 1);
+        run.T = T;
+        const tr = lobTargets(world, r.x, r.y, n, N(a.spread, 90));
+        const tr0 = N(a.tele && a.tele.r, 60);
+        const hand = riderXY(b);
+        const dmg = N(a.damage, 10) * bDm(b, world);
+        const Z = a.zone || {};
+        const zs = zoneScale(b);
+        for (let i = 0; i < tr.length; i++) {
+          const p = tr[i];
+          lob(b, world, run, run.id, hand.x, hand.y, p.x, p.y, T, 110, { spin: opt.spin != null ? opt.spin : 8 });
+          bTele(b, world, run, {
+            shape: 'circle', x: p.x, y: p.y, r: tr0, delay: T,
+            onFire: (tg, w) => {
+              strike(w, 'circle', { x: p.x, y: p.y, r: tr0 }, dmg, run.id, { instance: run.inst });
+              fx(w, 'splash', p.x, p.y, { life: 0.35, r: tr0, hostile: true });
+              const dps = N(Z.dps, 0), tick = N(Z.tick, 0.5);
+              bZone(b, w, run, {
+                shape: 'circle', x: p.x, y: p.y, r: N(Z.r, tr0) * zs, life: N(Z.life, 3), tick,
+                tickDamage: dps > 0 ? dps * tick * bDm(b, w) : 0, slow: N(Z.slow, 0) || undefined,
+                kind: opt.zoneKind || run.id + '_zone', look: opt.look || 'cloud', status: opt.status,
+              });
+            },
+          });
+        }
+      },
+      update(b, run) { run.tel = clamp01(run.t / run.T) || 0.01; if (run.t >= run.T) { run.tel = 0; run.at = clamp01((run.t - run.T) / 0.3); } return run.t >= run.T + 0.3; },
+    };
+  }
+  /** A safe-lane pair of rollers (Rotten Apples, Spectral Riders): 2 lanes flash, the third gets the green chevron. */
+  function laneRollSpec(opt) {
+    return {
+      start(b, run, world) {
+        const a = run.a, w = VW(world);
+        const T = tsec(a, 1);
+        run.T = T;
+        const safe = Math.floor(rnd(world, 0, 3)) % 3;
+        run.lanes = [0, 1, 2].filter(i => i !== safe);
+        const L = lanes(world);
+        const x0 = opt.fromEdge ? w + 30 : frontX(b);
+        run.x0 = x0;
+        const travel = (x0 + 60) / Math.max(1, N(a.speed, 420));
+        for (let i = 0; i < run.lanes.length; i++) {
+          bTele(b, world, run, { shape: 'lane', lane: run.lanes[i], x: opt.fromEdge ? w + 10 : x0, y: L[run.lanes[i]], len: (opt.fromEdge ? w + 10 : x0) + 20, dir: -1, delay: T });
+        }
+        bInfo(b, world, run, { shape: 'lane', lane: safe, safe: true, x: opt.fromEdge ? w + 10 : x0, y: L[safe], len: (opt.fromEdge ? w + 10 : x0) + 20, dir: -1, delay: T, life: travel + 0.2 });
+        run.fired = false;
+      },
+      update(b, run, dt, world) {
+        const a = run.a;
+        if (!run.fired) {
+          run.tel = clamp01(run.t / run.T) || 0.01;
+          if (run.t < run.T) return false;
+          run.fired = true; run.tel = 0;
+          const L = lanes(world), dmg = N(a.damage, 14) * bDm(b, world);
+          for (let i = 0; i < run.lanes.length; i++) {
+            const rad = opt.radius != null ? opt.radius : N(a.r, N(a.width, 50) / 2);
+            const p = { kind: run.id, x: run.x0, y: L[run.lanes[i]], vx: -N(a.speed, 420), vy: 0, radius: rad, damage: dmg, life: 6, persist: !!opt.persist };
+            if (N(a.slow, 0) > 0) p.status = { slow: { frac: N(a.slow, 0.4), sec: N(a.slowSec, 1.5) } };
+            if (opt.color || a.color) p.color = opt.color || a.color;
+            bShot(b, world, run, p);
+          }
+        }
+        run.at = clamp01((run.t - run.T) / 0.5);
+        return run.t >= run.T + 0.5;
+      },
+    };
+  }
+  /** Summons from behind after a 0.8 s edge chevron (Dead Pack, Gate Howl). */
+  function summonSpec(opt) {
+    return {
+      noBeep: true,
+      start(b, run, world) {
+        const a = run.a;
+        run.n = Math.max(1, Math.round(N(a.count, 3))) + summonAdd(b);
+        run.pre = opt.preSec || 0;
+        run.T = run.pre + Math.max(0.8, N(dget('SPAWN.rules.edgeChevronSec', 0.8), 0.8));
+        run.spawned = false;
+        run.total = run.T + 0.5;
+        const L = lanes(world);
+        run.ys = [];
+        for (let i = 0; i < run.n; i++) run.ys.push(clampRoadY(world, L[i % 3] + (Math.floor(i / 3) % 2 ? 18 : -18) * (i >= 3 ? 1 : 0), 14));
+        run.edgeShown = false;
+      },
+      update(b, run, dt, world) {
+        if (!run.edgeShown && run.t >= run.pre) {
+          run.edgeShown = true;
+          const L = lanes(world);
+          for (let i = 0; i < 3; i++) bInfo(b, world, run, { shape: 'edge', x: 8, y: L[i], dir: 1, delay: run.T - run.pre, side: 'behind' });
+        }
+        if (opt.during) opt.during(b, run, dt, world);
+        run.tel = 0;
+        run.at = clamp01(run.t / run.total);
+        if (!run.spawned && run.t >= run.T) {
+          run.spawned = true;
+          for (let i = 0; i < run.n; i++) {
+            if (typeof world.spawnEnemy === 'function') {
+              try { world.spawnEnemy(opt.enemy || run.a.summon, -40 - i * 34, run.ys[i], { side: 'behind', summonedBy: b.id, noBudget: true }); } catch (err) { /* ignore */ }
+            }
+          }
+        }
+        return run.t >= run.total;
+      },
+    };
+  }
+
+  /* ================================================================== Deianira and Nessus (§7.3) */
+  SPECS.deianira = {
+    dart_fan: {
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world);
+        run.T = tsec(a, 0.8);
+        const offs = Array.isArray(a.offsets) ? a.offsets.slice(0, Math.max(1, N(a.count, 3))) : [0, -70, 70];
+        const extra = volleyAdd(b);
+        for (let i = 0; i < extra; i++) offs.push((r.y > (roadTop(world) + roadBot(world)) / 2 ? -1 : 1) * 140 * (1 + i));
+        const x0 = frontX(b);
+        run.lines = [];
+        for (let i = 0; i < offs.length; i++) {
+          const y = clamp(r.y + offs[i], roadTop(world) + 6, roadBot(world) - 6);
+          if (run.lines.some(q => Math.abs(q - y) < 20)) continue;
+          run.lines.push(y);
+          bTele(b, world, run, { shape: 'line', x: x0, y, x2: -20, y2: y, width: 10, delay: run.T });
+        }
+        run.x0 = x0; run.fired = false;
+      },
+      update(b, run, dt, world) {
+        const a = run.a;
+        if (!run.fired) {
+          run.tel = clamp01(run.t / run.T) || 0.01;
+          if (run.t < run.T) return false;
+          run.fired = true; run.tel = 0;
+          const dmg = N(a.damage, 10) * bDm(b, world), pd = N(a.poisonDps, 2) * bDm(b, world), ps = N(a.poisonSec, 3);
+          for (let i = 0; i < run.lines.length; i++) {
+            const p = { kind: 'dart_fan', x: run.x0, y: run.lines[i], vx: -N(a.speed, 600), vy: 0, radius: N(a.r, 5), damage: dmg, life: 4, projectile: true, status: { poison: { sec: ps } } };
+            p.update = function (q, dt2, w) { q._inv = N(runnerOf(w).invuln, 0); };
+            p.onHit = function (q, rr, w) { if (!(q._inv > 0) && N(rr && rr.invuln, 0) >= 0.3) addDot(w, 'dart_fan', pd, ps, run.inst + ':poison', 'poison'); };
+            bShot(b, world, run, p);
+          }
+        }
+        run.at = clamp01((run.t - run.T) / 0.4);
+        return run.t >= run.T + 0.4;
+      },
+    },
+    robe_toss: lobZoneSpec({ zoneKind: 'robe_toss_cloud', look: 'cloud', spin: 3 }),
+    black_blood: lobZoneSpec({ zoneKind: 'black_blood_puddle', look: 'puddle' }),
+    nessus_trample: chargeSpec(),
+    dead_pack: summonSpec({ enemy: 'vrykolakas' }),
+  };
+  makeBoss('deianira');
+
+  /* ================================================================== Atalanta and the Calydonian Boar (§7.4) */
+  /** Aimed volley along a line that stays up through it (Arrow Stream; Wand Bolts turn it toward the runner). */
+  function aimVolleySpec(opt) {
+    return {
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world);
+        run.T = tsec(a, 0.6);
+        run.n = Math.max(1, Math.round(N(a.count, 3))) + volleyAdd(b);
+        run.gap = N(a.gap, 0.45);
+        const o = riderXY(b);
+        run.ox = o.x; run.oy = clamp(o.y, skyTop(world), roadBot(world));
+        run.ang = angTo(run.ox, run.oy, r.x, r.y - 12);
+        run.turn = N(a.aimTurn, 0);
+        run.len = Math.max(400, VW(world) * 1.2);
+        const self = run;
+        const upd = function (tg, dt2, w) {
+          const rr = runnerOf(w), o2 = riderXY(b);
+          self.ox = o2.x; self.oy = clamp(o2.y, skyTop(w), roadBot(w));
+          if (self.turn > 0 || !self.locked) {
+            const want = angTo(self.ox, self.oy, rr.x, rr.y - 12);
+            if (self.turn > 0) self.ang += clamp(angNorm(want - self.ang), -self.turn * dt2, self.turn * dt2);
+            else if (self.t < self.T - 0.25) self.ang = want; else self.locked = true;
+          }
+          tg.x = self.ox; tg.y = self.oy; tg.angle = self.ang; tg.len = self.len; tg.x2 = undefined; tg.y2 = undefined;
+        };
+        run.upd = upd;
+        run.tg = bTele(b, world, run, { shape: 'line', x: run.ox, y: run.oy, angle: run.ang, len: run.len, width: 12, delay: run.T, update: upd });
+        run.shot = 0; run.next = run.T;
+      },
+      update(b, run, dt, world) {
+        const a = run.a;
+        if (run.t < run.T) { run.tel = clamp01(run.t / run.T) || 0.01; return false; }
+        run.tel = 0;
+        if (!run.hold) run.hold = bInfo(b, world, run, { shape: 'line', x: run.ox, y: run.oy, angle: run.ang, len: run.len, width: 12, delay: 0.01, life: run.gap * run.n + 0.1, update: run.upd });
+        while (run.shot < run.n && run.t >= run.next) {
+          const sp = N(a.speed, 700);
+          bShot(b, world, run, { kind: run.id, x: run.ox, y: run.oy, vx: Math.cos(run.ang) * sp, vy: Math.sin(run.ang) * sp, radius: N(a.r, 5), damage: N(a.damage, 10) * bDm(b, world), life: 3, projectile: true });
+          run.shot++; run.next += run.gap;
+        }
+        run.at = clamp01((run.t - run.T) / (run.gap * run.n + 0.2));
+        if (run.shot >= run.n && run.t >= run.next - run.gap + 0.2) { if (run.hold) cancelTg(run.hold); return true; }
+        return false;
+      },
+    };
+  }
+  SPECS.atalanta = {
+    arrow_stream: aimVolleySpec({}),
+    boar_rush: chargeSpec(),
+    thrall_dash: {
+      exclusive: true, moves: true, noBeep: true,
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world), L = lanes(world);
+        const far = Math.abs(L[0] - r.y) >= Math.abs(L[2] - r.y) ? L[0] : L[2];
+        const dy = far - b.y, d = Math.min(N(a.dist, 160), Math.abs(dy));
+        run.y0 = b.y; run.y1 = b.y + sgn(dy) * d;
+        if (d < 30) run.y1 = clamp(b.y + (b.y < (L[0] + L[2]) / 2 ? 1 : -1) * N(a.dist, 160), L[0] - 10, L[2] + 10);
+        run.T = Math.max(0.1, N(a.invulnSec, 0.4));
+        b.invuln = true;
+        fx(world, 'thrall_dash', b.x, b.y, { life: 0.4, color: '#5CF2D6' });
+        run.tel = 0;
+      },
+      update(b, run, dt) {
+        const u = clamp01(run.t / run.T);
+        b.y = lerp(run.y0, run.y1, smooth(u));
+        run.at = u; run.tel = 0;
+        if (u >= 1) { b.invuln = false; b.mem.driftY = b.y; b.mem.driftWait = 0.6; return true; }
+        return false;
+      },
+      abort(b) { b.invuln = false; },
+    },
+    rotten_apples: laneRollSpec({ radius: null }),
+    tusk_spear: {
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world);
+        run.T = tsec(a, 0.7);
+        const x0 = frontX(b);
+        run.x0 = x0;
+        run.ys = [clampRoadY(world, r.y, 8)];
+        const extra = volleyAdd(b);
+        for (let i = 0; i < extra; i++) run.ys.push(clampRoadY(world, r.y + (i % 2 ? 60 : -60) * (1 + Math.floor(i / 2)) * (r.y < (roadTop(world) + roadBot(world)) / 2 ? -1 : 1), 8));
+        for (let i = 0; i < run.ys.length; i++) bTele(b, world, run, { shape: 'line', x: x0, y: run.ys[i], x2: -20, y2: run.ys[i], width: 16, delay: run.T });
+        run.fired = false;
+      },
+      update(b, run, dt, world) {
+        const a = run.a;
+        if (!run.fired) {
+          run.tel = clamp01(run.t / run.T) || 0.01;
+          if (run.t < run.T) return false;
+          run.fired = true; run.tel = 0;
+          for (let i = 0; i < run.ys.length; i++) {
+            bShot(b, world, run, { kind: 'tusk_spear', x: run.x0, y: run.ys[i], vx: -N(a.speed, 900), vy: 0, radius: N(a.r, 8), damage: N(a.damage, 18) * bDm(b, world), life: 3, projectile: true });
+          }
+        }
+        run.at = clamp01((run.t - run.T) / 0.4);
+        return run.t >= run.T + 0.4;
+      },
+    },
+  };
+  makeBoss('atalanta');
+
+  /* ================================================================== Medea and the Drakon of Colchis (§7.5): the dragon fight */
+  function drk(b) { return (bossDef(b.id) || EMPTY); }
+  function drkAir(b) { return drk(b).air || EMPTY; }
+  /** The road point under the head: the neck cranes back over the shoulder, the head about 80 u ahead of the ground point. */
+  function headX(b) { return b.x + 80 * bk(b) * (b.facing < 0 ? -1 : 1); }
+  function tailBase(b) { return { x: b.x - N(drk(b).tailBase, 60) * bk(b) * (b.facing < 0 ? -1 : 1), y: b.y }; }
+  function groundBodyY(b) { return b.y - 72 * bk(b); }
+  function drkBurnLaneSec(b, a) {
+    const st1 = drk(b).stars && drk(b).stars.star1;
+    if (starsOf(b) >= 1 && st1 && st1.burnLaneSec != null) return N(st1.burnLaneSec, 2.5);
+    return N(a.burnLanes && a.burnLanes.sec, 1.5);
+  }
+  /** Fire Sweep and Twin Sweep: two flashed lanes from the head's x to the left edge, the third lane safe (§7.5). */
+  function sweepTele(b, world, run, safe, delay) {
+    const L = lanes(world), hx = run.headX;
+    run.flash = [0, 1, 2].filter(i => i !== safe);
+    for (let i = 0; i < run.flash.length; i++) {
+      bTele(b, world, run, { shape: 'lane', lane: run.flash[i], x: hx, y: L[run.flash[i]], len: hx + 10, dir: -1, delay });
+    }
+    bInfo(b, world, run, { shape: 'lane', lane: safe, safe: true, x: hx, y: L[safe], len: hx + 10, dir: -1, delay, life: run.S + 0.1 });
+    const h = laneH(world);
+    run.band = [L[run.flash[0]] - h / 2, L[run.flash[1]] + h / 2];
+    run.hit = false;
+  }
+  function sweepCheck(b, world, run) {
+    if (run.hit) return;
+    const r = runnerOf(world);
+    if (r.y >= run.band[0] && r.y <= run.band[1] && r.x < run.headX) {
+      const a = run.a;
+      const res = hurt(world, N(a.damage, 26) * bDm(b, world), run.id, { instance: run.inst, kind: 'dragon_fire', status: { burn: { sec: N(a.burnSec, 2) } } });
+      if (landed(res)) {
+        run.hit = true;
+        addDot(world, run.id, N(a.burnDps, 6) * bDm(b, world), N(a.burnSec, 2), run.inst + ':burn', 'burn');
+        fx(world, 'fire', r.x, r.y - 20, { life: 0.4, r: 20 });
+      }
+    }
+  }
+  function sweepSpec(twin) {
+    return {
+      exclusive: true, moves: true,
+      sound(b, run, world) {
+        const a = run.a, s = { tele: tsec(a, 1.2), breath: N(a.sweepSec, 1) };
+        if (twin) s.tele2 = twinSecond(world);
+        return s;
+      },
+      start(b, run, world) {
+        const a = run.a, m = b.mem;
+        run.T = tsec(a, 1.2); run.S = Math.max(0.2, N(a.sweepSec, 1));
+        let safe;
+        if (twin) safe = rng(world) < 0.5 ? 0 : 2;
+        else { m.fsAlt = !m.fsAlt; safe = m.fsAlt ? 0 : 2; }
+        run.safe = safe;
+        run.headX = clamp(headX(b), 40, VW(world) + 40);
+        b.sweepDir = safe === 0 ? 1 : -1;
+        sweepTele(b, world, run, safe, run.T);
+        run.state = 'tele1';
+        if (twin) {
+          b.pauseSpawns = true;
+          try { if (typeof world.pauseSpawns === 'function') world.pauseSpawns(run.T + run.S + 0.1); } catch (err) { /* ignore */ }
+        }
+      },
+      update(b, run, dt, world) {
+        const a = run.a;
+        if (run.state === 'tele1') {
+          run.tel = clamp01(run.t / run.T) || 0.01; run.at = 0;
+          if (run.t >= run.T) { run.state = 'sweep1'; run.s0 = run.t; run.tel = 0; }
+          return false;
+        }
+        if (run.state === 'sweep1') {
+          const u = clamp01((run.t - run.s0) / run.S);
+          run.tel = 0; run.at = twin ? 0.5 * u : u;
+          sweepCheck(b, world, run);
+          if (u < 1) return false;
+          if (!twin) {
+            // the swept lanes burn afterwards (not after a Twin Sweep, so its crossing is clean)
+            const B = a.burnLanes;
+            if (B) {
+              const L = lanes(world), hx = run.headX, zs = 1;
+              const life = drkBurnLaneSec(b, a);
+              for (let i = 0; i < run.flash.length; i++) {
+                bZone(b, world, run, {
+                  shape: 'rect', x: hx / 2, y: L[run.flash[i]], w: hx + 20, h: laneH(world) * zs, life, tick: N(B.tick, 0.5),
+                  tickDamage: N(B.dps, 8) * N(B.tick, 0.5) * bDm(b, world), kind: 'fire_sweep_lane', look: 'strip', status: { burn: { sec: 0.6 } },
+                });
+              }
+            }
+            run.state = 'tail'; run.s1 = run.t;
+            return false;
+          }
+          // Twin Sweep: the second telegraph starts as the first jet ends; the safe chevron moves to the opposite edge lane
+          run.T2 = twinSecond(world);
+          run.safe = 2 - run.safe;
+          sweepTele(b, world, run, run.safe, run.T2);
+          b.pauseSpawns = true;
+          try { if (typeof world.pauseSpawns === 'function') world.pauseSpawns(run.T2 + run.S + 0.1); } catch (err) { /* ignore */ }
+          run.state = 'tele2'; run.s1 = run.t;
+          return false;
+        }
+        if (run.state === 'tele2') {
+          run.tel = clamp01((run.t - run.s1) / run.T2) || 0.01; run.at = 0.5;
+          if (run.t - run.s1 >= run.T2) { run.state = 'sweep2'; run.s2 = run.t; run.tel = 0; }
+          return false;
+        }
+        if (run.state === 'sweep2') {
+          const u = clamp01((run.t - run.s2) / run.S);
+          run.tel = 0; run.at = Math.min(0.995, 0.5 + 0.5 * u);
+          sweepCheck(b, world, run);
+          if (u >= 1) { run.state = 'tail'; run.s1 = run.t; b.pauseSpawns = false; }
+          return false;
+        }
+        run.tel = 0; run.at = twin ? 0.995 : 1;
+        return run.t - run.s1 >= 0.25;
+      },
+      finish(b) { b.pauseSpawns = false; },
+      abort(b) { b.pauseSpawns = false; },
+    };
+  }
+  function twinSecond(world) {
+    const f = D() && D().twinSweepSecondTelegraph;
+    try { if (typeof f === 'function') return Math.max(minTele(), N(f(runnerMove(world)), 1)); } catch (err) { /* fall through */ }
+    return Math.min(2, Math.max(1, 150 / runnerMove(world)));
+  }
+  function drakonWingGust() {
+    return {
+      exclusive: true, moves: true,
+      start(b, run, world) {
+        const a = run.a, w = VW(world), rt = roadTop(world), rb = roadBot(world);
+        run.T = tsec(a, 0.9); run.G = Math.max(0.2, N(a.gustSec, 1.5));
+        bTele(b, world, run, { shape: 'band', x: w / 2, y: (rt + rb) / 2, len: w + 40, width: rb - rt, dir: -1, delay: run.T });
+        run.n = Math.max(0, Math.round(N(a.embers, 6))) + volleyAdd(b);
+        run.sent = 0; run.state = 'tele';
+      },
+      update(b, run, dt, world) {
+        const a = run.a, w = VW(world);
+        if (run.state === 'tele') {
+          run.tel = clamp01(run.t / run.T) || 0.01; run.at = 0;
+          if (run.t >= run.T) { run.state = 'gust'; run.g0 = run.t; run.tel = 0; fx(world, 'wing_gust', b.x, b.y, { life: run.G, r: 200, dir: -1 }); }
+          return false;
+        }
+        const g = run.t - run.g0, u = clamp01(g / run.G);
+        run.at = u;
+        if (g <= run.G) {
+          // 160 u/s to the left; ticks of zero damage carry the push through invulnerability
+          hurt(world, 0, run.id, { dot: true, instance: run.inst, knock: { x: -N(a.push, 160) * dt, y: 0 }, kind: 'gust' });
+          while (run.sent < run.n && g >= (run.sent + 0.5) * run.G / Math.max(1, run.n)) {
+            const y = rnd(world, roadTop(world) + 12, roadBot(world) - 12);
+            bShot(b, world, run, { kind: 'wing_gust_ember', x: w + 12, y, vx: -N(a.emberSpeed, 300), vy: rnd(world, -15, 15), radius: N(a.emberR, 6), damage: N(a.emberDamage, 8) * bDm(b, world), life: 5, projectile: true, source: run.id });
+            run.sent++;
+          }
+          return false;
+        }
+        return true;
+      },
+    };
+  }
+  SPECS.medea = {
+    fire_sweep: sweepSpec(false),
+    twin_sweep: sweepSpec(true),
+    tail_swipe: {
+      exclusive: true, moves: true,
+      can(b, a, world) { const tb = tailBase(b), r = runnerOf(world); return dist(tb.x, tb.y, r.x, r.y) <= N(a.proximity, 300); },
+      start(b, run, world) {
+        const a = run.a, k = bk(b), tb = tailBase(b), r = runnerOf(world);
+        run.T = tsec(a, 0.9);
+        let ang = angTo(tb.x, tb.y, r.x, r.y);
+        ang = Math.PI + clamp(angNorm(ang - Math.PI), -0.6, 0.6);
+        run.q = { x: tb.x, y: tb.y, r: N(a.tele && a.tele.r, 230) * k, r0: N(a.tele && a.tele.r0, 40) * k, angle: ang, spread: N(a.tele && a.tele.spread, 150) * DEG };
+        bTele(b, world, run, Object.assign({ shape: 'arc', delay: run.T }, run.q));
+        run.hit = false; run.L = Math.max(0.05, N(a.lashSec, 0.25));
+      },
+      update(b, run, dt, world) {
+        const a = run.a;
+        if (run.t < run.T) { run.tel = clamp01(run.t / run.T) || 0.01; run.at = 0; return false; }
+        run.tel = 0;
+        const s = run.t - run.T;
+        run.at = clamp01(s / 1.0);
+        if (s <= run.L + 1e-6 && !run.hit) {
+          const res = strike(world, 'arc', run.q, N(a.damage, 24) * bDm(b, world), run.id, { instance: run.inst, knock: { x: -N(a.knock, 220), y: 0 } });
+          if (landed(res)) run.hit = true;
+        }
+        if (s <= run.L && s + dt > run.L * 0.5 && !run.thud) { run.thud = true; shake(world, 0.2); }
+        return s >= 1.0;
+      },
+    },
+    sown_teeth: {
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world), w = VW(world), L = lanes(world);
+        run.T = tsec(a, 0.8);
+        const n = Math.max(1, Math.round(N(a.count, 3))) + summonAdd(b);
+        const hand = riderXY(b);
+        const dmg = N(a.damage, 10) * bDm(b, world);
+        const m = b.mem;
+        m.teeth = (m.teeth || []).filter(e => e && !e.dead);
+        for (let i = 0; i < n; i++) {
+          const lane = i < 3 ? i : Math.floor(rnd(world, 0, 3)) % 3;
+          const x = clamp(r.x + rnd(world, N(a.aheadMin, 120), N(a.aheadMax, 200)) + (i >= 3 ? 40 : 0), 40, w - 30);
+          const y = L[lane] + rnd(world, -12, 12);
+          lob(b, world, run, 'sown_teeth', hand.x, hand.y, x, y, run.T, 90, { spin: 10 });
+          bTele(b, world, run, {
+            shape: 'circle', x, y, r: N(a.tele && a.tele.r, 22), delay: run.T,
+            onFire: (tg, wd) => {
+              strike(wd, 'circle', { x, y, r: N(a.tele && a.tele.r, 22) }, dmg, run.id, { instance: run.inst });
+              fx(wd, 'dust', x, y, { life: 0.4, r: 24 });
+              m.teeth = (m.teeth || []).filter(e => e && !e.dead);
+              if (m.teeth.length < N(a.maxAlive, 6) && typeof wd.spawnEnemy === 'function') {
+                let e = null;
+                try { e = wd.spawnEnemy(a.summon || 'spartos', x, y, { summonedBy: b.id, noBudget: true, rise: true }); } catch (err) { e = null; }
+                if (e) m.teeth.push(e);
+              }
+            },
+          });
+        }
+      },
+      update(b, run) { run.tel = clamp01(run.t / run.T) || 0.01; if (run.t >= run.T) { run.tel = 0; run.at = clamp01((run.t - run.T) / 0.3); } return run.t >= run.T + 0.3; },
+    },
+    take_off: {
+      transition: true, moves: true, noBeep: true,
+      start(b, run, world) {
+        const a = run.a, m = b.mem;
+        run.T = Math.max(0.3, N(a.sec, 1));
+        run.x0 = b.x; run.by0 = groundBodyY(b);
+        b.invuln = !!(a.invuln !== false);
+        fx(world, 'take_off', b.x, b.y, { life: run.T, r: 160 });
+        m.air = 0;
+      },
+      update(b, run, dt, world) {
+        const m = b.mem, A = drkAir(b), u = clamp01(run.t / run.T);
+        m.air = smooth(u);
+        b.x = lerp(run.x0, airIdleX(b, world), smooth(u));
+        m.bodyY = lerp(run.by0, (N(A.yMin, 110) + N(A.yMax, 170)) / 2, smooth(u));
+        b.y = approach(b.y, clampRoadY(world, runnerOf(world).y, 20), N(A.shadowFollow, 60) * dt);
+        turnTo(b, 1, dt);
+        run.tel = 0; run.at = u;
+        if (u >= 1) { b.invuln = false; m.air = 1; return true; }
+        return false;
+      },
+      abort(b) { b.invuln = false; },
+      finish(b) { b.invuln = false; },
+    },
+    strafing_run: {
+      exclusive: true, moves: true,
+      sound(b, run) { return { tele: tsec(run.a, 1.2), breath: 1.3 }; },
+      start(b, run, world) {
+        const a = run.a, w = VW(world), k = bk(b), m = b.mem;
+        run.C = Math.max(0.1, N(a.climbSec, 0.6));
+        run.T = tsec(a, 1.2);
+        run.x0 = b.x; run.by0 = N(m.bodyY, 140);
+        run.hx = w - 60 * k;
+        // the hang at the right edge sits at the low end of the flight band, so its head (craned up on the long
+        // neck) stays in view (DESIGN: "head and one wing in view")
+        run.hangY = N(drkAir(b).yMax, 170) - 15;
+        run.state = 'climb';
+        run.hit = false;
+      },
+      update(b, run, dt, world) {
+        const a = run.a, w = VW(world), k = bk(b), m = b.mem, A = drkAir(b);
+        const r = runnerOf(world);
+        if (run.state === 'climb') {
+          const u = clamp01(run.t / run.C);
+          b.x = lerp(run.x0, run.hx, smooth(u));
+          m.bodyY = lerp(run.by0, run.hangY, smooth(u));
+          b.y = approach(b.y, clampRoadY(world, r.y, 20), N(A.shadowFollow, 60) * dt);
+          turnTo(b, -1, dt);
+          run.tel = 0.01; run.at = 0;
+          if (u >= 1) {
+            run.state = 'tele'; run.t0 = run.t;
+            run.sy = clampRoadY(world, r.y, 30);
+            run.syFrom = b.y;
+            run.width = N(a.tele && a.tele.width, 60);
+            bTele(b, world, run, { shape: 'stripe', x: 0, y: run.sy, width: run.width, dir: -1, delay: run.T });
+          }
+          return false;
+        }
+        if (run.state === 'tele') {
+          const u = clamp01((run.t - run.t0) / run.T);
+          run.tel = u || 0.01; run.at = 0;
+          b.facing = -1;
+          b.y = lerp(run.syFrom, run.sy, smooth(u));
+          m.bodyY = run.hangY + Math.sin(run.t * 3) * 4;
+          if (u >= 1) {
+            run.state = 'dive'; run.d0 = run.t; run.dx0 = b.x; run.dby = m.bodyY; run.tel = 0;
+            const endX = -130 * k - 10;
+            const diveT = (run.dx0 - endX) / Math.max(1, N(a.diveSpeed, 750));
+            const B = a.burnStripe || {};
+            const self = run;
+            run.burn = bZone(b, world, run, {
+              shape: 'rect', x: run.dx0, y: run.sy, w: 1, h: run.width, life: diveT + N(B.sec, 2), tick: N(B.tick, 0.5),
+              tickDamage: N(B.dps, 8) * N(B.tick, 0.5) * bDm(b, world), kind: 'strafing_run_burn', look: 'strip', status: { burn: { sec: 0.6 } },
+              update(z) {
+                if (self.state !== 'dive') return;
+                const xa = clamp(b.x, -20, w + 20), xb = clamp(self.dx0, -20, w + 20);
+                z.x = (xa + xb) / 2; z.w = Math.max(1, xb - xa);
+              },
+            });
+            run.diveT = diveT;
+          }
+          return false;
+        }
+        if (run.state === 'dive') {
+          const px = b.x;
+          b.x -= N(a.diveSpeed, 750) * dt;
+          b.y = run.sy;
+          b.facing = -1;
+          const dv = run.t - run.d0;
+          m.bodyY = lerp(run.dby, run.sy - 150 * k, smooth(dv / 0.25));
+          run.at = Math.min(0.59, 0.59 * clamp01(dv / Math.max(0.1, run.diveT)));
+          if (!run.hit) {
+            const res = strike(world, 'rect', { x0: b.x - 60 * k, x1: px + 60 * k, y0: run.sy - run.width / 2, y1: run.sy + run.width / 2 }, N(a.damage, 22) * bDm(b, world), run.id,
+              { instance: run.inst, kind: 'dragon_fire', status: { burn: { sec: 1 } } });
+            if (landed(res)) run.hit = true;
+          }
+          if (b.x < -130 * k) {
+            const rY = A.returnY || [80, 110];
+            run.state = 'bank'; run.b0 = run.t; run.ry = rnd(world, N(rY[0], 80), N(rY[1], 110));
+            run.edge = bInfo(b, world, run, { shape: 'edge', x: 8, y: run.ry, dir: 1, delay: 0.01, life: N(a.offscreenMax, 0.6) });
+          }
+          return false;
+        }
+        if (run.state === 'bank') {
+          // banks round off screen; with the last of the dive and the first of the way back it is out of view for at
+          // most offscreenMax (0.6 s), and an edge chevron shows where it will come back
+          const bt = run.t - run.b0, off = Math.max(0.1, N(a.offscreenMax, 0.6) - 0.2);
+          turnTo(b, 1, dt);
+          m.bodyY = approach(m.bodyY, run.ry, 600 * dt);
+          b.y = approach(b.y, clampRoadY(world, r.y, 20), N(A.shadowFollow, 60) * dt);
+          run.at = 0.6;
+          if (bt >= off) { run.state = 'back'; b.facing = 1; m.bodyY = run.ry; run.bx0 = b.x; run.hidden = true; }
+          return false;
+        }
+        if (run.state === 'back') {
+          // flies back right along the top of the sky band at 450 u/s, in view and hittable through its shadow
+          const ax = airIdleX(b, world);
+          b.x = Math.min(ax, b.x + N(a.returnSpeed, 450) * dt);
+          b.facing = 1;
+          m.bodyY = run.ry;
+          b.y = approach(b.y, clampRoadY(world, r.y, 20), N(A.shadowFollow, 60) * dt);
+          run.at = 0.6 + 0.4 * clamp01((b.x - run.bx0) / Math.max(1, ax - run.bx0));
+          return b.x >= ax - 0.5;
+        }
+        return true;
+      },
+      abort(b, run) { if (run.burn) { run.burn.life = Math.min(N(run.burn.life, 0), 0.5); } },
+    },
+    wing_gust: drakonWingGust(),
+    crash_landing: {
+      transition: true, moves: true,
+      start(b, run, world) {
+        const a = run.a, k = bk(b), m = b.mem, r = runnerOf(world);
+        run.T = tsec(a, 1.0);
+        run.tx = bHoldX(b, world); run.ty = clampRoadY(world, r.y, 20);
+        run.x0 = b.x; run.y0 = b.y; run.by0 = N(m.bodyY, 140);
+        run.R = N(a.tele && a.tele.r, 120) * k;
+        bTele(b, world, run, { shape: 'circle', x: run.tx, y: run.ty, r: run.R, delay: run.T });
+        run.landed = false;
+      },
+      update(b, run, dt, world) {
+        const a = run.a, m = b.mem, k = bk(b);
+        if (run.t < run.T) {
+          const u = clamp01(run.t / run.T);
+          b.x = lerp(run.x0, run.tx, smooth(u));
+          b.y = lerp(run.y0, run.ty, smooth(u));
+          m.air = 1 - u * u;
+          m.bodyY = lerp(run.by0, run.ty - 72 * k, u * u);
+          turnTo(b, 1, dt);
+          run.tel = u || 0.01; run.at = 0.7 * u;
+          return false;
+        }
+        if (!run.landed) {
+          run.landed = true;
+          b.x = run.tx; b.y = run.ty; m.air = 0; m.bodyY = groundBodyY(b);
+          strike(world, 'circle', { x: run.tx, y: run.ty, r: run.R }, N(a.damage, 20) * bDm(b, world), run.id, { instance: run.inst });
+          shake(world, N(a.shake, 0.6));
+          fx(world, 'explosion', run.tx, run.ty, { life: 0.6, r: run.R, color: '#8C6A4A' });
+          b.wounded = true;
+          m.driftY = b.y; m.driftWait = 1;
+        }
+        run.tel = 0;
+        run.at = 0.7 + 0.3 * clamp01((run.t - run.T) / 0.4);
+        return run.t >= run.T + 0.4;
+      },
+    },
+    hecate_orbs: {
+      start(b, run, world) {
+        const a = run.a;
+        run.T = Math.max(minTele(), N(a.glowSec, 0.6));
+        homingVolley(b, world, run, a, Math.max(1, Math.round(N(a.count, 3))) + homingAdd(b), riderXY(b));
+      },
+      update(b, run) { run.tel = clamp01(run.t / run.T) || 0.01; if (run.t >= run.T) { run.tel = 0; run.at = clamp01((run.t - run.T) / 0.3); } return run.t >= run.T + 0.3; },
+    },
+  };
+  function drakonAirMove(b, world, dt) {
+    const m = b.mem, A = drkAir(b), r = runnerOf(world);
+    const ax = airIdleX(b, world);
+    const sp = m.ret ? 450 : N(BR('followSpeed', 60), 60);
+    b.x = approach(b.x, ax, sp * dt);
+    if (m.ret && Math.abs(b.x - ax) < 2) m.ret = false;
+    m.bob = N(m.bob, 0) + dt;
+    const yMin = N(A.yMin, 110), yMax = N(A.yMax, 170);
+    const target = lerp(yMin, yMax, 0.5 + 0.5 * Math.sin(m.bob * 0.9));
+    m.bodyY = approach(N(m.bodyY, target), target, (m.ret ? 220 : 60) * dt);
+    b.y = approach(b.y, clampRoadY(world, r.y, 20), N(A.shadowFollow, 60) * dt);
+    turnTo(b, 1, dt);
+  }
+  makeBoss('medea', {
+    init(b) {
+      const m = b.mem;
+      m.air = 1; m.bodyY = -160; m.fsAlt = false; m.teeth = [];
+      b.airborne = 1; b.wounded = false; b.sweepDir = 1; b.bodyY = m.bodyY;
+    },
+    enter(b, world, u) {
+      // drops in from the sky onto its road hold point
+      const m = b.mem, E = m.enter;
+      b.x = lerp(E.x0, bHoldX(b, world), u);
+      m.air = 1 - u;
+      m.bodyY = lerp(-160, groundBodyY(b), u);
+      b.facing = 1;
+      if (u >= 1) { m.air = 0; sfx(world, 'dragon_roar'); }
+    },
+    postX(b, world) { return N(b.mem.air, 0) > 0.5 ? airIdleX(b, world) : bHoldX(b, world); },
+    idle(b, world, dt) {
+      const m = b.mem;
+      if (N(m.air, 0) > 0.5) drakonAirMove(b, world, dt);
+      else { groundMove(b, world, dt); m.bodyY = groundBodyY(b); }
+    },
+    post(b, world) {
+      const m = b.mem, k = bk(b);
+      b.airborne = clamp01(N(m.air, 0));
+      b.bodyY = N(m.bodyY, groundBodyY(b));
+      b.alt = Math.max(0, groundBodyY(b) - b.bodyY) * b.airborne;
+      // hit circles: on the road the head circle (r 26, ×1.25) at the road point under the head; none in the air
+      if (b.airborne < 0.5 && !b.entering) {
+        const hc = m.headCircle || (m.headCircle = { x: 0, y: 0, r: 26, mult: 1.25, head: true });
+        hc.x = headX(b); hc.y = b.y; hc.r = N(drk(b).headRadius, 26) * k; hc.mult = N(drk(b).headMult, 1.25);
+        if (b.hitCircles.length !== 1 || b.hitCircles[0] !== hc) { b.hitCircles.length = 0; b.hitCircles.push(hc); }
+      } else if (b.hitCircles.length) b.hitCircles.length = 0;
+      // the art reads these from its draw state (core copies the common fields only)
+      const s = b._s;
+      if (s && typeof s === 'object') { s.bodyY = b.bodyY; s.sweepDir = b.sweepDir; s.wounded = !!b.wounded; }
+    },
+    defeat(b, world) { sfx(world, 'dragon_roar'); b.pauseSpawns = false; },
+  });
+
+  /* ================================================================== Circe and the Lion of Aiaia (§7.6) */
+  /** Lion Pounce, Scuttle Stomp and Triple Bite: the mount leaves its post to strike at telegraphed circles, then goes back. */
+  function backToPost(b, world, run, u) {
+    const hx = bHoldX(b, world);
+    b.x = lerp(run.bx0, hx, smooth(u));
+    b.y = lerp(run.by0, clamp(b.mem.driftY, lanes(world)[0] - 10, lanes(world)[2] + 10), smooth(u));
+  }
+  SPECS.circe = {
+    wand_bolts: aimVolleySpec({}),
+    lion_pounce: {
+      exclusive: true, moves: true,
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world), w = VW(world);
+        run.C = tsec(a, 0.9); run.L = Math.max(0.2, N(a.leapSec, 0.6)); run.R = Math.max(0.5, N(a.returnSec, 1.5));
+        run.tx = clamp(r.x, 30, w - 30); run.ty = clampRoadY(world, r.y, 20);
+        run.rad = N(a.tele && a.tele.r, 60);
+        // the landing circle stays up through the crouch and the leap
+        bTele(b, world, run, { shape: 'circle', x: run.tx, y: run.ty, r: run.rad, delay: run.C + run.L });
+        run.state = 'crouch';
+      },
+      update(b, run, dt, world) {
+        const a = run.a;
+        if (run.state === 'crouch') {
+          run.tel = clamp01(run.t / run.C) || 0.01; run.at = 0;
+          if (run.C - run.t <= N(BR('wheelSec', 0.2), 0.2)) turnTo(b, -1, dt);
+          if (run.t >= run.C) { run.state = 'leap'; run.lx0 = b.x; run.ly0 = b.y; b.facing = -1; run.tel = 0; }
+          return false;
+        }
+        if (run.state === 'leap') {
+          const u = clamp01((run.t - run.C) / run.L);
+          b.x = lerp(run.lx0, run.tx + 0.15 * bSize(b) * bk(b), u);
+          b.y = lerp(run.ly0, run.ty, u);
+          run.at = 0.3 * u;
+          if (u >= 1) {
+            strike(world, 'circle', { x: run.tx, y: run.ty, r: run.rad }, N(a.damage, 24) * bDm(b, world), run.id, { instance: run.inst, contact: true, knock: { x: -N(a.knock, 180), y: 0 } });
+            fx(world, 'lion_pounce', run.tx, run.ty, { life: 0.4, r: run.rad });
+            shake(world, 0.25);
+            run.state = 'back'; run.b0 = run.t; run.bx0 = b.x; run.by0 = b.y;
+          }
+          return false;
+        }
+        const u = clamp01((run.t - run.b0) / run.R);
+        turnTo(b, 1, dt);
+        backToPost(b, world, run, u);
+        run.at = 0.3 + 0.7 * u;
+        return u >= 1;
+      },
+    },
+    kykeon_spill: lobZoneSpec({ zoneKind: 'kykeon_spill_zone', look: 'puddle', spin: 6 }),
+    swine_hex: {
+      noBeep: true,
+      can(b, a) { return b.mem.T - N(b.mem.lastHex, -99) >= N(a.minGap, 6); },
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world);
+        run.T = tsec(a, 1.0);
+        b.mem.lastHex = b.mem.T;
+        const q = { x: r.x, y: r.y, r: N(a.tele && a.tele.r, 70) };
+        bTele(b, world, run, {
+          shape: 'circle', glyph: 'pig', x: q.x, y: q.y, r: q.r, delay: run.T,
+          onFire: (tg, w) => {
+            if (!runnerIn(w, 'circle', q)) return;
+            // a pig wearing the head key for 2 s: weapons stop (Shades keep firing), Move +20% (§4.0)
+            hurt(w, 0, run.id, { dot: true, instance: run.inst, status: { pig: { sec: N(a.pigSec, 2), moveBonus: N(a.moveBonus, 0.2), shadesKeepFiring: a.shadesKeepFiring !== false } } });
+            const rr = runnerOf(w);
+            fx(w, 'swine_hex', rr.x, rr.y - 20, { life: 0.5, r: 30 });
+          },
+        });
+      },
+      update(b, run) { run.tel = clamp01(run.t / run.T) || 0.01; if (run.t >= run.T) { run.tel = 0; run.at = clamp01((run.t - run.T) / 0.3); } return run.t >= run.T + 0.3; },
+    },
+    loom_snare: {
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world), w = VW(world), L = lanes(world);
+        run.T = tsec(a, 1.0);
+        const Z = a.zone || {}, zs = zoneScale(b);
+        const sw = N(Z.w, 190) * zs, sh = N(Z.h, 40) * zs;
+        const mine = laneOf(world, r.y);
+        const others = [0, 1, 2].filter(i => i !== mine);
+        const pick = [mine, others[Math.floor(rnd(world, 0, others.length)) % others.length]];
+        const n = Math.max(1, Math.round(N(a.strips, 2)));
+        for (let i = 0; i < Math.min(n, pick.length); i++) {
+          const lane = pick[i];
+          const cx = clamp(r.x + rnd(world, 30, 200), sw / 2 + 10, w - sw / 2 - 10);
+          const y = L[lane];
+          bTele(b, world, run, {
+            shape: 'stripe', x: cx + sw / 2, y, len: sw, width: sh, dir: -1, delay: run.T,
+            update: (tg, dt2, wd) => { if (Z.scrollWithRoad !== false) tg.x -= scrollSpeed(wd) * dt2; },
+            onFire: (tg, wd) => {
+              const tick = N(Z.tick, 0.5);
+              bZone(b, wd, run, {
+                shape: 'rect', x: tg.x - sw / 2, y, w: sw, h: sh, life: N(Z.life, 4), tick, tickDamage: N(Z.dps, 6) * tick * bDm(b, wd),
+                slow: N(Z.slow, 0.5), scrollWithRoad: Z.scrollWithRoad !== false, kind: 'loom_snare', look: 'loom',
+              });
+            },
+          });
+        }
+      },
+      update(b, run) { run.tel = clamp01(run.t / run.T) || 0.01; if (run.t >= run.T) { run.tel = 0; run.at = clamp01((run.t - run.T) / 0.3); } return run.t >= run.T + 0.3; },
+    },
+  };
+  makeBoss('circe');
+
+  /* ================================================================== Penthesilea and the Amazon Warhorse (§7.7) */
+  function labrysCenter(b) { return { x: b.x, y: b.y - 40 * bk(b) }; }
+  function labrysClear(L) {
+    for (let i = 0; i < L.axes.length; i++) { const p = L.axes[i]; if (p) { p.dead = true; p.life = 0; } }
+    L.axes.length = 0;
+    if (L.ring) { cancelTg(L.ring); L.ring = null; }
+  }
+  /** Whirling Labrys: always on, axes circle her at r 110 (3 rad/s), 14 per touch at most every 0.5 s; a thin red ring shows the reach. */
+  function labrysPost(b, world, dt) {
+    const m = b.mem;
+    const L = m.lab || (m.lab = { axes: [], ang: 0, cd: 0, ring: null, respawn: 0, phase: -1 });
+    const on = !b.entering && !b.defeated && Array.isArray(m.list) && m.list.indexOf('whirling_labrys') >= 0;
+    const a = on ? bAtk(b, 'whirling_labrys', b.phase) : null;
+    if (!a) { if (L.axes.length || L.ring) labrysClear(L); return; }
+    if (L.phase !== b.phase) { labrysClear(L); L.phase = b.phase; L.respawn = 0; }
+    const n = Math.max(1, Math.round(N(a.axes, 2))), R = N(a.r, 110);
+    L.ang += N(a.omega, 3) * dt;
+    const c = labrysCenter(b);
+    const tl = world && world.telegraphs;
+    if (!L.ring || L.ring.done || L.ring.cancelled || (Array.isArray(tl) && typeof world.telegraph === 'function' && tl.indexOf(L.ring) < 0)) {
+      L.ring = tele(world, {
+        shape: 'ring', thin: true, x: c.x, y: c.y, r: R + 2, r0: R - 2, width: 4, info: true, delay: 0.01, life: 1e9,
+        owner: b, boss: true, isBoss: true, attack: 'whirling_labrys', source: 'whirling_labrys', follow: b, fx: 0, fy: c.y - b.y, keepIfOwnerDies: false,
+      });
+    }
+    L.ring.fy = c.y - b.y;
+    for (let i = L.axes.length - 1; i >= 0; i--) if (!L.axes[i] || L.axes[i].dead) L.axes.splice(i, 1);
+    if (L.axes.length < n) {
+      L.respawn -= dt;
+      if (L.respawn <= 0) {
+        L.respawn = 0.5;
+        while (L.axes.length < n) {
+          const p = shot(world, {
+            kind: 'whirling_labrys', x: c.x, y: c.y, vx: 0, vy: 0, radius: N(a.axeR, 16), damage: 0, life: Infinity, noHit: true, attached: true,
+            spin: 12, owner: b, boss: true, attack: 'whirling_labrys', source: 'whirling_labrys',
+          });
+          L.axes.push(p);
+        }
+      }
+    }
+    const r = runnerOf(world), pad = N(r.radius, 16) * 0.6;
+    L.cd -= dt;
+    for (let i = 0; i < L.axes.length; i++) {
+      const p = L.axes[i], ang = L.ang + i * TAU / Math.max(1, L.axes.length);
+      p.x = c.x + Math.cos(ang) * R; p.y = c.y + Math.sin(ang) * R;
+      p.px = p.x; p.py = p.y;
+      if (L.cd <= 0) {
+        const ar = N(a.axeR, 16);
+        if (dist(p.x, p.y, r.x, r.y) <= ar + pad || dist(p.x, p.y, r.x, r.y - 24) <= ar + 12) {
+          const res = hurt(world, N(a.damage, 14) * bDm(b, world), 'whirling_labrys', { kind: 'whirling_labrys' });
+          if (landed(res)) L.cd = N(a.tick, 0.5);
+        }
+      }
+    }
+  }
+  SPECS.penthesilea = {
+    pelta_throw: {
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world);
+        run.T = tsec(a, 0.7);
+        run.y = clampRoadY(world, r.y, 10);
+        run.x0 = frontX(b);
+        run.range = N(a.range, 380);
+        run.wd = 2 * N(a.r, 18);
+        bTele(b, world, run, { shape: 'line', x: run.x0, y: run.y, x2: run.x0 - run.range, y2: run.y, width: run.wd, delay: run.T });
+        run.fired = false;
+      },
+      update(b, run, dt, world) {
+        const a = run.a;
+        if (!run.fired) {
+          run.tel = clamp01(run.t / run.T) || 0.01;
+          if (run.t < run.T) return false;
+          run.fired = true; run.tel = 0;
+          const sp = N(a.speed, 650), x0 = run.x0, range = run.range;
+          run.hold = bInfo(b, world, run, { shape: 'line', x: x0, y: run.y, x2: x0 - range, y2: run.y, width: run.wd, delay: 0.01, life: 2 * range / sp + 0.2 });
+          run.sh = bShot(b, world, run, {
+            kind: 'pelta_throw', x: x0, y: run.y, vx: -sp, vy: 0, radius: N(a.r, 18), damage: N(a.damage, 18) * bDm(b, world), life: 2 * range / sp + 1.5,
+            persist: true, spin: 15, projectile: true,
+            update(q) {
+              if (!q.back && q.x <= x0 - range) { q.back = true; q.vx = sp; }
+              if (q.back && q.x >= frontX(b)) { q.dead = true; }
+            },
+          });
+        }
+        run.at = clamp01((run.t - run.T) / 1.2);
+        if (!run.sh || run.sh.dead || run.t > run.T + 4) { if (run.hold) cancelTg(run.hold); return true; }
+        return false;
+      },
+    },
+    warhorse_charge: chargeSpec(),
+    spectral_riders: laneRollSpec({ fromEdge: true }),
+    queens_cry: {
+      noBeep: true,
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world);
+        run.T = tsec(a, 1.0);
+        const ox = frontX(b), oy = b.y;
+        run.q = { x: ox, y: oy, angle: angTo(ox, oy, r.x, r.y), spread: N(a.tele && a.tele.spread, 120) * DEG, len: N(a.tele && a.tele.r, 420) };
+        bTele(b, world, run, Object.assign({ shape: 'cone', delay: run.T }, run.q));
+        run.fired = false;
+      },
+      update(b, run, dt, world) {
+        const a = run.a;
+        if (!run.fired) {
+          run.tel = clamp01(run.t / run.T) || 0.01;
+          if (run.t < run.T) return false;
+          run.fired = true; run.tel = 0;
+          bShot(b, world, run, Object.assign({ kind: 'queens_cry', vx: 0, vy: 0, radius: 1, damage: 0, life: 0.5, noHit: true, fixedAngle: true }, run.q, { r: run.q.len }));
+          shake(world, 0.25);
+          if (runnerIn(world, 'cone', run.q)) {
+            // pushed 160 u toward the pursuers and shaken (+20% damage taken) for 3 s; no damage
+            hurt(world, 0, run.id, { dot: true, instance: run.inst, knock: { x: -N(a.push, 160), y: 0 }, status: { vuln: { bonus: N(a.vuln, 0.2), sec: N(a.vulnSec, 3), kind: 'queens_cry' } } });
+          }
+        }
+        run.at = clamp01((run.t - run.T) / 0.6);
+        return run.t >= run.T + 0.6;
+      },
+    },
+  };
+  makeBoss('penthesilea', {
+    post(b, world, dt) { labrysPost(b, world, dt); },
+    defeat(b) { if (b.mem && b.mem.lab) labrysClear(b.mem.lab); },
+  });
+
+  /* ================================================================== Ariadne and the Minotaur (§7.8) */
+  SPECS.ariadne = {
+    horn_charge: chargeSpec(),
+    double_charge: chargeSpec({ stripes: 2 }),
+    thread_snare: {
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world);
+        run.T = tsec(a, 0.8);
+        const o = riderXY(b);
+        run.ox = o.x; run.oy = Math.max(skyTop(world), o.y);
+        run.ex = r.x; run.ey = r.y - 12;
+        const self = run;
+        run.tg = bTele(b, world, run, {
+          shape: 'line', x: run.ox, y: run.oy, x2: run.ex, y2: run.ey, width: 14, delay: run.T,
+          update(tg) {
+            const rr = runnerOf(world), o2 = riderXY(b);
+            self.ox = o2.x; self.oy = Math.max(skyTop(world), o2.y);
+            if (self.t < self.T - 0.3) { self.ex = rr.x; self.ey = rr.y - 12; }
+            tg.x = self.ox; tg.y = self.oy; tg.x2 = self.ex; tg.y2 = self.ey;
+          },
+        });
+        run.state = 'aim';
+      },
+      update(b, run, dt, world) {
+        const a = run.a, r = runnerOf(world);
+        if (run.state === 'aim') {
+          run.tel = clamp01(run.t / run.T) || 0.01;
+          if (run.t < run.T) return false;
+          run.tel = 0;
+          const onLine = segDist2(r.x, r.y - 12, run.ox, run.oy, run.ex, run.ey) <= Math.pow(7 + N(r.radius, 16), 2);
+          if (!onLine) { fx(world, 'miss', run.ex, run.ey, { life: 0.3 }); run.state = 'miss'; run.m0 = run.t; return false; }
+          // bound: at most 90 u from where they stood for 1.5 s, 6 dps; shooting the knot cuts it
+          run.state = 'bound'; run.b0 = run.t;
+          run.ax = r.x; run.ay = r.y;
+          run.B = Math.max(0.2, N(a.bindSec, 1.5));
+          const hp = N(a.knotHp, 30) * diffHp(world);
+          const self = run;
+          const pR = { x: run.ox, y: run.oy }, pQ = { x: r.x, y: r.y - 14 };
+          run.knot = bShot(b, world, run, {
+            kind: 'thread_snare', x: (pR.x + pQ.x) / 2, y: (pR.y + pQ.y) / 2, vx: 0, vy: 0, radius: N(a.knotR, 10), damage: 0, life: run.B + 0.1,
+            noHit: true, shootable: true, hp, maxHp: hp, attached: true, points: [pR, pQ],
+            update(q, dt2, wd) {
+              const o2 = riderXY(b), rr = runnerOf(wd);
+              pR.x = o2.x; pR.y = Math.max(skyTop(wd), o2.y); pQ.x = rr.x; pQ.y = rr.y - 14;
+              q.x = (pR.x + pQ.x) / 2; q.y = (pR.y + pQ.y) / 2; q.vx = 0; q.vy = 0;
+              shootCheck(q, wd);
+            },
+            onBreak() { self.cut = true; },
+          });
+          hurt(world, 0, run.id, { dot: true, instance: run.inst, status: { leash: { sec: run.B, x: run.ax, y: run.ay, r: N(a.leash, 90) } } });
+          addDot(world, run.id, N(a.dps, 6) * bDm(b, world), run.B, run.inst + ':thread', 'thread', () => self.cut || self.done);
+          return false;
+        }
+        if (run.state === 'miss') { run.at = clamp01((run.t - run.m0) / 0.3); return run.t - run.m0 >= 0.3; }
+        // bound
+        const bt = run.t - run.b0;
+        run.at = clamp01(bt / run.B);
+        if (run.cut || bt >= run.B) {
+          if (run.knot) { run.knot.dead = true; run.knot.life = 0; }
+          if (run.cut) fx(world, 'spark', r.x, r.y - 30, { life: 0.3, r: 14 });
+          return true;
+        }
+        const dx = r.x - run.ax, dy = r.y - run.ay, d = Math.sqrt(dx * dx + dy * dy), lim = N(a.leash, 90);
+        if (d > lim && d > 0) {
+          const over = d - lim, k = Math.min(900, over * 14);
+          hurt(world, 0, run.id, { dot: true, instance: run.inst, knock: { x: -dx / d * k * dt, y: -dy / d * k * dt } });
+        }
+        return false;
+      },
+    },
+    star_shards: {
+      start(b, run, world) {
+        const a = run.a, o = riderXY(b);
+        run.T = Math.max(minTele(), N(a.tele && a.tele.sec, N(a.glowSec, 0.6)));
+        run.cx = o.x; run.cy = o.y - 20 * bk(b);
+        bTele(b, world, run, { shape: 'circle', x: run.cx, y: run.cy, r: N(a.tele && a.tele.r, 30), delay: run.T, follow: b, fx: run.cx - b.x, fy: run.cy - b.y });
+        run.fired = false;
+      },
+      update(b, run, dt, world) {
+        const a = run.a;
+        if (!run.fired) {
+          run.tel = clamp01(run.t / run.T) || 0.01;
+          if (run.t < run.T) return false;
+          run.fired = true; run.tel = 0;
+          const o = riderXY(b), cx = o.x, cy = o.y - 20 * bk(b);
+          const n = Math.max(1, Math.round(N(a.count, 10))) + volleyAdd(b), sp = N(a.speed, 300), a0 = rnd(world, 0, TAU / n);
+          for (let i = 0; i < n; i++) {
+            const ang = a0 + i * TAU / n;
+            bShot(b, world, run, { kind: 'star_shards', x: cx, y: cy, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, radius: N(a.r, 6), damage: N(a.damage, 8) * bDm(b, world), life: 4, spin: 8, projectile: true });
+          }
+        }
+        run.at = clamp01((run.t - run.T) / 0.4);
+        return run.t >= run.T + 0.4;
+      },
+    },
+    labyrinth_walls: {
+      start(b, run, world) {
+        const a = run.a, w = VW(world), L = lanes(world), lh = laneH(world);
+        run.T = tsec(a, 1.2);
+        const scroll = Math.max(40, scrollSpeed(world));
+        const g0 = rng(world) < 0.5 ? 0 : 2;
+        const nW = Math.max(1, Math.round(N(a.walls, 2)));
+        run.walls = [];
+        for (let i = 0; i < nW; i++) {
+          const gap = i % 2 === 0 ? g0 : 2 - g0;
+          const cov = [0, 1, 2].filter(q => q !== gap);
+          const delay = run.T + i * N(a.wallGap, 260) / scroll;
+          const wall = { i, cov, y: (L[cov[0]] + L[cov[1]]) / 2, h: Math.abs(L[cov[1]] - L[cov[0]]) + lh, delay, spawned: false };
+          run.walls.push(wall);
+          for (let j = 0; j < cov.length; j++) {
+            const tg = bTele(b, world, run, { shape: 'lane', lane: cov[j], x: w + 10, y: L[cov[j]], len: 150, dir: -1, delay });
+            if (j === 0) tg.onFire = (q, wd) => { spawnWall(b, wd, run, wall); };
+          }
+        }
+      },
+      update(b, run) {
+        run.tel = clamp01(run.t / run.T) || 0.01;
+        if (run.t >= run.T) { run.tel = 0; run.at = clamp01((run.t - run.T) / 0.4); }
+        return run.walls.every(q => q.spawned) && run.t >= run.T + 0.4;
+      },
+    },
+  };
+  /** A stone wall segment over 2 lanes: scrolls with the road, 15 + push 120 on touch, breakable (120 HP × H(D)). */
+  function spawnWall(b, world, run, wall) {
+    if (wall.spawned) return;
+    wall.spawned = true;
+    const a = run.a, w = VW(world);
+    const hp = N(a.wallHp, 120) * diffHp(world);
+    const scroll = Math.max(40, scrollSpeed(world));
+    const ww = 36;
+    bShot(b, world, run, {
+      kind: 'labyrinth_walls', x: w + ww / 2, y: wall.y, vx: 0, vy: 0, w: ww, h: wall.h, width: ww, height: wall.h, radius: ww / 2,
+      damage: 0, life: (w + 260) / scroll + 3, noHit: true, scrollWithRoad: a.scrollWithRoad !== false, shootable: true, hp, maxHp: hp, fixedAngle: true, angle: 0,
+      update(q, dt, wd) {
+        q._cd = N(q._cd, 0) - dt;
+        shootCheck(q, wd);
+        if (q.dead || q._cd > 0) return;
+        const r = runnerOf(wd), pad = N(r.radius, 16) * 0.6;
+        if (Math.abs(r.x - q.x) <= q.w / 2 + pad && Math.abs(r.y - q.y) <= q.h / 2 + pad) {
+          const res = hurt(wd, N(a.damage, 15) * bDm(b, wd), 'labyrinth_walls', { contact: true, knock: { x: -N(a.push, 120), y: 0 }, instance: run.inst + ':w' + wall.i, kind: 'labyrinth_walls' });
+          if (res !== null) q._cd = 0.5;
+        }
+      },
+      onBreak(q, wd) { fx(wd, 'explosion', q.x, q.y, { life: 0.5, r: 40, color: '#9A8A70' }); },
+    });
+  }
+  makeBoss('ariadne');
+
+  /* ================================================================== Pandora and the Jar of Ills (§7.9) */
+  const LID_GLOW = { plague_rain: '#8FA67A', frost_breath: '#BFE3FF', chaos_spirits: '#9B6BD6' };
+  SPECS.pandora = {
+    jar_wisps: {
+      start(b, run, world) {
+        const a = run.a;
+        run.T = Math.max(minTele(), N(a.glowSec, 0.6));
+        homingVolley(b, world, run, a, Math.max(1, Math.round(N(a.count, 4))) + homingAdd(b), riderXY(b));
+      },
+      update(b, run) { run.tel = clamp01(run.t / run.T) || 0.01; if (run.t >= run.T) { run.tel = 0; run.at = clamp01((run.t - run.T) / 0.3); } return run.t >= run.T + 0.3; },
+    },
+    woe_swarm: {
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world), Z = a.zone || {};
+        run.T = tsec(a, 1.0);
+        const x = r.x, y = r.y, R = N(a.tele && a.tele.r, 70);
+        bTele(b, world, run, {
+          shape: 'circle', x, y, r: R, delay: run.T,
+          onFire: (tg, wd) => {
+            bZone(b, wd, run, { shape: 'circle', x, y, r: N(Z.r, R) * zoneScale(b), life: N(Z.life, 3), tick: N(Z.tick, 0.5), tickDamage: N(Z.tickDamage, 6) * bDm(b, wd), kind: 'woe_swarm', look: 'woe' });
+          },
+        });
+      },
+      update(b, run) { run.tel = clamp01(run.t / run.T) || 0.01; if (run.t >= run.T) { run.tel = 0; run.at = clamp01((run.t - run.T) / 0.3); } return run.t >= run.T + 0.3; },
+    },
+    scuttle_stomp: {
+      exclusive: true, moves: true,
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world), L = lanes(world), w = VW(world);
+        run.T = tsec(a, 0.9); run.R = Math.max(0.5, N(a.returnSec, 1.5));
+        const ly = L[laneOf(world, r.y)], gap = N(a.gap, 100);
+        run.rad = N(a.tele && a.tele.r, 50);
+        const n = Math.max(1, Math.round(N(a.stomps, 2)));
+        run.cs = [];
+        for (let i = 0; i < n; i++) run.cs.push({ x: clamp(r.x + (i - (n - 1) / 2) * gap, 30, w - 30), y: ly });
+        for (let i = 0; i < run.cs.length; i++) bTele(b, world, run, { shape: 'circle', x: run.cs[i].x, y: run.cs[i].y, r: run.rad, delay: run.T });
+        const maxX = Math.max.apply(null, run.cs.map(q => q.x));
+        run.tx = maxX + 0.36 * bSize(b) * bk(b); run.ty = ly;
+        run.x0 = b.x; run.y0 = b.y;
+        run.state = 'in';
+      },
+      update(b, run, dt, world) {
+        const a = run.a;
+        if (run.state === 'in') {
+          const u = clamp01(run.t / run.T);
+          run.tel = u || 0.01; run.at = 0;
+          b.x = lerp(run.x0, run.tx, smooth(u)); b.y = lerp(run.y0, run.ty, smooth(u));
+          if (u >= 1) {
+            for (let i = 0; i < run.cs.length; i++) {
+              strike(world, 'circle', { x: run.cs[i].x, y: run.cs[i].y, r: run.rad }, N(a.damage, 20) * bDm(b, world), run.id, { instance: run.inst, contact: true });
+              fx(world, 'dust', run.cs[i].x, run.cs[i].y, { life: 0.4, r: run.rad });
+            }
+            shake(world, 0.2);
+            run.state = 'stomp'; run.s0 = run.t; run.tel = 0;
+          }
+          return false;
+        }
+        if (run.state === 'stomp') {
+          const u = clamp01((run.t - run.s0) / 0.3);
+          run.at = 0.35 * u;
+          if (u >= 1) { run.state = 'back'; run.b0 = run.t; run.bx0 = b.x; run.by0 = b.y; }
+          return false;
+        }
+        const u = clamp01((run.t - run.b0) / run.R);
+        backToPost(b, world, run, u);
+        run.at = 0.35 + 0.65 * u;
+        return u >= 1;
+      },
+    },
+    lift_the_lid: {
+      start(b, run, world) {
+        const a = run.a, m = b.mem;
+        run.G = Math.max(minTele(), N(a.glowSec, 1.0));
+        const effs = Object.keys(a.effects || { plague_rain: 1, frost_breath: 1, chaos_spirits: 1 });
+        const pool = a.noRepeat === false ? effs : effs.filter(e => e !== m.lastLid);
+        run.eff = pool.length ? pool[Math.floor(rnd(world, 0, pool.length)) % pool.length] : effs[0];
+        m.lastLid = run.eff;
+        run.E = (a.effects && a.effects[run.eff]) || {};
+        const o = riderXY(b);
+        bInfo(b, world, run, { shape: 'circle', x: o.x, y: o.y + 20 * bk(b), r: 26, color: run.E.glow || LID_GLOW[run.eff] || '#FF3D7F', delay: run.G, follow: b, fx: o.x - b.x, fy: o.y + 20 * bk(b) - b.y, glow: run.eff });
+        run.started = false;
+      },
+      update(b, run, dt, world) {
+        const E = run.E;
+        if (!run.started) {
+          run.tel = clamp01(run.t / run.G) || 0.01;
+          if (run.t < run.G) return false;
+          run.started = true;
+          run.effT = lidEffect(b, world, run, run.eff, E);
+        }
+        const s = run.t - run.G;
+        run.tel = s < run.effT - 0.3 ? 0.99 : 0;
+        run.at = clamp01(s / Math.max(0.1, run.effT));
+        return s >= run.effT;
+      },
+    },
+  };
+  /** One of the lid's three ills; returns how long it runs before the attack ends. */
+  function lidEffect(b, world, run, eff, E) {
+    const r = runnerOf(world), w = VW(world);
+    if (eff === 'plague_rain') {
+      const T = tsec(E, 1.0), n = Math.max(1, Math.round(N(E.drops, 10))), spread = N(E.spread, 160), R = N(E.tele && E.tele.r, 30);
+      const dmg = N(E.damage, 12) * bDm(b, world);
+      for (let i = 0; i < n; i++) {
+        const d = i === 0 ? 0 : Math.sqrt(rng(world)) * spread, ang = rnd(world, 0, TAU);
+        const x = clamp(r.x + Math.cos(ang) * d, 20, w - 20), y = clampRoadY(world, r.y + Math.sin(ang) * d * 0.6, 10);
+        lob(b, world, run, 'plague_rain', x + rnd(world, -30, 30), y - 420, x, y, T, 0, { spin: 0 });
+        bTele(b, world, run, {
+          shape: 'circle', x, y, r: R, delay: T, attack: 'lift_the_lid', source: 'plague_rain',
+          onFire: (tg, wd) => { strike(wd, 'circle', { x, y, r: R }, dmg, 'plague_rain', { instance: run.inst }); fx(wd, 'splash', x, y, { life: 0.3, r: R, hostile: true }); },
+        });
+      }
+      return T + 0.2;
+    }
+    if (eff === 'frost_breath') {
+      const T = tsec(E, 1.0), ox = frontX(b), oy = b.y;
+      const q = { x: ox, y: oy, angle: angTo(ox, oy, r.x, r.y), spread: N(E.tele && E.tele.spread, 50) * DEG, len: N(E.tele && E.tele.r, 420) * zoneScale(b) };
+      bTele(b, world, run, Object.assign({
+        shape: 'cone', delay: T, source: 'frost_breath',
+        onFire: (tg, wd) => {
+          bShot(b, wd, run, Object.assign({ kind: 'frost_breath', vx: 0, vy: 0, radius: 1, damage: 0, life: 0.5, noHit: true, fixedAngle: true }, q, { r: q.len }));
+          strike(wd, 'cone', q, N(E.damage, 10) * bDm(b, wd), 'frost_breath', { instance: run.inst, status: { slow: { frac: N(E.slow, 0.5), sec: N(E.slowSec, 2) }, frost: { sec: N(E.slowSec, 2) } } });
+        },
+      }, q));
+      return T + 0.4;
+    }
+    const n = Math.max(1, Math.round(N(E.count, 4))) + homingAdd(b);
+    const sub = { id: run.id, own: run.own, shots: run.shots, inst: run.inst };
+    homingVolley(b, world, Object.assign(sub, { id: 'chaos_spirits' }), E, n, riderXY(b));
+    return Math.max(minTele(), N(E.glowSec, 0.6)) + 0.2;
+  }
+  makeBoss('pandora');
+
+  /* ================================================================== Orpheus and Cerberus (§7.10) */
+  SPECS.orpheus = {
+    note_ring: {
+      start(b, run, world) {
+        const a = run.a, o = riderXY(b);
+        run.G = Math.max(minTele(), N(a.glowSec, 0.6));
+        bInfo(b, world, run, { shape: 'glow', x: o.x, y: o.y, r: 18, delay: run.G, follow: b, fx: o.x - b.x, fy: o.y - b.y });
+        run.fired = false;
+      },
+      update(b, run, dt, world) {
+        const a = run.a;
+        if (!run.fired) {
+          run.tel = clamp01(run.t / run.G) || 0.01;
+          if (run.t < run.G) return false;
+          run.fired = true; run.tel = 0;
+          const r = runnerOf(world), cx = riderXY(b).x, cy = b.y;
+          const n = Math.max(1, Math.round(N(a.gaps, 3))), gw = N(a.gapDeg, 40) * DEG;
+          // one gap always lies within 30° of the runner's bearing: sometimes on it, sometimes a short step away
+          const near = N(a.gapNearRunnerDeg, 30) * DEG, mag = rnd(world, Math.min(near, gw / 4), near);
+          const g0 = angTo(cx, cy, r.x, r.y) + (rng(world) < 0.5 ? -mag : mag);
+          const gaps = [];
+          for (let i = 0; i < n; i++) { const c = g0 + i * TAU / n; gaps.push([c - gw / 2, c + gw / 2]); }
+          bRing(b, world, run, { x: cx, y: cy, r: 8, speed: N(a.speed, 260), maxR: N(a.maxR, 600), gaps, damage: N(a.damage, 12) * bDm(b, world), kind: 'note_ring' });
+        }
+        run.at = clamp01((run.t - run.G) / 0.4);
+        return run.t >= run.G + 0.4;
+      },
+    },
+    triple_bite: {
+      exclusive: true, moves: true,
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world), w = VW(world);
+        run.C = tsec(a, 0.9); run.Lg = 0.3; run.gap = N(a.snapGap, 0.2); run.R = Math.max(0.5, N(a.returnSec, 1.5));
+        run.tx = clamp(r.x, 80, w - 80); run.ty = clampRoadY(world, r.y, 20);
+        run.rad = N(a.tele && a.tele.r, 45);
+        const offs = (Array.isArray(a.offsets) ? a.offsets.slice() : [-70, 0, 70]).sort((p, q) => q - p);
+        const dmg = N(a.damage, 20) * bDm(b, world);
+        for (let i = 0; i < offs.length; i++) {
+          const x = run.tx + offs[i], y = run.ty, rad = run.rad;
+          bTele(b, world, run, {
+            shape: 'circle', x, y, r: rad, delay: run.C + run.Lg + i * run.gap,
+            onFire: (tg, wd) => { strike(wd, 'circle', { x, y, r: rad }, dmg, run.id, { instance: run.inst, contact: true }); fx(wd, 'bite', x, y - 10, { life: 0.25, r: rad }); },
+          });
+        }
+        run.n = offs.length;
+        run.jx = run.tx + Math.max(0, offs[0]) + 0.3 * bSize(b) * bk(b);
+        run.state = 'crouch';
+      },
+      update(b, run, dt, world) {
+        if (run.state === 'crouch') {
+          run.tel = clamp01(run.t / run.C) || 0.01; run.at = 0;
+          if (run.C - run.t <= N(BR('wheelSec', 0.2), 0.2)) turnTo(b, -1, dt);
+          if (run.t >= run.C) { run.state = 'lunge'; run.lx0 = b.x; run.ly0 = b.y; b.facing = -1; run.tel = 0; }
+          return false;
+        }
+        const s = run.t - run.C;
+        const bites = run.gap * Math.max(1, run.n);
+        if (run.state === 'lunge') {
+          const u = clamp01(s / run.Lg);
+          b.x = lerp(run.lx0, run.jx, smooth(u)); b.y = lerp(run.ly0, run.ty, smooth(u));
+          run.at = 0.12 * u;
+          if (u >= 1) run.state = 'bite';
+          return false;
+        }
+        if (run.state === 'bite') {
+          const u = clamp01((s - run.Lg) / bites);
+          run.at = 0.12 + 0.24 * u;
+          if (u >= 1) { run.state = 'back'; run.b0 = run.t; run.bx0 = b.x; run.by0 = b.y; }
+          return false;
+        }
+        const u = clamp01((run.t - run.b0) / run.R);
+        turnTo(b, 1, dt);
+        backToPost(b, world, run, u);
+        run.at = 0.36 + 0.64 * u;
+        return u >= 1;
+      },
+    },
+    skipping_note: {
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world);
+        run.T = tsec(a, 0.8);
+        run.y = clampRoadY(world, r.y, 25);
+        run.x0 = frontX(b);
+        bTele(b, world, run, { shape: 'stripe', x: run.x0, y: run.y, len: run.x0 + 20, width: N(a.tele && a.tele.width, 50), dir: -1, delay: run.T });
+        run.fired = false;
+      },
+      update(b, run, dt, world) {
+        const a = run.a;
+        if (!run.fired) {
+          run.tel = clamp01(run.t / run.T) || 0.01;
+          if (run.t < run.T) return false;
+          run.fired = true; run.tel = 0;
+          const sp = N(a.speed, 600), every = Math.max(20, N(a.every, 120)), R = N(a.blastR, 50), dmg = N(a.damage, 14) * bDm(b, world);
+          run.note = bShot(b, world, run, {
+            kind: 'skipping_note', x: run.x0, y: run.y, vx: -sp, vy: 0, radius: 10, damage: 0, life: (run.x0 + 80) / sp, noHit: true,
+            update(q, dt2, wd) {
+              q.trav = N(q.trav, 0) + sp * dt2;
+              q.next = N(q.next, every);
+              while (q.trav >= q.next) {
+                q.next += every;
+                const bx = q.x - sp * dt2 * 0.5, by = q.y;
+                strike(wd, 'circle', { x: bx, y: by, r: R }, dmg, run.id, { instance: run.inst });
+                bShot(b, wd, run, { kind: 'skipping_note_burst', x: bx, y: by, vx: 0, vy: 0, radius: R, r: R, damage: 0, life: 0.25, noHit: true });
+              }
+            },
+          });
+        }
+        run.at = clamp01((run.t - run.T) / 1.0);
+        return !run.note || run.note.dead || run.t > run.T + 4;
+      },
+    },
+    dirge_cone: {
+      start(b, run, world) {
+        const a = run.a, r = runnerOf(world);
+        run.T = tsec(a, 1.0);
+        const ox = frontX(b), oy = b.y;
+        run.q = { x: ox, y: oy, angle: angTo(ox, oy, r.x, r.y), spread: N(a.tele && a.tele.spread, 26) * DEG, len: N(a.tele && a.tele.r, 420) };
+        bTele(b, world, run, Object.assign({ shape: 'cone', delay: run.T }, run.q));
+        run.fired = false;
+      },
+      update(b, run, dt, world) {
+        const a = run.a;
+        if (!run.fired) {
+          run.tel = clamp01(run.t / run.T) || 0.01;
+          if (run.t < run.T) return false;
+          run.fired = true; run.tel = 0;
+          const Z = a.zone || {}, zs = zoneScale(b);
+          const len = N(Z.r, run.q.len) * zs, spr = N(Z.spread, 26) * DEG;
+          const rate = N(Z.sweepDegPerSec, 30) * DEG;
+          const off0 = angNorm(run.q.angle - Math.PI);
+          const st = { off: off0, dir: rng(world) < 0.5 ? -1 : 1 };
+          bZone(b, world, run, {
+            shape: 'cone', x: run.q.x, y: run.q.y, angle: run.q.angle, spread: spr, len, r: len, life: N(Z.life, 4), tick: N(Z.tick, 0.5),
+            tickDamage: N(Z.tickDamage, 8) * bDm(b, world), slow: N(Z.slow, 0.3), kind: 'dirge_cone', look: 'dirge',
+            update(z, dt2, wd) {
+              // sweeps up and down the road band at 30°/s, following Orpheus
+              if (!b.defeated && !b.dead) { z.x = frontX(b); z.y = b.y; }
+              const reach = 300;
+              const oT = angNorm(angTo(z.x, z.y, z.x - reach, roadTop(wd) + 8) - Math.PI);
+              const oB = angNorm(angTo(z.x, z.y, z.x - reach, roadBot(wd) - 8) - Math.PI);
+              const lo = Math.min(oT, oB), hi = Math.max(oT, oB);
+              st.off += st.dir * rate * dt2;
+              if (st.off > hi) { st.off = hi; st.dir = -1; } else if (st.off < lo) { st.off = lo; st.dir = 1; }
+              z.angle = Math.PI + st.off;
+            },
+          });
+        }
+        run.at = clamp01((run.t - run.T) / 0.5);
+        return run.t >= run.T + 0.5;
+      },
+    },
+    gate_howl: summonSpec({
+      enemy: 'hellhound', preSec: 0.4,
+      during(b, run, dt, world) {
+        const n = Math.max(1, Math.round(N(run.a.howls, 3)));
+        run.howl = N(run.howl, 0);
+        while (run.howl < n && run.t >= run.howl * 0.4) {
+          const o = riderXY(b);
+          fx(world, 'gate_howl', o.x - 30 * bk(b), o.y + 30 * bk(b), { life: 0.6, r: 90 });
+          run.howl++;
+        }
+      },
+    }),
+  };
+  makeBoss('orpheus');
+
+
+  /* ================================================================== exports */
+  G.FOES_IMPL = FOES;
+  G.BOSSES_IMPL = BOSSES;
+})();
