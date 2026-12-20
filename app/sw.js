@@ -1,4 +1,4 @@
-/* Betrayer's Chariot: the offline service worker for the Home Screen app.
+/* Betrayer's Road: the offline service worker for the Home Screen app.
  * Registered by ui.js only when the page is top-level on https (or localhost), never inside the claude.ai
  * artifact frame. It is loaded through ../sw.js (a one-line shim at the game's root), because a worker's scope
  * can only cover its own folder and below, and this one must cover index.html.
@@ -17,7 +17,7 @@
  *  - anything else (other hosts) is left to the network.
  */
 'use strict';
-const VERSION = 'chariot-2026-12-20-28883f36';
+const VERSION = 'chariot-2026-12-20-27cba951';
 const GAME_CACHE = VERSION + '-game';
 const FONT_CACHE = 'chariot-fonts-v2';
 // must match index.html's <link rel="stylesheet"> exactly (test/qa_app_native.js checks it)
@@ -34,6 +34,7 @@ const FILES = [
   'js/weapons.js',
   'js/foes.js',
   'js/core.js',
+  'js/gacha.js',
   'js/ui.js',
   'app/manifest.webmanifest',
   'app/icon-180.png',
@@ -128,7 +129,7 @@ async function gameFile(event) {
   } catch (e) {
     const hit = await cached();
     if (hit) return hit;
-    if (nav) return new Response('<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Betrayer\'s Chariot</title><body style="background:#5EC8FF;color:#1A1020;font:18px system-ui;padding:40px;text-align:center">The chariot needs one online start before it can ride offline.</body>', { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    if (nav) return new Response('<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Betrayer\'s Road</title><body style="background:#5EC8FF;color:#1A1020;font:18px system-ui;padding:40px;text-align:center">The road needs one online start before it can run offline.</body>', { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
     return Response.error();
   }
 }

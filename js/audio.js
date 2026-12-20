@@ -1,10 +1,11 @@
-/* BETRAYER'S CHARIOT: js/audio.js
+/* BETRAYER'S ROAD: js/audio.js
  * G.SFX: every sound effect and the procedural music, synthesised with WebAudio (DESIGN §13).
  * No audio files. Calls made before unlock() do nothing and create no AudioContext.
  *
  * Public (CONTRACT): unlock(), play(name, opts), music(trackId|null), setVolumes({master,sfx,music}),
  *                    setMuted(bool), isMuted().
  * RESTYLE §5.1 adds the hit, impact and heart sounds (table HIT below); `hurt` is redefined there, `hit` stays.
+ * DUEL §2.2, §3.10 and §4.7 add the stare-down, duel and Loom sounds (table DUEL_SFX below).
  * Hit sounds in the 'h' density group are thinned in volume (DENS_REF) and in count (DENS_CAP).
  * Extras (optional): stop(name) ends a looping sound; setMusicState({leg, runnerId, bossId, enemies, airborne});
  *                    isUnlocked(); names(); and test hooks _renderTest / _renderScript / _names / _state.
@@ -1112,6 +1113,126 @@ window.G = window.G || {};
     b.tone({ t: 0.05, type: 'triangle', f: 1480, d: 0.09, g: 0.26, a: 0.002 });
   }, { vol: 0.6, prio: 2, dens: 'p', gap: 0.04 });
   def('storm', (b) => b.ln({ c: 'w', g: 0.9, filt: LP(600), am: [0.2, 0.7] }), { loop: true, hold: 12.0, vol: 0.4, prio: 3 });
+
+  // ------------------------------------------------------------------ DUEL §2.2, §3.10: stare-down and duel sounds
+  // Every recipe is the DUEL.md table's; vol / prio / gap / dens as listed there. `pitch` opts scale every layer.
+  const DUEL_SFX = {
+    stare_sting: [(b) => { // taiko (sine 70 -> 45 Hz 300 ms + noise LP 500 Hz 120 ms), then a rising string chord
+      b.tone({ f: 70, f1: 45, d: 0.3, g: 1.0, a: 0.003 });
+      b.noise({ d: 0.12, g: 0.6, a: 0.001, filt: LP(500) });
+      [220, 262, 330].forEach((f, i) => b.tone({
+        t: 0.1, type: 'sawtooth', f, d: 0.9, g: 0.09, a: 0.25, sh: 'hold', r: 0.3, det: (i - 1) * 7, filt: LP(600, 3000, 0.8, 0.9),
+      }));
+      if (!b.rider) b.duck(0.5, 0.01, 0.6, 0.4);
+    }, { vol: 0.9, prio: 5, gap: 1 }],
+    stare_slam: [(b) => { // sine 55 Hz 250 ms + noise BP 1.2 kHz 60 ms + a metal clank (squares 410/593 Hz 120 ms)
+      b.tone({ f: 55, d: 0.25, g: 1.0, a: 0.003 });
+      b.noise({ d: 0.06, g: 0.7, a: 0.001, filt: BP(1200, 1.2) });
+      [410, 593].forEach((f, i) => b.tone({ type: 'square', f, d: 0.12, g: 0.1 - i * 0.03, a: 0.001, filt: BP(1200, 1.4) }));
+    }, { vol: 0.85, prio: 5, gap: 0.1 }],
+    stare_glint: [(b) => { // triangle 2640 Hz 120 ms + 3960 Hz at 40%, fast attack
+      b.tone({ type: 'triangle', f: 2640, d: 0.12, g: 0.5, a: 0.001 });
+      b.tone({ type: 'triangle', f: 3960, d: 0.12, g: 0.2, a: 0.001 });
+    }, { vol: 0.4, prio: 3, gap: 0.2 }],
+    stare_whoosh: [(b) => b.noise({ d: 0.26, g: 1.0, a: 0.04, sh: 'lin', filt: BP(3000, 1.4, 400) }), { vol: 0.5, prio: 3, gap: 0.3 }],
+    combo_swish: [(b) => b.noise({ d: 0.11, g: 1.0, a: 0.02, sh: 'lin', filt: BP(800, 1.6, 2400) }), { vol: 0.45, prio: 2, gap: 0.05, dens: 'h' }],
+    combo_final: [(b) => { // sub('hit_boss_big') + a whip crack (noise HP 5 kHz 15 ms)
+      b.sub('hit_boss_big', 0);
+      b.noise({ d: 0.015, g: 1.0, a: 0.0005, filt: HP(5000) });
+      b.tone({ f: 90, f1: 45, d: 0.12, g: 0.4, a: 0.002 });
+    }, { vol: 0.9, prio: 4, gap: 0.2 }],
+    clash: [(b) => { // bronze clang: squares 523/785/1180 Hz + inharmonic 1610 Hz, decay 600 ms, plus noise HP 4 kHz 40 ms
+      [[523, 0.11, 1], [785, 0.08, 0.85], [1180, 0.06, 0.7], [1610, 0.05, 0.55]].forEach(([f, g, dd]) =>
+        b.tone({ type: 'square', f, d: 0.6 * dd, g, a: 0.001, filt: LP(5000) }));
+      b.noise({ d: 0.04, g: 0.9, a: 0.0005, filt: HP(4000) });
+      if (!b.rider) b.duck(0.5, 0.005, 0.15, 0.3);
+    }, { vol: 0.95, prio: 5, gap: 0.15 }],
+    dash: [(b) => { // noise BP sweep 400 -> 2200 Hz 150 ms, plus sine 160 -> 90 Hz 80 ms
+      b.noise({ d: 0.15, g: 1.0, a: 0.02, sh: 'lin', filt: BP(400, 1.5, 2200) });
+      b.tone({ f: 160, f1: 90, d: 0.08, g: 0.5, a: 0.003 });
+    }, { vol: 0.45, prio: 2, gap: 0.1 }],
+    perfect_dodge: [(b) => { // sub('dash') + a reversed bell (triangle 1320 Hz swelling 200 ms)
+      b.sub('dash', 0);
+      b.tone({ type: 'triangle', f: 1320, d: 0.2, g: 0.35, sh: 'swell' });
+      b.tone({ type: 'triangle', f: 1980, d: 0.2, g: 0.12, sh: 'swell' });
+    }, { vol: 0.7, prio: 4, gap: 0.3 }],
+    poise_break: [(b) => { // glass and bronze: 6 sines 1.5-4 kHz, decays 100-300 ms, plus sine 60 Hz 400 ms
+      for (let i = 0; i < 6; i++) b.tone({ t: i * 0.008, f: 1500 + i * 500 + rnd(-80, 80), d: 0.1 + i * 0.04, g: 0.07, a: 0.001 });
+      b.tone({ f: 60, d: 0.4, g: 1.0, a: 0.003 });
+      b.tone({ f: 120, f1: 70, d: 0.12, g: 0.35, a: 0.002 });
+      if (!b.rider) b.duck(0.4, 0.01, 0.2, 0.4);
+    }, { vol: 1.0, prio: 5, gap: 0.5 }],
+    opening: [(b) => { // two triangles 660 -> 880 Hz, 90 ms each
+      b.tone({ type: 'triangle', f: 660, d: 0.09, g: 0.5, a: 0.002 });
+      b.tone({ t: 0.09, type: 'triangle', f: 880, d: 0.09, g: 0.5, a: 0.002 });
+    }, { vol: 0.4, prio: 3, gap: 0.5 }],
+    boss_swing: [(b) => b.noise({ d: 0.2, g: 1.2, a: 0.03, sh: 'lin', filt: LP(300, 1500) }), { vol: 0.55, prio: 3, gap: 0.15 }],
+    boss_strike_hit: [(b) => { // sine 90 -> 40 Hz 200 ms + noise BP 600 Hz 90 ms + crunch (square 140 Hz AM 40 Hz 80 ms)
+      b.tone({ f: 90, f1: 40, d: 0.2, g: 1.0, a: 0.002 });
+      b.noise({ d: 0.09, g: 0.8, a: 0.001, filt: BP(600, 1.3) });
+      b.tone({ type: 'square', f: 140, d: 0.08, g: 0.16, a: 0.002, am: [40, 0.9], filt: LP(1800) });
+    }, { vol: 0.9, prio: 5, gap: 0.1 }],
+    interrupt: [(b) => { // sub('block') + a falling saw 600 -> 200 Hz 150 ms
+      b.sub('block', 0);
+      b.tone({ type: 'sawtooth', f: 600, f1: 200, d: 0.15, g: 0.18, a: 0.002, filt: LP(2500) });
+    }, { vol: 0.7, prio: 4, gap: 0.2 }],
+    final_blow: [(b) => { // 300 ms rising swell, then sub 35 Hz 900 ms + glass (heart_shatter at 60%)
+      b.noise({ d: 0.3, g: 0.45, sh: 'swell', filt: HP(1500, 6000, 0.7, 0.3) });
+      b.tone({ t: 0.3, f: 35, d: 0.9, g: 1.0, a: 0.004 });
+      b.tone({ t: 0.3, f: 70, f1: 40, d: 0.25, g: 0.5, a: 0.002 });
+      b.sub('heart_shatter', 0.3, { vol: 0.6 });
+      if (!b.rider) b.duck(0.2, 0.05, 0.9, 0.6);
+    }, { vol: 1.0, prio: 5, gap: 1 }],
+    footstep: [(b) => { // noise LP 400 Hz 30 ms + sine 80 Hz 30 ms, pitch jitter 15%
+      b.noise({ d: 0.03, g: 2.2, a: 0.002, filt: LP(400) });
+      b.tone({ f: 80, d: 0.03, g: 1.5, a: 0.002 });
+    }, { vol: 0.12, prio: 1, gap: 0.12, dens: 'h', jitter: 0.15 }],
+    armor_clank: [(b) => { // squares 300/430 Hz 90 ms + noise HP 3 kHz 30 ms
+      [300, 430].forEach((f, i) => b.tone({ type: 'square', f, d: 0.09, g: 0.16 - i * 0.04, a: 0.001, filt: LP(3500) }));
+      b.noise({ d: 0.03, g: 0.7, a: 0.0005, filt: HP(3000) });
+    }, { vol: 0.5, prio: 3, gap: 0.15 }],
+    clash_cue: [(b) => b.tone({ type: 'triangle', f: 1760, d: 0.06, g: 0.5, a: 0.004 }), { vol: 0.3, prio: 2, gap: 0.4 }],
+
+    // ---- DUEL §4.7: the Loom of the Fates (all under 1 s except reveal_legendary)
+    loom_spin: [(b) => { // a wooden spindle whirr: square 120 -> 300 Hz, AM 18 -> 40 Hz, 300 ms
+      b.tone({ type: 'square', f: 120, f1: 300, d: 0.3, g: 0.2, a: 0.02, sh: 'hold', r: 0.08, filt: LP(1400), am: [26, 0.8, 'triangle'] });
+      b.noise({ d: 0.3, g: 0.25, a: 0.02, sh: 'hold', r: 0.08, filt: BP(900, 1.2, 1800), am: [30, 0.7] });
+    }, { vol: 0.6, prio: 3, gap: 0.25 }],
+    thread_drop: [(b) => b.tone({ type: 'triangle', f: 880, d: 0.2, g: 0.5, a: 0.002 }), { vol: 0.5, prio: 3, gap: 0.05 }],
+    urn_shake: [(b) => { // clay rattle: noise BP 900 Hz, 80 ms in jittered grains
+      for (let i = 0; i < 3; i++) b.noise({ t: i * 0.024 + rnd(0, 0.006), d: 0.026 + rnd(0, 0.01), g: 2.0, a: 0.001, filt: BP(900 * rnd(0.85, 1.15), 2) });
+    }, { vol: 0.5, prio: 3, gap: 0.1 }],
+    urn_burst: [(b) => { // heart_shatter's glass at 70% (layered here, so the length is fixed) plus a clay thump
+      for (let i = 0; i < 8; i++) b.tone({ t: i * 0.008, f: 2000 + i * 520 + rnd(-90, 90), d: 0.08 + i * 0.045, g: 0.05, a: 0.001 });
+      b.noise({ d: 0.3, g: 0.35, a: 0.001, filt: HP(3000) });
+      b.noise({ d: 0.46, g: 0.25, a: 0.002, sh: 'lin', filt: BP(1400, 0.8) });
+      b.tone({ f: 110, f1: 50, d: 0.2, g: 0.9, a: 0.002 });
+      b.noise({ d: 0.12, g: 0.6, a: 0.001, filt: LP(700) });
+    }, { vol: 0.85, prio: 5, gap: 0.3 }],
+    reveal_common: [(b) => L5.bell(b, 0, 660, [[1, 0.35, 1], [2.76, 0.08, 0.5]], 0.6, 1), { vol: 0.5, prio: 4, gap: 0.3 }],
+    reveal_rare: [(b) => {
+      L5.bell(b, 0, 660, [[1, 0.3, 1], [2.76, 0.06, 0.5]], 0.55, 1);
+      L5.bell(b, 0.14, 990, [[1, 0.3, 1], [2.76, 0.06, 0.5]], 0.6, 1);
+    }, { vol: 0.55, prio: 4, gap: 0.3 }],
+    reveal_epic: [(b) => [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+      b.tone({ t: i * 0.08, type: 'triangle', f, d: 0.45, g: 0.28, a: 0.003 });
+      b.tone({ t: i * 0.08, f: f * 2, d: 0.25, g: 0.06, a: 0.002 });
+    }), { vol: 0.6, prio: 4, gap: 0.3 }],
+    reveal_legendary: [(b) => { // a brass chord swell 220/277/330/440 Hz over 900 ms plus a cymbal
+      [220, 277.18, 329.63, 440].forEach((f, i) => b.tone({
+        type: 'sawtooth', f, d: 0.9, g: 0.08, a: 0.35, sh: 'hold', r: 0.35, det: (i & 1 ? 5 : -5), filt: LP(900, 2600, 0.7, 0.5),
+      }));
+      b.tone({ f: 110, d: 0.9, g: 0.45, a: 0.3, sh: 'hold', r: 0.35 });
+      b.noise({ t: 0.45, d: 0.85, g: 0.3, a: 0.003, filt: HP(6000) });
+      if (!b.rider) b.duck(0.5, 0.05, 0.8, 0.5);
+    }, { vol: 0.85, prio: 5, gap: 1 }],
+    dupe_convert: [(b) => [0, 0.07, 0.14].forEach((t, i) => b.sub('coin', t, { pitch: ST(5 + i * 4) })), { vol: 0.8, prio: 3, gap: 0.3 }],
+    ui_pull: [(b) => { // a short thread zip
+      b.noise({ d: 0.08, g: 1.0, a: 0.005, sh: 'lin', filt: BP(1500, 2, 5000) });
+      b.tone({ type: 'triangle', f: 1200, f1: 1800, d: 0.04, g: 0.2, a: 0.001 });
+    }, { vol: 0.5, prio: 3, gap: 0.08 }],
+  };
+  Object.keys(DUEL_SFX).forEach((n) => def(n, DUEL_SFX[n][0], DUEL_SFX[n][1]));
 
   // Names not in the tables: look them up in G.DATA and give them a fitting generic sound.
   const GENERIC = {

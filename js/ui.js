@@ -1,4 +1,4 @@
-/* Betrayer's Chariot: G.UI. Owner: UI builder.
+/* Betrayer's Road: G.UI. Owner: UI builder.
  * Boot, every DOM screen (title, story, level-up, boss intro, hand-off, pause, results, Temple, Sky of the
  * Fallen, settings, offline card), the DOM HUD in both layouts, save and load (localStorage + hosted store
  * + hot snapshot), the Offering Bowl, meta progression, RunConfig building, sound unlock and music per screen.
@@ -51,6 +51,8 @@ window.G = window.G || {};
       temple: ['M3 9.5 12 4l9 5.5v1.3H3zM5 12h2.2v6.5H5zM10.9 12h2.2v6.5h-2.2zM16.8 12H19v6.5h-2.2zM3 19.6h18V21H3z', 'fill'],
       sky: ['M12 2.5l1.8 5.6 5.9.1-4.8 3.5 1.8 5.7L12 14l-4.7 3.4 1.8-5.7-4.8-3.5 5.9-.1zM4 19.5l.7 1.7 1.8.1-1.4 1.1.5 1.8L4 23.1l-1.6 1.1.5-1.8-1.4-1.1 1.8-.1zM20 18l.5 1.3 1.4.1-1.1.8.4 1.4-1.2-.8-1.2.8.4-1.4-1.1-.8 1.4-.1z', 'fill'],
       settings: ['M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6zm8.6 5.1-1.9-.3a7 7 0 0 1-.6 1.5l1.1 1.6-1.9 1.9-1.6-1.1a7 7 0 0 1-1.5.6l-.3 1.9h-2.7l-.3-1.9a7 7 0 0 1-1.5-.6l-1.6 1.1-1.9-1.9 1.1-1.6a7 7 0 0 1-.6-1.5l-1.9-.3v-2.7l1.9-.3c.1-.5.3-1 .6-1.5L5.1 6.7 7 4.8l1.6 1.1c.5-.3 1-.5 1.5-.6l.3-1.9h2.7l.3 1.9c.5.1 1 .3 1.5.6L16.5 4.8l1.9 1.9-1.1 1.6c.3.5.5 1 .6 1.5l1.9.3z', 'fill'],
+      loom: ['M6 3h12v2.2H6zM6 18.8h12V21H6zM8 5.2h8l-1.2 3.3h-5.6zM8 18.8h8l-1.2-3.3h-5.6zM9.6 9.5h4.8v5H9.6zM3.5 11.2c2.6-1.6 4.4 1.6 6.1 0v1.6c-1.7 1.6-3.5-1.6-6.1 0z', 'fill'],
+      collection: ['M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z', 'fill'],
       back: ['M14.5 5 7.5 12l7 7', 'stroke'],
       close: ['M6 6l12 12M18 6 6 18', 'stroke'],
     };
@@ -826,26 +828,22 @@ window.G = window.G || {};
       bfThread(x, 412, 30, h.saddleX, h.saddleY - 22);
       x.save(); x.globalAlpha = 0.5; bfMist(x, 240, G0 - 2, 220, 0.35); x.restore();
     },
-    // 4. Alkaios kicks a skeleton off a bronze chariot; far ahead a woman rides a centaur
+    // 4. Alkaios runs on foot, his cloak streaming, dust at his heels; the horde behind; far ahead a woman rides a centaur
     (x) => {
       const G0 = BF.ground;
       x.fillStyle = BF.black; x.strokeStyle = BF.black;
-      // horses
-      bfHorse(x, 268, G0, 0.95, { dir: 1, gallop: 0.8 });
-      bfHorse(x, 250, G0, 0.95, { dir: 1, gallop: 0.1 });
-      // car and wheel
-      x.lineWidth = 2.4; x.beginPath(); x.moveTo(198, G0 - 40); x.lineTo(258, G0 - 34); x.stroke();
-      bfPoly(x, [148, G0 - 58, 202, G0 - 58, 206, G0 - 30, 146, G0 - 30]);
-      x.beginPath(); x.arc(176, G0 - 22, 22, 0, TAU); x.fill();
-      x.save(); x.strokeStyle = BF.clay; x.lineWidth = 1.3;
-      for (let i = 0; i < 8; i++) { const a = i * TAU / 8; x.beginPath(); x.moveTo(176, G0 - 22); x.lineTo(176 + Math.cos(a) * 18, G0 - 22 + Math.sin(a) * 18); x.stroke(); }
-      x.beginPath(); x.arc(176, G0 - 22, 18, 0, TAU); x.stroke();
+      // dust puffs kicked up behind his heels (clay-coloured, so they read on the black-figure ground)
+      x.save(); x.fillStyle = BF.clay; x.globalAlpha = 0.55;
+      [[150, G0 - 6, 11], [128, G0 - 12, 8], [110, G0 - 4, 13], [92, G0 - 14, 7]].forEach((d) => { x.beginPath(); x.arc(d[0], d[1], d[2], 0, TAU); x.fill(); });
       x.restore();
-      bfHuman(x, 180, G0 - 56, 1.05, { dir: -1, hood: true, club: false, legF: 1.5, legF2: 1.5, legB: -0.1, legB2: 0.1, armF: 2.6, armF2: 2.8, armB: 1.4, armB2: 1.0, lean: 3 });
-      // the skeleton tumbling off the back
-      x.save(); x.translate(110, G0 - 54); x.rotate(-0.9);
-      bfHuman(x, 0, 0, 0.92, { dir: -1, skeleton: true, thin: true, legF: 1.2, legB: -1.0, armF: 2.6, armB: -2.4 });
-      x.restore();
+      // the cloak streaming back from his shoulders (drawn first, behind the body)
+      bfPoly(x, [224, G0 - 60, 214, G0 - 66, 168, G0 - 62, 126, G0 - 48, 140, G0 - 40, 150, G0 - 46, 160, G0 - 38, 178, G0 - 48, 212, G0 - 50]);
+      bfIncise(x, [208, G0 - 60, 150, G0 - 52], 1.1);
+      bfIncise(x, [206, G0 - 55, 162, G0 - 46], 1.1);
+      // Alkaios mid-stride, leaning in, lion hood up, club over the shoulder
+      bfHuman(x, 214, G0, 1.12, { dir: 1, hood: true, club: true, legF: 1.25, legF2: 0.2, legB: -0.95, legB2: 1.35, armF: 1.6, armF2: 2.3, armB: -1.2, armB2: -2.0, lean: 7 });
+      // a skeleton lunging after him, a stride behind
+      bfHuman(x, 72, G0, 0.92, { dir: 1, skeleton: true, thin: true, spear: true, legF: 0.9, legF2: 0.2, legB: -0.8, legB2: 0.6, armF: 1.9, armF2: 1.6, lean: 5 });
       // far down the road: a woman riding a centaur, tied to the sky by a thread
       const c = bfHorse(x, 420, G0, 0.48, { dir: -1, gallop: 0.3, torso: true });
       bfRider(x, c.saddleX + 2, c.saddleY + 3, 0.46, { dir: -1, braid: true });
@@ -979,6 +977,7 @@ window.G = window.G || {};
     s.shortTurnings = !!s.shortTurnings;
     s.autopilot = !!s.autopilot;
     s.autoFire = !!s.autoFire;
+    s.swipeDash = s.swipeDash !== false;
     s.damageNumbers = s.damageNumbers !== false;
     s.touchSens = Math.round(clamp(num(s.touchSens, def.touchSens), 1, 1.6) * 100) / 100;
     if (isFresh && reducedMotion()) { s.shake = 'reduced'; s.flashes = 'reduced'; }
@@ -1024,6 +1023,9 @@ window.G = window.G || {};
       .map((r) => {
         const e = { drachmae: Math.max(0, num(r.drachmae, 0)), minutes: Math.max(0, num(r.minutes, 0)) };
         if (typeof r.id === 'string' && r.id) e.id = r.id;
+        // DUEL §4.1: the Fate Threads already granted for this run (earnFromRun pays only the difference)
+        if (num(r.threads, 0) > 0) e.threads = Math.floor(num(r.threads, 0));
+        if (num(r.threadFirsts, 0) > 0) e.threadFirsts = Math.floor(num(r.threadFirsts, 0));
         return e;
       }).slice(-5);
     out.seenBetrayal = {};
@@ -1039,6 +1041,14 @@ window.G = window.G || {};
       kills: Math.max(0, Math.floor(num(pr.kills, 0))), legs: Math.max(1, Math.floor(num(pr.legs, 1))), level: Math.max(1, Math.floor(num(pr.level, 1))),
       chain: Array.isArray(pr.chain) ? pr.chain.filter((x) => typeof x === 'string') : [], at: Math.max(0, num(pr.at, 0)),
     } : null;
+    if (out.pendingRun && typeof pr.startRunner === 'string' && (!known || known[pr.startRunner])) out.pendingRun.startRunner = pr.startRunner;
+    // DUEL §4.9: the Loom's state, the loadout and seenDuelTip (coerced, and an old save migrated once, by G.GACHA)
+    if (G.GACHA && typeof G.GACHA.normalize === 'function') {
+      try { G.GACHA.normalize(out, src); } catch (e) { warn('gacha normalize', e); }
+    } else {
+      ['gacha', 'loadout'].forEach((k) => { if (k in src) out[k] = clone(src[k]); });
+      out.seenDuelTip = !!src.seenDuelTip;
+    }
     return out;
   }
   const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -1064,6 +1074,7 @@ window.G = window.G || {};
     if (!isObj(other)) return false;
     const before = contentKey(save);
     save = merge3(tabBase, save, other);
+    restoreGacha();
     tabBase = normalize(other); tabBaseRaw = raw;
     return contentKey(save) !== before;
   }
@@ -1090,6 +1101,7 @@ window.G = window.G || {};
     if (!save) return;
     save.savedAt = Math.max(now(), num(save.savedAt, 0) + 1);
     writeLocal();
+    writeGachaBackup();
     hosted.dirty = true;
     if (force) hosted.force = true;
     pumpHosted();
@@ -1179,6 +1191,8 @@ window.G = window.G || {};
     O.pendingRun = [L.pendingRun, R.pendingRun].filter((p) => p && !done.has(p.id)).sort((a, b) => b.at - a.at)[0] || null;
     O.resetAt = Math.max(L.resetAt, R.resetAt);
     O.savedAt = Math.max(now(), L.savedAt + 1, R.savedAt + 1);
+    // DUEL §4.9: the Loom's counters add both sides' gains, pity takes the max, firsts the union, loadout the later `at`
+    if (G.GACHA && typeof G.GACHA.merge === 'function') { try { G.GACHA.merge(O, B, L, R); } catch (e) { warn('gacha merge', e); } }
     return fin(O);
   }
   /**
@@ -1195,6 +1209,7 @@ window.G = window.G || {};
       const x = b.runnerStats[rid], y = r.runnerStats[rid] || {};
       ADD_RS.forEach((k) => { x[k] = Math.min(num(x[k], 0), num(y[k], 0)); });
     }
+    if (G.GACHA && typeof G.GACHA.floor === 'function') { try { G.GACHA.floor(b, r); } catch (e) { warn('gacha floor', e); } }
     return b;
   }
   let refreshTimer = 0;
@@ -1207,7 +1222,9 @@ window.G = window.G || {};
     if (!isObj(next)) return;
     const before = contentKey(save);
     save = next;
+    if (restoreGacha()) { save.savedAt = Math.max(now(), num(save.savedAt, 0) + 1); hosted.dirty = true; }
     writeLocal();
+    writeGachaBackup();
     if (contentKey(save) !== before) adopted();
   }
 
@@ -1521,8 +1538,17 @@ window.G = window.G || {};
     }
     const oaths = {};
     RUNNER_IDS().forEach((rid) => { const l = oathLevel(rid); if (l > 0) oaths[rid] = l; });
+    // DUEL §4.6: the Loom's part (start runner, relics, hero stars, the offering, the starter floor)
+    let gc = null;
+    try { if (G.GACHA && typeof G.GACHA.runConfig === 'function') gc = G.GACHA.runConfig(save); } catch (e) { warn('gacha runConfig', e); gc = null; }
+    if (!isObj(gc)) gc = {};
+    const startRunner = typeof gc.startRunner === 'string' && runnerOf(gc.startRunner) ? gc.startRunner : FIRST();
     return {
-      startRunner: FIRST(),
+      startRunner,
+      variants: isObj(gc.variants) ? gc.variants : {},
+      stars: isObj(gc.stars) ? gc.stars : {},
+      charm: typeof gc.charm === 'string' ? gc.charm : null,
+      starterBossDmgFloor: num(gc.starterBossDmgFloor, num(D().GACHA && D().GACHA.starterBossDmgFloor, 1.4)),
       stats,
       runnerUpgrades: clone(save.runnerUpgrades) || {},
       metRunners: save.met.slice(),
@@ -1537,6 +1563,78 @@ window.G = window.G || {};
       settings: clone(save.settings),
     };
   }
+
+  /* ================================================================== */
+  /* The Loom of the Fates (DUEL §4): G.UI.ext for js/gacha.js, backup   */
+  /* ================================================================== */
+  const GACHA_OK = () => !!(G.GACHA && G.GACHA.screens);
+  const GACHA_BK_KEY = () => (D().GACHA && D().GACHA.backupKey) || 'myth_chase_gacha_backup';
+  let memGachaBk = null;
+  function readGachaBackup() {
+    try { const t = window.localStorage.getItem(GACHA_BK_KEY()); if (t) { const d = JSON.parse(t); if (isObj(d)) return d; } } catch (e) { /* memory below */ }
+    return memGachaBk;
+  }
+  /** After every commit: {gacha, loadout, seenDuelTip, savedAt} under its own key (§4.9, the stale-client guard). */
+  function writeGachaBackup() {
+    if (!save || !G.GACHA || typeof G.GACHA.backup !== 'function') return;
+    let b = null;
+    try { b = G.GACHA.backup(save); } catch (e) { b = null; }
+    if (!isObj(b)) return;
+    memGachaBk = b;
+    try { window.localStorage.setItem(GACHA_BK_KEY(), JSON.stringify(b)); } catch (e) { /* kept in memory */ }
+  }
+  function dropGachaBackup() {
+    memGachaBk = null;
+    try { window.localStorage.removeItem(GACHA_BK_KEY()); } catch (e) { /* ignore */ }
+  }
+  /**
+   * On every load and after every merge: an adopted copy with no gacha, fewer pulls or a lower rev than the local
+   * backup (an old build on another device wrote it) is re-merged with the backup. A reset newer than the backup wins.
+   */
+  function restoreGacha() {
+    if (!save || !G.GACHA || typeof G.GACHA.restoreFromBackup !== 'function') return false;
+    const bk = readGachaBackup();
+    if (!isObj(bk)) return false;
+    if (num(save.resetAt, 0) > num(bk.savedAt, 0)) return false;
+    try { return !!G.GACHA.restoreFromBackup(save, bk); } catch (e) { warn('gacha restore', e); return false; }
+  }
+  function gachaMutate(fn, hostedWrite) {
+    if (!save) return;
+    fn(save);
+    if (G.GACHA && typeof G.GACHA.normalize === 'function') { try { G.GACHA.normalize(save, clone(save)); } catch (e) { warn('gacha normalize', e); } }
+    commit(!!hostedWrite);
+  }
+  /** Back from a Loom screen: where it was opened from (params.from), else the title. */
+  function gachaBack() {
+    const from = curParams && curParams.from;
+    if (from === 'loom' && curScreen !== 'loom') { show('loom', { from: 'title' }); return; }
+    if (from === 'results' && run.lastResults) { show('results', run.lastResults); return; }
+    show('title');
+  }
+  /** RUN on the title or "Run Again" on the results: the loadout picker first when it has a choice to offer (§4.5). */
+  function runOrPick(from) {
+    let pick = false;
+    try { pick = !!(G.GACHA && typeof G.GACHA.pickerNeeded === 'function' && G.GACHA.pickerNeeded(save)); } catch (e) { pick = false; }
+    if (pick && GACHA_OK()) show('loadout', { from });
+    else startRun({});
+  }
+  const ext = {
+    getSave: () => save,
+    mutate: gachaMutate,
+    show: (id, params) => show(id, params || {}),
+    back: gachaBack,
+    makeCanvas: (w, h) => makeCanvas(w, h),
+    portraitCanvas: (id, size, opts) => portraitCanvas(id, size, size, opts || {}),
+    button: (label, cls, onClick) => button(label, cls, onClick),
+    el: (tag, cls, text) => el(tag, cls, text),
+    sfx: (name, opts) => sfx(name, opts),
+    coinShower: (n) => coinShower(null, Math.max(1, Math.min(24, num(n, 8)))),
+    toast: (text) => toast(text),
+    reducedMotion: () => reducedMotion(),
+    layout: () => (applyLayout.orient || ((window.innerHeight || 800) > (window.innerWidth || 400) ? 'portrait' : 'landscape')),
+    startRun: (opts) => startRun(opts || {}),
+    openRunnerCard: (rid) => { show('sky', {}); setTimeout(() => { try { openRunnerCard(rid); } catch (e) { /* the Sky alone */ } }, 0); },
+  };
 
   /* ================================================================== */
   /* DOM skeleton and screen manager                                     */
@@ -1582,6 +1680,7 @@ window.G = window.G || {};
     if (!screensEl) { screensEl = el('div'); screensEl.id = 'screens'; ui.appendChild(screensEl); }
     fxEl = document.getElementById('fx');
     if (!fxEl) { fxEl = el('div'); fxEl.id = 'fx'; ui.appendChild(fxEl); }
+    wireGachaScreens();
     SCREEN_IDS.forEach((id) => {
       const s = el('section', 'screen' + (SCREEN_LOOK[id] ? ' ' + SCREEN_LOOK[id] : ''));
       s.id = 'scr-' + id;
@@ -1591,6 +1690,20 @@ window.G = window.G || {};
       scr[id] = s;
     });
     buildHud();
+  }
+
+  /** DUEL §8.5: G.GACHA.screens (loom, collection, loadout) join the screen list as dim menu screens. */
+  function wireGachaScreens() {
+    if (!GACHA_OK()) return;
+    for (const id in G.GACHA.screens) {
+      const sc = G.GACHA.screens[id];
+      if (!sc || typeof sc.build !== 'function' || SCREEN_IDS.indexOf(id) >= 0) continue;
+      SCREEN_IDS.push(id);
+      SCREEN_LOOK[id] = 'dim';
+      MENU[id] = 1;
+      builders[id] = (root, p) => sc.build(root, p || {}, ext);
+      leavers[id] = () => { if (typeof sc.leave === 'function') sc.leave(); };
+    }
   }
 
   function show(id, params) {
@@ -1615,7 +1728,7 @@ window.G = window.G || {};
     if (id === 'title' && swUp.pending) setTimeout(applyUpdateIfSafe, 400);
   }
   function screenMusic(id, params) {
-    if (id === 'title' || id === 'story' || id === 'temple' || id === 'sky' || id === 'offline') music('title');
+    if (id === 'title' || id === 'story' || id === 'temple' || id === 'sky' || id === 'offline' || id === 'loom' || id === 'collection' || id === 'loadout') music('title');
     else if (id === 'settings' && !params.inRun) music('title');
     else if (id === 'results') music('results');
   }
@@ -1683,7 +1796,7 @@ window.G = window.G || {};
     root.appendChild(cv);
     const col = el('div', 'title-col');
     const head = el('div', 'title-head');
-    head.appendChild(el('h1', '', D().TITLE || "Betrayer's Chariot"));
+    head.appendChild(el('h1', '', D().TITLE || "Betrayer's Road"));
     head.appendChild(el('div', 'sub', D().SUBTITLE || 'Every rescue is a relay.'));
     head.appendChild(el('div', 'tag', D().TAGLINE || 'Run. Free them. Be betrayed. The thread goes on.'));
     col.appendChild(head);
@@ -1699,7 +1812,7 @@ window.G = window.G || {};
     badge.addEventListener('click', () => collectBowl(badge));
     titleArt.badge = badge; titleArt.badgeCv = bcv;
     foot.appendChild(badge);
-    const ride = button('Ride', 'primary ride', () => rideFromTitle());
+    const ride = button(save && save.runsPlayed >= 1 ? 'Run Again' : 'RUN', 'primary ride', () => rideFromTitle());
     ride.setAttribute('data-action', 'ride');
     foot.appendChild(ride);
     const row = el('div', 'title-row');
@@ -1715,6 +1828,14 @@ window.G = window.G || {};
     const tb = mk('temple', 'Temple', 'Temple', () => show('temple'), 'temple');
     const dot = el('i', 'dot hidden'); tb.appendChild(dot); titleArt.dot = dot;
     row.appendChild(tb);
+    if (GACHA_OK()) {
+      row.classList.add('five');
+      const GT = (D().GACHA && D().GACHA.text) || {};
+      const lb = mk('loom', GT.loom || 'Loom', GT.loomLong || 'The Loom of the Fates', () => show('loom', { from: 'title' }), 'loom');
+      const ld = el('i', 'dot gold hidden'); ld.setAttribute('data-dot', 'loom'); lb.appendChild(ld); titleArt.loomDot = ld;
+      row.appendChild(lb);
+      row.appendChild(mk('collection', GT.collection || 'Collection', GT.collectionLong || 'Collection', () => show('collection', { from: 'title' }), 'collection'));
+    }
     row.appendChild(mk('sky', 'Sky', 'Sky of the Fallen', () => show('sky'), 'sky'));
     row.appendChild(mk('settings', 'Settings', 'Settings', () => show('settings', {}), 'settings'));
     foot.appendChild(row);
@@ -1741,6 +1862,11 @@ window.G = window.G || {};
     titleArt.badge.setAttribute('aria-label', 'Collect ' + fmtInt(n) + ' drachmae from the Offering Bowl');
     paintBowl(titleArt.badgeCv, 34, bowlCap() > 0 ? save.bowl.pending / bowlCap() : 0);
     if (titleArt.dot) titleArt.dot.classList.toggle('hidden', !anyAffordable());
+    if (titleArt.loomDot) {
+      let on = false;
+      try { on = !!(G.GACHA && typeof G.GACHA.titleDot === 'function' && G.GACHA.titleDot(save)); } catch (e) { on = false; }
+      titleArt.loomDot.classList.toggle('hidden', !on);
+    }
   }
 
   function startTitleLoop() {
@@ -1765,7 +1891,7 @@ window.G = window.G || {};
     const x = cv.getContext('2d');
     if (!x) return;
     x.setTransform(r, 0, 0, r, 0, 0);
-    // RESTYLE: the cartoon third-person poster is core's idle scene on the game canvas behind (chariot from
+    // RESTYLE: the cartoon third-person poster is core's idle scene on the game canvas behind (the runner on foot from
     // behind, the next thrall boss ahead); this canvas only adds a soft scrim so the lettering reads on the sky
     if (G.CAM && G.Game) {
       x.clearRect(0, 0, w, h);
@@ -1813,7 +1939,7 @@ window.G = window.G || {};
     }
     x.restore();
   }
-  // Fallback title art: dusk on the road; Alkaios' chariot, the horde behind, Deianira in thrall ahead.
+  // Fallback title art: dusk on the road; Alkaios running on foot, the horde behind, Deianira in thrall ahead.
   const DUSK_STARS = Array.from({ length: 70 }, (_, i) => [((i * 97) % 100) / 100, ((i * 61) % 47) / 100, ((i * 13) % 10) / 10]);
   function fallbackTitle(x, w, h, t) {
     const hz = h * (h > w ? 0.62 : 0.66);
@@ -1856,18 +1982,14 @@ window.G = window.G || {};
     bfHorse(x, 40, 0, 0.6, { dir: 1, gallop: 0.5 + 0.5 * Math.sin(t * 6), horn: true, hornColor: BF.teal });
     bfHuman(x, 92, 0, 0.62, { dir: 1, skeleton: true, thin: true, spear: true, legF: 0.7 * Math.sin(t * 8), legB: -0.7 * Math.sin(t * 8) });
     bfHuman(x, 0, 0, 0.55, { dir: 1, skeleton: true, thin: true, shield: true, legF: -0.6 * Math.sin(t * 8), legB: 0.6 * Math.sin(t * 8) });
-    // the chariot
+    // Alkaios on foot, cloak streaming, the stride cycling
     x.save(); x.translate(0, bob);
-    bfHorse(x, 268, 0, 0.62, { dir: 1, gallop: 0.5 + 0.5 * Math.sin(t * 7) });
-    bfHorse(x, 254, 0, 0.62, { dir: 1, gallop: 0.5 - 0.5 * Math.sin(t * 7) });
-    x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineWidth = 1.8;
-    x.beginPath(); x.moveTo(214, -24); x.lineTo(252, -20); x.stroke();
-    bfPoly(x, [178, -36, 214, -36, 216, -18, 176, -18]);
-    x.beginPath(); x.arc(196, -13, 13, 0, TAU); x.fill();
-    x.save(); x.strokeStyle = '#E0A040'; x.lineWidth = 1;
-    for (let i = 0; i < 6; i++) { const a = i * TAU / 6 + t * 6; x.beginPath(); x.moveTo(196, -13); x.lineTo(196 + Math.cos(a) * 11, -13 + Math.sin(a) * 11); x.stroke(); }
+    const st = Math.sin(t * 9);
+    bfPoly(x, [221, -54, 212, -59, 170, -56 + 3 * st, 132, -44 + 5 * st, 146, -36, 156, -42, 166, -34, 180, -44, 210, -45]);
+    bfHuman(x, 214, 0, 1.0, { dir: 1, hood: true, club: true, legF: 0.2 + 0.95 * st, legF2: 0.6 - 0.4 * st, legB: 0.2 - 0.95 * st, legB2: 0.6 + 0.4 * st, armF: 1.2 - 0.6 * st, armF2: 2.0, armB: -0.9, armB2: -1.8, lean: 6 });
+    x.save(); x.fillStyle = BF.clay; x.globalAlpha = 0.45;
+    for (let i = 0; i < 3; i++) { const ph = (t * 3 + i / 3) % 1; x.beginPath(); x.arc(196 - ph * 60, -4 - ph * 8, 4 + ph * 8, 0, TAU); x.fill(); }
     x.restore();
-    bfHuman(x, 198, -34, 0.66, { dir: 1, hood: true, armF: 1.9, armF2: 1.6, armB: -0.4, legF: 0.15, legB: -0.15, lean: 2 });
     x.restore();
     // far ahead: Deianira on Nessus, on her thread
     const c = bfHorse(x, 420, -6, 0.36, { dir: 1, gallop: 0.5 + 0.5 * Math.sin(t * 6 + 1), torso: true });
@@ -1884,7 +2006,7 @@ window.G = window.G || {};
   }
   function rideNow() {
     if (save && !save.story.introSeen) show('story', { then: 'run' });
-    else startRun({});
+    else runOrPick('title');
   }
   const rideWait = { on: false, poll: 0, node: null };
   /** 'Fetching your save...' with 'Play anyway' under RIDE, for up to 4 s; the title itself never waits. */
@@ -2118,6 +2240,7 @@ window.G = window.G || {};
     tog('Short Turnings', 'shortTurnings', 'Always skip ahead to the betrayal');
     tog('Autopilot on by default', 'autopilot', 'Each run starts with AUTO on');
     tog('Auto-attack', 'autoFire', 'ATTACK and SPECIAL fire by themselves when a foe is in range');
+    tog('Swipe to dash', 'swipeDash', 'A quick swipe that starts a new touch dashes; a double-tap and Shift always do');
     range('Touch sensitivity', 'touchSens', 100, 160, 5, (v) => Math.round(v) / 100, (v) => Math.round(v * 100), (v) => '\u00d7' + v.toFixed(2));
     tog('Damage numbers', 'damageNumbers');
     const acts = el('div', 'acts');
@@ -2679,6 +2802,19 @@ window.G = window.G || {};
     hud.bFill = el('i');
     hud.bBar.appendChild(hud.bFill);
     hud.prog.appendChild(hud.bBar);
+    // DUEL §3.11: the poise (guard) bar under the boss bar, shown only in a duel
+    hud.poiseWrap = el('div', 'poise-wrap');
+    const crk = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    crk.setAttribute('viewBox', '0 0 14 14'); crk.setAttribute('class', 'crk'); crk.setAttribute('aria-hidden', 'true');
+    crk.innerHTML = '<path d="M7 1 5 6l3 1-2 6" fill="none" stroke="#1A1020" stroke-width="4" stroke-linejoin="round"/><path d="M7 1 5 6l3 1-2 6" fill="none" stroke="#FFC83D" stroke-width="1.8" stroke-linejoin="round"/>';
+    hud.poiseWrap.appendChild(crk);
+    hud.poise = el('div', 'poise');
+    hud.poise.setAttribute('aria-label', 'Boss guard');
+    hud.poiseFill = el('i');
+    hud.poise.appendChild(hud.poiseFill);
+    hud.poiseWrap.appendChild(hud.poise);
+    hud.poiseWrap.appendChild(el('span', 'brk', 'BREAK'));
+    hud.prog.appendChild(hud.poiseWrap);
     hud.xp = el('div', 'xbar');
     hud.xpFill = el('i');
     hud.xp.appendChild(hud.xpFill);
@@ -2835,7 +2971,8 @@ window.G = window.G || {};
     hud.rid = null; hud.bossKey = null; hud.bossT0 = null; hud.nextKey = null; hud.chainKey = ''; hud.btnKeys = {}; hud.heartsKey = ''; hud.heartLock = null; hud.hpLast = -1; hud.ultP = -1;
     heartFinish(false);
     releaseAllButtons();
-    hudEl.classList.remove('boss-on');
+    hudEl.classList.remove('boss-on', 'duel-on');
+    hud.poiseLast = -1; hud.poiseBroken = false;
     hudEl.querySelectorAll('.hud-banner, .skip-pill, .speech, .ult-cut').forEach((n) => n.remove());
     renderHearts(HEARTS_MAX(), HEARTS_MAX());
   }
@@ -2928,6 +3065,9 @@ window.G = window.G || {};
     // a held J key shows as a pressed ATTACK button too
     const down = !!held.attack || !!a.held;
     if (hud.btn.attack.node.classList.contains('down') !== down) hud.btn.attack.node.classList.toggle('down', down);
+    // DUEL §3.5: the gold rim while a clash window is open
+    const cue = !!(h.duel && h.duel.clashCue);
+    if (hud.btn.attack.node.classList.contains('clash-cue') !== cue) hud.btn.attack.node.classList.toggle('clash-cue', cue);
     // SPECIAL: cooldown sweep and the seconds left
     const s = bs.special || {};
     const scd = clamp(num(s.cd01, 0), 0, 1);
@@ -2958,6 +3098,23 @@ window.G = window.G || {};
     });
   }
 
+  /** The poise bar (a transform update at the HUD poll; no layout): width = poise, striped BREAK while broken. */
+  function renderPoise(b) {
+    if (!hud.poise) return;
+    const on = !!(b && b.duel);
+    if (hudEl.classList.contains('duel-on') !== on) hudEl.classList.toggle('duel-on', on);
+    if (!on) { hud.poiseLast = -1; hud.poiseBroken = false; return; }
+    const f = clamp(num(b.poise01, 0), 0, 1);
+    const broken = !!b.broken;
+    if (Math.abs(f - num(hud.poiseLast, -1)) > 0.002) { hud.poiseFill.style.transform = 'scaleX(' + f.toFixed(3) + ')'; hud.poiseLast = f; }
+    hud.poise.setAttribute('data-poise', f.toFixed(3));
+    if (broken !== !!hud.poiseBroken) {
+      hud.poiseBroken = broken;
+      hud.poise.classList.toggle('broken', broken);
+      if (broken && !reducedMotion()) { hud.poise.classList.add('flash'); setTimeout(() => { if (hud.poise) hud.poise.classList.remove('flash'); }, 140); }
+    }
+    hud.poise.classList.toggle('opening', !!b.opening);
+  }
   function renderHud(h) {
     if (!h) return;
     const rid = h.runner && h.runner.id;
@@ -3008,10 +3165,12 @@ window.G = window.G || {};
       setW(hud.bFill, num(b.hp, 0) / Math.max(1, num(b.maxHp, 1)));
       const enr = isEnraged(b, h);
       if (hud.bBar.classList.contains('enraged') !== enr) hud.bBar.classList.toggle('enraged', enr);
+      renderPoise(b);
       setW(hud.pFill, 1);
       hud.head.style.left = '100%';
     } else {
       if (hudEl.classList.contains('boss-on')) hudEl.classList.remove('boss-on');
+      renderPoise(null);
       hud.bossKey = null;
       hud.bossT0 = null;
       const lp = clamp(num(h.legProgress, 0), 0, 1);
@@ -3042,13 +3201,13 @@ window.G = window.G || {};
     }
   }
 
-  function hudBanner(text, cls) {
+  function hudBanner(text, cls, ms) {
     if (!hudEl || !text) return;
     hudEl.querySelectorAll('.hud-banner').forEach((n) => n.remove());
     const b = el('div', 'hud-banner' + (cls ? ' ' + cls : ''), text);
     b.setAttribute('role', 'status');
     hudEl.appendChild(b);
-    setTimeout(() => { if (b.parentNode) b.parentNode.removeChild(b); }, 2500);
+    setTimeout(() => { if (b.parentNode) b.parentNode.removeChild(b); }, ms || 2500);
   }
   function speech(rid, line) {
     if (!line) return;
@@ -3538,7 +3697,7 @@ window.G = window.G || {};
     hudEl.querySelectorAll('.ctl-hint').forEach((n) => n.remove());
     let coarse = false;
     try { coarse = window.matchMedia('(pointer: coarse)').matches; } catch (e) { coarse = false; }
-    const t = el('div', 'ctl-hint', coarse ? 'Drag to steer \u00b7 hold ATTACK, tap SPECIAL, ULTIMATE when it glows' : 'Arrows / WASD or drag to steer \u00b7 J attack \u00b7 K special \u00b7 L or Space ultimate');
+    const t = el('div', 'ctl-hint', coarse ? 'Drag to steer \u00b7 swipe to dash \u00b7 hold ATTACK, tap SPECIAL, ULTIMATE when it glows' : 'Arrows / WASD or drag to steer \u00b7 Shift dash \u00b7 J attack \u00b7 K special \u00b7 L or Space ultimate');
     t.setAttribute('role', 'status');
     hudEl.appendChild(t);
     setTimeout(() => { if (t.parentNode) t.parentNode.removeChild(t); }, 3500);
@@ -3637,6 +3796,27 @@ window.G = window.G || {};
       case 'chest':
         toast(chestText(evt.reward));
         break;
+      // DUEL §2.4: pre-render the stare-down faces during the quiet road part
+      case 'boss_planned':
+        cutinPlan(evt, false);
+        break;
+      case 'boss_warning':
+        CI.warnAt = Math.round(performance.now());
+        cutinPlan(evt, true);
+        break;
+      // DUEL §3.11: the first-duel tips (once per save)
+      case 'duel_tip': {
+        const T = (D().DUEL && D().DUEL.tips) || {};
+        hudBanner(String(evt.text || ''), 'tip', 1000 * num(T.sec, 1.6));
+        if (save && evt.text && String(evt.text) === String(T.clash || 'Tap ATTACK on the GOLD RING to CLASH!') && !save.seenDuelTip) { save.seenDuelTip = true; commit(false); }
+        break;
+      }
+      // DUEL §4.6: the offering is used up as the run starts
+      case 'charm_used':
+        if (save && evt.blessingId && G.GACHA && typeof G.GACHA.useCharm === 'function') {
+          try { if (G.GACHA.useCharm(save, evt.blessingId)) commit(true); } catch (e) { warn('useCharm', e); }
+        }
+        break;
       // RESTYLE §6.5
       case 'heart_lost':
         ensureRun();
@@ -3646,6 +3826,7 @@ window.G = window.G || {};
         break;
       case 'retry':
         releaseAllButtons();
+        if (CI.plan && !CI.playing) cutinQueue(false);      // the retry's cut-in: its faces again, during the road
         hud.hpLast = -1;
         hudBanner('RUN ' + Math.max(1, Math.floor(num(evt.leg, 1))) + ' \u2014 TRY AGAIN', 'retry');
         break;
@@ -3688,8 +3869,122 @@ window.G = window.G || {};
     } catch (e) { /* ignore */ }
   }
 
-  /* ---------------------------------------------------------------- boss intro (§12.7) */
+  /* ---------------------------------------------------------------- boss intro: the stare-down (DUEL §2) */
+  // A split-screen cut-in on #cutin inside #scr-boss_intro: the thrall boss's face slides in from the right (top
+  // panel, glaring down), then the runner's (bottom panel, glaring up). The faces are drawn once into offscreen
+  // canvases during the road (one per idle slot, at boss_planned); per frame there is one flat dim, two drawImage,
+  // a few strokes and discs. Real time, not sim time. Tap or Enter skips to the exit; keys never reach core.
   const bi = { timer: 0 };
+  const SD = () => D().STAREDOWN || {};
+  const CI = {
+    cv: null, ctx: null, raf: 0, playing: false, t0: 0, ms: 0, k: 1, retry: false, reduced: false, skipped: false, done: false,
+    top: null, bot: null, W: 0, H: 0, ph: 0, sounds: {}, embers: null, lastTap: 0, swallow: new Set(), frames: 0,
+    plan: null, panels: {}, queue: [], idle: 0, urgent: false, renders: [], evt: null,
+  };
+  /** The panel rects (§2.3), CSS px. */
+  function cutinGeom(W, H) {
+    const g = SD().geometry || {};
+    const portrait = H > W;
+    const pf = g.phFrac || { portrait: 0.43, landscape: 0.46 };
+    const ph = Math.round((portrait ? num(pf.portrait, 0.43) : num(pf.landscape, 0.46)) * H);
+    const gap = num(g.gap, 8);
+    return { W, H, ph, bleed: num(g.bleed, 16), slant: num(g.slantFrac, 0.02) * W, gap, topY: Math.round(0.5 * H - ph - gap / 2), botY: Math.round(0.5 * H + gap / 2) };
+  }
+  function cutinViewport() {
+    const W = Math.max(1, (appEl && appEl.clientWidth) || window.innerWidth || 400);
+    const H = Math.max(1, (appEl && appEl.clientHeight) || window.innerHeight || 800);
+    return { W, H };
+  }
+  const faceKey = (id, look, W, ph) => id + ':' + look + ':' + W + 'x' + ph;
+  /** One face picture into an offscreen canvas ((W + 32) × ph CSS px at dpr ≤ 1.5). */
+  function renderFace(id, look, W, ph) {
+    const g = SD().geometry || {};
+    const fd = Math.min(num(g.faceDpr, 1.5), Math.max(1, window.devicePixelRatio || 1));
+    const w = W + 2 * num(g.bleed, 16);
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * fd)); c.height = Math.max(1, Math.round(ph * fd));
+    const x = c.getContext('2d');
+    if (!x) return null;
+    x.setTransform(c.width / w, 0, 0, c.height / ph, 0, 0);
+    const down = look === 'down';
+    let ok = false;
+    if (G.ART && typeof G.ART.drawFaceCloseup === 'function') {
+      try { x.save(); G.ART.drawFaceCloseup(x, id, w, ph, { look, thrall: down, glare: 1, bg: true }); x.restore(); ok = true; } catch (e) { warn('drawFaceCloseup', e); ok = false; }
+    }
+    if (!ok) return null;
+    CI.renders.push({ id, look, at: Math.round(performance.now()), stage: (run.lastHud && run.lastHud.stage) || null, frame: CI.frames });
+    if (CI.renders.length > 20) CI.renders.shift();
+    return c;
+  }
+  function bossStageOn() { return !!(run.active && run.lastHud && run.lastHud.stage === 'boss'); }
+  /** boss_planned (urgent false) / boss_warning (urgent true): queue the two faces of the coming cut-in. */
+  function cutinPlan(evt, urgent) {
+    const top = evt.bossRunnerId || (bossOf(evt.bossId) && bossOf(evt.bossId).runner) || evt.bossId;
+    const bot = evt.runnerId || (run.lastHud && run.lastHud.runner && run.lastHud.runner.id) || FIRST();
+    if (!top) return;
+    if (!CI.plan || CI.plan.top !== top || CI.plan.bot !== bot) { CI.plan = { top, bot }; CI.panels = {}; }
+    cutinQueue(urgent);
+  }
+  function cutinQueue(urgent) {
+    if (!CI.plan) return;
+    const { W, H } = cutinViewport();
+    const g = cutinGeom(W, H);
+    // a resize leaves pictures of the old size behind: keep only this size's
+    const tail = ':' + W + 'x' + g.ph;
+    for (const key in CI.panels) if (key.slice(-tail.length) !== tail) delete CI.panels[key];
+    CI.queue = [[CI.plan.top, 'down'], [CI.plan.bot, 'up']].filter(([id, look]) => !CI.panels[faceKey(id, look, W, g.ph)]).map(([id, look]) => ({ id, look, W, ph: g.ph }));
+    if (urgent) CI.urgent = true;
+    cutinPump();
+  }
+  function cutinPump() {
+    if (CI.idle || !CI.queue.length) return;
+    const step = () => {
+      CI.idle = 0;
+      if (!CI.queue.length) return;
+      if (CI.playing || (bossStageOn() && !CI.urgent)) { CI.queue = []; return; }
+      const j = CI.queue.shift();
+      const c = renderFace(j.id, j.look, j.W, j.ph);
+      if (c) { CI.panels[faceKey(j.id, j.look, j.W, j.ph)] = c; cutinWarm(c); }
+      if (CI.queue.length) cutinPump();      // the next face in a later slot, never in the same frame
+      else CI.urgent = false;
+    };
+    if (CI.urgent) CI.idle = requestAnimationFrame(() => { CI.idle = 0; setTimeout(step, 0); }) || 1;
+    else if (typeof window.requestIdleCallback === 'function') CI.idle = window.requestIdleCallback(() => requestAnimationFrame(() => setTimeout(step, 0)), { timeout: 2000 }) || 1;
+    else CI.idle = setTimeout(() => requestAnimationFrame(() => setTimeout(step, 0)), 200) || 1;
+  }
+  function cutinDropPanels() { CI.panels = {}; CI.queue = []; }
+  /** The one #cutin canvas, kept between cut-ins (no new backing store at the boss's arrival). */
+  function cutinCanvas() {
+    if (!CI.cv) {
+      const cv = el('canvas'); cv.id = 'cutin'; cv.setAttribute('aria-hidden', 'true');
+      CI.cv = cv; CI.ctx = cv.getContext('2d');
+    }
+    return CI.cv;
+  }
+  function cutinSize(W, H) {
+    const cv = cutinCanvas();
+    const d = Math.min(num(SD().geometry && SD().geometry.canvasDpr, 2), dprOf());
+    const w = Math.round(W * d), h = Math.round(H * d);
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    CI.d = d;
+  }
+  /** In the face's idle slot: size the overlay and draw the new picture into it once (hidden), so the first frame
+   *  of the cut-in pays no allocation or upload. */
+  function cutinWarm(c) {
+    try {
+      const { W, H } = cutinViewport();
+      cutinSize(W, H);
+      const x = CI.ctx;
+      if (!x || CI.playing) return;
+      x.setTransform(1, 0, 0, 1, 0, 0);
+      x.drawImage(c, 0, 0);
+      x.clearRect(0, 0, CI.cv.width, CI.cv.height);
+    } catch (e) { /* the first frame pays instead */ }
+  }
+  const easeOutBack = (t, s) => { const c1 = s, c3 = c1 + 1; const u = t - 1; return 1 + c3 * u * u * u + c1 * u * u; };
+  const easeInCubic = (t) => t * t * t;
+  const cl01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+
   function openBossIntro(evt) {
     // a heart shatter is playing: no card over it (heartFinish resumes the game; the boss arrives without its banner)
     if (hfx.playing) { nextOverlay(); return; }
@@ -3697,42 +3992,278 @@ window.G = window.G || {};
     const bd = bossOf(rid) || bossOf(evt.bossId);
     const mountId = evt.mountId || (bd && bd.mountId);
     const first = !save.seenBossIntro;
-    show('boss_intro', { rid, mountId, first });
-    const m = (D().MOUNTS || {})[mountId];
-    sfx(m && m.voice ? m.voice : 'mount_' + mountId);
+    const me = (run.lastHud && run.lastHud.runner && run.lastHud.runner.id) || (CI.plan && CI.plan.bot) || run.chain[run.chain.length - 1] || FIRST();
+    show('boss_intro', { rid, mountId, first, me, retry: !!evt.retry });
     music('boss');
     musicState({ bossId: rid });
     runnerStat(rid).met++;
     if (first) save.seenBossIntro = true;
     commit(false);
-    clearTimeout(bi.timer);
-    const sec = num(D().BOSS_RULES && D().BOSS_RULES.introSec, 1.8) + (first ? 1.4 : 0);
-    bi.timer = setTimeout(closeBossIntro, sec * 1000);
+    cutinStart(rid, me, !!evt.retry);
   }
   builders.boss_intro = (root, p) => {
     clear(root);
-    const card = panel('bi');
-    const por = el('div', 'por');
-    por.appendChild(portraitCanvas(p.rid, 64, 64, { thrall: true }, 'p'));
-    if (p.mountId) por.appendChild(iconCanvas('mount', p.mountId, 34, 'mnt'));
-    card.appendChild(por);
-    const tx = el('div');
-    tx.style.minWidth = '0';
-    tx.appendChild(el('div', 'nx', STORYT('nextRunner', 'NEXT RUNNER')));
-    tx.appendChild(el('div', 'bn', bossTitleOf(p.rid)));
-    const r = runnerOf(p.rid), bd = bossOf(p.rid);
-    const line = (r && r.lines && r.lines.thrall) || (bd && bd.thrallLine) || '';
-    if (line) tx.appendChild(el('div', 'tl', line));
-    card.appendChild(tx);
-    if (p.first) card.appendChild(el('div', 'hint', (D().BOSS_RULES && D().BOSS_RULES.firstIntroHint) || STORYT('firstBossHint', 'Break the thrall. Whoever you free will take the reins.')));
-    root.appendChild(card);
-    root.onclick = () => { click(); closeBossIntro(); };
+    const cv = cutinCanvas();
+    root.appendChild(cv);
+    // for screen readers (the cut-in itself is a picture): who stares you down
+    const sr = el('div', 'sr-only', p && p.rid ? bossTitleOf(p.rid) + (p.me ? ' \u2014 ' + runnerName(p.me).toUpperCase() : '') : '');
+    sr.setAttribute('role', 'status');
+    root.appendChild(sr);
+    root.onpointerdown = (e) => { CI.lastTap = performance.now(); if (e && e.cancelable) e.preventDefault(); cutinTap(); };
+    root.onclick = () => { if (performance.now() - CI.lastTap < 600) return; cutinTap(); };
   };
-  leavers.boss_intro = () => { clearTimeout(bi.timer); if (scr.boss_intro) scr.boss_intro.onclick = null; };
+  leavers.boss_intro = () => {
+    clearTimeout(bi.timer);
+    if (scr.boss_intro) { scr.boss_intro.onclick = null; scr.boss_intro.onpointerdown = null; }
+    cutinStop();
+  };
+  function cutinReduced() { return reducedMotion() || settings().shake === 'off'; }
+  function cutinStart(topId, botId, retry) {
+    const { W, H } = cutinViewport();
+    const g = cutinGeom(W, H);
+    CI.W = W; CI.H = H; CI.ph = g.ph; CI.g = g;
+    CI.top = { id: topId, img: CI.panels[faceKey(topId, 'down', W, g.ph)] || null };
+    CI.bot = { id: botId, img: CI.panels[faceKey(botId, 'up', W, g.ph)] || null };
+    CI.retry = retry; CI.k = retry ? num(SD().retryMult, 0.7) : 1;
+    CI.reduced = cutinReduced();
+    CI.playing = true; CI.done = false; CI.skipped = false; CI.sounds = {}; CI.frames = 0; CI.drawMax = 0; CI.drawSum = 0;
+    CI.t0 = performance.now(); CI.ms = 0;
+    CI.queue = [];
+    // embers: a fixed scatter per panel (no allocation per frame)
+    const n = num(SD().embersPerPanel, 24);
+    CI.embers = [];
+    for (let i = 0; i < n * 2; i++) CI.embers.push({ top: i < n, x: Math.random(), y: Math.random(), v: 0.25 + Math.random() * 0.5, r: 2 + Math.random() * 2, ph: Math.random() * 6.28 });
+    cutinSize(W, H);
+    CI.cv.style.display = 'block';
+    CI.drawMs = [];
+    clearTimeout(bi.timer);
+    bi.timer = setTimeout(() => { if (CI.playing) cutinEnd(false); }, cutinTotal() + 1500);
+    cancelAnimationFrame(CI.raf);
+    cutinFrame();
+  }
+  const cutinT = (ms) => ms * CI.k;
+  function cutinTotal() { return CI.reduced ? cutinT(num(SD().reduced && SD().reduced.totalMs, 1200)) : cutinT(num(SD().totalMs, 1400)); }
+  function cutinExitAt() { return CI.reduced ? cutinT(num(SD().reduced && SD().reduced.outAtMs, 1000)) : cutinT(num(SD().skipToMs, 1080)); }
+  function cutinPhase(ms) {
+    if (!CI.playing) return null;
+    const k = CI.k;
+    if (ms >= cutinExitAt()) return 'out';
+    if (CI.reduced) return ms < 200 * k ? 'in1' : ms < 350 * k ? 'in2' : 'hold';
+    return ms < 240 * k ? 'in1' : ms < 440 * k ? 'in2' : 'hold';
+  }
+  function cutinTap() {
+    if (!CI.playing) return;
+    const ms = performance.now() - CI.t0;
+    const ex = cutinExitAt();
+    CI.skipped = true;
+    if (ms < ex) CI.t0 = performance.now() - ex;       // jump to the exit; it plays, then the run resumes
+    else cutinEnd(false);                              // a second tap: at once
+  }
+  function cutinOnce(key, fn) { if (!CI.sounds[key]) { CI.sounds[key] = true; fn(); } }
+  function cutinFrame() {
+    CI.raf = 0;
+    if (!CI.playing) return;
+    const ms = performance.now() - CI.t0;
+    CI.ms = ms; CI.frames++;
+    const S = SD().sounds || {};
+    const k = CI.k;
+    cutinOnce('sting', () => sfx(S.sting || 'stare_sting'));
+    if (!CI.reduced) {
+      if (ms >= 240 * k) cutinOnce('slam1', () => sfx(S.slam || 'stare_slam', { pitch: 1 }));
+      if (ms >= 440 * k) cutinOnce('slam2', () => sfx(S.slam || 'stare_slam', { pitch: 0.9 }));
+      if (ms >= 520 * k && !CI.retry && ms < cutinExitAt()) cutinOnce('glint', () => sfx(S.glint || 'stare_glint'));
+      if (ms >= cutinExitAt()) cutinOnce('whoosh', () => sfx(S.whoosh || 'stare_whoosh'));
+    } else {
+      if (ms >= 200 * k) cutinOnce('slam1', () => sfx(S.slam || 'stare_slam', { pitch: 1 }));
+      if (ms >= 350 * k) cutinOnce('slam2', () => sfx(S.slam || 'stare_slam', { pitch: 0.9 }));
+      if (ms >= 520 * k && !CI.retry && ms < cutinExitAt()) cutinOnce('glint', () => sfx(S.glint || 'stare_glint'));
+    }
+    if (ms >= cutinTotal()) { cutinEnd(false); return; }
+    const td = performance.now();
+    try { cutinDraw(ms); } catch (e) { warn('cut-in', e); }
+    const dd = performance.now() - td;
+    CI.drawMax = Math.max(CI.drawMax || 0, dd); CI.drawSum = (CI.drawSum || 0) + dd;
+    if (CI.drawMs && CI.drawMs.length < 200) CI.drawMs.push(dd);
+    CI.raf = requestAnimationFrame(cutinFrame);
+  }
+  /** The panel's parallelogram: top edge shifted right by the slant (it leans right, almost square). */
+  function panelPath(x, x0, y0, w, h, sl) {
+    x.beginPath();
+    x.moveTo(x0 + sl, y0); x.lineTo(x0 + w + sl, y0); x.lineTo(x0 + w, y0 + h); x.lineTo(x0, y0 + h); x.closePath();
+  }
+  function cutinDraw(ms) {
+    const x = CI.ctx, g = CI.g, W = CI.W, H = CI.H, ph = g.ph, k = CI.k;
+    if (!x) return;
+    const ink = (SD().geometry && SD().geometry.ink) || '#1A1020';
+    x.setTransform(CI.d, 0, 0, CI.d, 0, 0);
+    x.clearRect(0, 0, W, H);
+    const total = cutinTotal(), exitAt = cutinExitAt();
+    // the flat dim: the world shows through (never a black bar)
+    const dimA = num(SD().dim && SD().dim.alpha, 0.45);
+    let a = ms < 120 * k ? dimA * ms / (120 * k) : dimA;
+    if (ms > exitAt) a = dimA * (1 - cl01((ms - exitAt) / Math.max(1, total - exitAt)));
+    x.fillStyle = 'rgba(26, 16, 32, ' + a.toFixed(3) + ')';
+    x.fillRect(0, 0, W, H);
+    // overlay-only shake on the two slams (never the game's own trauma)
+    let shx = 0;
+    if (!CI.reduced) {
+      [240, 440].forEach((t) => { const p = (ms - t * k) / 120; if (p >= 0 && p < 1) shx += num(SD().slamShakePx, 8) * (1 - p) * Math.cos(p * Math.PI * 3); });
+    }
+    x.save();
+    x.translate(shx, 0);
+    const pw = W + 2 * g.bleed;
+    const x0 = -g.bleed;
+    // panel offsets and alphas
+    let offT = 0, offB = 0, alT = 1, alB = 1;
+    if (CI.reduced) {
+      alT = cl01(ms / (150 * k)); alB = cl01((ms - 200 * k) / (150 * k));
+      if (ms > exitAt) { const f = 1 - cl01((ms - exitAt) / (200 * k)); alT *= f; alB *= f; }
+    } else {
+      const ov = num(SD().ease && SD().ease.overshoot, 1.6);
+      offT = ms < 240 * k ? 1.1 * W * (1 - easeOutBack(cl01(ms / (240 * k)), ov)) : 0;
+      offB = ms < 200 * k ? -1.1 * W : ms < 440 * k ? -1.1 * W * (1 - easeOutBack(cl01((ms - 200 * k) / (240 * k)), ov)) : 0;
+      if (ms > exitAt) {
+        const e = easeInCubic(cl01((ms - exitAt) / (240 * k)));
+        offT = -1.1 * W * e; offB = 1.1 * W * e;
+      }
+    }
+    const push = CI.reduced ? 1 : 1 + 0.06 * cl01((ms - 440 * k) / Math.max(1, exitAt - 440 * k));
+    const drawPanel = (P, y0, off, al, down) => {
+      if (al <= 0.001 || off >= W + g.bleed || off <= -(W + g.bleed + g.slant)) return;
+      x.save();
+      x.globalAlpha = al;
+      panelPath(x, x0 + off, y0, pw, ph, g.slant);
+      x.save();
+      x.clip();
+      if (P.img) {
+        const ex = x0 + off + pw * (down ? 0.56 : 0.44), ey = y0 + ph * (down ? 0.62 : 0.40);
+        x.translate(ex, ey); x.scale(push, push); x.translate(-ex, -ey);
+        x.drawImage(P.img, x0 + off, y0, pw, ph);
+      } else {
+        const r = runnerOf(P.id);
+        x.fillStyle = down ? '#3B1F5C' : ((r && (r.color || (r.palette && r.palette.banner))) || '#E8873A');
+        x.fillRect(x0 + off, y0, pw + g.slant, ph);
+      }
+      x.restore();
+      // ink outline on the top and bottom edges only
+      x.strokeStyle = ink; x.lineWidth = num(SD().geometry && SD().geometry.outline, 4);
+      x.beginPath(); x.moveTo(x0 + off + g.slant, y0); x.lineTo(x0 + off + pw + g.slant, y0); x.stroke();
+      x.beginPath(); x.moveTo(x0 + off, y0 + ph); x.lineTo(x0 + off + pw, y0 + ph); x.stroke();
+      x.restore();
+    };
+    // speed lines behind the sliding panels
+    if (!CI.reduced) {
+      const lines = num(SD().speedLines, 10);
+      x.strokeStyle = 'rgba(255, 255, 255, 0.55)'; x.lineWidth = 2;
+      if (ms < 300 * k) {
+        x.beginPath();
+        for (let i = 0; i < lines; i++) { const ly = g.topY + ph * (i + 0.5) / lines; const lx = (W + 40) * (1 - cl01(ms / (300 * k))) + ((i * 53) % 90); x.moveTo(lx + Math.max(0, offT), ly); x.lineTo(lx + Math.max(0, offT) + 60 + (i % 3) * 30, ly); }
+        x.stroke();
+      }
+      if (ms > 200 * k && ms < 500 * k) {
+        x.beginPath();
+        for (let i = 0; i < lines; i++) { const ly = g.botY + ph * (i + 0.5) / lines; const lx = -(W + 40) * (1 - cl01((ms - 200 * k) / (300 * k))) + W - ((i * 53) % 90); x.moveTo(lx + Math.min(0, offB), ly); x.lineTo(lx + Math.min(0, offB) - 60 - (i % 3) * 30, ly); }
+        x.stroke();
+      }
+    }
+    CI.lastOff = [Math.round(offT * 10) / 10, Math.round(offB * 10) / 10, Math.round(shx * 10) / 10];
+    drawPanel(CI.top, g.topY, offT, alT, true);
+    drawPanel(CI.bot, g.botY, offB, alB, false);
+    // the seam: a white slash with ink either side, once both panels are in
+    if ((CI.reduced ? ms >= 350 * k : ms >= 440 * k) && ms < exitAt) {
+      const ys = g.topY + ph, h2 = g.botY - ys;
+      x.fillStyle = (SD().geometry && SD().geometry.seam) || '#FFFFFF';
+      x.fillRect(0, ys + 2, W, Math.max(0, h2 - 4));
+      x.fillStyle = ink;
+      x.fillRect(0, ys, W, 2); x.fillRect(0, ys + h2 - 2, W, 2);
+    }
+    if (!CI.reduced) {
+      // slam sparks at the leading edge
+      [[240, g.topY + ph * 0.5, 10, 1], [440, g.botY + ph * 0.5, W - 10, -1]].forEach(([t, sy, sx, dir]) => {
+        const p = (ms - t * k) / 200;
+        if (p < 0 || p >= 1) return;
+        x.fillStyle = 'rgba(255, 255, 255, ' + (1 - p).toFixed(3) + ')';
+        for (let i = 0; i < num(SD().slamSparks, 6); i++) {
+          const an = (i / 6 - 0.5) * 2.2 + (dir < 0 ? Math.PI : 0);
+          const d = 10 + p * 46;
+          x.beginPath(); x.arc(sx + Math.cos(an) * d, sy + Math.sin(an) * d, 3 * (1 - p) + 1, 0, TAU); x.fill();
+        }
+      });
+      // embers in the hold
+      if (ms > 440 * k && ms < exitAt + 120 * k) {
+        const top = (SD().top && SD().top.embers) || '#5CF2D6', bot = (SD().bottom && SD().bottom.embers) || '#FF9A3D';
+        const tt = (ms - 440 * k) / 1000;
+        x.globalAlpha = 0.85;
+        for (let i = 0; i < CI.embers.length; i++) {
+          const e = CI.embers[i];
+          const y0 = e.top ? g.topY : g.botY;
+          const yy = y0 + e.r + 6 + (ph - 2 * e.r - 12) * (1 - ((e.y + tt * e.v) % 1));   // inside the panel
+          const xx = (e.x * W + Math.sin(tt * 3 + e.ph) * 8) + (e.top ? offT : offB);
+          x.fillStyle = e.top ? top : bot;
+          x.beginPath(); x.arc(xx, yy, e.r, 0, TAU); x.fill();
+        }
+        x.globalAlpha = 1;
+      }
+      // eye glints (a 4-point star on the near eye of each face)
+      if (!CI.retry && ms >= 520 * k && ms < 680 * k) {
+        const p = (ms - 520 * k) / (160 * k), r = 12 * Math.sin(p * Math.PI);
+        const star = (sx, sy) => { x.beginPath(); x.moveTo(sx, sy - r); x.lineTo(sx + r * 0.22, sy - r * 0.22); x.lineTo(sx + r, sy); x.lineTo(sx + r * 0.22, sy + r * 0.22); x.lineTo(sx, sy + r); x.lineTo(sx - r * 0.22, sy + r * 0.22); x.lineTo(sx - r, sy); x.lineTo(sx - r * 0.22, sy - r * 0.22); x.closePath(); x.fill(); };
+        x.fillStyle = '#FFFFFF';
+        star(x0 + pw * 0.56 - ph * 0.15 * push, g.topY + ph * 0.62 - 4);
+        star(x0 + pw * 0.44 + ph * 0.15 * push, g.botY + ph * 0.40 - 4);
+      }
+    }
+    // name tags
+    const tagAt = CI.reduced ? 350 * k : 600 * k;
+    if (!CI.retry && ms >= tagAt) {
+      const p = CI.reduced ? 1 : cl01((ms - tagAt) / (120 * k));
+      const sc = CI.reduced ? 1 : (p < 0.6 ? 1.15 * p / 0.6 : 1.15 - 0.15 * (p - 0.6) / 0.4);
+      const tagAl = CI.reduced ? (ms > exitAt ? alT : 1) : 1;
+      const big = W < 600 ? 22 : 26;
+      const tag = (text, tx, ty, align, color, size) => {
+        x.save(); x.globalAlpha = tagAl; x.translate(tx, ty); x.scale(sc, sc);
+        x.font = size + "px 'Lilita One', 'Arial Black', sans-serif"; x.textAlign = align; x.textBaseline = 'alphabetic';
+        x.lineJoin = 'round'; x.lineWidth = num(SD().tags && SD().tags.stroke, 5) * 2; x.strokeStyle = ink; x.strokeText(text, 0, 0);
+        x.fillStyle = color; x.fillText(text, 0, 0); x.restore();
+      };
+      const TT = SD().tags || {};
+      tag(runnerName(CI.top.id).toUpperCase(), 16 + offT, g.topY + ph - 34, 'left', '#FFFFFF', big);
+      tag(TT.thrallTag || 'IN THRALL', 16 + offT, g.topY + ph - 12, 'left', TT.thrallColor || '#5CF2D6', 14);
+      tag(runnerName(CI.bot.id).toUpperCase(), W - 16 + offB, g.botY + 14 + big, 'right', '#FFFFFF', big);
+    }
+    x.restore();
+  }
+  /** End of the cut-in (or a tab hidden mid-way: `now`): hide the overlay, resume, drop the cached faces. */
+  function cutinEnd() {
+    if (!CI.playing) return;
+    cutinStop();
+    closeBossIntro();
+  }
+  function cutinStop() {
+    CI.playing = false;
+    if (CI.raf) cancelAnimationFrame(CI.raf);
+    CI.raf = 0;
+    if (CI.cv) { CI.cv.style.display = 'none'; try { CI.ctx.setTransform(1, 0, 0, 1, 0, 0); CI.ctx.clearRect(0, 0, CI.cv.width, CI.cv.height); } catch (e) { /* ignore */ } }
+    if (CI.top || CI.bot) { CI.top = null; CI.bot = null; cutinDropPanels(); }
+  }
+  /** Keys during the cut-in never reach core (and their keyups neither); Enter skips; Space and Escape do nothing. */
+  function cutinKeys(e) {
+    if (e.type === 'keydown') {
+      if (!CI.playing) return;
+      CI.swallow.add(e.code || e.key);
+      if ((e.key === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter') && !e.repeat) cutinTap();
+      e.preventDefault(); e.stopImmediatePropagation();
+    } else if (e.type === 'keyup') {
+      const c = e.code || e.key;
+      if (CI.playing || CI.swallow.has(c)) { CI.swallow.delete(c); e.preventDefault(); e.stopImmediatePropagation(); }
+    }
+  }
   function closeBossIntro() {
     if (curScreen !== 'boss_intro') return;
     clearTimeout(bi.timer);
+    if (CI.playing) cutinStop();
     gameCall('resume');
+    gameCall('clearButtons');
     nextOverlay();
   }
 
@@ -3852,7 +4383,7 @@ window.G = window.G || {};
     const h = pollHud();
     const head = el('div', 'lu-head');
     head.appendChild(el('h2', '', lu.due ? 'Betrayer\u2019s Due' : 'Level Up'));
-    if (lu.due) head.appendChild(el('div', 'due', 'A free card for the new driver, rare or better'));
+    if (lu.due) head.appendChild(el('div', 'due', 'A free card for the new runner, rare or better'));
     else head.appendChild(el('div', 'muted', 'Level ' + Math.max(1, Math.floor(num(h && h.level, 1))) + ': choose one'));
     root.appendChild(head);
     const cards = el('div', cardsClass(lu.choices.length));
@@ -4019,7 +4550,7 @@ window.G = window.G || {};
     const HO = D().HANDOFF || {};
     const cap = el('div', 'cap');
     cap.appendChild(el('span', 'f', fmtD(HO.captionFalls || '{NAME} FALLS.', { NAME: runnerName(from).toUpperCase() })));
-    cap.appendChild(document.createTextNode(fmtD(HO.captionTakes || '{NAME} TAKES THE REINS.', { NAME: runnerName(to).toUpperCase() })));
+    cap.appendChild(document.createTextNode(fmtD(HO.captionTakes || '{NAME} TAKES THE LEAD.', { NAME: runnerName(to).toUpperCase() })));
     colA.appendChild(cap);
     // the new kit, slot by slot (DESIGN §5.2)
     const kit = el('div', 'kit');
@@ -4081,7 +4612,7 @@ window.G = window.G || {};
     }).replace(/(^|[^\d,.])1 blessings\b/, (m, pre) => pre + '1 blessing')));
     card.appendChild(mid);
     const pin = el('div', 'pin');
-    const b = button(HO.button || 'TAKE THE REINS', 'primary', () => confirmHandoff());
+    const b = button(HO.button || 'TAKE THE LEAD', 'primary', () => confirmHandoff());
     b.setAttribute('data-action', 'reins');
     if (gameCall('getAutopilot')) b.appendChild(ringSvg('confirm-ring'));
     pin.appendChild(b);
@@ -4180,7 +4711,7 @@ window.G = window.G || {};
         g.appendChild(it);
       });
       card.appendChild(g);
-    } else card.appendChild(el('p', 'empty-note', 'No Shades ride with you yet.'));
+    } else card.appendChild(el('p', 'empty-note', 'No Shades run with you yet.'));
     const acts = el('div', 'acts');
     const rb = button('Resume', 'primary', () => resumeFromPause());
     rb.setAttribute('data-action', 'resume');
@@ -4248,7 +4779,7 @@ window.G = window.G || {};
     const st = save.stats;
     const id = r.id || newId();
     const minutes = Math.round(num(r.timeSec, 0) / 6) / 10;
-    const prev = save.recentRuns.find((e) => e.id === id);
+    const prev = save.recentRuns.find((e) => e.id === id) || null;
     if (prev) {
       save.bank += Math.max(0, r.coins - prev.drachmae);
       prev.drachmae = Math.max(prev.drachmae, r.coins);
@@ -4267,6 +4798,15 @@ window.G = window.G || {};
     st.mostTurnings = Math.max(st.mostTurnings, r.chain.length - 1);
     if (!save.bestRun || r.distance > save.bestRun.distance) save.bestRun = { distance: Math.round(r.distance), minutes, drachmae: r.coins, chain: r.chain.slice() };
     r.chain.forEach((rid) => { if (save.met.indexOf(rid) < 0 && (!D().RUNNERS || D().RUNNERS[rid])) save.met.push(rid); });
+    // DUEL §4.1: Fate Threads for the run; a re-bank of the same id pays only the difference (prev.threads)
+    r.threads = 0;
+    if (G.GACHA && typeof G.GACHA.earnFromRun === 'function') {
+      try {
+        const res = G.GACHA.earnFromRun(save, { id, runsWon: num(r.runsWon, Math.max(0, r.chain.length - 1)), turnings: num(r.runsWon, 0), chain: r.chain, legs: r.legs, freed: r.chain.slice(1) }, prev);
+        r.threads = res ? num(res.granted, 0) : 0;
+        r.threadsTotal = res ? num(res.total, 0) : 0;
+      } catch (e) { warn('earnFromRun', e); }
+    }
   }
   function applyRunToSave(r) {
     const st = save.stats;
@@ -4364,12 +4904,22 @@ window.G = window.G || {};
       }
       if (bd.childNodes.length) card.appendChild(bd);
     }
+    if (num(r.threadsTotal, num(r.threads, 0)) > 0 && GACHA_OK()) {
+      const tl = el('div', 'threads-line', fmtD((D().GACHA && D().GACHA.text && D().GACHA.text.threadsEarned) || '+{n} Fate Threads', { n: fmtInt(num(r.threadsTotal, r.threads)) }));
+      tl.setAttribute('data-threads', String(num(r.threads, 0)));
+      card.appendChild(tl);
+    }
     const foot = STORYT('runOver', []);
     if (Array.isArray(foot) && foot.length) card.appendChild(el('p', 'footer-line', foot[(save.stats.runs - 1 + foot.length) % foot.length]));
     const acts = el('div', 'acts-row');
-    const ride = button('Ride Again', 'primary', () => startRun({}));
+    const ride = button('Run Again', 'primary', () => runOrPick('results'));
     ride.setAttribute('data-action', 'ride');
     acts.appendChild(ride);
+    if (GACHA_OK()) {
+      const lb = button((D().GACHA && D().GACHA.text && D().GACHA.text.loom) || 'Loom', '', () => show('loom', { from: 'results' }));
+      lb.setAttribute('data-action', 'loom');
+      acts.appendChild(lb);
+    }
     const tb = button('Temple', '', () => show('temple'));
     tb.setAttribute('data-action', 'temple');
     if (anyAffordable()) tb.appendChild(el('i', 'dot'));
@@ -4472,6 +5022,7 @@ window.G = window.G || {};
       applyLayout();
       if (curScreen === 'title') { titleArt.cw = 0; if (reducedMotion()) startTitleLoop(); }
       if (curScreen === 'sky') { drawSkyBg(); drawConstellations(); }
+      if (CI.plan && !CI.playing && !bossStageOn()) cutinQueue(false);
     });
   }
 
@@ -4519,6 +5070,11 @@ window.G = window.G || {};
         return;
       case 'sky':
         if (k === 'Escape') { if (skyCardOpen()) closeRunnerCard(); else show('title'); }
+        return;
+      case 'loom':
+      case 'collection':
+      case 'loadout':
+        if (k === 'Escape') gachaBack();
         return;
       case 'story':
         if (k === 'Escape') storyFinish();
@@ -4850,7 +5406,7 @@ window.G = window.G || {};
     const card = add > 0 && bowlWhole() >= 1 && offerOfflineCard();
     if (!card) refreshMenus();
     if (cut) {
-      const msg = 'Your last ride was cut short: +' + fmtInt(cut.coins) + ' drachmae banked';
+      const msg = 'Your last run was cut short: +' + fmtInt(cut.coins) + ' drachmae banked';
       if (card) offlineNote(msg); else toast(msg);
     }
   }
@@ -4859,7 +5415,7 @@ window.G = window.G || {};
     if (!run.active || run.ended || !save) return false;
     pollHud();
     const r = resultFromHud();
-    save.pendingRun = { id: run.id || (run.id = newId()), coins: Math.floor(r.coins), distance: r.distance, timeSec: r.timeSec, kills: r.kills, legs: r.legs, level: r.level, chain: r.chain, at: now() };
+    save.pendingRun = { id: run.id || (run.id = newId()), coins: Math.floor(r.coins), distance: r.distance, timeSec: r.timeSec, kills: r.kills, legs: r.legs, level: r.level, chain: r.chain, at: now(), startRunner: (run.cfg && run.cfg.startRunner) || r.chain[0] || FIRST() };
     save.savedAt = Math.max(now(), num(save.savedAt, 0) + 1);
     return true;
   }
@@ -4871,7 +5427,7 @@ window.G = window.G || {};
     save.pendingRun = null;
     if (save.recentRuns.some((e) => e.id === p.id)) { commit(true); return null; }
     const coins = Math.max(0, Math.floor(num(p.coins, 0)));
-    bankRun({ id: p.id, coins, distance: p.distance, timeSec: p.timeSec, kills: p.kills, legs: p.legs, chain: p.chain.length ? p.chain : [FIRST()] });
+    bankRun({ id: p.id, coins, distance: p.distance, timeSec: p.timeSec, kills: p.kills, legs: p.legs, chain: p.chain.length ? p.chain : [p.startRunner || FIRST()] });
     commit(true);
     return { coins };
   }
@@ -4890,6 +5446,8 @@ window.G = window.G || {};
     if (!save) return;
     if (document.visibilityState === 'hidden') {
       releaseAllButtons();
+      // the stare-down mid-way: finish it at once (resume), then the pause below (DUEL §2.2)
+      if (CI.playing) cutinEnd();
       // a heart shatter mid-play: finish it at once and let core retry (core refuses pause() while its modal is
       // open), then pause right away, so the retry waits paused for the player's return (RESTYLE §4.5)
       if (hfx.playing) {
@@ -4919,6 +5477,7 @@ window.G = window.G || {};
   function onPageHide() {
     if (!save) return;
     releaseAllButtons();
+    if (CI.playing) cutinEnd();
     if (hfx.playing) { heartFinish(true); if (run.active && curScreen === 'run' && !gameCall('isPaused')) gameCall('pause'); }
     saveOnHide();
     // iOS may freeze or kill the page from here: come back paused, never mid-fight
@@ -4939,6 +5498,8 @@ window.G = window.G || {};
     booted = true;
     try { buildDom(); } catch (e) { warn('could not build the interface', e); return; }
     save = normalize(readLocal());
+    if (restoreGacha()) commit(false);
+    else writeGachaBackup();
     try { if (G.ART && typeof G.ART.init === 'function') G.ART.init(); } catch (e) { warn('G.ART.init', e); }
     try { if (G.ART && typeof G.ART.initFx === 'function') G.ART.initFx(); } catch (e) { warn('G.ART.initFx', e); }
     try { if (G.Game && typeof G.Game.init === 'function') G.Game.init(canvasEl, hooks); } catch (e) { warn('G.Game.init', e); }
@@ -4946,6 +5507,8 @@ window.G = window.G || {};
     applyGameSettings();
     UNLOCK_EVENTS.forEach((ev) => window.addEventListener(ev, unlockAudio, true));
     setupPhone();
+    window.addEventListener('keydown', cutinKeys, true);
+    window.addEventListener('keyup', cutinKeys, true);
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', onResize);
     window.addEventListener('blur', releaseAllButtons);
@@ -5007,6 +5570,7 @@ window.G = window.G || {};
       clearSave() {
         if (!save) return;
         try { window.localStorage.removeItem(SAVE_KEY()); } catch (e) { /* ignore */ }
+        dropGachaBackup();
         const fresh = normalize(null);
         fresh.savedAt = Math.max(now(), num(save.savedAt, 0) + 1);
         fresh.lastSeen = now();
@@ -5021,6 +5585,19 @@ window.G = window.G || {};
         if (!run.active) show('title');
       },
       getSave: () => clone(save),
+      // the save rules themselves, for test/ui_save_test.js (pure: they never touch the live save)
+      merge3: (b, l, r) => clone(merge3(clone(b), clone(l), clone(r))),
+      // banks a run result through the real bankRun (+ earnFromRun) and commits; returns the threads it granted
+      bank(r) {
+        if (!save || !isObj(r)) return 0;
+        const x = Object.assign({ coins: 0, distance: 0, timeSec: 0, kills: 0, legs: 1, chain: [FIRST()] }, clone(r));
+        if (x.runsWon === undefined) x.runsWon = Math.max(0, x.chain.length - 1);
+        bankRun(x);
+        commit(true);
+        return num(x.threads, 0);
+      },
+      normalize: (raw) => clone(normalize(clone(raw))),
+      floorBase: (b, r) => clone(floorBase(clone(b), clone(r))),
       simulateOffline(minutes) {
         if (!save) return 0;
         save.lastSeen = now() - Math.max(0, num(minutes, 60)) * 60000;
@@ -5036,7 +5613,45 @@ window.G = window.G || {};
       heartAnim: () => ({ playing: hfx.playing, frame: hfx.playing ? Math.floor(hfx.f) : 0 }),
       held: () => Object.assign({}, held),
       sfxLog: (n) => uiSfxLog.slice(-(n || 20)),
+      // DUEL §2.2: the stare-down's state; renders: the face pictures drawn (when, in which frame, on which stage)
+      cutIn: () => ({ playing: CI.playing, ms: CI.playing ? Math.round(performance.now() - CI.t0) : 0, phase: CI.playing ? cutinPhase(performance.now() - CI.t0) : null, skipped: CI.skipped, retry: CI.retry, reduced: CI.reduced, frames: CI.frames,
+        drawMaxMs: Math.round(num(CI.drawMax, 0) * 100) / 100, drawAvgMs: CI.frames ? Math.round(num(CI.drawSum, 0) / CI.frames * 100) / 100 : 0,
+        drawMedMs: CI.drawMs && CI.drawMs.length ? Math.round(CI.drawMs.slice().sort((a, b) => a - b)[CI.drawMs.length >> 1] * 100) / 100 : 0 }),
+      cutInInfo: () => ({ warnAt: CI.warnAt || 0, off: CI.lastOff ? CI.lastOff.slice() : null, dpr: CI.d || 1, plan: CI.plan ? Object.assign({}, CI.plan) : null, panels: Object.keys(CI.panels), renders: CI.renders.slice(), queue: CI.queue.length, geom: (() => { const v = cutinViewport(); return cutinGeom(v.W, v.H); })() }),
+      // DUEL §4.10
+      gacha: {
+        state: () => clone({ gacha: save && save.gacha, loadout: save && save.loadout }),
+        addThreads(n) { if (!save) return 0; gachaMutate((sv) => { sv.gacha.threads = Math.max(0, Math.floor(num(sv.gacha.threads, 0) + num(n, 0))); sv.gacha.rev = num(sv.gacha.rev, 0) + 1; }, true); refreshMenus(); return save.gacha.threads; },
+        addFleece(n) { if (!save) return 0; gachaMutate((sv) => { sv.gacha.fleece = Math.max(0, Math.floor(num(sv.gacha.fleece, 0) + num(n, 0))); sv.gacha.rev = num(sv.gacha.rev, 0) + 1; }, true); refreshMenus(); return save.gacha.fleece; },
+        grant(itemId, copies) {
+          if (!save || !G.GACHA || typeof G.GACHA.grant !== 'function') return null;
+          let res = null;
+          gachaMutate((sv) => { for (let i = 0; i < Math.max(1, Math.floor(num(copies, 1))); i++) res = G.GACHA.grant(sv, itemId); sv.gacha.rev = num(sv.gacha.rev, 0) + 1; }, true);
+          refreshMenus();
+          return res;
+        },
+        pull(n, seed) {
+          if (!save || !G.GACHA || typeof G.GACHA.pull !== 'function') return [];
+          const rng = typeof G.GACHA.makeRng === 'function' && seed !== undefined ? G.GACHA.makeRng(seed) : Math.random;
+          let out = [];
+          gachaMutate((sv) => { out = G.GACHA.pull(sv, Math.max(1, Math.floor(num(n, 1))), rng) || []; }, true);
+          refreshMenus();
+          return clone(out);
+        },
+        setPity(epic, leg) { if (!save) return; gachaMutate((sv) => { sv.gacha.pityEpic = Math.floor(num(epic, 0)); sv.gacha.pityLeg = Math.floor(num(leg, 0)); sv.gacha.rev = num(sv.gacha.rev, 0) + 1; }, true); },
+        anim: () => (G.GACHA && typeof G.GACHA.anim === 'function' ? G.GACHA.anim() : { playing: false, kind: null, ms: 0 }),
+        reset() {
+          if (!save) return;
+          const ns = typeof D().newSave === 'function' ? D().newSave() : {};
+          save.gacha = clone(ns.gacha) || {};
+          save.gacha.migratedAt = Math.max(1, now());
+          save.loadout = clone(ns.loadout) || null;
+          gachaMutate(() => {}, true);
+          refreshMenus();
+        },
+      },
     },
+    ext,
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

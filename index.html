@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Betrayer's Chariot</title>
-<meta name="claude:search" content="Betrayer's Chariot is an third-person cartoon chase roguelike set on a Greek myth road: you ride behind a bronze chariot and smash ATTACK, SPECIAL and ULTIMATE at a cold, teal-eyed horde of skeletons, harpies and monsters. Each run ends with a hero of myth riding a beast in the Underworld's thrall; free them, and the rescued hero betrays the last driver and takes the reins. You have three hearts; an epic boss waits at the end of every run. Bright cartoon skies, magenta danger and a chain of fallen runners as the road goes on.">
+<title>Betrayer's Road</title>
+<meta name="claude:search" content="Betrayer's Road is a third-person cartoon chase roguelike on a Greek myth road: you run on foot ahead of a teal-eyed horde of skeletons, harpies and monsters, smashing ATTACK, SPECIAL and ULTIMATE. At the end of every run a hero of myth in the Underworld's thrall stares you down and you fight them up close: dash out of their strikes, clash blades and break their guard. Free them and they betray you and take over the run; weave at the Loom of the Fates with threads you earn to unlock heroes and forged relics.">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#5EC8FF">
 <meta name="format-detection" content="telephone=no">
@@ -40,8 +40,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Chariot">
-<meta name="application-name" content="Chariot">
+<meta name="apple-mobile-web-app-title" content="Betrayer">
+<meta name="application-name" content="Betrayer">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;700;800&family=Cinzel:wght@500;700;900&family=Lilita+One&display=swap" crossorigin="anonymous">
@@ -230,6 +230,9 @@
   .title-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .title-row .btn { padding: 0 6px; font-size: 13px; min-height: 48px; flex-direction: column; gap: 2px; line-height: 1.05; background: linear-gradient(180deg, rgba(46,33,51,.92), rgba(26,18,32,.95)); }
   .title-row .btn svg { width: 20px; height: 20px; }
+  .title-row.five { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+  .title-row.five .btn { padding: 0 2px; font-size: 12px; letter-spacing: 0.01em; }
+  .btn .dot.gold { background: #FFC83D; box-shadow: 0 0 0 2px #1A1020; }
   @media (min-width: 640px) { .title-foot { max-width: 560px; } }
   @media (min-width: 900px) and (min-aspect-ratio: 5/4) {
     .title-foot { max-width: 980px; flex-direction: row; align-items: flex-end; justify-content: center; }
@@ -417,7 +420,7 @@
   .hud-banner.thrall { color: #5CF2D6; }
   .hud-banner.retry { color: #FFC83D; }
   .hud-banner.small { font-size: clamp(16px, 4vw, 22px); }
-  .ctl-hint { position: fixed; left: 50%; top: 44%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 32px); padding: 8px 16px; border-radius: 20px;
+  .ctl-hint { position: fixed; left: 50%; top: 67%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 32px); padding: 8px 16px; border-radius: 20px;
     background: rgba(255, 255, 255, 0.9); border: 3px solid var(--cink); color: var(--cink); font-family: var(--hud); font-size: 14px; text-align: center; pointer-events: none; animation: hintfade 3.5s ease-in-out both; }
   @keyframes hintfade { 0% { opacity: 0; } 8% { opacity: 1; } 86% { opacity: 1; } 100% { opacity: 0; } }
   .skip-pill { position: fixed; right: calc(12px + var(--sar)); bottom: calc(var(--btn-cluster-h, 220px) + 16px + var(--sab)); }
@@ -430,10 +433,16 @@
   #app:not([data-screen="run"]) .speech, #app:not([data-screen="run"]) .hud-banner, #app:not([data-screen="run"]) .ctl-hint, #app:not([data-screen="run"]) .ult-cut { visibility: hidden; }
   /* the biome banner always starts under the opening speech (iPhone 13 Safari portrait: 22% + the bubble > 30%) */
   .hud-banner { top: max(30%, calc(22% + 66px)); }
+  /* DUEL §3.11 tips sit under the runner's feet, never over the boss (who fills the 25-55% band in a duel) */
+  .hud-banner.tip { top: 64%; font-size: clamp(16px, 4.4vw, 26px); white-space: normal; width: max-content; max-width: min(92vw, 560px); }
+  @media (min-aspect-ratio: 1/1) and (min-height: 601px) { .hud-banner.tip { top: 72%; } }
+  /* fixer: the first-run controls hint sits below the runner (it covered the runner's head at 44%), as the duel tips do */
+  @media (min-aspect-ratio: 1/1) and (min-height: 481px) { .ctl-hint { top: 74%; } }
   /* short screens (phones on their side): speech and banner stack under the top HUD, clear of the side columns */
   @media (max-height: 600px) {
     .speech, .speech.namecard { top: calc(var(--hud-top) + 8px + var(--sat)); }
     .hud-banner { top: calc(var(--hud-top) + 70px + var(--sat)); }
+    .hud-banner.tip { top: auto; bottom: calc(12px + var(--sab)); max-width: 46vw; }
     .ult-cut { height: 76px; } .ult-cut canvas { width: 60px; height: 60px; flex-basis: 60px; }
   }
   @media (max-height: 480px) {
@@ -501,7 +510,25 @@
   #scr-levelup .btn.ghost { background: linear-gradient(180deg, #2A1E30 0%, #1A1220 100%); }
 
   /* ---------------------------------------------------------------- boss intro */
-  #scr-boss_intro { justify-content: flex-start; padding-top: calc(var(--hud-top) + 34px + var(--sat)); cursor: pointer; }
+  #scr-boss_intro { justify-content: flex-start; padding: 0; cursor: pointer; background: none; }
+  /* DUEL §2: the stare-down cut-in (a flat dim plus two panels; the world shows through around them) */
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  #cutin { position: fixed; left: 0; top: 0; width: 100%; height: 100%; display: none; z-index: 40; touch-action: none; }
+  .threads-line { margin: 6px auto 0; text-align: center; font-family: var(--hud); font-size: 18px; color: #FFD84A; -webkit-text-stroke: 4px #1A1020; paint-order: stroke fill; }
+  .hud-banner.tip { color: #FFF4D6; font-size: clamp(16px, 4.4vw, 24px); }
+  /* DUEL §3.11: the poise bar under the boss bar, and the clash cue on the ATTACK rim */
+  #hud-prog .poise { position: relative; display: none; height: 6px; margin: 4px 14px 0 18px; border-radius: 3px; border: 2px solid var(--cink); background: #2A1A10; overflow: hidden; }
+  .duel-on #hud-prog .poise { display: block; }
+  #hud-prog .poise > i { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; background: #FFC83D; transform-origin: 0 50%; transition: transform 0.1s linear; }
+  #hud-prog .poise.broken > i { background: repeating-linear-gradient(135deg, #FFC83D 0 6px, #1A1020 6px 10px); transform: none !important; }
+  #hud-prog .poise.flash > i { background: #FFFFFF; }
+  #hud-prog .poise .crack { position: absolute; left: -16px; top: -6px; width: 12px; height: 14px; }
+  #hud-prog .poise-wrap { position: relative; }
+  #hud-prog .poise-wrap .crk { position: absolute; left: 0; top: 2px; width: 14px; height: 14px; display: none; }
+  .duel-on #hud-prog .poise-wrap .crk { display: block; }
+  #hud-prog .poise-wrap .brk { position: absolute; left: 50%; top: -3px; transform: translateX(-50%); font-family: var(--hud); font-size: 11px; letter-spacing: 0.1em; color: #FFF4D6; -webkit-text-stroke: 3px #1A1020; paint-order: stroke fill; display: none; }
+  .duel-on #hud-prog .poise.broken + .brk { display: block; }
+  .abtn.clash-cue { box-shadow: 0 0 0 4px #FFC83D, 0 0 18px 4px rgba(255, 200, 61, 0.8); }
   .bi { width: min(560px, 100%); display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: center; animation: slidedown 0.35s ease-out both; border-color: var(--teal);
     box-shadow: 0 0 0 1px var(--ink), 0 0 24px rgba(92, 242, 214, 0.25), 0 14px 40px rgba(0,0,0,.6); }
   .bi .por { position: relative; width: 64px; height: 64px; margin-right: 10px; }
@@ -902,7 +929,7 @@
 </head>
 <body>
 <div id="app" data-screen="title">
-  <canvas id="game" aria-label="Betrayer's Chariot game view"></canvas>
+  <canvas id="game" aria-label="Betrayer's Road game view"></canvas>
   <div id="ui">
     <div id="hud" aria-label="Run status"></div>
     <div id="screens"></div>
@@ -918,6 +945,7 @@
 <script src="js/weapons.js"></script>
 <script src="js/foes.js"></script>
 <script src="js/core.js"></script>
+<script src="js/gacha.js"></script>
 <script src="js/ui.js"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-/* Betrayer's Chariot: G.CAM, the third-person chase camera (RESTYLE.md §1, §6.1).
+/* Betrayer's Road: G.CAM, the third-person chase camera (RESTYLE.md §1, §6.1).
  * Owner: P1 (Foundation). Plain browser JS, no modules, no DOM access. Pure maths over G.DATA.CAMERA.
  *
  * The sim keeps its world space (x = travel direction, y = lane depth 300..510, fixed 960 x 540 view).
@@ -70,20 +70,32 @@ window.G = window.G || {};
     if (R.runner && typeof R.runner === 'object') return R.runner;
     return typeof R.x === 'number' ? R : null;                       // a bare {x, y} stub runner is fine too
   }
-  function targets(r) {
+  /** DUEL §3.3: with R.duelCam = {blend, bx, by} the anchor slides toward the runner-boss pair (anchorToBoss) and camY
+   *  toward their lateral midpoint (duel.latFollow), blended by `blend`; without it, exactly the old maths. */
+  function targets(r, dc) {
     const sx = startX();
-    const tx = lerp(sx, num(r && r.x, sx), num(cv('anchorFollow'), 0.85));
+    const rx = num(r && r.x, sx);
+    let tx = lerp(sx, rx, num(cv('anchorFollow'), 0.85));
     const lc = num(cv('laneCentre'), 405);
-    const ty = lerp(lc, num(r && r.y, lc), num(cv('latFollow'), 0.35));
+    const ry = num(r && r.y, lc);
+    let ty = lerp(lc, ry, num(cv('latFollow'), 0.35));
+    const bl = dc ? clamp(num(dc.blend, 0), 0, 1) : 0;
+    if (bl > 0 && typeof dc.bx === 'number' && typeof dc.by === 'number') {
+      const du = cv('duel') || {};
+      const dax = lerp(rx, dc.bx, num(du.anchorToBoss, 0.35));
+      const day = lerp(lc, (ry + dc.by) / 2, num(du.latFollow, 0.5));
+      tx = lerp(tx, dax, bl); ty = lerp(ty, day, bl);
+    }
     return [tx, ty];
   }
+  function duelCamOf(R) { return R && R.duelCam && typeof R.duelCam === 'object' ? R.duelCam : null; }
   /** RESTYLE §1.3: per-frame smoothing toward the runner. R is core's run (R.runner used) or a bare {x, y}. dt in s. */
   function update(R, dt) {
     ensure();
     const r = runnerOf(R);
     if (!r) return;
     dt = clamp(num(dt, 0), 0, 0.25);
-    const t = targets(r);
+    const t = targets(r, duelCamOf(R));
     S.anchorX += (t[0] - S.anchorX) * (1 - Math.exp(-num(cv('anchorRate'), 4) * dt));
     S.camY += (t[1] - S.camY) * (1 - Math.exp(-num(cv('latRate'), 3) * dt));
     S.ready = true;
@@ -92,7 +104,7 @@ window.G = window.G || {};
   function snap(R) {
     ensure();
     const r = runnerOf(R);
-    const t = targets(r);
+    const t = targets(r, duelCamOf(R));
     S.anchorX = t[0]; S.camY = t[1]; S.ready = true;
   }
 

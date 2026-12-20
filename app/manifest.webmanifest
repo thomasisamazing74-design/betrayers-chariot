@@ -1,7 +1,7 @@
 {
-  "name": "Betrayer's Chariot",
-  "short_name": "Chariot",
-  "description": "An endless Greek-myth chase: ride behind the bronze chariot, fight with ATTACK, SPECIAL and ULTIMATE, free each hero from the Underworld's thrall, and watch them betray the last driver and take the reins.",
+  "name": "Betrayer's Road",
+  "short_name": "Betrayer",
+  "description": "An endless Greek-myth chase on foot: fight with ATTACK, SPECIAL and ULTIMATE, duel each hero in the Underworld's thrall, watch them betray you and take over, and weave at the Loom of the Fates for heroes and relics.",
   "id": "./",
   "start_url": "../",
   "scope": "../",

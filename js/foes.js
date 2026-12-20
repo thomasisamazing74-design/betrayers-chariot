@@ -1,5 +1,8 @@
-/* BETRAYER'S CHARIOT - foes.js
- * Enemy behaviours (G.FOES_IMPL) and the eight boss forms (G.BOSSES_IMPL), per DESIGN.md §6, §7 and §15.6.
+/* BETRAYER'S ROAD - foes.js
+ * Enemy behaviours (G.FOES_IMPL) and the eight boss forms (G.BOSSES_IMPL), per DESIGN.md §6, §7 and §15.6,
+ * plus the boss side of the duel (DUEL.md §3.2, §3.4-3.5, §3.8): while world.duel.on each boss fights from its
+ * phase's `duel` list with `duelMods`, one telegraphed move at a time, and writes b.duelMove / b.duelPose /
+ * b.opening / b.grounded for core and the art. With world.duel missing or off, behaviour is exactly as before.
  * Plain browser script: no modules, no libraries. Every number comes from G.DATA (js/data.js); the few local
  * fallbacks only keep the game alive when data is missing.
  *
@@ -564,6 +567,8 @@ window.G = window.G || {};
       const n = world.spawnEnemy(e.id, e.x, e.y, { touched: !!e.touched, noBudget: true, force: true, side: 'verge' });
       if (!n) return;
       n.risen = true;
+      // DUEL §3.9: a duel minion that Rises Again is still a duel minion (its damage multiplier and the minion count)
+      if (e.duelMinion) { n.duelMinion = true; n.noDuelElite = true; }
       n.hp = N(n.maxHp, n.hp) * N(P.riseHpFrac, 0.5);
       n.mem = n.mem || {};
       n.mem.riseWait = N(P.riseDelay, 1);
@@ -1345,6 +1350,7 @@ window.G = window.G || {};
   function isDrakon(b) { const B = bossDef(b.id); return !!(B && (B.holdClamp === 'drakon' || B.mountId === 'colchian_drakon')) || b.mountId === 'colchian_drakon'; }
   /** The mount's road hold point (§7.1; the Drakon's own clamp §7.5). */
   function bHoldX(b, world) {
+    if (b && b.mem && b.mem.duel) return duelHoldX(b, world);
     const r = runnerOf(world), w = VW(world), f = D() && D().bossHoldX;
     try { if (typeof f === 'function') { const v = f(r.x, w, b.id); if (typeof v === 'number' && v === v) return v; } } catch (err) { /* fall through */ }
     const k = bk(b), size = bSize(b);
@@ -1355,6 +1361,7 @@ window.G = window.G || {};
   }
   /** The Drakon's airborne idle x: the hold point clamped to [0.70w, 0.85w]. */
   function airIdleX(b, world) {
+    if (b && b.mem && b.mem.duel) return duelAirX(b, world);
     const r = runnerOf(world), w = VW(world), f = D() && D().drakonAirX;
     try { if (typeof f === 'function') { const v = f(r.x, w); if (typeof v === 'number' && v === v) return v; } } catch (err) { /* fall through */ }
     return clamp(r.x + N(BR('holdOffset', 290), 290), 0.70 * w, 0.85 * w);
@@ -1372,6 +1379,7 @@ window.G = window.G || {};
   }
   /** An attack's numbers for a phase (G.DATA.bossAttack), plus the Star-2 phase-1 mods. */
   function bAtk(b, id, phase) {
+    if (b && b.mem && b.mem.duel) return duelAtk(b, id, phase);
     let a = null;
     const f = D() && D().bossAttack;
     try { if (typeof f === 'function') a = f(b.id, id, phase); } catch (err) { a = null; }
@@ -1390,6 +1398,7 @@ window.G = window.G || {};
   function phaseList(b, phase) {
     const B = bossDef(b.id);
     const P = B && B.phases && B.phases[phase];
+    if (b.mem && b.mem.duel) return duelList(B, P);
     const list = P && Array.isArray(P.attacks) ? P.attacks.slice() : [];
     if (phase === 0 && starsOf(b) >= 2 && B) {
       const st2 = B.stars && B.stars.star2;
@@ -1511,7 +1520,9 @@ window.G = window.G || {};
     m.active = []; m.mountA = null; m.trans = null; m.linger = null;
     m.timers = {}; m.list = []; m.ready = false;
     m.ret = false; m.driftY = clampRoadY(world, b.y, 30); m.driftWait = 0.5;
-    m.enter = { t: 0, sec: Math.max(0.1, N(BR('entranceSec', 2), 2)), x0: b.x, y0: b.y };
+    m.enter = { t: 0, sec: Math.max(0.1, duelExpected(world) ? N(DU('entranceSec', 0.8), 0.8) : N(BR('entranceSec', 2), 2)), x0: b.x, y0: b.y };
+    m.duel = false; m.stun = null; m.brk = false; m.duelGap = 0; m.ry = []; m.feintT = 5; m.feint = 0;
+    b.duelMove = null; b.duelPose = 'idle'; b.opening = 0; b.grounded = 0;
     m.lastHits = 0; m.lastDash = -99; m.lastHex = -99;
     b.facing = 1; b.vx = 0; b.vy = 0; b.mvx = 0; b.mvy = 0;
     b.phase = 0; b.attack = null; b.telegraph = 0; b.attackT = 0;
@@ -1531,6 +1542,11 @@ window.G = window.G || {};
     const leg = Math.max(1, Math.floor(N(world && world.leg, 1)));
     let k = 1;
     try { if (typeof d.bossDamageMult === 'function') k = N(d.bossDamageMult(leg, b.id), 1); } catch (err) { k = 1; }
+    // DUEL §3.8: in a duel DUEL.damageByLeg takes the place of BOSS_FAIR.damageByLeg (per-boss factor kept)
+    if (duelExpected(world)) {
+      const t = DU('damageByLeg', null);
+      if (Array.isArray(t) && t.length) k = N(t[Math.min(leg, t.length) - 1], 1) * N(dget('BOSS_FAIR.damageByBoss.' + b.id, 1), 1);
+    }
     if (k > 0 && k !== 1) {
       b.damage = N(b.damage, diffDmg(world)) * k;
       if (typeof b.contactDamage === 'number') b.contactDamage *= k;
@@ -1542,12 +1558,19 @@ window.G = window.G || {};
       try { world.heal((r.maxHp - r.hp) * Math.min(1, f)); } catch (err) { /* ignore */ }
     }
   }
-  function specOf(b, id) { const S = SPECS[b.id]; return S && S[id] ? S[id] : null; }
+  function specOf(b, id) {
+    const S = SPECS[b.id];
+    if (S && S[id]) return S[id];
+    // DUEL §3.8: duel-only moves run on the shared duel shapes (meleeSpec, chainSpec, the Drakon's dive)
+    const B = bossDef(b.id), a = B && B.attacks && B.attacks[id];
+    if (a && a.duel) return a.chain ? CHAIN_SPEC : id === 'dive_strike' ? DIVE_SPEC : MELEE_SPEC;
+    return null;
+  }
   function setupPhase(b, world) {
     const m = b.mem;
     m.list = phaseList(b, b.phase);
     m.timers = {}; m.dueAt = {};
-    const fa = N(BR('firstAttackDelay', 1.5), 1.5), stg = N(BR('attackStagger', 1), 1);
+    const fa = m.duel ? N(DU('firstAttackDelay', 1.2), 1.2) : N(BR('firstAttackDelay', 1.5), 1.5), stg = N(BR('attackStagger', 1), 1);
     for (let i = 0; i < m.list.length; i++) {
       const id = m.list[i], a = bAtk(b, id, b.phase);
       if (!a || a.alwaysOn || a.reactive || a.transition || !(N(a.cooldown, 0) > 0)) continue;
@@ -1565,7 +1588,8 @@ window.G = window.G || {};
     };
     if (spec.transition) m.trans = run;
     else { m.active.push(run); if (run.mount) m.mountA = run; }
-    if (!spec.silent) sfx(world, 'atk_' + id, spec.sound ? spec.sound(b, run, world) : undefined);
+    if (!spec.silent) sfx(world, atkSound(id, a), spec.sound ? spec.sound(b, run, world) : undefined);
+    if (m.duel) m.duelGap = 0;
     if (!spec.noBeep && volleySum(a) >= N(BR('telegraphDamageThreshold', 15), 15)) sfx(world, 'telegraph');
     spec.start(b, run, world);
     return run;
@@ -1646,6 +1670,7 @@ window.G = window.G || {};
   /** Follows the hold point at 60 u/s and drifts up and down the road band at 60 u/s (§7.1). */
   function groundMove(b, world, dt) {
     const m = b.mem;
+    if (m.duel) { duelGround(b, world, dt); return; }
     const hx = bHoldX(b, world);
     const fs = N(BR('followSpeed', 60), 60), ds = N(BR('driftSpeed', 60), 60);
     const L = lanes(world);
@@ -1733,13 +1758,21 @@ window.G = window.G || {};
     if (b.defeated) return;
     const imp = BOSSES[b.id];
     const x0 = b.x, y0 = b.y;
+    const duel = duelOn(world);
+    if (duel !== !!m.duel) duelSwitch(b, world, duel);
+    if (m.duel) duelClock(b, world, dt);
     if (b.entering) {
       enterStep(b, world, dt);
+    } else if (m.duel && duelBroken(b, world, dt)) {
+      // DUEL §3.4: broken (core counts b.broken down): no timers, no moves, the boss kneels where it is
     } else {
       if (!m.ready && !m.trans) setupPhase(b, world);
       const B = bossDef(b.id), nPh = B && B.phases ? B.phases.length : 1;
       if (!m.trans && wantPhase(b) > b.phase && b.phase < nPh - 1) advancePhase(b, world);
-      if (!m.trans) { tickTimers(b, world, dt); reactives(b, world); }
+      if (!m.trans) {
+        if (!m.duel) { tickTimers(b, world, dt); reactives(b, world); }
+        else if (!m.stun && duelMayAttack(world)) { duelTick(b, world, dt); reactives(b, world); }
+      }
       const runs = m.trans ? [m.trans].concat(m.active) : m.active.slice();
       for (let i = 0; i < runs.length; i++) {
         const run = runs[i];
@@ -1748,15 +1781,21 @@ window.G = window.G || {};
         if (run.fresh) run.fresh = false; else run.t += dt;
         let fin = false;
         try { fin = !!run.spec.update(b, run, dt, world); } catch (err) { fin = true; if (G.debugFoes) throw err; }
+        if (m.duel && !run.spec.isDuel && !run.spec.transition && !run.done) duelTrack(b, run, dt);
         if (fin && !run.done) {
           finishRun(b, world, run);
           if (run.spec.transition) setupPhase(b, world);
+          if (m.duel && !run.spec.transition) m.duelGap = Math.max(m.duelGap, N(DU('moveGap', 0.35), 0.35));
         }
       }
       const moving = (m.trans && m.trans.spec.moves !== false) || (m.mountA && m.mountA.spec.moves);
-      if (!moving) { if (imp && imp.idle) imp.idle(b, world, dt); else groundMove(b, world, dt); }
+      if (!moving) {
+        if (m.duel && m.stun) { /* clash / interrupt recovery: the boss holds where it is */ }
+        else if (imp && imp.idle) imp.idle(b, world, dt); else groundMove(b, world, dt);
+      }
     }
     if (imp && imp.post) imp.post(b, world, dt);
+    if (m.duel) duelPost(b, world, dt);
     display(b, dt);
     b.mvx = dt > 0 ? (b.x - x0) / dt : 0; b.mvy = dt > 0 ? (b.y - y0) / dt : 0;
     b.vx = 0; b.vy = 0;
@@ -1769,6 +1808,7 @@ window.G = window.G || {};
     if (imp && imp.defeat) imp.defeat(b, world);
     b.attack = null; b.telegraph = 0; b.attackT = 0; b.invuln = false; b.pauseSpawns = false;
     b.hitCircles = [];
+    m.stun = null; m.brk = false; b.duelMove = null; b.duelPose = 'idle'; b.opening = 0; b.grounded = 0; b.feint01 = 0;
     b.facing = 1;
     ST.dots.length = 0;
   }
@@ -1777,11 +1817,629 @@ window.G = window.G || {};
       start(b, world) { bossInit(b, world); },
       update(b, dt, world) { bossUpdate(b, dt, world); },
       onDefeat(b, world) { bossDefeat(b, world); },
+      // DUEL §3.4-3.5 hooks (core calls them; each is safe to call at any time)
+      onBreak(b, world) { duelOnBreak(b, world); },
+      onClash(b, world) { duelStun(b, world, 'clash', N(DU('clash.bossRecover', 0.7), 0.7), N(DU('clash.bossRecover', 0.7), 0.7)); },
+      onInterrupt(b, world) { duelStun(b, world, 'interrupt', N(DU('interrupt.recover', 0.8), 0.8), N(DU('interrupt.opening', 0.8), 0.8)); },
+      // debug (core's __GAME_DEBUG.forceMove): start a move of the current phase now, cancelling whatever runs
+      forceMove(b, world, id) { return duelForce(b, world, id); },
     }, extra || {});
     o.spawn = o.start;
     BOSSES[id] = o;
     return o;
   }
+
+  /* ================================================================== the duel (DUEL.md §3.2, §3.4, §3.5, §3.8) */
+  // core owns the player side, poise, b.broken and the juice; foes owns the boss's choice of move, its timing and its
+  // shapes, and writes b.duelMove / b.duelPose / b.opening / b.grounded every frame while world.duel.on.
+  function DU(key, d) { return dget('DUEL.' + key, d); }
+  function duelOn(world) { const d = world && world.duel; return !!(d && d.on); }
+  /** A boss spawned while the duel is enabled and core provides world.duel (its stare-down comes first, duel.on is set after). */
+  function duelExpected(world) { return !!(world && world.duel) && DU('enabled', false) === true; }
+  /** No attacks during the entrance (world.duel.phase 'enter', DUEL §3.1). */
+  function duelMayAttack(world) { const d = world && world.duel; return !(d && d.phase === 'enter'); }
+  function atkSound(id, a) { return a && a.duel && typeof a.sound === 'string' ? a.sound : 'atk_' + id; }
+  function duelHoldX(b, world) {
+    const r = runnerOf(world), w = VW(world), f = D() && D().duelHoldX;
+    try { if (typeof f === 'function') { const v = f(r.x, w, b.id); if (typeof v === 'number' && v === v) return v; } } catch (err) { /* fall through */ }
+    return clamp(r.x + N(DU('range', 150), 150), 0.30 * w, Math.max(0.30 * w, w - 0.3 * bSize(b) * bk(b)));
+  }
+  function duelAirX(b, world) {
+    const r = runnerOf(world), w = VW(world), f = D() && D().duelAirX;
+    try { if (typeof f === 'function') { const v = f(r.x, w); if (typeof v === 'number' && v === v) return v; } } catch (err) { /* fall through */ }
+    return clamp(r.x + N(DU('airRange', 260), 260), 0.30 * w, w - 150);
+  }
+  /** An attack's numbers in a duel: G.DATA.bossDuelAttack (mods, then duelMods). Existing moves that leave and come back
+   *  (lion_pounce, triple_bite) take the duel `recover` as their way back. */
+  function duelAtk(b, id, phase) {
+    let a = null;
+    const f = D() && D().bossDuelAttack;
+    try { if (typeof f === 'function') a = f(b.id, id, phase); } catch (err) { a = null; }
+    if (!a) {
+      const B = bossDef(b.id), src = B && B.attacks && B.attacks[id];
+      if (!src) return null;
+      a = JSON.parse(JSON.stringify(src));
+      const P = B.phases && B.phases[phase];
+      if (P && P.mods && P.mods[id]) Object.assign(a, P.mods[id]);
+      if (P && P.duelMods && P.duelMods[id]) Object.assign(a, JSON.parse(JSON.stringify(P.duelMods[id])));
+    }
+    if (!a.duel && a.recover != null && a.returnSec != null) a.returnSec = Math.max(0.5, N(a.recover, a.returnSec));
+    return a;
+  }
+  /** The phase's duel list (ids that exist; no Star additions, no summons: DUEL §3.9). */
+  function duelList(B, P) {
+    const L = P && Array.isArray(P.duel) ? P.duel : [];
+    const out = [];
+    for (let i = 0; i < L.length; i++) if (B && B.attacks && B.attacks[L[i]] && out.indexOf(L[i]) < 0) out.push(L[i]);
+    return out;
+  }
+  function duelMinGap() { return N(DU('minGap', 70), 70); }
+  function bRad(b) { return N(b.radius, bHalf(b) * 0.8); }
+  function bAir(b) { return isDrakon(b) && N(b.mem && b.mem.air, 0) > 0.5; }
+  /** The runner's lateral position DUEL.laneLag s ago (the boss mirrors the runner's lane late). */
+  function laggedY(b, world) {
+    const m = b.mem, h = m.ry, lag = N(DU('laneLag', 0.4), 0.4);
+    if (!h || !h.length) return runnerOf(world).y;
+    for (let i = 0; i < h.length; i++) if (h[i].t >= m.T - lag) return h[i].y;
+    return h[h.length - 1].y;
+  }
+  /** fixer: the boss's idle lane in a duel. It mirrors the runner's lane late (laggedY) plus world.duel.laneOff (core
+   *  sets it from DUEL.laneOffset: wider on landscape screens) toward the road centre, so the boss stands half a lane
+   *  beside the runner and is not hidden behind it. Every move still re-aims at the runner (stripes line up on it). */
+  function duelLaneY(b, world) {
+    const m = b.mem, ly = laggedY(b, world), wd = world && world.duel;
+    const off = Math.max(0, N(wd && wd.laneOff, 0));
+    if (!(off > 0)) return ly;
+    const L = lanes(world), c = L[1];
+    const ry = runnerOf(world).y;
+    if (ry < c - 20) m.laneSide = 1; else if (ry > c + 20) m.laneSide = -1; else if (m.laneSide !== 1 && m.laneSide !== -1) m.laneSide = 1;
+    return ly + m.laneSide * off;
+  }
+  /** A ranged move (DUEL §3.8 scheduling): an existing move that does not move the mount. */
+  function duelRanged(a, spec) { return !(a && a.duel) && !(spec && spec.exclusive); }
+  function duelReach(a) {
+    const t = (a && a.tele) || EMPTY;
+    return N(a && a.reach, N(t.shape === 'stripe' || t.shape === 'line' ? t.len : t.r, N(t.len, 150)));
+  }
+  /** Is the runner in reach of a duel melee move (dist − radius ≤ reach + 40)? Existing moves and the air have no gate. */
+  function duelInReach(b, world, a) {
+    if (!a || !a.duel || a.chain || bAir(b)) return true;
+    const r = runnerOf(world);
+    return dist(r.x, r.y, b.x, b.y) - bRad(b) <= duelReach(a) + 40;
+  }
+
+  /** world.duel switched on or off: whatever runs is cancelled and the phase's list is rebuilt for the new mode. */
+  function duelSwitch(b, world, on) {
+    const m = b.mem;
+    m.duel = on;
+    m.stun = null; m.brk = false; m.duelGap = 0; m.feint = 0; m.feintT = rnd(world, 2, 4);
+    b.duelMove = null; b.duelPose = 'idle'; b.opening = 0; b.feint01 = 0;
+    if (b.entering) {
+      if (on && m.enter) m.enter.sec = Math.min(m.enter.sec, Math.max(0.1, N(DU('entranceSec', 0.8), 0.8)));
+      return;
+    }
+    abortAll(b, world);
+    m.ret = false;
+    if (!m.trans) setupPhase(b, world);
+  }
+  /** Per-frame clocks: the opening, the Drakon's grounded window, the gap between moves, feints, the runner's lane trail. */
+  function duelClock(b, world, dt) {
+    const m = b.mem, r = runnerOf(world);
+    b.opening = Math.max(0, N(b.opening, 0) - dt);
+    b.grounded = Math.max(0, N(b.grounded, 0) - dt);
+    m.duelGap = Math.max(0, N(m.duelGap, 0) - dt);
+    const h = m.ry || (m.ry = []);
+    h.push({ t: m.T, y: r.y });
+    const keep = N(DU('laneLag', 0.4), 0.4) + 0.3;
+    while (h.length > 2 && h[0].t < m.T - keep) h.shift();
+    if (m.stun) { m.stun.t += dt; if (m.stun.t >= m.stun.T) m.stun = null; }
+    if (m.feint > 0) m.feint = Math.max(0, m.feint - dt);
+  }
+  /** Picks the next duel move: one at a time; melee first when in reach; ranged only beyond rangedOnlyBeyond or when
+   *  no melee move is due (DUEL §3.8 scheduling). */
+  function duelTick(b, world, dt) {
+    const m = b.mem;
+    if (!m.ready) return;
+    const rate = starRate(b);
+    const due = m.dueList || (m.dueList = []);
+    const dueAt = m.dueAt || (m.dueAt = {});
+    due.length = 0;
+    for (let i = 0; i < m.list.length; i++) {
+      const id = m.list[i];
+      if (m.timers[id] == null) continue;
+      m.timers[id] -= dt * rate;
+      if (m.timers[id] > 0) continue;
+      m.timers[id] = 0;
+      if (dueAt[id] == null) dueAt[id] = m.T;
+      due.push(id);
+    }
+    if (!due.length || m.active.length || m.duelGap > 0 || m.feint > 0) return;
+    if (due.length > 1) due.sort((p, q) => dueAt[p] - dueAt[q] || m.list.indexOf(p) - m.list.indexOf(q));
+    const r = runnerOf(world);
+    const far = dist(r.x, r.y, b.x, b.y) - bRad(b) > N(DU('rangedOnlyBeyond', 230), 230);
+    let meleeDue = false;
+    for (let pass = -1; pass < 2; pass++) {
+      for (let i = 0; i < due.length; i++) {
+        const id = due[i], a = bAtk(b, id, b.phase), spec = specOf(b, id);
+        if (!a || !spec) { m.timers[id] = 5; dueAt[id] = null; continue; }
+        const ranged = duelRanged(a, spec);
+        // a ranged move that has waited a whole extra cooldown goes first, so the interruptible casts still come up
+        // (as tickTimers' longest-waiting rule keeps one attack from starving the others)
+        const starved = ranged && m.T - N(dueAt[id], m.T) >= Math.max(1, N(a.cooldown, 5));
+        if (pass === -1) {
+          if (!starved) continue;
+        } else if (pass === 0) {
+          if (ranged) continue;
+          meleeDue = true;
+          if (!duelInReach(b, world, a)) continue;
+        } else {
+          // ranged moves close gaps (runner beyond rangedOnlyBeyond) or fill in when no melee move is due
+          if (!ranged || !(far || !meleeDue)) continue;
+        }
+        if (tryStart(b, world, id)) {
+          m.timers[id] = Math.max(0.5, N(a.cooldown, 5) * N(b.cdMult, 1));
+          dueAt[id] = null;
+          return;
+        }
+      }
+    }
+  }
+  /** Idle in a duel: keep to the hold point (followSpeed), mirror the runner's lane late with a sway, and feint now and then. */
+  function duelGround(b, world, dt) {
+    const m = b.mem;
+    const hx = bHoldX(b, world), fs = N(DU('followSpeed', 220), 220);
+    b.x = approach(b.x, hx, (m.ret ? Math.max(420, fs) : fs) * dt);
+    if (m.ret && Math.abs(b.x - hx) < 2) m.ret = false;
+    const I = DU('bossIdle', EMPTY) || EMPTY;
+    const sway = N(I.sway, 20) * Math.sin(m.T * TAU * N(I.swayHz, 0.7));
+    const L = lanes(world);
+    const ty = clamp(duelLaneY(b, world) + sway, L[0] - 10, L[2] + 10);
+    b.y = approach(b.y, ty, N(DU('laneSpeed', 180), 180) * dt);
+    turnTo(b, 1, dt);
+    // a feint: a short half-crouch with no telegraph and no damage, never while a move is (nearly) due
+    m.feintT = N(m.feintT, 5) - dt;
+    if (m.feintT <= 0 && !m.active.length && !m.trans) {
+      const fe = Array.isArray(I.feintEvery) ? I.feintEvery : [4, 6];
+      m.feintT = rnd(world, N(fe[0], 4), N(fe[1], 6));
+      let soon = false;
+      for (const id in m.timers) if (m.timers[id] != null && m.timers[id] < 0.6) soon = true;
+      if (!soon) m.feint = N(I.feintSec, 0.3);
+    }
+  }
+  /** The duel move record core, the sim and the art read (CONTRACT §8.4). */
+  function mkDm(run, a) {
+    return {
+      id: run.id, state: 'windup', t: 0, T: 0.6, hit: 0,
+      clashable: !!(a && a.clash), interruptible: !!(a && a.interruptible), armor: !!(a && a.armor), dodge: (a && a.dodge) || 'any',
+      chain: run.chain || null,
+    };
+  }
+  /** State tracking for existing specs run in a duel (from their telegraph progress run.tel): windup → active → recover. */
+  function duelTrack(b, run, dt) {
+    const a = run.a || EMPTY;
+    const dm = run.dm || (run.dm = mkDm(run, a));
+    const tel = N(run.tel, 0);
+    if (dm.state === 'windup') {
+      if (tel > 0 && tel < 0.999) {
+        run.dmSeen = true;
+        dm.t = run.t;
+        dm.T = tel > 0.05 ? Math.max(run.t, run.t / tel) : Math.max(minTele(), N(a.tele && a.tele.sec, 0.6));
+        return;
+      }
+      if (!run.dmSeen && tel > 0) { run.dmSeen = true; return; }
+      dm.state = 'active'; dm.t = 0; dm.T = Math.max(0.1, N(a.active, 0.3));
+      return;
+    }
+    dm.t += dt;
+    if (dm.state === 'active' && dm.t >= dm.T) {
+      const melee = !!(run.spec && run.spec.exclusive);
+      dm.state = 'recover'; dm.t = 0; dm.T = Math.max(0.1, N(a.recover, melee ? 0.8 : 0.4));
+      if (melee && run.last !== false) b.opening = Math.max(N(b.opening, 0), dm.T);
+    }
+  }
+  /** The current duel move of the boss (the newest run that has one). */
+  function duelCurrent(b) {
+    const m = b.mem;
+    for (let i = m.active.length - 1; i >= 0; i--) { const q = m.active[i]; if (!q.done && q.dm) return q; }
+    return null;
+  }
+  /** After the boss's update: the runner-gap clamp (DUEL §3.2) and b.duelMove / b.duelPose. */
+  function duelPost(b, world) {
+    const m = b.mem, r = runnerOf(world);
+    if (!b.entering && !bAir(b) && !m.trans) b.x = Math.max(b.x, r.x + duelMinGap());
+    b.feint01 = 0;
+    if (m.brk) { b.duelMove = null; b.duelPose = 'broken'; return; }
+    if (m.stun) {
+      const s = m.stun;
+      b.duelMove = { id: s.id, state: 'recover', t: s.t, T: s.T, hit: 0, clashable: false, interruptible: false, armor: false, dodge: 'any', chain: null, stun: s.kind };
+      b.duelPose = s.kind === 'clash' && s.t < 0.2 ? 'clash' : 'recover';
+      return;
+    }
+    const run = duelCurrent(b);
+    if (run) { b.duelMove = run.dm; b.duelPose = run.dm.state; return; }
+    b.duelMove = null;
+    if (m.feint > 0) { const fs = N(DU('bossIdle.feintSec', 0.3), 0.3); b.feint01 = Math.sin(Math.PI * clamp01(1 - m.feint / fs)); b.duelPose = 'windup'; }
+    else b.duelPose = 'idle';
+  }
+
+  /* ---- hooks: break, clash, interrupt (core calls them) */
+  function duelOnBreak(b, world) {
+    const m = b.mem;
+    if (!m || !m.init || m.brk) return;
+    m.brk = true;
+    abortAll(b, world);
+    m.ret = false; m.stun = null; m.feint = 0;
+    b.opening = 0;
+    // the Drakon in the air drops to the road first (a crash-lite, no damage), then kneels there
+    m.brkDesc = bAir(b) ? { t: 0, T: 0.4, by0: N(m.bodyY, groundBodyY(b)), air0: N(m.air, 1) } : null;
+  }
+  /** While b.broken > 0: hold still (kneeling); when it reaches 0 the timers restart at firstAttackDelay. Returns true while broken. */
+  function duelBroken(b, world, dt) {
+    const m = b.mem;
+    const brk = N(b.broken, 0) > 0;
+    if (brk && !m.brk) duelOnBreak(b, world);
+    if (!brk) {
+      if (m.brk) duelBreakEnd(b, world);
+      return false;
+    }
+    const d = m.brkDesc;
+    if (d) {
+      d.t += dt;
+      const u = clamp01(d.t / d.T);
+      m.air = d.air0 * (1 - u);
+      m.bodyY = lerp(d.by0, groundBodyY(b), u * u);
+      if (u >= 1) { m.brkDesc = null; m.air = 0; m.bodyY = groundBodyY(b); shake(world, 0.2); fx(world, 'dust', b.x, b.y, { life: 0.4, r: 60 }); }
+    }
+    b.attack = null;
+    return true;
+  }
+  function duelBreakEnd(b, world) {
+    const m = b.mem;
+    m.brk = false; m.brkDesc = null;
+    const B = bossDef(b.id), P = B && B.phases ? B.phases[b.phase] : null;
+    // still in an airborne phase: take off again (the existing take-off transition; its end restarts the timers)
+    if (isDrakon(b) && P && P.airborne && N(m.air, 0) < 0.5) {
+      const ts = specOf(b, 'take_off');
+      if (ts) { startRun(b, world, 'take_off', bAtk(b, 'take_off', b.phase) || { id: 'take_off' }, ts); return; }
+    }
+    m.list = phaseList(b, b.phase);
+    m.timers = {}; m.dueAt = {};
+    const fa = N(DU('break.restartDelay', N(DU('firstAttackDelay', 1.2), 1.2)), 1.2), stg = N(BR('attackStagger', 1), 1);
+    for (let i = 0; i < m.list.length; i++) {
+      const id = m.list[i], a = bAtk(b, id, b.phase);
+      if (!a || a.alwaysOn || a.reactive || a.transition || !(N(a.cooldown, 0) > 0)) continue;
+      m.timers[id] = fa + stg * i;
+    }
+    m.ready = true;
+  }
+  /** Clash or interrupt: the move is cancelled and the boss recovers for `sec` with an opening (DUEL §3.5). */
+  function duelStun(b, world, kind, sec, opening) {
+    const m = b.mem;
+    if (!m || !m.init || m.brk) return;
+    const cur = duelCurrent(b);
+    const id = cur ? cur.dm.id : (b.duelMove && b.duelMove.id) || null;
+    abortAll(b, world);
+    m.ret = false; m.feint = 0;
+    m.stun = { kind, t: 0, T: Math.max(0.05, sec), id };
+    b.opening = Math.max(N(b.opening, 0), opening);
+    b.invuln = false;
+  }
+  function duelForce(b, world, id) {
+    if (!b.mem || !b.mem.init) bossInit(b, world);
+    const m = b.mem;
+    if (duelOn(world) !== !!m.duel) duelSwitch(b, world, duelOn(world));
+    if (b.entering) { b.entering = false; setupPhase(b, world); }
+    const a = bAtk(b, id, b.phase), spec = specOf(b, id);
+    if (!a || !spec) return false;
+    abortAll(b, world);
+    m.ret = false; m.stun = null; m.feint = 0; m.duelGap = 0;
+    startRun(b, world, id, a, spec);
+    if (m.timers && m.timers[id] != null) m.timers[id] = Math.max(0.5, N(a.cooldown, 5));
+    return true;
+  }
+
+  /* ---- the shapes: meleeSpec (every duel-only move but chains and the dive), chainSpec, the Drakon's dive */
+  /** The shape params of hit i, aimed now (the runner's position is locked when the telegraph starts). */
+  function duelAim(b, world, run) {
+    const a = run.a, t = a.tele || EMPTY, r = runnerOf(world), sh = t.shape || 'circle';
+    const fx0 = b.x - bRad(b);
+    let q;
+    if (sh === 'arc') {
+      q = { x: fx0, y: b.y, r: N(t.r, 170), r0: N(t.r0, 30), spread: N(t.spread, 100) * DEG, angle: angTo(fx0, b.y, r.x, r.y) };
+    } else if (sh === 'cone') {
+      q = { x: fx0, y: b.y, len: N(t.r, N(t.len, 300)), r: N(t.r, N(t.len, 300)), r0: N(t.r0, 30), spread: N(t.spread, 40) * DEG, angle: angTo(fx0, b.y, r.x, r.y) };
+    } else if (sh === 'stripe') {
+      q = { x: fx0, y: clampRoadY(world, r.y, N(t.width, 60) / 2), len: N(t.len, 300), width: N(t.width, 60), dir: -1 };
+    } else if (sh === 'line') {
+      const o = riderXY(b), oy = clamp(o.y, skyTop(world), roadBot(world));
+      q = { x: o.x, y: oy, angle: angTo(o.x, oy, r.x, r.y - 12), len: Math.max(400, N(t.len, 0) || dist(o.x, oy, r.x, r.y) + 120), width: N(t.width, 12) };
+    } else {
+      const at = t.at || 'runner';
+      const cx = at === 'boss' ? b.x : at === 'front' ? fx0 : r.x;
+      const cy = at === 'runner' ? r.y : b.y;
+      q = { x: cx, y: clampRoadY(world, cy, 6), r: N(t.r, 100) };
+    }
+    q.shape = sh === 'line' ? 'line' : sh;
+    return q;
+  }
+  /** The warning of hit i: one telegraph per hit, with the hit's own instance id (run.inst + ':' + i). */
+  function duelTele(b, world, run, q, delay, i) {
+    const tg = Object.assign({}, q, { delay: Math.max(minTele(), delay) });
+    delete tg.shape;
+    tg.shape = q.shape;
+    const out = bTele(b, world, run, tg);
+    if (out) out.instance = run.inst + ':' + N(i, 0);
+    return out;
+  }
+  /** One damaging hit of a duel move through world.hitArea (core decides i-frames, perfect dodges and knock). */
+  function duelHit(b, world, run, q, dmg, knock, extra) {
+    const opts = Object.assign({
+      instance: run.inst + ':' + run.i + (extra && extra.tickN != null ? ':t' + extra.tickN : ''), source: run.id, attack: run.id, duel: true, boss: b.id,
+      knock: knock > 0 ? { x: -knock, y: 0 } : undefined,
+    }, extra || EMPTY);
+    delete opts.tickN;
+    const p = Object.assign({}, q, { owner: b, attack: run.id, source: run.id, instance: opts.instance });
+    delete p.shape;
+    const r = runnerOf(world), inv0 = N(r.invuln, 0);
+    let res = false;
+    if (world && typeof world.hitArea === 'function') { try { res = !!world.hitArea(q.shape, p, dmg, opts); } catch (err) { res = false; } }
+    else res = landed(strike(world, q.shape, p, dmg, run.id, opts));
+    return res && !(inv0 > 0);
+  }
+  function duelImpact(b, world, run) {
+    const a = run.a, q = run.q;
+    const last = run.i >= run.hits - 1;
+    const knock = last && a.lastKnock != null ? N(a.lastKnock, 0) : N(a.knock, 0);
+    const dmg = N(a.damage, 10) * bDm(b, world);
+    run.dm.hit = run.i;
+    if (q.shape === 'line') {
+      // quick_shot: one arrow along the locked line (a hostile shot at its own speed and radius)
+      const sp = N(a.speed, 900);
+      bShot(b, world, run, { kind: run.id, x: q.x, y: q.y, vx: Math.cos(q.angle) * sp, vy: Math.sin(q.angle) * sp, radius: N(a.r, 6), damage: dmg, life: 2, projectile: true, instance: run.inst + ':' + run.i });
+      return;
+    }
+    const tick = N(a.tick, 0);
+    if (tick > 0) { run.tickN = 0; duelTickHit(b, world, run); }
+    else {
+      const extra = {};
+      if (a.vuln) extra.status = { vuln: { bonus: Math.max(0, N(a.vuln.mult, 1.15) - 1), sec: N(a.vuln.sec, 2), kind: run.id } };
+      duelHit(b, world, run, q, dmg, knock, extra);
+    }
+    fx(world, run.id, q.x, q.y, { life: 0.35, r: N(q.r, N(q.width, 60)), angle: q.angle, hostile: true });
+    if (N(a.knock, 0) >= 150 || a.armor) shake(world, 0.2);
+    if (a.ring) {
+      const R = a.ring, n = Math.max(1, Math.round(N(R.gaps, 2))), gw = N(R.gapDeg, 40) * DEG, r = runnerOf(world);
+      const g0 = angTo(q.x, q.y, r.x, r.y) + (rng(world) < 0.5 ? -1 : 1) * rnd(world, gw * 0.6, Math.PI / n);
+      const gaps = [];
+      for (let i = 0; i < n; i++) { const c = g0 + i * TAU / n; gaps.push([c - gw / 2, c + gw / 2]); }
+      bRing(b, world, run, { x: q.x, y: q.y, r: N(q.r, 100), speed: N(R.speed, 300), maxR: N(R.maxR, 320), gaps, damage: N(R.damage, 10) * bDm(b, world), kind: run.id + '_ring' });
+    }
+    if (a.wisps) {
+      const Wp = a.wisps;
+      homingVolley(b, world, run, { glowSec: 0.6, speed: N(Wp.speed, 260), turn: 2, damage: N(Wp.damage, 8), hp: 8, r: 6, life: 4 }, Math.max(1, Math.round(N(Wp.count, 2))), riderXY(b));
+    }
+  }
+  /** A ticking move's damage (queen_whirl, scorch): `damage` per tick, plus a burn on the first tick that lands. */
+  function duelTickHit(b, world, run) {
+    const a = run.a, q = run.q;
+    const extra = { tickN: run.tickN };
+    if (a.burn) extra.status = { burn: { sec: N(a.burn.sec, 2) } };
+    const landedHit = duelHit(b, world, run, q, N(a.damage, 3) * bDm(b, world), N(a.knock, 0), extra);
+    if (landedHit && a.burn && !run.burned) {
+      run.burned = true;
+      addDot(world, run.id, N(a.burn.dps, 6) * bDm(b, world), N(a.burn.sec, 2), run.inst + ':burn', 'burn');
+    }
+    if (q.shape === 'cone') fx(world, 'fire', q.x + Math.cos(q.angle) * N(q.len, 300) * 0.5, q.y + Math.sin(q.angle) * N(q.len, 300) * 0.5, { life: 0.3, r: 30 });
+    run.tickN++;
+  }
+  const MELEE_SPEC = {
+    exclusive: true, moves: true, isDuel: true,
+    start(b, run, world) {
+      const a = run.a, r = runnerOf(world);
+      run.hits = Math.max(1, Math.round(N(a.hits, 1)));
+      run.i = 0;
+      run.sec1 = Math.max(minTele(), N(a.tele && a.tele.sec, 0.8));
+      run.follow = Math.max(N(DU('followTeleMin', 0.6), 0.6), minTele(), N(a.followTele, 0.6));
+      run.act = Math.max(0.05, N(a.active, 0.15));
+      run.rec = Math.max(0, N(a.recover, 0.8));
+      if (run.last === false) run.rec = Math.min(run.rec, 0.35);
+      run.lungeMax = Math.max(0, (b.x - r.x) - duelMinGap() - 10);
+      run.dm = mkDm(run, a);
+      run.q = duelAim(b, world, run);
+      run.tg = duelTele(b, world, run, run.q, run.sec1, 0);
+      run.ph = 'windup'; run.p0 = 0; run.pT = run.sec1; run.teleAt = 0;
+      run.dm.T = run.sec1;
+    },
+    update(b, run, dt, world) {
+      const a = run.a, dm = run.dm, r = runnerOf(world);
+      const pt = run.t - run.p0;
+      if (run.ph === 'windup') {
+        dm.state = 'windup'; dm.t = run.t - run.teleAt; dm.T = run.i === 0 ? run.sec1 : run.follow;
+        run.tel = clamp01(dm.t / dm.T) || 0.01; run.at = 0;
+        if (run.q.shape === 'stripe') {
+          // the mount lines up on the stripe while it winds up
+          const left = Math.max(0.05, dm.T - dm.t - 0.1);
+          b.y = approach(b.y, run.q.y, Math.max(60, Math.abs(run.q.y - b.y) / left) * dt);
+        }
+        if (dm.t < dm.T) return false;
+        // impact: the hit lands at the start of active; the next hit's telegraph starts now (re-aimed)
+        run.ph = 'active'; run.p0 = run.t; run.lx0 = b.x; run.tel = 0;
+        duelImpact(b, world, run);
+        if (run.i < run.hits - 1) {
+          run.i++;
+          run.q2 = duelAim(b, world, run);
+          duelTele(b, world, run, run.q2, run.follow, run.i);
+          run.teleAt = run.t;
+        }
+        dm.state = 'active'; dm.t = 0; dm.T = run.act;
+        return false;
+      }
+      if (run.ph === 'active') {
+        dm.t = pt; dm.T = run.act;
+        run.at = 0.5 * clamp01(pt / run.act);
+        const lunge = Math.min(N(a.lunge, 0), run.lungeMax);
+        if (lunge > 0) b.x = Math.max(r.x + duelMinGap(), run.lx0 - lunge * smooth(pt / run.act));
+        const tick = N(a.tick, 0);
+        if (tick > 0) {
+          if (run.q.shape === 'cone' && N(a.tele && a.tele.sweep, 0) > 0) {
+            const want = angTo(run.q.x, run.q.y, r.x, r.y), sw = N(a.tele.sweep, 30) * DEG * dt;
+            run.q.angle += clamp(angNorm(want - run.q.angle), -sw, sw);
+          }
+          while (run.tickN * tick <= pt + 1e-6 && run.tickN * tick < run.act - 1e-6) duelTickHit(b, world, run);
+          if (!run.vis) run.vis = bInfo(b, world, run, Object.assign({}, run.q, { shape: run.q.shape, delay: 0.01, life: Math.max(0.05, run.act - pt), update: (tg) => { tg.angle = run.q.angle; } }));
+        }
+        if (pt < run.act) return false;
+        if (run.vis) { cancelTg(run.vis); run.vis = null; }
+        if (run.q2) {
+          // the follow-up's windup (its telegraph has been up since the impact)
+          run.q = run.q2; run.q2 = null; run.ph = 'windup'; run.p0 = run.t; run.lungeMax = Math.max(0, (b.x - r.x) - duelMinGap() - 10);
+          return false;
+        }
+        run.ph = 'recover'; run.p0 = run.t;
+        dm.state = 'recover'; dm.t = 0; dm.T = run.rec;
+        if (run.last !== false && run.rec > 0) b.opening = Math.max(N(b.opening, 0), run.rec);
+        return run.rec <= 0;
+      }
+      // recover: slumped; steps back to the hold point at followSpeed
+      dm.t = pt; dm.T = run.rec;
+      run.at = 0.5 + 0.5 * clamp01(pt / Math.max(0.01, run.rec));
+      b.x = approach(b.x, bHoldX(b, world), N(DU('followSpeed', 220), 220) * dt);
+      return pt >= run.rec;
+    },
+    abort(b, run) { if (run.vis) cancelTg(run.vis); },
+  };
+  /** A signature chain: named moves back to back, each with its own telegraph and timing; links before the last keep a
+   *  short recovery (≤ 0.35 s) and give no opening, so the chain reads as one combo. 'id(n)' overrides hits. */
+  const CHAIN_SPEC = {
+    exclusive: true, moves: true, isDuel: true,
+    start(b, run, world) {
+      const L = Array.isArray(run.a.chain) ? run.a.chain : [];
+      const f = D() && D().chainLink;
+      run.links = [];
+      for (let i = 0; i < L.length; i++) {
+        let c = null;
+        try { c = typeof f === 'function' ? f(L[i]) : null; } catch (err) { c = null; }
+        if (!c) { const mm = /^([a-z0-9_]+)(?:\((\d+)\))?$/.exec(String(L[i])); c = mm ? { id: mm[1], hits: mm[2] ? +mm[2] : null } : null; }
+        if (c) run.links.push(c);
+      }
+      run.k = -1; run.sub = null;
+      run.dm = mkDm(run, run.a);
+      chainNext(b, run, world);
+    },
+    update(b, run, dt, world) {
+      const sub = run.sub;
+      if (!sub) return true;
+      if (sub.fresh) sub.fresh = false; else sub.t += dt;
+      let fin = false;
+      try { fin = !!sub.spec.update(b, sub, dt, world); } catch (err) { fin = true; if (G.debugFoes) throw err; }
+      if (!sub.spec.isDuel && !fin) duelTrack(b, sub, dt);
+      if (sub.dm) { run.dm = sub.dm; sub.dm.chain = run.id; }
+      run.tel = sub.tel; run.at = sub.at;
+      if (!fin) return false;
+      sub.done = true;
+      if (sub.spec.finish) sub.spec.finish(b, sub, world);
+      return !chainNext(b, run, world);
+    },
+    abort(b, run, world) { const s = run.sub; if (s && !s.done && s.spec.abort) s.spec.abort(b, s, world); },
+  };
+  function chainNext(b, run, world) {
+    while (++run.k < run.links.length) {
+      const L = run.links[run.k];
+      const a = bAtk(b, L.id, b.phase), spec = specOf(b, L.id);
+      if (!a || !spec || spec === CHAIN_SPEC) continue;
+      if (L.hits != null) a.hits = L.hits;
+      const sub = {
+        id: L.id, a, spec, t: 0, tel: 0.01, at: 0, done: false, own: run.own, shots: run.shots, b, fresh: true,
+        inst: run.inst + ':' + run.k, mount: true, state: 'start', chain: run.id, last: run.k === run.links.length - 1,
+      };
+      run.sub = sub;
+      if (!spec.silent) sfx(world, atkSound(L.id, a));
+      spec.start(b, sub, world);
+      if (sub.dm) sub.dm.chain = run.id;
+      return true;
+    }
+    run.sub = null;
+    return false;
+  }
+  /** Medea's Dive (DUEL §3.8): telegraph at the runner, the descent (active) lands the hit, then grounded `recover` s
+   *  (b.grounded, the head circle, an opening), then a 1.0 s take-off (invulnerable) back to the air. */
+  const DIVE_SPEC = {
+    exclusive: true, moves: true, isDuel: true,
+    start(b, run, world) {
+      const a = run.a, r = runnerOf(world), m = b.mem;
+      run.i = 0; run.hits = 1;
+      run.sec1 = Math.max(minTele(), N(a.tele && a.tele.sec, 1.0));
+      run.act = Math.max(0.1, N(a.active, 0.25));
+      run.rec = Math.max(0.2, N(a.recover, 1.6));
+      run.q = { shape: 'circle', x: r.x, y: clampRoadY(world, r.y, 6), r: N(a.tele && a.tele.r, 120) };
+      // the descent is part of the warning: the circle is up for the windup and the dive, and the hit lands as she touches down
+      duelTele(b, world, run, run.q, run.sec1 + run.act, 0);
+      run.dm = mkDm(run, a); run.dm.T = run.sec1;
+      run.ph = 'windup'; run.p0 = 0;
+      run.air0 = N(m.air, 1); run.by0 = N(m.bodyY, groundBodyY(b));
+    },
+    update(b, run, dt, world) {
+      const a = run.a, dm = run.dm, m = b.mem, r = runnerOf(world);
+      const pt = run.t - run.p0;
+      if (run.ph === 'windup') {
+        dm.state = 'windup'; dm.t = pt; dm.T = run.sec1;
+        run.tel = clamp01(pt / run.sec1) || 0.01; run.at = 0;
+        // hangs, rising a little, over the hover point
+        b.x = approach(b.x, airIdleX(b, world), N(DU('followSpeed', 220), 220) * 0.5 * dt);
+        m.bodyY = approach(N(m.bodyY, run.by0), run.by0 - 20, 40 * dt);
+        turnTo(b, -1, dt);
+        if (pt < run.sec1) return false;
+        run.ph = 'active'; run.p0 = run.t; run.tel = 0;
+        run.dx0 = b.x; run.dy0 = b.y; run.dby = N(m.bodyY, run.by0);
+        run.tx = Math.max(run.q.x + duelMinGap() + 10, r.x + duelMinGap());
+        dm.state = 'active'; dm.t = 0; dm.T = run.act;
+        return false;
+      }
+      if (run.ph === 'active') {
+        const u = clamp01(pt / run.act);
+        dm.t = pt;
+        b.x = lerp(run.dx0, Math.max(run.tx, r.x + duelMinGap()), smooth(u));
+        b.y = lerp(run.dy0, run.q.y, smooth(u));
+        m.air = run.air0 * (1 - u);
+        m.bodyY = lerp(run.dby, groundBodyY(b), u * u);
+        run.at = 0.4 * u;
+        if (u < 1) return false;
+        m.air = 0; m.bodyY = groundBodyY(b);
+        duelImpact(b, world, run);
+        shake(world, 0.4);
+        fx(world, 'explosion', run.q.x, run.q.y, { life: 0.5, r: run.q.r, color: '#8C6A4A' });
+        run.ph = 'grounded'; run.p0 = run.t;
+        b.grounded = run.rec;
+        b.opening = Math.max(N(b.opening, 0), run.rec);
+        dm.state = 'recover'; dm.t = 0; dm.T = run.rec + 1.0;
+        m.driftY = b.y;
+        return false;
+      }
+      if (run.ph === 'grounded') {
+        dm.t = pt;
+        m.air = 0; m.bodyY = groundBodyY(b);
+        run.at = 0.4 + 0.2 * clamp01(pt / run.rec);
+        turnTo(b, 1, dt);
+        if (pt < run.rec) return false;
+        run.ph = 'rise'; run.p0 = run.t; run.rx0 = b.x;
+        b.invuln = true;
+        fx(world, 'take_off', b.x, b.y, { life: 1.0, r: 160 });
+        sfx(world, 'atk_take_off');
+        return false;
+      }
+      // take off again (1.0 s, invulnerable)
+      const u = clamp01(pt / 1.0), A = drkAir(b);
+      dm.t = run.rec + pt;
+      m.air = smooth(u);
+      b.x = lerp(run.rx0, airIdleX(b, world), smooth(u));
+      m.bodyY = lerp(groundBodyY(b), (N(A.yMin, 110) + N(A.yMax, 170)) / 2, smooth(u));
+      run.at = 0.6 + 0.4 * u;
+      if (u >= 1) { b.invuln = false; m.air = 1; return true; }
+      return false;
+    },
+    abort(b) { b.invuln = false; },
+    finish(b) { b.invuln = false; },
+  };
 
   /* ================================================================== generic boss attack shapes */
   /** Charges (Trample, Boar Rush, Warhorse Charge, Horn Charge, Double Charge): stripe, wheel, strike leftward, return (§7.1). */
@@ -2015,12 +2673,16 @@ window.G = window.G || {};
           bTele(b, world, run, { shape: 'line', x: x0, y, x2: -20, y2: y, width: 10, delay: run.T });
         }
         run.x0 = x0; run.fired = false;
+        // fixer: in a duel the darts leave early enough to reach the runner as the line telegraphs end, so a dash timed
+        // to the end of the windup (its i-frames) covers the volley as it does every melee hit
+        run.fireAt = run.T;
+        if (b.mem && b.mem.duel) run.fireAt = Math.max(0.35 * run.T, run.T - Math.max(0, x0 - r.x) / Math.max(1, N(a.speed, 600)));
       },
       update(b, run, dt, world) {
         const a = run.a;
         if (!run.fired) {
           run.tel = clamp01(run.t / run.T) || 0.01;
-          if (run.t < run.T) return false;
+          if (run.t < N(run.fireAt, run.T)) return false;
           run.fired = true; run.tel = 0;
           const dmg = N(a.damage, 10) * bDm(b, world), pd = N(a.poisonDps, 2) * bDm(b, world), ps = N(a.poisonSec, 3);
           for (let i = 0; i < run.lines.length; i++) {
@@ -2097,8 +2759,10 @@ window.G = window.G || {};
         const dy = far - b.y, d = Math.min(N(a.dist, 160), Math.abs(dy));
         run.y0 = b.y; run.y1 = b.y + sgn(dy) * d;
         if (d < 30) run.y1 = clamp(b.y + (b.y < (L[0] + L[2]) / 2 ? 1 : -1) * N(a.dist, 160), L[0] - 10, L[2] + 10);
-        run.T = Math.max(0.1, N(a.invulnSec, 0.4));
-        b.invuln = true;
+        // DUEL §3.8: the duel override has invulnSec 0: a plain sidestep with no invulnerability
+        const iv = N(a.invulnSec, 0.4);
+        run.T = iv > 0 ? Math.max(0.1, iv) : 0.35;
+        b.invuln = iv > 0;
         fx(world, 'thrall_dash', b.x, b.y, { life: 0.4, color: '#5CF2D6' });
         run.tel = 0;
       },
@@ -2534,14 +3198,15 @@ window.G = window.G || {};
   function drakonAirMove(b, world, dt) {
     const m = b.mem, A = drkAir(b), r = runnerOf(world);
     const ax = airIdleX(b, world);
-    const sp = m.ret ? 450 : N(BR('followSpeed', 60), 60);
+    const sp = m.ret ? 450 : m.duel ? N(DU('followSpeed', 220), 220) : N(BR('followSpeed', 60), 60);
     b.x = approach(b.x, ax, sp * dt);
     if (m.ret && Math.abs(b.x - ax) < 2) m.ret = false;
     m.bob = N(m.bob, 0) + dt;
     const yMin = N(A.yMin, 110), yMax = N(A.yMax, 170);
     const target = lerp(yMin, yMax, 0.5 + 0.5 * Math.sin(m.bob * 0.9));
     m.bodyY = approach(N(m.bodyY, target), target, (m.ret ? 220 : 60) * dt);
-    b.y = approach(b.y, clampRoadY(world, r.y, 20), N(A.shadowFollow, 60) * dt);
+    if (m.duel) b.y = approach(b.y, clampRoadY(world, duelLaneY(b, world), 20), N(DU('laneSpeed', 180), 180) * dt);
+    else b.y = approach(b.y, clampRoadY(world, r.y, 20), N(A.shadowFollow, 60) * dt);
     turnTo(b, 1, dt);
   }
   makeBoss('medea', {

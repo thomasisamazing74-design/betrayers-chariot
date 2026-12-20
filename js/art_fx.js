@@ -1,6 +1,7 @@
-/* BETRAYER'S CHARIOT: js/art_fx.js
+/* BETRAYER'S ROAD: js/art_fx.js
  * Procedural canvas art for projectiles (every weapon, Apotheosis, enemy shot and boss attack),
  * effects, telegraphs, pickups, allies (summons) and icons. CONTRACT.md: G.ART (art_fx part).
+ * DUEL §3.10, §4.4 and §4.7 add the duel FX kinds, relic tints and decals, and the Loom art (urn, shards, spindle, thread, icons).
  * Plain browser JS, no modules. Static parts are pre-rendered to small offscreen canvases.
  */
 window.G = window.G || {};
@@ -1084,8 +1085,11 @@ window.G = window.G || {};
     const arr = b[hostile ? 1 : 0];
     let s = arr[frame];
     if (s === undefined) s = arr[frame] = build(name, hostile, frame);
+    // DUEL §4.4: inside drawProjectile with a relic (s.variant), friendly sprites take the relic's tint
+    if (TINT !== null && !hostile && s && s.c) return tintOf(s, TINT.main, TINT.key);
     return s;
   }
+  let TINT = null;
   function frameOf(name, T, fps, salt) {
     const d = SDEF[name];
     if (!d || d.frames < 2) return 0;
@@ -1116,11 +1120,15 @@ window.G = window.G || {};
       const arr = b[h];
       for (let i = 0; i < arr.length; i++) {
         const s = arr[i]; if (!s) continue;
-        for (const R of [s.r24, s.r48]) if (R) for (let j = 0; j < R.length; j++) if (R[j] && R[j].c) {
-          rotPx -= R[j].c.width * R[j].c.height;
-          if (release) { R[j].c.width = 0; R[j].c.height = 0; }
+        const L = [s];
+        if (s.tints) for (const k in s.tints) if (s.tints[k] && s.tints[k] !== s) L.push(s.tints[k]);
+        for (const t of L) {
+          for (const R of [t.r24, t.r48]) if (R) for (let j = 0; j < R.length; j++) if (R[j] && R[j].c) {
+            rotPx -= R[j].c.width * R[j].c.height;
+            if (release) { R[j].c.width = 0; R[j].c.height = 0; }
+          }
+          t.r24 = undefined; t.r48 = undefined;
         }
-        s.r24 = undefined; s.r48 = undefined;
       }
     }
     if (rotPx < 0) rotPx = 0;
@@ -2250,8 +2258,17 @@ window.G = window.G || {};
       const H = s.hostile === true;
       if (CUR_VIEW && num(s.alpha, 1) < 1 && s.alpha >= 0) ctx.globalAlpha *= s.alpha;
       if (CUR_VIEW && s.smear !== false && !zoneSub(r[1]) && !burstSub(r[1]) && !isStill(s) && !ALLY_KINDS.has(kind)) speedSmear(ctx, +x || 0, +y || 0, num(angle, 0), s, H);
-      r[0](ctx, +x || 0, +y || 0, num(angle, 0), s, r[1], H);
+      // DUEL §4.4: a relic's shots: a glow in its glow colour behind, its tint on the sprites, its decal on top
+      const V = !H && s.variant ? variantDef(s.variant) : null;
+      if (V) {
+        const k = num(s.scale, 1), ga = ctx.globalAlpha;
+        ctx.globalAlpha = ga * 0.4; blit(ctx, blobS(V.tint.glow || V.tint.main), +x || 0, +y || 0, 14 * k); ctx.globalAlpha = ga;
+        TINT = { main: V.tint.main, key: variantKey(V) };
+      }
+      try { r[0](ctx, +x || 0, +y || 0, num(angle, 0), s, r[1], H); } finally { TINT = null; }
+      if (V && V.decal && s.decal !== false) blit(ctx, decalSprite(V), +x || 0, +y || 0, 0.9 * num(s.scale, 1));
     } catch (e) { warnOnce('projectile ' + kind, e); }
+    TINT = null;
     CUR_VIEW = null;
     ctx.restore();
   }
@@ -4494,7 +4511,9 @@ window.G = window.G || {};
     down: (g) => { g.beginPath(); g.moveTo(16, 36); g.lineTo(50, 70); g.lineTo(84, 36); uiStroke(g, 10); },
     ability: (g) => { g.beginPath(); g.moveTo(58, 8); g.lineTo(24, 56); g.lineTo(48, 56); g.lineTo(40, 92); g.lineTo(78, 40); g.lineTo(54, 40); g.closePath(); g.strokeStyle = INK; g.lineWidth = 6; g.lineJoin = 'round'; g.stroke(); g.fillStyle = '#FFD54A'; g.fill(); },
     bowl: (g) => gBowl(g),
-    chariot: (g) => { gWheel(g, '#C9862B', false); },
+    chariot: (g) => gWingedSandal(g),   // DUEL §4.7: the old chariot id now shows the winged sandal
+    thread: (g) => gSpindleIcon(g), fleece: (g) => gFleece(g), favour: (g) => gFavour(g), loom: (g) => gLoom(g),
+    sandal: (g) => gWingedSandal(g),
     skull: (g) => { g.beginPath(); g.arc(50, 42, 30, PI * 0.8, PI * 2.2); g.lineTo(66, 78); g.lineTo(34, 78); g.closePath(); uiFill(g); g.fillStyle = INK; g.beginPath(); g.arc(39, 46, 7, 0, TAU); g.arc(61, 46, 7, 0, TAU); g.fill(); g.fillStyle = TEAL; g.beginPath(); g.arc(39, 46, 2.4, 0, TAU); g.arc(61, 46, 2.4, 0, TAU); g.fill(); },
     exit: null, restart: null, ok: null, cancel: null, mute: null, volume: null, gear: null, options: null, hamburger: null, help: null, question: null, deaths: null,
   };
@@ -4546,6 +4565,8 @@ window.G = window.G || {};
   }
   function iconPaint(g, kind, id) {
     const k = kind === 'evolution' || kind === 'apotheosis' ? 'weapon' : kind;
+    if (k === 'variant' || k === 'relic') { paintVariantIcon(g, id); return; }
+    if (k === 'charm') { paintCharmIcon(g, id); return; }
     if (k === 'weapon') {
       const w = WI[id];
       if (!w) { discBack(g, '#7A6A5A'); emblem(g, 'fshot', 50, 50, 40, 0, 0, false); return; }
@@ -5166,12 +5187,734 @@ window.G = window.G || {};
     ctx.globalAlpha = ga;
   };
 
+  // ================================================================ DUEL (Dec 2026): D6 additions
+  // DUEL.md §3.10 (the duel FX kinds), §4.4 (relic tints and decals on projectiles and icons), §4.7 (the Loom of the
+  // Fates: urn, shards, spindle, thread and the gacha icons). No per-frame gradients, filters or shadowBlur: glows and
+  // rays are baked once per colour, everything else is flat fills and strokes.
+  const RARITY_DEF = { common: '#FFF4D6', rare: '#2EA8FF', epic: '#B36BFF', legendary: '#FFC83D' };
+  function rarityKey(r) { return (typeof r === 'string' && RARITY_DEF[r]) ? r : 'common'; }
+  function rarityCol(r) {
+    r = rarityKey(r);
+    const R = G.DATA && G.DATA.GACHA && G.DATA.GACHA.rarities, e = R && R[r];
+    return (e && typeof e.color === 'string' && e.color[0] === '#') ? e.color : RARITY_DEF[r];
+  }
+  // a hex colour moved toward black (f < 0) or white (f > 0), as hex (form() and F3 want hex)
+  function hexShade(hex, f) {
+    const c = hexRgb(hex), h2 = (v) => { v = clamp(Math.round(v), 0, 255); return (v < 16 ? '0' : '') + v.toString(16); };
+    if (f < 0) return '#' + h2(c[0] * (1 + f)) + h2(c[1] * (1 + f)) + h2(c[2] * (1 + f));
+    return '#' + h2(c[0] + (255 - c[0]) * f) + h2(c[1] + (255 - c[1]) * f) + h2(c[2] + (255 - c[2]) * f);
+  }
+  // a relic (weapon variant): an id from G.DATA.VARIANTS, or an object carrying {tint: {main, glow}, decal}
+  function variantDef(v) {
+    if (!v) return null;
+    if (typeof v === 'object') {
+      if (v.tint && typeof v.tint.main === 'string') return v;
+      return typeof v.id === 'string' ? variantDef(v.id) : null;
+    }
+    const D = G.DATA || {}, V = D.VARIANTS || (D.GACHA && D.GACHA.variants) || null;
+    const d = V && V[String(v)];
+    return (d && d.tint && typeof d.tint.main === 'string') ? d : null;
+  }
+  function variantKey(V) { return (typeof V.id === 'string' ? V.id : '') + ':' + V.tint.main + ':' + (V.decal || ''); }
+
+  // ---------------------------------------------------------------- relic tints (sprite copies)
+  // While TINT is set (drawProjectile with s.variant), spr() hands out a copy of each friendly sprite recoloured with
+  // the relic's main colour ('color' blend: the sprite keeps its light and shade and ink, takes the relic's hue).
+  // One copy per sprite, frame, pixel bucket and relic, built once; rotated copies hang off it as usual.
+  function tintOf(s, main, key) {
+    let T = s.tints;
+    if (!T) T = s.tints = Object.create(null);
+    let t = T[key];
+    if (t !== undefined) return t;
+    t = s;
+    const c = mk(s.c.width, s.c.height);
+    if (c) {
+      const g = c.getContext('2d');
+      g.drawImage(s.c, 0, 0);
+      g.globalCompositeOperation = 'color'; g.fillStyle = main; g.fillRect(0, 0, c.width, c.height);
+      g.globalCompositeOperation = 'destination-in'; g.drawImage(s.c, 0, 0);
+      t = { c: c, w: s.w, h: s.h, ax: s.ax, ay: s.ay, r24: undefined, r48: undefined };
+    }
+    T[key] = t;
+    return t;
+  }
+
+  // ---------------------------------------------------------------- relic decals (DUEL §4.4)
+  // Each decal is a small mark centred on (0, 0), about 5 units in radius, in the relic's main colour with its glow
+  // colour as the light edge and an ink outline. Shared by the projectile decal sprites and the relic icons.
+  const DECAL = {
+    oak_leaf: (q) => {
+      q.moveTo(0, 5.4);
+      const L = [[-1.6, 3.4], [-3.6, 3.2], [-2.6, 1.2], [-4.4, 0], [-2.8, -1.4], [-3.4, -3.4], [-1.2, -2.8], [0, -5.4],
+        [1.2, -2.8], [3.4, -3.4], [2.8, -1.4], [4.4, 0], [2.6, 1.2], [3.6, 3.2], [1.6, 3.4]];
+      for (let i = 0; i < L.length; i += 1) q.lineTo(L[i][0], L[i][1]);
+      q.closePath();
+    },
+    wing: (q) => {
+      q.moveTo(-4.6, 3.6); q.bezierCurveTo(-4, -2, 0, -5.4, 5, -5); q.lineTo(3.2, -2.8); q.lineTo(5, -2.2); q.lineTo(2.8, -0.4);
+      q.lineTo(4.4, 0.6); q.lineTo(1.6, 2); q.quadraticCurveTo(-1, 3.8, -4.6, 3.6); q.closePath();
+    },
+    flame: (q) => {
+      q.moveTo(0, 5); q.bezierCurveTo(-4.6, 4.6, -4.4, 0, -1.4, -2.6); q.quadraticCurveTo(-1, -0.6, 0.4, 0.2);
+      q.quadraticCurveTo(0.2, -3.6, 1.8, -5.6); q.bezierCurveTo(3, -2.4, 4.8, 0.4, 3.6, 3); q.quadraticCurveTo(2.6, 5, 0, 5); q.closePath();
+    },
+    serpent_coil: (q) => {
+      q.moveTo(-4.2, 4); q.bezierCurveTo(-5.2, 0.4, 2.8, 2.2, 1.8, -1); q.bezierCurveTo(1, -3.2, -3, -1.8, -2.4, -3.6);
+      q.quadraticCurveTo(-1, -5.6, 2.2, -5); q.quadraticCurveTo(4.6, -4.4, 4, -3.2); q.quadraticCurveTo(1.4, -3.8, 0.4, -3.2);
+      q.bezierCurveTo(4.6, -2.4, 5.4, 2.4, 0.6, 2.8); q.bezierCurveTo(-2.4, 3.2, -1.4, 4.4, -1.6, 5.2); q.closePath();
+    },
+    moon: (q) => { q.moveTo(1.6, -5); q.bezierCurveTo(-5.4, -4.6, -5.4, 4.6, 1.6, 5); q.bezierCurveTo(-2, 3, -2, -3, 1.6, -5); q.closePath(); },
+    star: (q) => {
+      for (let i = 0; i < 10; i++) {
+        const a = -PI / 2 + i * PI / 5, r = i & 1 ? 2.3 : 5.4;
+        if (i === 0) q.moveTo(Math.cos(a) * r, Math.sin(a) * r); else q.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      q.closePath();
+    },
+    bull_head: (q) => {
+      q.moveTo(-2.4, -1.6); q.quadraticCurveTo(-5.6, -1.8, -5.4, -5.2); q.quadraticCurveTo(-4.2, -2.8, -1.6, -3); q.lineTo(1.6, -3);
+      q.quadraticCurveTo(4.2, -2.8, 5.4, -5.2); q.quadraticCurveTo(5.6, -1.8, 2.4, -1.6); q.quadraticCurveTo(3, 2, 1.8, 4.6);
+      q.quadraticCurveTo(0, 5.6, -1.8, 4.6); q.quadraticCurveTo(-3, 2, -2.4, -1.6); q.closePath();
+    },
+    jar_spout: (q) => {
+      q.moveTo(-1.4, -4.6); q.lineTo(1.4, -4.6); q.lineTo(1.2, -3.2); q.lineTo(4.8, -4.4); q.lineTo(3.2, -2.2);
+      q.bezierCurveTo(4.4, -0.6, 4.2, 3.4, 1.4, 4.6); q.lineTo(-1.4, 4.6); q.bezierCurveTo(-4.4, 3.4, -4.4, -1.6, -1.2, -3.2); q.closePath();
+    },
+    lyre_string: (q) => {
+      q.moveTo(-4.4, -4.6); q.quadraticCurveTo(-5, 2, -1.6, 4.4); q.lineTo(1.6, 4.4); q.quadraticCurveTo(5, 2, 4.4, -4.6);
+      q.lineTo(3, -4.6); q.quadraticCurveTo(3.2, 1.2, 1, 2.8); q.lineTo(-1, 2.8); q.quadraticCurveTo(-3.2, 1.2, -3, -4.6); q.closePath();
+    },
+  };
+  function paintDecal(g, id, main, glow, inkW) {
+    const path = DECAL[id] || ((q) => pC(q, 0, 0, 4.6));
+    form(g, path, main, hexShade(main, -0.42), glow || hexShade(main, 0.5), inkW, 1.4, 0.8);
+    // small inner marks so each decal reads at a glance
+    g.strokeStyle = inkCol; g.lineWidth = inkW * 0.55; g.lineCap = 'round'; g.beginPath();
+    if (id === 'oak_leaf') { g.moveTo(0, 4.4); g.lineTo(0, -3.6); }
+    else if (id === 'wing') { g.moveTo(-2.4, 2.2); g.quadraticCurveTo(0, -1.4, 3.4, -3); }
+    else if (id === 'lyre_string') {
+      // the strings in the light colour, then the crossbar
+      g.stroke(); g.beginPath(); g.strokeStyle = glow || WHITE; g.lineWidth = inkW * 0.75;
+      g.moveTo(-1.5, -3.6); g.lineTo(-0.8, 2.6); g.moveTo(0, -3.8); g.lineTo(0, 2.6); g.moveTo(1.5, -3.6); g.lineTo(0.8, 2.6);
+      g.stroke(); g.beginPath(); g.strokeStyle = inkCol; g.lineWidth = inkW * 0.9; g.moveTo(-4.4, -3.9); g.lineTo(4.4, -3.9);
+    }
+    else if (id === 'bull_head') { g.moveTo(-1, 3.6); g.lineTo(-1, 3.7); g.moveTo(1, 3.6); g.lineTo(1, 3.7); }
+    else if (id === 'serpent_coil') { g.moveTo(3, -3.9); g.lineTo(3.1, -3.9); }
+    g.stroke();
+  }
+  // the decal sprite for one relic (built on first use per pixel bucket)
+  function decalSprite(V) {
+    const nm = 'vdecal:' + variantKey(V);
+    if (!SDEF[nm]) def(nm, 16, 16, 8, 8, 1, (g) => paintDecal(g, V.decal, V.tint.main, V.tint.glow, iw(0.9)), HOST, { noHalo: true });
+    return spr(nm, false, 0);
+  }
+
+  // ---------------------------------------------------------------- duel particle sprites
+  function defineDuelSprites() {
+    const P0 = { noHalo: true };
+    def('spk_orange', 12, 12, 6, 6, 1, sparkle('#FF8A2A', '#FFE0A0'), HOST, P0);
+    def('spk_ice', 12, 12, 6, 6, 1, sparkle('#7FD8FF', WHITE), HOST, P0);
+    def('star_gold', 16, 16, 8, 8, 1, (g) => form(g, (q) => { for (let i = 0; i < 10; i++) { const a = -PI / 2 + i * PI / 5, r = i & 1 ? 2.9 : 6.6; if (i === 0) q.moveTo(Math.cos(a) * r, Math.sin(a) * r); else q.lineTo(Math.cos(a) * r, Math.sin(a) * r); } q.closePath(); }, '#FFD23F', '#C9862B', '#FFF6C0', iw(1.1), 1.2, 0.6), HOST, P0);
+  }
+
+  // ---------------------------------------------------------------- duel FX kinds (DUEL §3.10)
+  const Q_HS1 = { n: 4, spr: 'spk_white', host: false, v0: 150, v1: 130, ang: 0, spread: 1.4, grav: 180, dur: 0.15, k0: 0.7, k1: 0.5, spin: 0, fadeAt: 0.5 };
+  const Q_HS2 = { n: 4, spr: 'spk_orange', host: false, v0: 120, v1: 140, ang: 0, spread: 1.7, grav: 220, dur: 0.15, k0: 0.6, k1: 0.6, spin: 0, fadeAt: 0.45 };
+  const Q_CLASH = { n: 12, spr: 'spk_gold', host: false, v0: 170, v1: 150, ang: 0, spread: TAU, grav: 260, dur: 0.3, k0: 0.7, k1: 0.6, spin: 8, fadeAt: 0.5 };
+  const Q_PERF = { n: 6, spr: 'spk_ice', host: false, v0: 70, v1: 60, ang: -PI / 2, spread: TAU, grav: -40, dur: 0.4, k0: 0.6, k1: 0.5, spin: 0, fadeAt: 0.4 };
+  const SLASH_PTS = new Float32Array(64);
+  // slash_arc: a white crescent with an orange core and an ink outline (0.18 s). s.angle: the direction the arc
+  // faces (radians, or degrees above 13), s.r its radius, s.dir +1/-1 the swing direction, s.big for the final step.
+  FX.slash_arc = function (ctx, x, y, s, p, sd) {
+    const big = s.big === true || s.size === 'big';
+    const R = num(s.r, 54) * num(s.scale, 1) * (big ? 1.45 : 1);
+    const a = angU(s.angle), dir = num(s.dir, 1) < 0 ? -1 : 1, span = big ? 2.7 : 2.2;
+    const head = eOut3(clamp01(p / 0.4)), tail = clamp01((p - 0.25) / 0.75);
+    const u0 = tail * 0.85, u1 = Math.max(u0 + 0.02, head);
+    const a0 = a - dir * span / 2, n = 14;
+    const T = R * (big ? 0.4 : 0.32) * (1 - 0.5 * p);
+    const pts = SLASH_PTS;
+    // outer edge (radius R) then the inner edge back (radius R - thickness), thickness tapering to both tips
+    for (let i = 0; i <= n; i++) {
+      const u = u0 + (u1 - u0) * i / n, an = a0 + dir * span * u, w = T * Math.sin(PI * clamp01((u - u0) / (u1 - u0)));
+      const c = Math.cos(an), sn = Math.sin(an);
+      pts[i * 4] = x + c * R; pts[i * 4 + 1] = y + sn * R; pts[i * 4 + 2] = x + c * (R - w); pts[i * 4 + 3] = y + sn * (R - w);
+    }
+    const ga = ctx.globalAlpha;
+    ctx.globalAlpha = ga * (p < 0.6 ? 1 : (1 - p) / 0.4);
+    ctx.beginPath(); ctx.moveTo(pts[0], pts[1]);
+    for (let i = 1; i <= n; i++) ctx.lineTo(pts[i * 4], pts[i * 4 + 1]);
+    for (let i = n; i >= 0; i--) ctx.lineTo(pts[i * 4 + 2], pts[i * 4 + 3]);
+    ctx.closePath();
+    ctx.fillStyle = WHITE; ctx.fill();
+    ctx.lineJoin = 'round'; ctx.lineWidth = big ? 3 : 2.2; ctx.strokeStyle = INK; ctx.stroke();
+    // the orange core: the middle third of the crescent's thickness
+    ctx.beginPath();
+    for (let i = 0; i <= n; i++) {
+      const ox = pts[i * 4], oy = pts[i * 4 + 1], ix = pts[i * 4 + 2], iy = pts[i * 4 + 3];
+      const px = ox + (ix - ox) * 0.3, py = oy + (iy - oy) * 0.3;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    for (let i = n; i >= 0; i--) {
+      const ox = pts[i * 4], oy = pts[i * 4 + 1], ix = pts[i * 4 + 2], iy = pts[i * 4 + 3];
+      ctx.lineTo(ox + (ix - ox) * 0.62, oy + (iy - oy) * 0.62);
+    }
+    ctx.closePath(); ctx.fillStyle = '#FF8A2A'; ctx.fill();
+    ctx.globalAlpha = ga;
+  };
+  // hit_spark: 8 white and orange sparks and a small ink-outlined star at the contact point, sprayed toward s.angle
+  // (away from the weapon side), 0.15 s
+  FX.hit_spark = function (ctx, x, y, s, p, sd) {
+    const k = num(s.r, 20) / 20 * num(s.scale, 1), a = angU(s.angle), ga = ctx.globalAlpha;
+    if (p < 0.65) {
+      const q = p / 0.65;
+      ctx.globalAlpha = ga * (1 - q * q);
+      burstStar(ctx, x, y, 5, 4.4 * k * (1 - 0.3 * q), 14 * k * (0.7 + 0.5 * eOut(q)), a + sd * 0.1, sd);
+      ctx.fillStyle = WHITE; ctx.fill(); ctx.lineJoin = 'round'; ctx.lineWidth = 1.6; ctx.strokeStyle = INK; ctx.stroke();
+      ctx.globalAlpha = ga;
+    }
+    Q_HS1.ang = a; Q_HS2.ang = a;
+    parts(ctx, x, y, p, sd, Q_HS1, k);
+    parts(ctx, x, y, p, sd + 7, Q_HS2, k);
+  };
+  // clash_spark: a gold 8-point star burst with 12 sparks and 6 rays (0.3 s), at the clash midpoint
+  FX.clash_spark = function (ctx, x, y, s, p, sd) {
+    const k = num(s.r, 40) / 40 * num(s.scale, 1), ga = ctx.globalAlpha;
+    if (p < 0.2) flashDisc(ctx, x, y, 34 * k * (0.6 + p * 2), (1 - p / 0.2) * 0.9, WHITE);
+    if (p < 0.7) {
+      const q = p / 0.7, e = eOut3(clamp01(q * 2.2));
+      ctx.globalAlpha = ga * (q < 0.6 ? 1 : (1 - q) / 0.4);
+      burstStar(ctx, x, y, 8, 9 * k * e, 30 * k * e * (1 - 0.25 * q), sd * 0.05, sd);
+      ctx.fillStyle = '#FFC83D'; ctx.fill(); ctx.lineJoin = 'round'; ctx.lineWidth = 2.6; ctx.strokeStyle = INK; ctx.stroke();
+      burstStar(ctx, x, y, 8, 4 * k * e, 15 * k * e, sd * 0.05 + PI / 8, sd + 2);
+      ctx.fillStyle = '#FFF6C0'; ctx.fill();
+      ctx.globalAlpha = ga;
+    }
+    spikes(ctx, x, y, 6, 16 * k * (0.5 + eOut(p)), 52 * k * (0.6 + 0.6 * eOut(p)), sd * 0.3, sd + 4, WHITE, 3.2 * (1 - p) + 0.6, 1 - p);
+    parts(ctx, x, y, p, sd + 9, Q_CLASH, k);
+  };
+  // combo_ring: a ground shock ring (s.ground: core has applied the flat squash), the combo final's thump
+  FX.combo_ring = function (ctx, x, y, s, p, sd) {
+    const R = num(s.r, 80) * num(s.scale, 1), e = eOut3(p), r = R * (0.2 + 0.8 * e);
+    const ga = ctx.globalAlpha;
+    ctx.globalAlpha = ga * (1 - p);
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU);
+    ctx.lineWidth = 9 * (1 - p) + 2.4; ctx.strokeStyle = INK; ctx.stroke();
+    ctx.lineWidth = 6 * (1 - p) + 1.2; ctx.strokeStyle = s.color || '#FFB347'; ctx.stroke();
+    const r2 = R * 0.62 * eOut3(clamp01((p - 0.1) / 0.9));
+    if (r2 > 1) { ctx.beginPath(); ctx.arc(x, y, r2, 0, TAU); ctx.lineWidth = 3 * (1 - p) + 0.8; ctx.strokeStyle = WHITE; ctx.stroke(); }
+    ctx.globalAlpha = ga;
+    puffs(ctx, x, y, p, sd, 5, '#C8A47A', R * 0.42, s.ground ? 0 : R * 0.1, 0.6);
+  };
+  // break_stars: three gold stars orbiting the broken boss's head (follow; loops over the break's life)
+  FX.break_stars = function (ctx, x, y, s, p, sd) {
+    const R = num(s.r, 30) * num(s.scale, 1), ga = ctx.globalAlpha;
+    const fade = p < 0.06 ? 0.4 + 0.6 * p / 0.06 : (p > 0.9 ? 0.15 + 0.85 * (1 - p) / 0.1 : 1);
+    const pop = p < 0.08 ? 0.6 + 0.6 * eOut(p / 0.08) : 1;
+    const st = spr('star_gold', false, 0), sp = spr('spk_gold', false, 0);
+    for (let i = 0; i < 3; i++) {
+      const a = NOW * 4.2 + i * TAU / 3, front = Math.sin(a);
+      const k = (1.05 + 0.3 * front) * pop * (R / 30);
+      ctx.globalAlpha = ga * fade * (0.65 + 0.35 * front);
+      blitR(ctx, st, x + Math.cos(a) * R, y + front * R * 0.32, NOW * 3 + i, k, k);
+    }
+    // a twinkle trailing each star, alternating
+    ctx.globalAlpha = ga * fade * 0.8;
+    const j = ((NOW * 6) | 0) % 3, a2 = NOW * 4.2 + j * TAU / 3 - 0.5;
+    blit(ctx, sp, x + Math.cos(a2) * R, y + Math.sin(a2) * R * 0.32, 0.7);
+    ctx.globalAlpha = ga;
+  };
+  // the "!" glyph: a rounded wedge and a dot, ink outlined
+  function bangPath(q, x, y, h) {
+    const w = h * 0.2;
+    q.moveTo(x - w, y - h * 0.5); q.quadraticCurveTo(x, y - h * 0.62, x + w, y - h * 0.5);
+    q.lineTo(x + w * 0.45, y + h * 0.16); q.lineTo(x - w * 0.45, y + h * 0.16); q.closePath();
+    q.moveTo(x + w * 0.78, y + h * 0.4); q.arc(x, y + h * 0.4, w * 0.78, 0, TAU);
+  }
+  // opening: a "!" in a yellow burst over the boss (0.5 s)
+  FX.opening = function (ctx, x, y, s, p, sd) {
+    const k = num(s.r, 24) / 24 * num(s.scale, 1), ga = ctx.globalAlpha;
+    const pop = p < 0.2 ? (0.45 + 0.75 * eOut3(p / 0.2)) : (p < 0.3 ? 1.2 - 0.2 * (p - 0.2) / 0.1 : 1);
+    const yy = y - p * 8 * k;
+    ctx.globalAlpha = ga * (p < 0.75 ? 1 : (1 - p) / 0.25);
+    burstStar(ctx, x, yy, 7, 13 * k * pop, 24 * k * pop, 0.2 + sd * 0.01, sd);
+    ctx.fillStyle = '#FFD23F'; ctx.fill(); ctx.lineJoin = 'round'; ctx.lineWidth = 2.6; ctx.strokeStyle = INK; ctx.stroke();
+    ctx.beginPath(); bangPath(ctx, x, yy, 26 * k * pop);
+    ctx.fillStyle = WHITE; ctx.fill(); ctx.lineWidth = 2.4; ctx.strokeStyle = INK; ctx.stroke();
+    ctx.globalAlpha = ga;
+  };
+  // the runner's silhouette echo for `perfect`: a head and a running body, outline only
+  function echoPath(q, x, y, h) {
+    const u = h / 100;
+    q.moveTo(x + 9 * u, y - 82 * u); q.arc(x, y - 82 * u, 9 * u, 0, TAU);
+    q.moveTo(x - 10 * u, y - 70 * u); q.lineTo(x + 10 * u, y - 70 * u); q.lineTo(x + 13 * u, y - 36 * u);
+    q.lineTo(x + 18 * u, y - 4 * u); q.lineTo(x + 8 * u, y - 2 * u); q.lineTo(x + 2 * u, y - 30 * u);
+    q.lineTo(x - 4 * u, y - 2 * u); q.lineTo(x - 14 * u, y - 4 * u); q.lineTo(x - 12 * u, y - 36 * u); q.closePath();
+  }
+  // perfect: a blue ring plus the runner's silhouette echo spreading out (perfect dodge)
+  FX.perfect = function (ctx, x, y, s, p, sd) {
+    const R = num(s.r, 60) * num(s.scale, 1), e = eOut3(p), ga = ctx.globalAlpha;
+    const col = s.color || '#4DA3FF';
+    ctx.globalAlpha = ga * (1 - p);
+    ctx.beginPath(); ctx.arc(x, y - R * 0.5, R * (0.35 + 0.75 * e), 0, TAU);
+    ctx.lineWidth = 7 * (1 - p) + 2; ctx.strokeStyle = INK; ctx.stroke();
+    ctx.lineWidth = 4.4 * (1 - p) + 1; ctx.strokeStyle = col; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y - R * 0.5, Math.max(1, R * (0.35 + 0.75 * e) - 5), 0, TAU); ctx.lineWidth = 1.6; ctx.strokeStyle = WHITE; ctx.stroke();
+    // two echoes, the second lagging
+    for (let i = 0; i < 2; i++) {
+      const q = clamp01(p * 1.3 - i * 0.18);
+      if (q <= 0 || q >= 1) continue;
+      ctx.globalAlpha = ga * (1 - q) * 0.75;
+      ctx.beginPath(); echoPath(ctx, x, y, R * 1.6 * (1 + 0.35 * eOut(q)));
+      ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = i ? WHITE : col; ctx.stroke();
+    }
+    ctx.globalAlpha = ga;
+    parts(ctx, x, y - R * 0.5, p, sd, Q_PERF, R / 60);
+  };
+  FX.perfect_dodge = FX.perfect;
+  // dash_trail: the dust streak at the runner's feet (the afterimages are core's). s.angle: the dash direction.
+  FX.dash_trail = function (ctx, x, y, s, p, sd) {
+    const L = num(s.r, 60) * num(s.scale, 1), a = angU(s.angle), c = Math.cos(a), sn = Math.sin(a), ga = ctx.globalAlpha;
+    const sp = puffS('#C8A47A');
+    // puffs left behind along the path, oldest (farthest back) fading first
+    for (let i = 0; i < 4; i++) {
+      const u = i / 3, q = clamp01(p * 1.2 - u * 0.2);
+      if (q >= 1) continue;
+      const d = L * (0.15 + 0.85 * u), r = L * (0.16 + 0.07 * i) * (0.6 + 0.6 * eOut(q));
+      ctx.globalAlpha = ga * Math.sqrt(1 - q) * (0.85 - u * 0.3);
+      blit(ctx, sp, x - c * d + (rnd(sd, i) - 0.5) * 6, y - sn * d - q * 6 + (rnd(sd, i + 3) - 0.5) * 4, r);
+    }
+    // two ink speed lines
+    ctx.globalAlpha = ga * (1 - p) * 0.8; ctx.strokeStyle = INK; ctx.lineCap = 'round'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = -1; i <= 1; i += 2) {
+      const ox = -sn * i * 7, oy = c * i * 7;
+      ctx.moveTo(x - c * L * 0.25 + ox, y - sn * L * 0.25 + oy); ctx.lineTo(x - c * L * (0.25 + 0.6 * (1 - p)) + ox, y - sn * L * (0.25 + 0.6 * (1 - p)) + oy);
+    }
+    ctx.stroke();
+    ctx.globalAlpha = ga;
+  };
+  // clash_cue: a thin gold ring around a point (the boss's weapon point) that pulses once over its 0.25 s (follow)
+  FX.clash_cue = function (ctx, x, y, s, p, sd) {
+    const R = num(s.r, 28) * num(s.scale, 1), ga = ctx.globalAlpha;
+    const r = R * (1.45 - 0.45 * eOut3(clamp01(p / 0.6))) * (p > 0.6 ? 1 + 0.12 * (p - 0.6) / 0.4 : 1);
+    const a = p < 0.12 ? 0.4 + 0.6 * p / 0.12 : (p > 0.7 ? (1 - p) / 0.3 : 1);
+    ctx.globalAlpha = ga * a;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU);
+    ctx.lineWidth = 4.6; ctx.strokeStyle = INK; ctx.stroke();
+    ctx.lineWidth = 2.4; ctx.strokeStyle = '#FFC83D'; ctx.stroke();
+    // a glint riding the ring
+    const ag = -PI / 2 + p * PI * 1.4;
+    ctx.fillStyle = WHITE; ctx.beginPath(); pStar(ctx, x + Math.cos(ag) * r, y + Math.sin(ag) * r, 6 * (1 - 0.4 * p), 1.4, 0); ctx.fill();
+    ctx.globalAlpha = ga;
+  };
+
+  // ---------------------------------------------------------------- the urn (DUEL §4.7): an amphora in the rarity colour
+  // Unit box: the urn stands in a 1 x 1 box centred on (0, 0), y down, lip at -0.48, foot at +0.48.
+  const URN_TOP = -0.48, URN_FOOT = 0.48;
+  // right-hand profile [half width, y], lip to foot; the body between the neck and the stem is smoothed
+  const URN_PROFILE = [[0.17, -0.48], [0.17, -0.45], [0.115, -0.43], [0.1, -0.38], [0.105, -0.31], [0.2, -0.235], [0.285, -0.13],
+    [0.31, -0.02], [0.29, 0.1], [0.23, 0.21], [0.15, 0.3], [0.098, 0.36], [0.1, 0.4], [0.16, 0.43], [0.165, 0.48]];
+  let URN_POLY = null;
+  function urnPoly() {
+    if (URN_POLY) return URN_POLY;
+    const P = URN_PROFILE, right = [];
+    const s0 = 3, s1 = 11;   // smoothed span: neck (index 3) to the stem (index 11)
+    for (let i = 0; i < P.length; i++) {
+      right.push([P[i][0], P[i][1]]);
+      if (i >= s0 && i < s1) {
+        const p0 = P[i - 1], p1 = P[i], p2 = P[i + 1], p3 = P[Math.min(P.length - 1, i + 2)];
+        for (let j = 1; j < 8; j++) {
+          const t = j / 8, t2 = t * t, t3 = t2 * t;
+          const cr = (a, b, c, d) => 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (3 * b - a - 3 * c + d) * t3);
+          right.push([cr(p0[0], p1[0], p2[0], p3[0]), cr(p0[1], p1[1], p2[1], p3[1])]);
+        }
+      }
+    }
+    const out = [];
+    for (let i = 0; i < right.length; i++) out.push([right[i][0], right[i][1]]);
+    for (let i = right.length - 1; i >= 0; i--) out.push([-right[i][0], right[i][1]]);
+    URN_POLY = out;
+    return out;
+  }
+  function urnTrace(g, cx, cy, size) {
+    const P = urnPoly();
+    g.moveTo(cx + P[0][0] * size, cy + P[0][1] * size);
+    for (let i = 1; i < P.length; i++) g.lineTo(cx + P[i][0] * size, cy + P[i][1] * size);
+    g.closePath();
+  }
+  // the black-figure bands (shoulder meander, base dots), in unit coords; drawn clipped to the body
+  function urnBands(g, col) {
+    g.fillStyle = '#1A1418';
+    g.fillRect(-0.4, -0.215, 0.8, 0.105);
+    g.fillRect(-0.4, 0.175, 0.8, 0.05);
+    // a running Greek key in the rarity colour
+    g.strokeStyle = col; g.lineWidth = 0.014; g.lineJoin = 'miter'; g.lineCap = 'butt';
+    g.beginPath();
+    const yb = -0.13, yt = -0.195, cw = 0.065;
+    for (let x = -0.36; x < 0.36; x += cw) {
+      g.moveTo(x, yb); g.lineTo(x, yt); g.lineTo(x + cw * 0.72, yt); g.lineTo(x + cw * 0.72, yb + 0.0 - 0.025);
+      g.lineTo(x + cw * 0.3, yb - 0.025); g.lineTo(x + cw * 0.3, yt + 0.025);
+      g.moveTo(x, yb); g.lineTo(x + cw, yb);
+    }
+    g.stroke();
+    g.fillStyle = col;
+    for (let x = -0.3; x <= 0.3; x += 0.05) { g.beginPath(); g.arc(x, 0.2, 0.011, 0, TAU); g.fill(); }
+    // a thin band of the rarity colour under the lip and over the foot
+    g.fillRect(-0.4, -0.43, 0.8, 0.012);
+  }
+  function urnHandles(g, col, dark) {
+    for (let sd = -1; sd <= 1; sd += 2) {
+      g.beginPath(); g.moveTo(sd * 0.1, -0.36); g.bezierCurveTo(sd * 0.3, -0.42, sd * 0.33, -0.3, sd * 0.235, -0.215);
+      g.lineCap = 'round'; g.strokeStyle = inkCol; g.lineWidth = 0.062; g.stroke();
+      g.strokeStyle = dark; g.lineWidth = 0.034; g.stroke();
+      g.strokeStyle = col; g.lineWidth = 0.014; g.stroke();
+    }
+  }
+  function paintUrn(g, rarity) {
+    const col = rarityCol(rarity), dark = hexShade(col, -0.32), lite = hexShade(col, 0.55);
+    const band = rarity === 'common' ? '#C9862B' : hexShade(col, 0.25);
+    urnHandles(g, col, dark);
+    g.beginPath(); urnTrace(g, 0, 0, 1); g.fillStyle = col; g.fill();
+    g.save(); g.beginPath(); urnTrace(g, 0, 0, 1); g.clip();
+    // cel shadow on the right, a hard wavy edge (no gradient)
+    g.fillStyle = dark;
+    g.beginPath(); g.moveTo(0.07, -0.6); g.quadraticCurveTo(0.01, 0, 0.09, 0.6); g.lineTo(0.6, 0.6); g.lineTo(0.6, -0.6); g.closePath(); g.fill();
+    urnBands(g, band);
+    // highlight streak on the upper left of the belly
+    g.globalAlpha = 0.6; g.fillStyle = WHITE;
+    g.beginPath(); pE(g, -0.17, -0.04, 0.035, 0.1, 0.18); g.fill();
+    g.beginPath(); pE(g, -0.15, 0.1, 0.018, 0.035, 0.18); g.fill();
+    g.globalAlpha = 1;
+    // lip and foot rims
+    g.fillStyle = lite; g.fillRect(-0.4, -0.48, 0.8, 0.012);
+    g.fillStyle = dark; g.fillRect(-0.4, 0.465, 0.8, 0.015);
+    g.restore();
+    g.beginPath(); urnTrace(g, 0, 0, 1); g.lineJoin = 'round'; g.lineWidth = 0.024; g.strokeStyle = inkCol; g.stroke();
+    // rim lines
+    g.lineWidth = 0.012; g.beginPath(); g.moveTo(-0.17, -0.45); g.lineTo(0.17, -0.45); g.moveTo(-0.1, 0.4); g.lineTo(0.1, 0.4); g.stroke();
+  }
+  // body sprites per rarity and pixel size (built once, then rotated and blitted)
+  const URN_CACHE = new Map();
+  const URN_PAD = 0.1;
+  function urnSprite(rarity, px) {
+    const key = rarity + '|' + px;
+    let e = URN_CACHE.get(key);
+    if (e !== undefined) return e;
+    e = null;
+    const W = Math.ceil(px * (1 + URN_PAD * 2)), c = mk(W, W);
+    if (c) {
+      const g = c.getContext('2d');
+      g.translate(W / 2, W / 2); g.scale(px, px); g.lineJoin = 'round';
+      try { paintUrn(g, rarity); } catch (err) { warnOnce('urn ' + rarity, err); }
+      e = { c: c, W: W, px: px };
+    }
+    if (URN_CACHE.size > 24) { for (const v of URN_CACHE.values()) if (v) freeCv(v.c); URN_CACHE.clear(); }
+    URN_CACHE.set(key, e);
+    return e;
+  }
+  // baked rays and glows per colour (DUEL §4.7: baked once, never per frame)
+  const RAYS = new Map();
+  function raysSprite(col) {
+    let e = RAYS.get(col);
+    if (e !== undefined) return e;
+    e = null;
+    const S = 256, c = mk(S, S);
+    if (c) {
+      const g = c.getContext('2d'), h = S / 2;
+      const gr = g.createRadialGradient(h, h, 0, h, h, h);
+      gr.addColorStop(0, rgba(col, 0.95)); gr.addColorStop(0.55, rgba(col, 0.55)); gr.addColorStop(1, rgba(col, 0));
+      g.fillStyle = gr;
+      g.beginPath();
+      for (let i = 0; i < 14; i++) {
+        const a = i * TAU / 14, w = 0.11;
+        g.moveTo(h, h); g.lineTo(h + Math.cos(a - w) * h, h + Math.sin(a - w) * h); g.lineTo(h + Math.cos(a + w) * h, h + Math.sin(a + w) * h); g.closePath();
+      }
+      g.fill();
+      e = { c: c, w: 2, h: 2, ax: 1, ay: 1 };
+    }
+    if (RAYS.size > 12) RAYS.clear();
+    RAYS.set(col, e);
+    return e;
+  }
+  // crack polylines on the urn body, unit coords, three stages, seeded
+  function urnCracks(seed) {
+    const r = (i) => rnd(seed + 577, i);
+    const main = [[0.02, -0.3]];
+    for (let i = 1; i <= 6; i++) main.push([0.02 + (i & 1 ? 1 : -1) * (0.03 + 0.04 * r(i)), -0.3 + i * 0.09]);
+    const br = (p, dx, dy, n, s0) => { const o = [[p[0], p[1]]]; let px = p[0], py = p[1]; for (let i = 0; i < n; i++) { px += dx * (0.8 + 0.4 * r(s0 + i)); py += dy * (0.8 + 0.4 * r(s0 + i + 7)) + (i & 1 ? 0.02 : -0.02); o.push([px, py]); } return o; };
+    return [
+      [main],
+      [br(main[2], -0.08, 0.02, 3, 20), br(main[3], 0.08, 0.03, 3, 30)],
+      [br(main[1], 0.07, -0.03, 2, 40), br(main[5], -0.07, 0.04, 2, 50), br(main[4], 0.06, 0.06, 2, 60), br(main[2], -0.06, -0.05, 2, 70)],
+    ];
+  }
+  const URN_CRACKS = new Map();
+  /** G.ART.drawUrn(ctx, x, y, size, o): the urn in a size x size box centred on (x, y).
+   *  o: {wobble: rad (about the foot), crack: 0..1 (3 stages), rarity, glow: 0..1 (baked aura), rays: 0..1 (baked
+   *  14 rays behind), raysRot: rad, seed}. */
+  function drawUrn(ctx, x, y, size, o) {
+    if (!ctx) return;
+    if (!inited) initFx();
+    o = o || EMPTY; x = num(x, 0); y = num(y, 0); size = num(size, 100);
+    if (size <= 0) return;
+    const rar = rarityKey(o.rarity), col = rarityCol(rar);
+    ctx.save();
+    try {
+      const glow = clamp01(num(o.glow, 0)), rays = clamp01(num(o.rays, 0));
+      if (rays > 0) {
+        const rs = raysSprite(col);
+        if (rs) { ctx.globalAlpha *= rays; blitR(ctx, rs, x, y, num(o.raysRot, 0), size * 0.95, size * 0.95); ctx.globalAlpha /= rays; }
+      }
+      if (glow > 0) { const ga = ctx.globalAlpha; ctx.globalAlpha = ga * glow * 0.85; blit(ctx, blobS(col), x, y, size * 0.62); ctx.globalAlpha = ga; }
+      const wob = num(o.wobble, 0);
+      ctx.translate(x, y + URN_FOOT * size); if (wob) ctx.rotate(wob); ctx.translate(0, -URN_FOOT * size);
+      let sc = 1;
+      if (typeof ctx.getTransform === 'function') { const m = ctx.getTransform(); sc = Math.hypot(m.a, m.b) || 1; }
+      const px = clamp(Math.ceil(size * sc / 8) * 8, 16, 1024);
+      const us = urnSprite(rar, px);
+      if (us) { const w = us.W / px * size; ctx.drawImage(us.c, -w / 2, -w / 2, w, w); }
+      else { ctx.scale(size, size); paintUrn(ctx, rar); ctx.scale(1 / size, 1 / size); }
+      const crack = clamp01(num(o.crack, 0));
+      if (crack >= 0.01) {
+        const sd = num(o.seed, 1) | 0;
+        let C = URN_CRACKS.get(sd);
+        if (!C) { C = urnCracks(sd); if (URN_CRACKS.size > 16) URN_CRACKS.clear(); URN_CRACKS.set(sd, C); }
+        const lines = crack >= 0.67 ? C[0].concat(C[1], C[2]) : (crack >= 0.34 ? C[0].concat(C[1]) : C[0]);
+        ctx.save(); ctx.beginPath(); urnTrace(ctx, 0, 0, size); ctx.clip();
+        ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+        ctx.strokeStyle = INK; ctx.lineWidth = Math.max(1, size * 0.02); strokePolys(ctx, lines, 0, 0, size);
+        ctx.strokeStyle = crack >= 0.67 ? WHITE : hexShade(col, 0.6); ctx.lineWidth = Math.max(0.6, size * 0.007);
+        strokePolys(ctx, crack >= 0.67 ? lines : C[0], 0, 0, size);
+        ctx.restore();
+      }
+    } catch (e) { warnOnce('drawUrn', e); }
+    ctx.restore();
+  }
+  /** G.ART.urnBodyPath(ctx, cx, cy, size): adds the urn body's outline (no handles) to the current path; the shards
+   *  of urnShards tile exactly this shape. */
+  function urnBodyPath(ctx, cx, cy, size) { if (ctx) urnTrace(ctx, num(cx, 0), num(cy, 0), num(size, 100)); }
+  // 12 shards tiling the urn body: a Voronoi split around 12 seeded points (deterministic), like heartShards
+  const USHARDS = new Map();
+  const N_USHARDS = 12;
+  function urnShards(seed) {
+    seed = num(seed, 1) | 0;
+    const hit = USHARDS.get(seed);
+    if (hit) return hit.map((s) => ({ pts: s.pts.map((p) => [p[0], p[1]]), cx: s.cx, cy: s.cy }));
+    const H = urnPoly(), seeds = [];
+    let minD = 0.16, tries = 0;
+    while (seeds.length < N_USHARDS && tries < 4000) {
+      const x = -0.3 + 0.6 * rnd(seed, tries * 2 + 1), y = -0.46 + 0.92 * rnd(seed, tries * 2 + 2);
+      tries++;
+      if (tries % 300 === 0) minD *= 0.85;
+      if (!inPoly(H, x, y)) continue;
+      let ok = true;
+      for (const s of seeds) if (Math.hypot(s[0] - x, s[1] - y) < minD) { ok = false; break; }
+      if (ok) seeds.push([x, y]);
+    }
+    while (seeds.length < N_USHARDS) seeds.push([0, (seeds.length - 6) * 0.05]);
+    const out = [];
+    for (let i = 0; i < seeds.length; i++) {
+      let P = H;
+      const a = seeds[i];
+      for (let j = 0; j < seeds.length && P.length; j++) {
+        if (j === i) continue;
+        const b = seeds[j];
+        P = clipHalf(P, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, b[0] - a[0], b[1] - a[1]);
+      }
+      const Q = [];
+      for (const p of P) { const l = Q[Q.length - 1]; if (!l || Math.abs(l[0] - p[0]) > 1e-6 || Math.abs(l[1] - p[1]) > 1e-6) Q.push(p); }
+      if (Q.length < 3) { Q.length = 0; Q.push([a[0], a[1]], [a[0] + 1e-4, a[1]], [a[0], a[1] + 1e-4]); }
+      const c = polyCentroid(Q);
+      out.push({ pts: Q, cx: c[0], cy: c[1] });
+    }
+    if (USHARDS.size > 16) USHARDS.clear();
+    USHARDS.set(seed, out);
+    return out.map((s) => ({ pts: s.pts.map((p) => [p[0], p[1]]), cx: s.cx, cy: s.cy }));
+  }
+  /** G.ART.drawUrnShard(ctx, shard, x, y, size, rot, alpha, rarity): one urnShards piece, its centroid at (x, y);
+   *  size = the urn's box side. Drawn at (C.x + shard.cx·size, C.y + shard.cy·size) it starts exactly in place. */
+  function drawUrnShard(ctx, shard, x, y, size, rot, alpha, rarity) {
+    if (!ctx || !shard || !Array.isArray(shard.pts) || shard.pts.length < 3) return;
+    size = num(size, 100); alpha = clamp01(num(alpha, 1));
+    if (size <= 0 || alpha <= 0) return;
+    const rar = rarityKey(rarity), col = rarityCol(rar);
+    ctx.save();
+    try {
+      const scx = num(shard.cx, 0), scy = num(shard.cy, 0);
+      ctx.globalAlpha *= alpha;
+      ctx.translate(num(x, 0), num(y, 0)); ctx.rotate(num(rot, 0)); ctx.scale(size, size); ctx.translate(-scx, -scy);
+      const path = () => { ctx.beginPath(); const P = shard.pts; ctx.moveTo(P[0][0], P[0][1]); for (let i = 1; i < P.length; i++) ctx.lineTo(P[i][0], P[i][1]); ctx.closePath(); };
+      path(); ctx.fillStyle = col; ctx.fill();
+      ctx.save(); ctx.clip();
+      ctx.fillStyle = hexShade(col, -0.32); ctx.fillRect(0.07, -1, 2, 2);
+      urnBands(ctx, rar === 'common' ? '#C9862B' : hexShade(col, 0.25));
+      ctx.restore();
+      path(); ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(0.012, 1.6 / size); ctx.strokeStyle = INK; ctx.stroke();
+    } catch (e) { warnOnce('drawUrnShard', e); }
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- spindle and thread (DUEL §4.7)
+  function paintSpindle(g, x, y, size, spin) {
+    const u = size, ink = inkCol, lw = Math.max(1, u * 0.018);
+    const sx = (v) => x + v * u, sy = (v) => y + v * u;
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    // shaft
+    g.beginPath(); g.moveTo(sx(0), sy(-0.46)); g.lineTo(sx(0), sy(0.47));
+    g.strokeStyle = ink; g.lineWidth = u * 0.06 + lw * 2; g.stroke();
+    g.strokeStyle = '#B07A3A'; g.lineWidth = u * 0.06; g.stroke();
+    // hook at the top
+    g.beginPath(); g.arc(sx(0.035), sy(-0.46), u * 0.035, PI, PI * 2.2); g.strokeStyle = ink; g.lineWidth = lw * 2.2; g.stroke();
+    // the cop of golden thread wound on the shaft
+    const cop = (q) => { q.moveTo(sx(0), sy(-0.34)); q.bezierCurveTo(sx(0.2), sy(-0.26), sx(0.19), sy(0.06), sx(0), sy(0.12)); q.bezierCurveTo(sx(-0.19), sy(0.06), sx(-0.2), sy(-0.26), sx(0), sy(-0.34)); q.closePath(); };
+    form(g, cop, '#FFC83D', '#C9862B', '#FFF3B0', lw * 1.6, u * 0.03, u * 0.012);
+    g.save(); g.beginPath(); cop(g); g.clip();
+    g.strokeStyle = '#C9862B'; g.lineWidth = lw * 0.9; g.beginPath();
+    const ph = ((spin % TAU) + TAU) % TAU / TAU;
+    for (let i = 0; i < 7; i++) {
+      const yy = -0.32 + (i + ph) * 0.065;
+      g.moveTo(sx(-0.22), sy(yy + 0.04)); g.lineTo(sx(0.22), sy(yy - 0.04));
+    }
+    g.stroke(); g.restore();
+    // the whorl: a clay disc seen at an angle, its marks turning with spin
+    const wy = 0.27;
+    form(g, (q) => pE(q, sx(0), sy(wy), u * 0.2, u * 0.065, 0), '#C2622D', '#7A3A18', '#E8A070', lw * 1.6, u * 0.02, u * 0.008);
+    g.fillStyle = '#1A1418';
+    for (let i = 0; i < 4; i++) {
+      const a = spin + i * PI / 2, front = Math.sin(a);
+      if (front < -0.1) continue;
+      g.beginPath(); pE(g, sx(Math.cos(a) * 0.15), sy(wy + front * 0.03), u * 0.018 * (0.6 + 0.4 * front), u * 0.012, 0); g.fill();
+    }
+  }
+  /** G.ART.drawSpindle(ctx, x, y, size, spin): a drop spindle standing in a size-tall box centred on (x, y); spin: rad. */
+  function drawSpindle(ctx, x, y, size, spin) {
+    if (!ctx) return;
+    size = num(size, 100);
+    if (size <= 0) return;
+    ctx.save();
+    try { paintSpindle(ctx, num(x, 0), num(y, 0), size, num(spin, 0)); } catch (e) { warnOnce('drawSpindle', e); }
+    ctx.restore();
+  }
+  const THREAD_PTS = new Float32Array(40);
+  /** G.ART.drawThread(ctx, x0, y0, x1, y1, rarity, t): a living thread in the rarity colour from (x0, y0) to (x1, y1),
+   *  wiggling with t (seconds); epic and legendary threads carry sparkles. Widths are in the context's units. */
+  function drawThread(ctx, x0, y0, x1, y1, rarity, t) {
+    if (!ctx) return;
+    if (!inited) initFx();
+    x0 = num(x0, 0); y0 = num(y0, 0); x1 = num(x1, 0); y1 = num(y1, 0); t = num(t, 0);
+    const rar = rarityKey(rarity), col = rarityCol(rar);
+    const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy);
+    if (L < 0.5) return;
+    ctx.save();
+    try {
+      const nx = -dy / L, ny = dx / L, A = Math.min(7, L * 0.04), n = 18;
+      for (let i = 0; i <= n; i++) {
+        const u = i / n, w = A * Math.sin(PI * u) * Math.sin(t * 9 + u * 9);
+        THREAD_PTS[i * 2] = x0 + dx * u + nx * w; THREAD_PTS[i * 2 + 1] = y0 + dy * u + ny * w;
+      }
+      ctx.beginPath(); ctx.moveTo(THREAD_PTS[0], THREAD_PTS[1]);
+      for (let i = 1; i <= n; i++) ctx.lineTo(THREAD_PTS[i * 2], THREAD_PTS[i * 2 + 1]);
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.strokeStyle = INK; ctx.lineWidth = 5; ctx.stroke();
+      ctx.strokeStyle = col; ctx.lineWidth = 2.8; ctx.stroke();
+      ctx.globalAlpha *= 0.7; ctx.strokeStyle = WHITE; ctx.lineWidth = 1; ctx.stroke(); ctx.globalAlpha /= 0.7;
+      if (rar === 'epic' || rar === 'legendary') {
+        const sp = spr(rar === 'legendary' ? 'spk_gold' : 'spk_purple', false, 0);
+        for (let i = 0; i < 3; i++) {
+          const u = (t * 0.7 + i / 3) % 1, j = Math.min(n - 1, Math.floor(u * n)), f = u * n - j;
+          blit(ctx, sp, lerp(THREAD_PTS[j * 2], THREAD_PTS[j * 2 + 2], f), lerp(THREAD_PTS[j * 2 + 1], THREAD_PTS[j * 2 + 3], f), 1);
+        }
+      }
+    } catch (e) { warnOnce('drawThread', e); }
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- gacha icons (drawIcon 'variant', 'charm', ui ids)
+  function paintVariantIcon(g, id) {
+    const V = variantDef(id);
+    if (!V) { discBack(g, '#5A4E44', 44); star5(g, 50, 52, 24, '#FFD54A'); return; }
+    const rc = rarityCol(V.rarity), main = V.tint.main;
+    discBack(g, hexShade(main, -0.55), 46);
+    g.strokeStyle = INK; g.lineWidth = 6; g.beginPath(); g.arc(50, 50, 45, 0, TAU); g.stroke();
+    g.strokeStyle = rc; g.lineWidth = 3.4; g.stroke();
+    const w = WI[V.weapon];
+    if (w) {
+      // the base weapon's emblem, recoloured with the relic's tint (painted on a scratch canvas, 'color' blend)
+      const cv = g.canvas, off = cv && HAS_DOM ? mk(cv.width, cv.height) : null, msk = off ? mk(cv.width, cv.height) : null;
+      if (off && msk && typeof g.getTransform === 'function') {
+        const og = off.getContext('2d');
+        og.setTransform(g.getTransform()); og.lineJoin = 'round'; og.lineCap = 'round';
+        emblem(og, w[0], 50 - (w[5] || 0) * 0.9, 48 + (w[5] || 0) * 0.9, w[3] * 0.84, w[1], w[2], false);
+        msk.getContext('2d').drawImage(off, 0, 0);
+        og.setTransform(1, 0, 0, 1, 0, 0);
+        og.globalCompositeOperation = 'color'; og.fillStyle = main; og.fillRect(0, 0, off.width, off.height);
+        og.globalCompositeOperation = 'destination-in'; og.drawImage(msk, 0, 0);
+        g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(off, 0, 0); g.restore();
+      } else emblem(g, w[0], 50, 48, w[3] * 0.84, w[1], w[2], false);
+    }
+    // the relic's decal on a roundel in the rarity colour
+    F3(g, (q) => pC(q, 73, 73, 17), rc, 2.8, 2, 1);
+    g.fillStyle = hexShade(main, -0.6); g.beginPath(); g.arc(73, 73, 12.5, 0, TAU); g.fill();
+    g.save(); g.translate(73, 73); g.scale(2.1, 2.1); paintDecal(g, V.decal, main, V.tint.glow, 1.1); g.restore();
+  }
+  function charmDef(id) {
+    const C = G.DATA && (G.DATA.CHARMS || (G.DATA.GACHA && G.DATA.GACHA.charms));
+    if (!C) return null;
+    if (C[id]) return C[id];
+    for (const k in C) if (C[k] && (C[k].blessing === id || C[k].item === id)) return C[k];
+    return null;
+  }
+  function paintCharmIcon(g, id) {
+    const bid = typeof id === 'string' && id.indexOf('c:') === 0 ? id.slice(2) : id;
+    const C = charmDef(bid), b = BLESS[bid] || (C && BLESS[C.blessing]);
+    let col = (C && typeof C.color === 'string' && C.color[0] === '#') ? C.color : (b ? b[0] : '#7A5A3A');
+    // a votive tablet: a stone stele with a pediment, the god's colour panel and symbol
+    const stele = (q) => { q.moveTo(16, 30); q.lineTo(50, 7); q.lineTo(84, 30); q.lineTo(84, 92); q.lineTo(16, 92); q.closePath(); };
+    F3(g, stele, '#E8DEC4', 3.4, 5, 2);
+    F3(g, (q) => { q.moveTo(26, 30); q.lineTo(50, 15); q.lineTo(74, 30); q.closePath(); }, col, 2.4, 1.6, 0.8);
+    F3(g, (q) => pR(q, 24, 36, 52, 48, 5), col, 2.8, 3, 1.2);
+    if (b) { g.save(); g.translate(50, 60); g.scale(0.5, 0.5); g.translate(-50, -50); b[1](g); g.restore(); }
+    else star5(g, 50, 60, 16, '#FFD54A');
+    // acroteria and an offering flame on the pediment
+    g.fillStyle = '#FFC83D'; g.strokeStyle = INK; g.lineWidth = 2;
+    for (const px of [16, 84]) { g.beginPath(); g.arc(px, 30, 4, 0, TAU); g.fill(); g.stroke(); }
+    g.save(); g.translate(50, 9); g.scale(0.9, 0.9); E_flame(g, PF.fire, 1); g.restore();
+  }
+  function gSpindleIcon(g) { paintSpindle(g, 50, 52, 88, 0.6); }
+  function gFleece(g) {
+    const C = [[34, 50, 15], [50, 40, 17], [66, 50, 15], [42, 62, 14], [58, 63, 14], [26, 60, 10], [74, 60, 10]];
+    F3(g, (q) => { for (const c of C) pC(q, c[0], c[1], c[2]); }, '#FFC83D', 3, 4, 1.6);
+    F3(g, (q) => { for (const c of C) pC(q, c[0], c[1], c[2] - 1); }, '#FFC83D', 0, 3, 1.4);
+    g.strokeStyle = '#B8860B'; g.lineWidth = 2.2; g.beginPath();
+    for (const c of C) { g.moveTo(c[0] + c[2] * 0.45, c[1]); g.arc(c[0], c[1], c[2] * 0.45, 0, PI * 1.5); }
+    g.stroke();
+    g.fillStyle = WHITE; g.beginPath(); pStar(g, 30, 30, 7, 1.6, 0); pStar(g, 76, 34, 5, 1.2, 0); g.fill();
+  }
+  function gFavour(g) {
+    star5(g, 50, 54, 34, '#FFC83D');
+    g.fillStyle = WHITE; g.strokeStyle = INK; g.lineWidth = 2;
+    for (const s of [[18, 22, 8], [82, 24, 7], [84, 76, 6]]) { g.beginPath(); pStar(g, s[0], s[1], s[2], s[2] * 0.25, 0); g.fill(); g.stroke(); }
+  }
+  function gLoom(g) {
+    // a warp-weighted loom: two uprights, a cloth beam, warp threads with clay weights, a golden weft band
+    F3(g, (q) => { pR(q, 14, 10, 9, 84, 3); pR(q, 77, 10, 9, 84, 3); }, '#8A5A2E', 2.8, 2, 0.8);
+    F3(g, (q) => pR(q, 8, 14, 84, 10, 4), '#A87449', 2.8, 2, 0.8);
+    g.strokeStyle = '#F2E6C8'; g.lineWidth = 2;
+    g.beginPath(); for (let i = 0; i < 8; i++) { const x = 28 + i * 6.3; g.moveTo(x, 24); g.lineTo(x, 74); } g.stroke();
+    F3(g, (q) => pR(q, 25, 36, 50, 16, 2), '#FFC83D', 2.4, 1.6, 0.8);
+    g.strokeStyle = '#C9862B'; g.lineWidth = 1.4; g.beginPath(); for (let i = 0; i < 3; i++) { g.moveTo(27, 40 + i * 4.4); g.lineTo(73, 40 + i * 4.4); } g.stroke();
+    for (let i = 0; i < 8; i++) F3(g, (q) => pC(q, 28 + i * 6.3, 78 + (i & 1) * 3, 3.6), '#C2622D', 1.6, 1, 0.5);
+  }
+  function gWingedSandal(g) { gSandal(g, '#B07A3A', '#FFF4D6'); }
+
   // ---------------------------------------------------------------- init + public API
   let inited = false;
   function initFx() {
     if (inited) return;
     inited = true;
     try { defineSprites(); } catch (e) { warnOnce('initFx', e); }
+    try { defineDuelSprites(); } catch (e) { warnOnce('initFx duel', e); }
     if (!HAS_DOM) return;
     // warm the soft sprites (scale-free); the scale-bucketed sprites build on first use
     try {
@@ -5191,7 +5934,12 @@ window.G = window.G || {};
         if (!b) continue;
         dropRot(b, true);
         if (i === RESI) continue;
-        for (let h = 0; h < 2; h++) for (let j = 0; j < b[h].length; j++) if (b[h][j]) freeCv(b[h][j].c);
+        for (let h = 0; h < 2; h++) for (let j = 0; j < b[h].length; j++) {
+          const sp = b[h][j];
+          if (!sp) continue;
+          freeCv(sp.c);
+          if (sp.tints) for (const tk in sp.tints) if (sp.tints[tk] && sp.tints[tk] !== sp) freeCv(sp.tints[tk].c);
+        }
         e[i] = null;
         resUsed[i] = 0;
       }
@@ -5201,6 +5949,10 @@ window.G = window.G || {};
     ICACHE.clear();
     for (const e of ENEMY_IMG.values()) if (e) freeCv(e.c);
     ENEMY_IMG.clear();
+    for (const e of URN_CACHE.values()) if (e) freeCv(e.c);
+    URN_CACHE.clear();
+    for (const e of RAYS.values()) if (e) freeCv(e.c);
+    RAYS.clear();
   }
   ART.initFx = initFx;
   ART.trimFxCaches = trimFxCaches;
@@ -5214,10 +5966,20 @@ window.G = window.G || {};
   ART.heartShards = heartShards;
   ART.drawHeartShard = drawHeartShard;
   ART.drawRearChevron = drawRearChevron;
+  // DUEL §4.7 (the Loom of the Fates)
+  ART.drawUrn = drawUrn;
+  ART.urnShards = urnShards;
+  ART.drawUrnShard = drawUrnShard;
+  ART.urnBodyPath = urnBodyPath;
+  ART.drawSpindle = drawSpindle;
+  ART.drawThread = drawThread;
+  ART.paintDecal = paintDecal;   // for art_chars: the relic decal on the held weapon (unit ~5 radius at the origin)
   // ids this module draws with dedicated art (for test sheets and debugging)
   ART.fxInfo = function () {
     return {
       projectiles: Object.keys(PJ), effects: Object.keys(FX), allies: Object.keys(ALLY), pickups: Object.keys(PK),
+      duelEffects: ['slash_arc', 'hit_spark', 'clash_spark', 'combo_ring', 'break_stars', 'opening', 'perfect', 'dash_trail', 'clash_cue'],
+      decals: Object.keys(DECAL),
       icons: { weapon: Object.keys(WI), blessing: Object.keys(BLESS), upgrade: Object.keys(UPG), ability: Object.keys(ABIL), trait: Object.keys(TRAIT), mount: Object.keys(MOUNT), ui: Object.keys(UI) },
     };
   };

@@ -309,6 +309,7 @@ window.G = window.G || {};
   // =====================================================================================
   const CACHE = new Map();
   let cachePx = 0;
+  const MISS = { n: 0, keys: [] };   // sprites rendered (cache misses), for _cacheStats
   // RESTYLE: recomputed for the third-person views (the working set is about 10.7 M px, see §15)
   const CACHE_BUDGET = 16e6; // pixels (~64 MB)
   const CACHE_BUDGET_PHONE = 11e6; // phones: iOS caps total canvas memory (a coarse pointer or a page under 600 px)
@@ -382,6 +383,8 @@ window.G = window.G || {};
     c.lineJoin = 'round';
     c.lineCap = 'round';
     let extra = null;
+    MISS.n++;
+    MISS.keys.push(key); if (MISS.keys.length > 40) MISS.keys.shift();
     try { extra = render(c) || null; } catch (err) { report(err); }
     e = { cv, x0: box.x0 - 1 / b, y0: box.y0 - 1 / b, w: W / b, h: H / b, px: W * H, extra, sil: null };
     cachePut(key, e);
@@ -400,10 +403,23 @@ window.G = window.G || {};
       c.fillStyle = '#FFFFFF';
       c.fillRect(0, 0, cv.width, cv.height);
       e.sil = cv;
-      if (e.key) pxAdd(e.key, e.px); else cachePx += e.px;
-      e.px *= 2;
+      const sp = cv.width * cv.height;   // fixer: the silhouette's own px (e.px may already hold rims)
+      if (e.key) pxAdd(e.key, sp); else cachePx += sp;
+      e.px += sp;
     }
     return e.sil;
+  }
+  // fixer: a duel hit flash with no extra canvas: the sprite drawn again over itself additively ('lighter'), twice,
+  // which washes its colours toward white while the ink stays dark (no white twin, no silhouette, no px)
+  function blitFlash(c, e, x, y, s, a) {
+    if (a <= 0.01 || !e.cv.width) return;
+    const ga = c.globalAlpha, op = c.globalCompositeOperation;
+    c.globalCompositeOperation = 'lighter';
+    c.globalAlpha = ga * clamp(a, 0, 1);
+    c.drawImage(e.cv, x + e.x0 * s, y + e.y0 * s, e.w * s, e.h * s);
+    c.globalAlpha = ga * clamp(a * 0.7, 0, 1);
+    c.drawImage(e.cv, x + e.x0 * s, y + e.y0 * s, e.w * s, e.h * s);
+    c.globalAlpha = ga; c.globalCompositeOperation = op;
   }
   function blitSil(c, e, x, y, s, a) {
     if (a <= 0.01) return;
@@ -434,6 +450,8 @@ window.G = window.G || {};
     R0.push({ rp, cv, px });
     if (e.key) pxAdd(e.key, px); else cachePx += px;
     e.px += px;
+    // fixer: the silhouette was only needed to build the rim: free it (a third of a rimmed sprite's px)
+    if (e.sil) { const sp = e.sil.width * e.sil.height; if (e.key) pxAdd(e.key, -sp); else cachePx -= sp; e.px -= sp; e.sil.width = 0; e.sil.height = 0; e.sil = null; }
     return cv;
   }
   /** Draws the sprite with its rim (baked together); false when there is no rim to draw (the caller blits as usual). */
@@ -1612,7 +1630,14 @@ window.G = window.G || {};
     return A;
   }
 
-  const ANIM_FRAMES = { ride: 8, attack: 4, ability: 4, hurt: 2, freed: 5, betray: 4, killed: 3, shade: 8 };
+  // DUEL §1.2: the on-foot set. `ride` is an alias of `run` whenever the runner is on foot; `strike` has 2 frames per
+  // combo step (s.step 1..4); `pose` frame 0 = leap (and guard with s.guard), frame 1 = victory.
+  const ANIM_FRAMES = { run: 8, ride: 8, attack: 4, strike: 2, cast: 2, dash: 2, knock: 2, pose: 2,
+    ability: 4, hurt: 2, freed: 5, betray: 4, killed: 3, shade: 8 };
+  const POSE_ALIAS = { leap: ['pose', 0, false], victory: ['pose', 1, false], guard: ['pose', 0, true] };
+  // DUEL §1.2 cadence: frame = floor(t · strideHz · 8) % 8, strideHz = 2.4 · speed/200 clamped 1.8–3.2
+  function strideHz(speed) { return clamp(2.4 * num(speed, 200) / 200, 1.8, 3.2); }
+  function runFrame(t, speed) { const f = Math.floor(num(t, 0) * strideHz(speed) * 8) % 8; return f < 0 ? f + 8 : f; }
   // Generic poses (hand targets are relative to the shoulder, in figure units).
   const PO = {
     _: {
@@ -1777,8 +1802,10 @@ window.G = window.G || {};
   function animFrame(anim, at, t) {
     switch (anim) {
       case 'ride': case 'shade': return Math.floor(fract(t * 2) * 8) % 8;
+      case 'run': return runFrame(t, 200);
       case 'attack': case 'ability': case 'betray': return Math.min(3, Math.floor(at * 4));
-      case 'hurt': return at < 0.5 ? 0 : 1;
+      case 'strike': return at < 0.4 ? 0 : 1;
+      case 'hurt': case 'cast': case 'dash': case 'knock': case 'pose': return at < 0.5 ? 0 : 1;
       case 'freed': return at < 0.12 ? 0 : at < 0.42 ? 1 : at < 0.55 ? 2 : at < 0.78 ? 3 : 4;
       case 'killed': return at < 0.18 ? 0 : at < 0.45 ? 1 : 2;
       default: return 0;
@@ -2202,13 +2229,21 @@ window.G = window.G || {};
     s = s || {};
     id = String(id || 'alkaios');
     const t = num(s.t, 0);
-    const anim = ANIM_FRAMES[s.anim] ? s.anim : 'ride';
     const at = clamp(num(s.animT, 0), 0, 1);
+    const onDeck = !s.onFoot;
+    // DUEL §1.2: on foot, `ride` is the run cycle; the duel anims map onto the side view's existing poses
+    let anim = ANIM_FRAMES[s.anim] ? s.anim : POSE_ALIAS[s.anim] ? 'pose' : 'ride';
+    let k = animFrame(anim, at, t);
+    if (POSE_ALIAS[s.anim]) k = POSE_ALIAS[s.anim][1];
+    if (anim === 'ride' && !onDeck) anim = 'run';
+    if (anim === 'run') k = runFrame(t, s.speed);
+    else if (anim === 'strike' || anim === 'cast') { k = anim === 'strike' ? (k ? 2 : 0) : (k ? 3 : 2); anim = 'attack'; }
+    else if (anim === 'knock') anim = 'hurt';
+    else if (anim === 'dash') { anim = 'run'; k = 2; }
+    else if (anim === 'pose') { anim = 'freed'; k = k ? 4 : 1; }
     const facing = s.facing === -1 ? -1 : 1;
     const dsc = (s.depth != null ? s.depth : depthOf(y)) * num(s.scale, 1);
     const ps = pxScale(ctx);
-    const onDeck = !s.onFoot;
-    const k = animFrame(anim, at, t);
     const modeId = anim === 'shade' ? 'shade' : 'normal';
     let alpha = num(s.alpha, 1), sc = dsc, dx = 0, dy = 0, rot = 0;
     if (anim === 'shade') {
@@ -2218,7 +2253,9 @@ window.G = window.G || {};
       if (s.animT != null && at < 1) dy += (1 - ease(at)) * 22;
     } else if (anim === 'ride' || anim === 'attack' || anim === 'ability') {
       dy = -Math.abs(Math.sin(t * 8.2)) * 0.7;
-    } else if (anim === 'freed') {
+    } else if (anim === 'run') {
+      dy = -Math.abs(Math.sin(k / 8 * TAU)) * 3;
+    } else if (anim === 'freed' && s.anim !== 'pose' && !POSE_ALIAS[s.anim]) {
       if (at >= 0.12 && at < 0.42) dy = -Math.sin(Math.PI * (at - 0.12) / 0.3) * 34;
     } else if (anim === 'killed') {
       const u = seg(at, 0.15, 1);
@@ -2228,7 +2265,7 @@ window.G = window.G || {};
       alpha *= 1 - seg(at, 0.78, 1);
     }
     if (alpha <= 0.005) return;
-    const P = figurePose(id, anim, k);
+    const P = anim === 'run' ? sideRunPose(id, k) : figurePose(id, anim, k);
     const b = bucketOf(ps * sc);
     const e = figEntry('fig|' + id + '|' + modeId + '|' + anim + '|' + k + '|' + b, id, P, b, modeId, FIG_BOX);
     const vh = onDeck && anim !== 'shade' ? vehicleAt(x, y) : null;
@@ -4277,6 +4314,19 @@ window.G = window.G || {};
     if (k) { P.fF = [-11, 21 * (defOf(id).h || 1)]; P.fB = [10, 22 * (defOf(id).h || 1)]; }
     return { P, key: 'stride|' + k };
   }
+  // DUEL §1.2: the side-view run cycle (title art, old sheets with s.onFoot): 8 frames of a sprint stride
+  function sideRunPose(id, k) {
+    const h = defOf(id).h || 1, a = (k % 8) / 8 * TAU;
+    const P = Object.assign({}, figurePose(id, 'ride', 2), { st: 'stride', lean: 0.2, ph: k / 8 });
+    const foot = (ph) => [10.5 * Math.cos(ph), 22 * h - Math.max(0, -Math.sin(ph)) * 9];
+    const hand = (ph) => [7 * Math.cos(ph) + 2, 6 - Math.max(0, Math.cos(ph)) * 9];
+    P.fF = foot(a); P.fB = foot(a + Math.PI);
+    P.hF = hand(a + Math.PI); P.hB = hand(a);
+    P.eF = -1; P.eB = -1;
+    // Pandora's jar hangs from her back hand: both hands stay hugging it on the run, so it never swings over her face
+    if (id === 'pandora') { const r = figurePose(id, 'ride', 2); P.hF = r.hF; P.hB = [r.hB[0] + 3, r.hB[1] + Math.sin(a) * 1.2]; P.eF = 1; P.eB = 1; P.lean = 0.1; }
+    return P;
+  }
   function twinkle(ctx, x, y, r, a) {
     if (a <= 0.01) return;
     ctx.save();
@@ -4881,7 +4931,7 @@ window.G = window.G || {};
       ctx.fillStyle = 'rgba(232,170,110,' + (0.28 * (1 - k)) + ')';
       ctx.beginPath(); circ(ctx, w * 0.24 - k * w * 0.2, hz + (h - hz) * (port ? 0.3 + hash(i) * 0.25 : 0.5 + hash(i) * 0.4) - k * m * 0.06, m * (0.02 + k * 0.05)); ctx.fill();
     }
-    // the champion on the chariot
+    // the champion, running
     const cx = w * (port ? 0.42 : 0.4), cy = hz + (h - hz) * (port ? 0.4 : 0.72);
     ctx.save();
     ctx.translate(cx, cy);
@@ -4891,9 +4941,11 @@ window.G = window.G || {};
       ctx.fillStyle = 'rgba(232,170,110,' + (0.4 * (1 - k)) + ')';
       ctx.beginPath(); circ(ctx, -20 - k * 70, -4 - k * 14 - hash(i) * 6, 4 + k * 12); ctx.fill();
     }
-    drawVehicle(ctx, 0, 0, { t, speed: 170, depth: 1, banner: '#C9862B' });
+    // DUEL §1.4: Alkaios on foot (side view run cycle), no chariot
+    ctx.fillStyle = 'rgba(40,16,20,0.28)';
+    ctx.beginPath(); ell(ctx, 4, 1, 26, 5, 0); ctx.fill();
     const roar = fract(t / 5);
-    drawRunner(ctx, 'alkaios', 0, 0, roar < 0.22 ? { t, anim: 'ability', animT: clamp(roar / 0.22, 0, 0.99), depth: 1 } : { t, anim: 'ride', depth: 1 });
+    drawRunner(ctx, 'alkaios', 0, 0, roar < 0.22 ? { t, anim: 'ability', animT: clamp(roar / 0.22, 0, 0.99), depth: 1.25, onFoot: true } : { t, anim: 'run', speed: 200, depth: 1.25, onFoot: true });
     ctx.restore();
     // warm vignette
     const vg = ctx.createRadialGradient(w / 2, h * 0.55, m * 0.3, w / 2, h * 0.55, Math.max(w, h) * 0.75);
@@ -4919,20 +4971,32 @@ window.G = window.G || {};
   // (+ paint mode), pxBucket = 2^(round(2·log2(px·4))/2)/4 (half-octave), px = device px per unit
   // read from the live transform (= k·dpr·Z·sq). Below CARTOON.farSpriteK CSS px per unit the
   // simplified far sprite is drawn (silhouette, outline and eyes; no cel, no highlight) under its
-  // own key. Budget, from the real counts (see the CACHE_BUDGET constants in §3):
-  //   runner   1 id × 1 view in a run × ~18 frames used (ride 8, attack 4, ability 4, hurt 2) of
-  //            38 × 2 buckets (a zoom punch crosses one) = 36 sprites of 128 × 132 u; at 400 × 800,
-  //            dpr 2 (kR 1.59 → 3.2 px/u → bucket 2.83) ≈ 135 k px each → 4.9 M px
-  //   chariot  8 wheel frames + car rail + 8 gallop frames, × 2 buckets = 34 sprites → 1.4 M px
-  //   boss     2 layers × ~10 poses/frames × 2 buckets = 40 sprites ≈ 70 k px (bucket 1.4) → 2.8 M px,
-  //            rider 2 modes × ~10 frames × 2 buckets ≈ 1.0 M px
-  //   Shades   up to 3 ids × 8 frames × 1 bucket (small) ≈ 0.6 M px
-  //   total working set ≈ 10.7 M px, so the budgets are 16 M (desktop), 11 M (phone), 5.5 M (1x phone).
+  // own key. Budget (DUEL §1.2; the CACHE_BUDGET constants in §3 stay 16 M / 11 M / 5.5 M px because this working
+  // set fits). The runner is on foot: its sprite box is RUN_BOX, 80 × 120 u (the chariot box was 128 × 132 u), and
+  // nothing in the game draws the chariot any more (its 1.4 M px are gone). In a duel G.ART.lockBucket(true) keeps
+  // every sprite family in its px bucket through zoom punches and holds up to Z 1.25 (the px is divided by Z), so each
+  // family costs one bucket. Worked at 400 × 800, dpr 2, duel runner k 1.79: px/u 3.58 → bucket 4 → 320 × 480 =
+  // 154 k px a runner sprite.
+  //   group                       sprites in a duel (1 bucket)                         400 × 800 dpr 2   1× phone
+  //   runner                      26 frames + 1 guard = 27 (run 8, strike 2 × 4,        4.2 M             1.1 M
+  //                               cast 2, dash 2, knock 2, pose 2, hurt 2)
+  //   boss: mount + rider         2 layers × (idle 2 + windup, active, recover,          3.4 M             0.9 M
+  //                               broken, clash, hit 2 = 9) = 18 at bucket 1.4-2
+  //   Shades                      3 × 8 run frames, small bucket                         0.6 M             0.15 M
+  //   minions (≤ 3) and FX        existing                                               0.8 M             0.2 M
+  //   face close-ups (§2.4)       dropped before the duel starts                         0                 0
+  //   total                                                                              9.0 M ≤ 11 M      2.35 M ≤ 5.5 M
+  // Measured by test/duel_chars_shot.js (30 s scripted duel, zoom punches, bucket locked): ≈ 8.3 M px at dpr 2 and
+  // ≈ 2.1 M px at dpr 1, no sprite re-rendered after the first pass. G.ART._cacheStats() reports {px, sprites, misses}.
   const TINK = '#1A1020';
   const TOL = 2.6, TOL_BOSS = 3.2;
   const TDECK = 22;              // the deck of the chariot, seen from behind (runner's feet)
-  const TV = { thrall: false, shade: false, venom: false, ghost: false, white: false, far: false };
+  const TV = { thrall: false, shade: false, venom: false, ghost: false, white: false, far: false, cu: false };
+  // in a face close-up (TV.cu) only shapes with a cel offset ≥ CU_CEL_MIN keep the clipped cel tone: each clip costs a
+  // full mask at close-up scale, and the small parts (ears, hands, shoulder pads) read as flat colour there
+  const CU_CEL_MIN = 3;
   let TLW = TOL;
+  let TLWK = 1;   // ink width multiplier (the face close-ups draw a figure at ~12 px a unit, where 2.6 u of ink is far too thick)
   const TMEMO = new Map();
   function tc(h) {
     if (!TV.thrall && !TV.shade && !TV.venom && !TV.ghost && !TV.white) return h;
@@ -4940,7 +5004,7 @@ window.G = window.G || {};
     let v = TMEMO.get(key);
     if (v === undefined) {
       if (TV.white) v = mix(h, '#FFFFFF', 0.86);
-      else if (TV.shade) v = mix('#6FA8D8', '#F4FCFF', clamp(Math.pow(lum(h), 0.6) * 1.15, 0, 1));
+      else if (TV.shade) v = mix('#B8924A', '#FFF6DA', clamp(Math.pow(lum(h), 0.6) * 1.15, 0, 1));   // DUEL §1.1: pale gold (#FFE9A8 family)
       else if (TV.venom) v = mix('#2E8A2A', '#D8FFB0', clamp(lum(h) * 1.2, 0, 1));
       else if (TV.ghost) v = mix('#6A6E7A', '#E9ECF2', clamp(lum(h) * 1.1, 0, 1));
       else v = mix(h, '#3B2E57', 0.36);
@@ -4976,7 +5040,7 @@ window.G = window.G || {};
     const col = o.raw ? base : tc(base);
     c.beginPath(); path(c);
     const sh = o.sh == null ? 3 : o.sh;
-    if (!TV.far && sh > 0) {
+    if (!TV.far && sh > 0 && !(TV.cu && sh < CU_CEL_MIN)) {
       c.fillStyle = celOf(col); c.fill();
       c.save(); c.clip();
       c.translate(-sh * 0.6, -sh);
@@ -4987,7 +5051,11 @@ window.G = window.G || {};
       c.fillStyle = TV.shade || TV.ghost ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.55)';
       c.beginPath(); ell(c, o.hl[0], o.hl[1], o.hl[2], o.hl[3], o.hl[4] || 0); c.fill();
     }
-    if (o.lw !== 0) { c.beginPath(); path(c); c.strokeStyle = tink(); c.lineWidth = o.lw || TLW; c.stroke(); }
+    if (o.lw !== 0) {
+      c.beginPath(); path(c); c.strokeStyle = tink(); c.lineWidth = (o.lw || TLW) * TLWK;
+      if (TV.cu) { const j = c.lineJoin; c.lineJoin = 'bevel'; c.stroke(); c.lineJoin = j; }   // close-up: bevel joins stroke faster
+      else c.stroke();
+    }
   }
   // Local stand-ins for art_world's ART.util.ink / cel (RESTYLE P4: never rely on P3's new util;
   // these are always used here so a different util signature can never break this file).
@@ -4998,23 +5066,138 @@ window.G = window.G || {};
     const k = tc(col);
     const path = () => { c.beginPath(); c.moveTo(pts[0], pts[1]); for (let i = 2; i < pts.length; i += 2) c.lineTo(pts[i], pts[i + 1]); };
     c.lineJoin = 'round'; c.lineCap = 'round';
-    path(); c.strokeStyle = tink(); c.lineWidth = w + TLW * 2; c.stroke();
+    path(); c.strokeStyle = tink(); c.lineWidth = w + TLW * 2 * TLWK; c.stroke();
     if (TV.far) { c.strokeStyle = k; c.lineWidth = w; c.stroke(); return; }
     c.strokeStyle = celOf(k); c.lineWidth = w; c.stroke();
     c.save(); c.translate(-w * 0.13, -w * 0.15); path(); c.strokeStyle = k; c.lineWidth = w * 0.66; c.stroke(); c.restore();
   }
   function tLine(c, draw, col, w, raw) {
     c.beginPath(); draw(c);
-    c.strokeStyle = raw ? col : tc(col); c.lineWidth = w; c.lineCap = 'round'; c.lineJoin = 'round'; c.stroke();
+    c.strokeStyle = raw ? col : tc(col); c.lineWidth = col === TINK || col === INK ? w * Math.sqrt(TLWK) : w; c.lineCap = 'round'; c.lineJoin = 'round'; c.stroke();
   }
   function tInkLine(c, draw, col, w) {
     c.beginPath(); draw(c); c.lineCap = 'round'; c.lineJoin = 'round';
-    c.strokeStyle = tink(); c.lineWidth = w + TLW * 1.4; c.stroke();
+    c.strokeStyle = tink(); c.lineWidth = w + TLW * 1.4 * TLWK; c.stroke();
     c.strokeStyle = tc(col); c.lineWidth = w; c.stroke();
   }
   function hob(px) {
     const v = clamp(num(px, 1), 0.25, 8);
     return Math.pow(2, Math.round(2 * Math.log2(v * 4)) / 2) / 4;
+  }
+  // DUEL §1.2 bucket lock: while on (core: duel `enter` to the finisher), a camera zoom 1 < Z ≤ 1.25 never moves a
+  // sprite family into a new px bucket (the sprite is drawn slightly upscaled instead). With Z known (lockBucket(on, Z)
+  // each frame) the px is divided by Z; on top of that each family keeps its bucket while the need stays within
+  // 1.25× above that bucket's range, so a zoom punch never re-renders a sprite even when Z is not passed.
+  const LOCK = { on: false, Z: 1, fam: new Map(), relockT: -1e12 };
+  const FLASH_SIL_A = 1;   // fixer: a duel hit flash is the sprite drawn additively over itself at this alpha × the flash
+  function lockedHob(fam, ps) {
+    if (!LOCK.on) return hob(ps);
+    let v = clamp(num(ps, 1), 0.25, 8);
+    if (LOCK.Z > 1 && LOCK.Z <= 1.25) v /= LOCK.Z;
+    const L = LOCK.fam.get(fam);
+    // while locked a family does not move UP a bucket for a brief size spike (a dash toward the camera or a knock-back
+    // draws the sprite upscaled for a moment instead of rendering a second, larger set); it still moves down at once.
+    // fixer: a need that stays above the locked bucket for LOCK_UP_MS (the boss closing in from far away at the duel
+    // start, a family locked while small) moves up once, so the boss is not drawn blurry for the whole fight.
+    if (L && L.stale) {
+      // relocked at the fight's start: take the fight's own bucket now, freeing the approach's sprites
+      const b = hob(v);
+      if (b !== L.b) dropFamBucket(fam, L.b);
+      LOCK.fam.set(fam, { b: b, upT: 0, dir: 0 });
+      return b;
+    }
+    if (L) {
+      // fixer: a move either way needs the new need to hold for LOCK_UP_MS (a charge, a dash, a knock-back or a step
+      // back is a brief spike); a wide band (up past 1.36×, down below 0.74× the bucket) so a need near a bucket edge
+      // never flips between two sets
+      const hb = hob(v);
+      const up = hb > L.b && v >= L.b * 1.36, down = hb < L.b && v < L.b * 0.74;
+      const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      // only while the duel camera settles (LOCK_SETTLE_MS after the fight starts); after that a family keeps its bucket
+      if (!up && !down || now - LOCK.relockT > LOCK_SETTLE_MS) { L.upT = 0; return L.b; }
+      if (L.dir !== (up ? 1 : -1)) { L.dir = up ? 1 : -1; L.upT = now; }
+      if (!L.upT) L.upT = now;
+      if (now - L.upT < LOCK_UP_MS) return L.b;
+      const b = hob(v);
+      dropFamBucket(fam, L.b);
+      LOCK.fam.set(fam, { b: b, upT: 0, dir: 0 });
+      return b;
+    }
+    const b = hob(v);
+    LOCK.fam.set(fam, { b: b, upT: 0, dir: 0 });
+    return b;
+  }
+  // fixer: when a locked family moves to a new bucket its old sprites are never drawn again in this duel: free them at
+  // once (the duel's px budget holds one bucket per family, DUEL §1.2), canvases released as trimCharsCaches does
+  function dropFamBucket(fam, oldB) {
+    let pre = null, at = 0;
+    if (fam.indexOf('r:') === 0) { const q = fam.slice(2).split(':'); pre = 'toon:' + q[0] + ':' + q[1] + ':'; at = 5; }
+    else if (fam.indexOf('rider:') === 0) { pre = 'toon:runner:' + fam.slice(6) + ':front:'; at = 6; }
+    else if (fam.indexOf('b:') === 0) { pre = 'toon:boss:' + fam.slice(2) + ':front:'; at = -2; }
+    if (!pre) return;
+    const ob = String(oldB);
+    for (const [k, e] of Array.from(CACHE)) {
+      if (k.indexOf(pre) !== 0) continue;
+      const seg = k.split(':');
+      if (seg[at < 0 ? seg.length + at : at] !== ob) continue;
+      CACHE.delete(k);
+      pxAdd(k, -e.px);
+      if (e.cv) { e.cv.width = 0; e.cv.height = 0; }
+      if (e.sil) { e.sil.width = 0; e.sil.height = 0; e.sil = null; }
+      if (e.rims) { e.rims.forEach((r) => { r.cv.width = 0; r.cv.height = 0; }); e.rims = null; }
+    }
+  }
+  const LOCK_UP_MS = 1200;
+  /** fixer: forget every family's locked bucket (core calls it when the duel reaches 'fight', the boss at duel range). */
+  const LOCK_SETTLE_MS = 4000;
+  function relockBucket() { LOCK.fam.forEach((L) => { L.stale = true; }); LOCK.relockT = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(); }
+  function lockBucket(on, Z) {
+    if (on && !LOCK.on) LOCK.relockT = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    LOCK.on = !!on;
+    if (typeof Z === 'number' && isFinite(Z)) LOCK.Z = Math.max(1, Z);
+    else if (!on) LOCK.Z = 1;
+    if (!on) LOCK.fam.clear();
+    return LOCK.on;
+  }
+  // DUEL §5: pre-warm. The run cycle's 8 frames for a runner the first time it is drawn on foot at a bucket, and the duel
+  // set (strike, cast, dash, knock, pose, guard, hurt) on warmRunner(id, 'duel') or the first duel boss draw; one sprite
+  // per frame (at most one every 8 ms), so a frame never pays for more than one new sprite.
+  const WARM = { q: [], seen: new Set(), last: null, stepT: -1e9 };
+  const DUEL_SET = [['strike', 0, 8], ['cast', 0, 2], ['dash', 0, 2], ['knock', 0, 2], ['pose', 0, 2], ['pose', 0, 1, true], ['hurt', 0, 2]];
+  function warmEnqueue(id, view, b, mode, fo, set) {
+    const tag = id + '|' + view + '|' + b + '|' + mode + '|' + (fo && (fo.tint || '') + (fo.decal || '')) + '|' + set;
+    if (WARM.seen.has(tag)) return;
+    WARM.seen.add(tag);
+    if (WARM.seen.size > 400) WARM.seen.clear();
+    const base = { onFoot: true, tint: fo && fo.tint, decal: fo && fo.decal };
+    const add = (anim, k, guard) => WARM.q.push(() => toonFig(id, view, anim, k, b, mode, false, PROP_ANIMS[anim] ? Object.assign({}, base, { guard: !!guard }) : { onFoot: true }));
+    if (set === 'run') for (let k = 0; k < 8; k++) add('run', k);
+    else for (const [an, k0, n, g] of DUEL_SET) for (let k = k0; k < k0 + n; k++) add(an, k, g);
+    if (WARM.q.length > 120) WARM.q.splice(0, WARM.q.length - 120);
+  }
+  function warmStep() {
+    if (!WARM.q.length) return;
+    const tn = nowMs();
+    if (tn - WARM.stepT < 8) return;
+    WARM.stepT = tn;
+    const f = WARM.q.shift();
+    try { f(); } catch (err) { report(err); }
+  }
+  function warmNote(id, view, b, mode, fo) {
+    WARM.last = { id, view, b, mode, fo };
+    warmEnqueue(id, view, b, mode, fo, 'run');
+    // fixer: in a duel, a runner drawn at a new bucket (the lock's one move up once the duel camera has settled) warms
+    // its whole duel set there at once, one sprite a frame, instead of rendering each strike frame on first use
+    if (LOCK.on) warmEnqueue(id, view, b, mode, fo, 'duel');
+    warmStep();
+  }
+  function warmRunner(id, set, px, view) {
+    const L = WARM.last;
+    const v = view === 'front' ? 'front' : 'back';
+    const b = px > 0 ? hob(px) : L && L.id === id ? L.b : hob((typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+    const mode = L && L.id === id ? L.mode : 'n';
+    warmEnqueue(String(id || 'alkaios'), v, b, mode, L && L.id === id ? L.fo : null, set === 'duel' ? 'duel' : 'run');
+    return WARM.q.length;
   }
   function farK() { const C0 = G.DATA && G.DATA.CARTOON; return num(C0 && C0.farSpriteK, 0.5); }
   function isFar(ps) {
@@ -5029,8 +5212,8 @@ window.G = window.G || {};
     atalanta: { skin: '#E2A878', hair: '#C8642E', cloth: '#62C24C', cloth2: '#2F7A2E', belt: '#7A4A22', boot: '#7A4A22', eye: '#2F6A2A', build: 0.98, h: 1.0, dress: 0, key: 'ponytail', prop: 'bow' },
     medea: { skin: '#A86A44', hair: '#1E1218', cloth: '#E0384E', cloth2: '#8E1B2C', belt: '#FFC83D', boot: '#8E1B2C', eye: '#2A140A', build: 0.98, h: 1.03, dress: 1, key: 'diadem', prop: 'flame' },
     circe: { skin: '#F8DCC4', hair: '#FFD45A', cloth: '#2EC4B0', cloth2: '#1F7A74', belt: '#E8F0F5', boot: '#1F7A74', eye: '#2E8A70', build: 0.95, h: 1.0, dress: 1, key: 'golden', prop: 'wand', blush: 1 },
-    penthesilea: { skin: '#C8946A', hair: '#241814', cloth: '#3E8EE0', cloth2: '#245A9A', belt: '#E0B050', boot: '#E0B050', eye: '#2A1A10', build: 1.08, h: 1.04, dress: 0, key: 'helmet', prop: 'labrys' },
-    ariadne: { skin: '#F0C49A', hair: '#2A1A20', cloth: '#FFC94A', cloth2: '#3E6FC0', belt: '#E0303A', boot: '#C88A2A', eye: '#2A1A14', build: 0.94, h: 0.98, dress: 1, key: 'stars', prop: 'spool', blush: 1 },
+    penthesilea: { skin: '#C8946A', hair: '#241814', cloth: '#3E8EE0', cloth2: '#245A9A', belt: '#E0B050', boot: '#E0B050', eye: '#2A1A10', build: 1.08, h: 1.04, dress: 0, key: 'helmet', prop: 'labrys', duelProp: 'pelta' },
+    ariadne: { skin: '#F0C49A', hair: '#2A1A20', cloth: '#FFC94A', cloth2: '#3E6FC0', belt: '#E0303A', boot: '#B0702A', eye: '#2A1A14', build: 0.94, h: 0.98, dress: 1, key: 'stars', prop: 'spool', blush: 1 },
     pandora: { skin: '#F2D2AE', hair: '#8A4A24', cloth: '#FF7AB8', cloth2: '#E05A9B', belt: '#FFE07A', boot: '#E05A9B', eye: '#4A2A1A', build: 0.92, h: 0.95, dress: 1, key: 'flowers', prop: 'jar', blush: 1 },
     orpheus: { skin: '#E2AE84', hair: '#3A2414', cloth: '#7CC4F4', cloth2: '#3A86C8', belt: '#FFD66B', boot: '#7A4A22', eye: '#2A1A10', build: 1.0, h: 0.99, dress: 0, key: 'laurel', prop: 'lyre' }
   };
@@ -5038,8 +5221,53 @@ window.G = window.G || {};
 
   // a pose: body offsets and the two arms {side (screen −1/+1), a (from straight down, + outward),
   // e (elbow bend), len (foreshortening), fwd (reaching the way the figure faces), prop (held)}
-  function toonPose(id, anim, k, view) {
+  // DUEL §1.2 on-foot leg table for the right leg (the left plays it 4 frames later): knee x, knee y, foot x,
+  // foot y (from the ground, − = lifted), sole (0..1: the heel kicked up toward the camera, drawn over the skirt)
+  const LEG_RUN = [
+    [5.6, -12.5, 5.8, 0, 0], [5.4, -12.5, 5.6, 0, 0], [5.6, -11, 5.6, 1.4, 0.3], [6.4, -9, 6.8, -12, 1],
+    [6.8, -11, 7.0, -16, 1], [6.3, -17, 6.4, -8, 0], [6.0, -15.5, 6.0, -4, 0], [5.8, -13.5, 5.9, -1.4, 0]
+  ];
+  const RUN_BOB = [0, -3, -2, -1, 0, -3, -2, -1];   // +3 u at frames 1 and 5 (2× stride rate)
+  // arms pump ±35° with the elbows at 90°: from behind, a forward arm folds up in front of the chest (drawn behind
+  // the body), a back arm brings its elbow toward the camera beside the hip
+  const ARM_BACK = { a: 0.42, e: -0.95, len: 0.9 }, ARM_FWD = { a: 0.3, e: 2.7, len: 0.72 };
+  function runPose(P, k, ws, os, back) {
+    const j = ((k % 8) + 8) % 8;
+    P.run = j; P.ph = ((j + 7) % 8) / 8;   // cape, braid and hair lag one frame
+    P.by = RUN_BOB[j]; P.lean = 1; P.headDrop = back ? 2 : 0;
+    P.mouth = 'grit'; P.slung = true;
+    const sR = -Math.cos(j / 8 * TAU);        // the right arm swings opposite the right leg
+    const arm = (side, sw) => {
+      const u = (sw + 1) / 2;
+      return { side, a: lerp(ARM_BACK.a, ARM_FWD.a, u), e: lerp(ARM_BACK.e, ARM_FWD.e, u), len: lerp(ARM_BACK.len, ARM_FWD.len, u), fwd: back && sw > 0.25 };
+    };
+    // the weapon hand is the character's right: screen right from behind (ws = +1), screen left from the front
+    P.arms = [arm(ws, sR), arm(os, -sR)];
+  }
+  // combo strikes, 2 frames a step (frame 0 anticipation −8% height, frame 1 follow-through +12% stretch):
+  // w = the weapon arm, o = the off arm (a: from straight down, + outward; e: elbow bend; len: foreshortening)
+  const STRIKE = {
+    1: [{ sy: 0.92, tilt: 0.06, w: { a: 2.2, e: 0.5 } }, { sy: 1.12, tilt: -0.08, w: { a: -1.3, e: -0.5, len: 0.95 }, legs: 'lunge' }],
+    2: [{ sy: 0.92, tilt: -0.06, w: { a: -2.2, e: -0.4 } }, { sy: 1.12, tilt: 0.08, w: { a: 1.2, e: 0.6 }, legs: 'lunge' }],
+    3: [{ sy: 0.9, w: { a: 3.0, e: 0.1 }, o: { a: 2.7, e: 0.3 } }, { sy: 1.12, by: 1, w: { a: 0.7, e: 0.15, len: 0.9 }, o: { a: 0.6, e: 0.2 } }],
+    4: [{ sy: 0.9, w: { a: 3.05, e: 0 }, o: { a: 2.85, e: 0.2 } }, { sy: 1.12, by: 1, w: { a: -0.15, e: 0.05 }, o: { a: 0.4, e: -0.6 }, legs: 'crouch' }]
+  };
+  // step 4: each runner's own finisher (DUEL §3.6 table)
+  const FINISH = {
+    alkaios: STRIKE[4],   // the two-handed club slam
+    atalanta: [{ sy: 0.9, tilt: -0.18, w: { a: 1.6, e: 0.3 }, o: { a: 1.6, e: 0.3 }, legs: 'crouch' },
+      { sy: 1.04, tilt: -0.26, w: { a: 1.9, e: 0.2 }, o: { a: 2.1, e: 0.4 }, legs: 'kick' }],
+    penthesilea: [{ sy: 0.92, tilt: 0.08, w: { a: 2.0, e: 0.8 } }, { sy: 1.12, w: { a: 0.25, e: -0.2, len: 0.85 }, legs: 'lunge' }],
+    ariadne: [{ sy: 0.94, w: { a: 2.4, e: 0.2 }, o: { a: 2.4, e: 0.2 } }, { sy: 1.1, w: { a: 1.05, e: 0.2 }, o: { a: 1.05, e: 0.2 }, legs: 'crouch' }],
+    orpheus: [{ sy: 0.92, w: { a: 2.9, e: 0.1 }, o: { a: 2.75, e: 0.2 } }, { sy: 1.1, w: { a: 1.7, e: 0.2 }, o: { a: 1.95, e: 0.2 }, legs: 'lunge' }],
+    medea: [{ sy: 0.9, w: { a: 2.0, e: -1.4 }, o: { a: 2.0, e: -1.4 }, legs: 'crouch' }, { sy: 1.12, w: { a: 2.0, e: 0.3 }, o: { a: 2.0, e: 0.3 } }],
+    circe: [{ sy: 0.92, w: { a: 2.8, e: 0.2 } }, { sy: 1.12, w: { a: 1.1, e: -0.1 }, legs: 'lunge' }],
+    deianira: [{ sy: 0.9, w: { a: 2.9, e: 0.1 } }, { sy: 1.12, w: { a: -1.0, e: -0.4 }, legs: 'lunge' }],
+    pandora: [{ sy: 0.92, w: { a: 1.6, e: 1.2 } }, { sy: 1.12, w: { a: -1.4, e: -0.3 }, legs: 'lunge' }]
+  };
+  function toonPose(id, anim, k, view, opt) {
     const back = view !== 'front';
+    const onFootPose = !!(opt && opt.onFoot), guardPose = !!(opt && opt.guard);
     const ws = back ? 1 : -1, os = -ws;   // the weapon hand is the character's right hand
     const P = { by: 0, sx: 1, sy: 1, tilt: 0, ph: 0, eyes: 'open', mouth: 'smile', legs: 0, look: 0, slung: false, aura: 0, ghost: false };
     const rein = (side, j) => ({ side, a: 0.34, e: -0.25 + j, len: back ? 1 : 0.78, fwd: true });
@@ -5099,12 +5327,57 @@ window.G = window.G || {};
         break;
       }
       case 'shade': {
+        if (onFootPose) { runPose(P, k, ws, os, back); P.shade = true; break; }   // DUEL §1.1: the run cycle, feet faded
         const ph = k / 8, s = Math.sin(ph * TAU);
         P.ph = ph; P.by = s * 1.5 - 4; P.ghost = true; P.eyes = 'open';
         P.arms = [{ side: ws, a: 0.5 + s * 0.12, e: 0.25 }, { side: os, a: 0.5 - s * 0.12, e: 0.25 }];
         break;
       }
+      // ---- DUEL §1.2: on foot ----
+      case 'run': runPose(P, k, ws, os, back); break;
+      case 'strike': {
+        const step = clamp(Math.floor(k / 2) + 1, 1, 4), f = k % 2;
+        const S = (step === 4 && FINISH[id] ? FINISH[id] : STRIKE[step])[f];
+        vol(S.sy || 1); P.tilt = S.tilt || 0; P.by = S.by || 0; P.legPose = S.legs || (f ? 'plant' : 'crouch');
+        P.mouth = f ? 'open' : 'grit'; P.ph = 0.15 + f * 0.4; P.flare = f ? 0.6 : 0;
+        P.arms = [Object.assign({ side: ws, prop: true }, S.w), Object.assign({ side: os }, S.o || { a: 0.5, e: -1.3 })];
+        P.duelProp = true;
+        break;
+      }
+      case 'cast': {
+        if (k === 0) { vol(1.04); P.arms = [{ side: ws, a: 1.75, e: 0.1, len: 0.66, fwd: true, prop: true }, { side: os, a: 0.55, e: -0.7 }]; P.legPose = 'plant'; }
+        else { vol(0.96); P.by = 0.5; P.arms = [{ side: ws, a: 1.5, e: 0.75, len: 0.82, prop: true }, { side: os, a: 0.6, e: -0.9 }]; P.legPose = 'crouch'; }
+        P.mouth = 'grit'; P.ph = 0.2 + k * 0.3; P.duelProp = true;
+        break;
+      }
+      case 'dash': {
+        if (k === 0) { vol(0.88); P.tilt = 0.26; P.by = 1; P.legPose = 'lunge'; P.arms = [{ side: ws, a: -0.35, e: -0.7, prop: true }, { side: os, a: 0.95, e: 0.45 }]; P.flare = 1; }   // a sidestep lean that fits the 80 u box without shrinking
+        else { vol(0.84); P.by = 3; P.legPose = 'crouch'; P.arms = [{ side: ws, a: 1.3, e: 0.6, prop: true }, { side: os, a: 1.3, e: 0.6 }]; P.flare = 0.5; }
+        P.mouth = 'grit'; P.ph = 0.5;
+        break;
+      }
+      case 'knock': {
+        vol(k === 0 ? 1.04 : 0.98); P.tilt = k === 0 ? -0.12 : -0.05; P.by = k === 0 ? -2 : -1; P.legPose = 'lift';
+        P.arms = [{ side: ws, a: k === 0 ? 2.5 : 1.9, e: 0.4 }, { side: os, a: k === 0 ? 2.4 : 1.8, e: 0.5 }];
+        P.eyes = 'shut'; P.mouth = 'o'; P.slung = true; P.ph = 0.7;
+        break;
+      }
+      case 'pose': {
+        if (guardPose) {
+          vol(0.92); P.by = 3; P.legPose = 'crouch'; P.mouth = 'grit';
+          P.arms = [{ side: ws, a: -0.25, e: -1.3, prop: true, across: true }, { side: os, a: 0.35, e: -1.4 }];
+        } else if (k === 0) {
+          vol(0.96); P.by = -2; P.legPose = 'tuck'; P.mouth = 'grit';
+          P.arms = [{ side: ws, a: 2.75, e: 0.15, prop: true }, { side: os, a: 2.0, e: 0.45 }];
+        } else {
+          vol(1.06); P.legPose = 'plant'; P.mouth = 'open'; P.eyes = 'happy'; P.flare = 1;
+          P.arms = [{ side: ws, a: 3.0, e: 0.02, prop: true }, { side: os, a: 2.35, e: 0.7 }];
+        }
+        P.ph = 0.35; P.duelProp = true;
+        break;
+      }
     }
+    if (onFootPose && !P.legPose && !P.run && anim !== 'killed') P.legPose = 'plant';
     // the kit stays slung on the back unless the hand holds it
     if (!P.slung && !(P.arms || []).some((A) => A.prop) && anim !== 'shade') P.slung = true;
     if (id === 'alkaios' && P.slung) P.slungClub = true;
@@ -5115,7 +5388,8 @@ window.G = window.G || {};
     const h = D ? D.h : 1;
     const x1 = x * h * (P.sx || 1), y1 = y * h * (P.sy || 1), a = P.tilt || 0;
     const ca = Math.cos(a), sa = Math.sin(a);
-    return [x1 * ca - y1 * sa, x1 * sa + y1 * ca + (P.by || 0)];
+    const F = P.fit || { s: 1, dx: 0 };
+    return [(x1 * ca - y1 * sa) * F.s + F.dx, (x1 * sa + y1 * ca + (P.by || 0)) * F.s + (F.dy || 0)];
   }
 
   // ---- figure parts ----------------------------------------------------------------------------
@@ -5130,13 +5404,61 @@ window.G = window.G || {};
   function toonArm(c, D, A, bw, front, P) {
     const g = armGeo(A, bw);
     const w = 5.8 * Math.sqrt(bw);
-    if (A.prop) toonProp(c, D, g, front, P);
+    if (A.prop) {
+      const pk = P && P.propK ? P.propK : 1;
+      if (pk !== 1) { c.save(); c.translate(g.hx, g.hy); c.scale(pk, pk); c.translate(-g.hx, -g.hy); }
+      toonProp(c, D, g, front, P);
+      if (pk !== 1) c.restore();
+    }
     tLimb(c, [g.sx, g.sy, g.ex, g.ey, g.hx, g.hy], w, D.skin);
     toon(c, (cc) => circ(cc, g.sx, g.sy + 0.6, w * 0.8), D.cuirass ? D.cloth2 : D.cloth, { sh: 1.4 });
     toon(c, (cc) => circ(cc, g.hx, g.hy, w * 0.64), D.skin, { sh: 1 });
   }
-  function toonLegs(c, D, P, bw) {
+  // DUEL §1.2: on-foot legs. Returns [hx, hy, kx, ky, fx, fy, sole, over] per leg; `over` legs (a heel kicked up
+  // toward the camera, a kick) are drawn after the torso so they show over the skirt. gY is the ground in body units.
+  function legGeo(P, side, bw, gY, back) {
+    const hx = side * 4.6 * bw, hy = -25;
+    const by = (P.by || 0);
+    const plant = () => [hx, hy, side * 5.2 * bw, -12.6 + gY * 0.5, side * 5.6 * bw, gY - 2.6, 0, false];
+    if (P.run != null) {
+      const j = side > 0 ? P.run : (P.run + 4) % 8;
+      const R = LEG_RUN[j];
+      let ky = R[1] + gY * 0.5, fy = R[3] + gY - 2.6, sole = R[4];
+      if (!back && (j === 5 || j === 6)) { ky = -10 + gY * 0.5; fy = R[3] * 0.4 + gY - 1.6; }   // from the front the forward knee comes at the camera
+      if (!back && sole > 0.5) sole = 0.4;
+      return [hx, hy, side * R[0] * bw, ky, side * R[2] * bw, fy, sole, back && sole > 0.5];
+    }
+    switch (P.legPose) {
+      case 'crouch': return [hx, hy, side * 10.5 * bw, -12 + gY * 0.6, side * 11.5 * bw, gY - 2.6, 0, false];
+      case 'lunge': return side > 0 ? [hx, hy, 12 * bw, -13 + gY * 0.5, 16.5 * bw, gY - 2.6, 0, false] : [hx, hy, -8.5 * bw, -14 + gY * 0.5, -9.5 * bw, gY - 2.6, 0, false];
+      case 'tuck': return [hx, hy, side * 9 * bw, -17, side * 6.5 * bw, -9.5, 0.7, back];
+      case 'kick': return side > 0 ? [hx, hy, 15 * bw, -25, 27 * bw, -28, 1, true] : plant();
+      case 'lift': return side > 0 ? [hx, hy, 7.4 * bw, -15.5 + gY * 0.4, 8 * bw, gY - 9, 0, false] : plant();
+      case 'plant': return plant();
+      default: { void by; return null; }
+    }
+  }
+  function drawToonLeg(c, D, L, side, w) {
+    tLimb(c, [L[0], L[1], L[2], L[3], L[4], L[5]], w, D.skin);
+    if (L[6] > 0.5) {
+      // the sole toward the camera: a taller boot ellipse with a darker tread
+      toon(c, (cc) => ell(cc, L[4] + side * 0.4, L[5] + 0.4, w * 0.66, w * 0.62, 0), D.boot, { sh: 1 });
+      if (!TV.far) toon(c, (cc) => ell(cc, L[4] + side * 0.4, L[5] + 1.2, w * 0.42, w * 0.34, 0), celOf(tc(D.boot)), { sh: 0, lw: 0, raw: true });
+    } else toon(c, (cc) => ell(cc, L[4] + side * 0.8, L[5] + 0.6, w * 0.74, w * 0.46, 0), D.boot, { sh: 1 });
+  }
+  function toonLegs(c, D, P, bw, layer, back) {
     const w = 6.2 * Math.sqrt(bw);
+    const onFoot = P.run != null || !!P.legPose;
+    if (onFoot) {
+      const gY = -(P.by || 0) / ((D.h || 1) * (P.sy || 1));
+      for (const side of [-1, 1]) {
+        const L = legGeo(P, side, bw, gY, back);
+        if (!L || (layer === 'over') !== !!L[7]) continue;
+        drawToonLeg(c, D, L, side, w);
+      }
+      return;
+    }
+    if (layer === 'over') return;
     for (const side of [-1, 1]) {
       const hx = side * 4.6 * bw;
       let pts, fx, fy;
@@ -5249,9 +5571,18 @@ window.G = window.G || {};
     toon(c, (cc) => { cc.moveTo(-11.8, -57); cc.quadraticCurveTo(-13.4, -74.4, 0, -74); cc.quadraticCurveTo(13.4, -74.4, 11.8, -57); cc.quadraticCurveTo(10, -51.4, 0, -51); cc.quadraticCurveTo(-10, -51.4, -11.8, -57); cc.closePath(); }, D.hair, { sh: 2.4, hl: [-5, -69, 3.4, 1.8, -0.4] });
   }
   function toonStar(c, x, y, r, col) { toon(c, (cc) => star(cc, x, y, r, r * 0.45, 5), col, { sh: 0, lw: 1.1 }); }
+  function flowerPetals(cc, x, y, r) { for (let i = 0; i < 5; i++) { const a = i / 5 * TAU - Math.PI / 2; circ(cc, x + Math.cos(a) * r, y + Math.sin(a) * r, r * 0.95); } }
   function flower(c, x, y, r, col) {
-    toon(c, (cc) => { for (let i = 0; i < 5; i++) { const a = i / 5 * TAU - Math.PI / 2; circ(cc, x + Math.cos(a) * r, y + Math.sin(a) * r, r * 0.95); } }, col, { sh: 0, lw: 1 });
+    toon(c, (cc) => flowerPetals(cc, x, y, r), col, { sh: 0, lw: 1 });
     toon(c, (cc) => circ(cc, x, y, r * 0.65), '#FFD23F', { sh: 0, lw: 0.9 });
+  }
+  // a face close-up's flower crown: the same flowers, filled one by one and inked in one stroke (each stroke has a
+  // fixed raster cost at close-up scale)
+  function flowersInkOnce(c, FL, r) {
+    for (const [x, y, col] of FL) { c.beginPath(); flowerPetals(c, x, y, r); c.fillStyle = tc(col); c.fill(); }
+    c.beginPath(); for (const [x, y] of FL) circ(c, x, y, r * 0.65); c.fillStyle = tc('#FFD23F'); c.fill();
+    c.beginPath(); for (const [x, y] of FL) { flowerPetals(c, x, y, r); circ(c, x, y, r * 0.65); }
+    c.strokeStyle = tink(); c.lineWidth = TLW * 0.95 * TLWK; c.stroke();
   }
   // the head key, in three layers: 'back' (front view: behind the body; back view: over the back),
   // 'over' (on the head) and 'hair' (the hair mass before the head gear)
@@ -5268,7 +5599,7 @@ window.G = window.G || {};
         if (layer === 'back') {
           toon(c, pelt, TAW, { sh: 3, hl: front ? null : [-6, -40, 3, 5, 0.2] });
           if (!front && !TV.far) {
-            tLine(c, (cc) => { cc.moveTo(-8, -44); cc.lineTo(-9, -30); cc.moveTo(8, -44); cc.lineTo(9, -30); cc.moveTo(0, -48); cc.lineTo(0, -24); }, MANE, 1.3);
+            tLine(c, (cc) => { cc.moveTo(-8, -44); cc.lineTo(-9, -30); cc.moveTo(8, -44); cc.lineTo(9, -30); cc.moveTo(0, -48); cc.lineTo(0, -24); }, '#8A4E22', 1.3);   // darker than MANE: its 1 px blend with the pelt must not read as the old chariot orange (DUEL D5 check 3)
             for (const sd of [-1, 1]) toon(c, (cc) => ell(cc, sd * 14 + sw * 0.4, -12.5, 3.4, 2.6, 0), TAW, { sh: 0.8, lw: 1.6 });
           }
           if (P.slungClub && !front) drawToonClub(c, 9, -40, -1.15, 1);
@@ -5440,7 +5771,10 @@ window.G = window.G || {};
           if (!front && (P.slung || P.ghost)) drawToonJar(c, -13, -24, 0.62);
         } else if (layer === 'over') {
           if (front) hairCapFront(c, D, false); else hairBack(c, D);
-          for (let i = 0; i < 5; i++) { const a = -Math.PI + 0.42 + i * ((Math.PI - 0.84) / 4); flower(c, Math.cos(a) * 11.6, -61.5 + Math.sin(a) * 11.6, 1.9, COL[i]); }
+          const FL = [];
+          for (let i = 0; i < 5; i++) { const a = -Math.PI + 0.42 + i * ((Math.PI - 0.84) / 4); FL.push([Math.cos(a) * 11.6, -61.5 + Math.sin(a) * 11.6, COL[i]]); }
+          if (TV.cu) flowersInkOnce(c, FL, 1.9);   // close-up: one ink stroke for the whole crown
+          else for (const f of FL) flower(c, f[0], f[1], 1.9, f[2]);
         }
         return;
       }
@@ -5473,8 +5807,17 @@ window.G = window.G || {};
   function toonHead(c, D, id, P, front) {
     toon(c, (cc) => cc.rect(-3.6, -55, 7.2, 7), D.skin, { sh: 1.2, lw: 1.6 });
     for (const sd of [-1, 1]) toon(c, (cc) => circ(cc, sd * 10.4, -60, 2.8), D.skin, { sh: 0.8, lw: 1.6 });
-    toon(c, (cc) => circ(cc, 0, -61, 10.6), D.skin, { sh: 2.4, hl: front ? [-4.4, -66, 3, 2, -0.4] : null });
-    if (front) toonFace(c, D, P);
+    if (P.closeup) {
+      // the close-up head: the cel tone without a clip, the lit part drawn as the lens of the head and its offset copy
+      const r = 10.6, dx = -0.6 * 2.4, dy = -2.4, dl = Math.hypot(dx, dy), ad = Math.atan2(dy, dx), s1 = Math.acos(dl / (2 * r));
+      const col = tc(D.skin);
+      c.beginPath(); circ(c, 0, -61, r); c.fillStyle = celOf(col); c.fill();
+      c.beginPath(); c.arc(0, -61, r, ad - s1, ad + s1); c.arc(dx, -61 + dy, r, Math.PI + ad - s1, Math.PI + ad + s1); c.closePath();
+      c.fillStyle = col; c.fill();
+      c.beginPath(); circ(c, 0, -61, r); c.strokeStyle = tink(); c.lineWidth = TLW * TLWK; c.stroke();
+    } else toon(c, (cc) => circ(cc, 0, -61, 10.6), D.skin, { sh: 2.4, hl: front ? [-4.4, -66, 3, 2, -0.4] : null });
+    if (front && P.closeup) closeupFace(c, D, P.closeup);
+    else if (front) toonFace(c, D, P);
     toonKey(c, D, id, 'over', front, P);
   }
   function renderToon(c, id, view, P) {
@@ -5483,6 +5826,7 @@ window.G = window.G || {};
     const front = view === 'front';
     const bw = D.build;
     c.save();
+    if (P.fit) { c.translate(P.fit.dx, P.fit.dy || 0); c.scale(P.fit.s, P.fit.s); }   // DUEL §1.2: fitted into the 80 × 120 u box
     c.translate(0, P.by || 0);
     if (P.tilt) c.rotate(P.tilt);
     c.scale(D.h * (P.sx || 1), D.h * (P.sy || 1));
@@ -5491,22 +5835,34 @@ window.G = window.G || {};
     const before = (A) => !front && A.fwd;
     if (front) toonKey(c, D, id, 'back', true, P);
     for (const A of arms) if (before(A)) toonArm(c, D, A, bw, front, P);
-    if (!P.ghost) toonLegs(c, D, P, bw);
+    if (!P.ghost && !P.closeup) toonLegs(c, D, P, bw, 'under', !front);
     toonTorso(c, D, P, bw, front);
     if (P.slungClub && front) { /* the club is on the far side of the body */ }
     if (!front && !P.ghost && D.key !== 'lion') {
-      // a short chlamys over the back in the second colour, pinned at the shoulders
-      const fl = Math.sin((P.ph || 0) * TAU) * 1.6;
+      // a short chlamys over the back in the second colour, pinned at the shoulders (P.flare: streaming out)
+      const fl = Math.sin((P.ph || 0) * TAU) * 1.6 + (P.run != null ? 1.2 : 0), fx = (P.flare || 0) * 7;
       toon(c, (cc) => {
-        cc.moveTo(-12.4 * bw, -49); cc.quadraticCurveTo(0, -52.4, 12.4 * bw, -49); cc.lineTo(13 * bw + fl * 0.3, -29 + fl);
-        cc.quadraticCurveTo(6, -25 - fl * 0.5, 0, -28 + fl * 0.3); cc.quadraticCurveTo(-6, -25 + fl * 0.5, -13 * bw - fl * 0.3, -29 - fl); cc.closePath();
+        cc.moveTo(-12.4 * bw, -49); cc.quadraticCurveTo(0, -52.4, 12.4 * bw, -49); cc.lineTo(13 * bw + fl * 0.3 + fx, -29 + fl - fx * 0.6);
+        cc.quadraticCurveTo(6, -25 - fl * 0.5 - fx, 0, -28 + fl * 0.3 - fx * 0.4); cc.quadraticCurveTo(-6, -25 + fl * 0.5 - fx, -13 * bw - fl * 0.3 - fx, -29 - fl - fx * 0.6); cc.closePath();
       }, D.cloth2, { sh: 2.6, hl: [-6, -44, 3, 1.6] });
       for (const sd of [-1, 1]) toon(c, (cc) => circ(cc, sd * 9.6 * bw, -48, 2), D.belt, { sh: 0, lw: 1.2 });
     }
+    if (!P.ghost && !P.closeup) toonLegs(c, D, P, bw, 'over', !front);
+    if (P.headDrop) c.translate(0, P.headDrop);
     toonHead(c, D, id, P, front);
     if (!front) toonKey(c, D, id, 'back', false, P);
+    if (P.headDrop) c.translate(0, -P.headDrop);
     for (const A of arms) if (!before(A)) toonArm(c, D, A, bw, front, P);
     c.restore();
+    if (P.shade) {
+      // DUEL §1.1: a Shade's feet fade out (baked once into the sprite)
+      c.save();
+      c.globalCompositeOperation = 'destination-out';
+      const g = c.createLinearGradient(0, -30, 0, 4);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.96)');
+      c.fillStyle = g; c.fillRect(-70, -30, 140, 40);
+      c.restore();
+    }
     const e1 = tPt(D, P, -4.3, -60.4), e2 = tPt(D, P, 4.3, -60.4);
     return { eyes: front ? [e1[0], e1[1], e2[0], e2[1]] : null, head: tPt(D, P, 0, -61) };
   }
@@ -5522,22 +5878,22 @@ window.G = window.G || {};
   }
 
   // ---- props ------------------------------------------------------------------------------------
-  function drawToonClub(c, x, y, ang, s) {
+  function drawToonClub(c, x, y, ang, s, tint) {
     c.save(); c.translate(x, y); c.rotate(ang); c.scale(s, s);
-    toon(c, (cc) => { cc.moveTo(-3, -2.4); cc.quadraticCurveTo(12, -4.6, 24, -6.2); cc.arc(24.6, 0, 6.2, -Math.PI / 2, Math.PI / 2); cc.quadraticCurveTo(12, 4.6, -3, 2.4); cc.closePath(); }, '#A8642E', { sh: 1.8, hl: [13, -2.4, 5, 1.1] });
-    if (!TV.far) toon(c, (cc) => { circ(cc, 18, -4, 1.3); circ(cc, 25, 3.6, 1.3); circ(cc, 11, 2.6, 1.1); }, '#6E3A18', { sh: 0, lw: 0.9 });
+    toon(c, (cc) => { cc.moveTo(-3, -2.4); cc.quadraticCurveTo(12, -4.6, 24, -6.2); cc.arc(24.6, 0, 6.2, -Math.PI / 2, Math.PI / 2); cc.quadraticCurveTo(12, 4.6, -3, 2.4); cc.closePath(); }, tint || '#A8642E', { sh: 1.8, hl: [13, -2.4, 5, 1.1] });
+    if (!TV.far) toon(c, (cc) => { circ(cc, 18, -4, 1.3); circ(cc, 25, 3.6, 1.3); circ(cc, 11, 2.6, 1.1); }, tint ? dk(tint, 0.45) : '#6E3A18', { sh: 0, lw: 0.9 });
     c.restore();
   }
-  function drawToonJar(c, x, y, s) {
+  function drawToonJar(c, x, y, s, tint) {
     c.save(); c.translate(x, y); c.scale(s, s);
-    toon(c, (cc) => { cc.moveTo(-5, -20); cc.quadraticCurveTo(-12, -17, -11, -9); cc.quadraticCurveTo(-10, 0, 0, 0); cc.quadraticCurveTo(10, 0, 11, -9); cc.quadraticCurveTo(12, -17, 5, -20); cc.closePath(); }, '#D2693A', { sh: 2, hl: [-5, -12, 2, 3] });
+    toon(c, (cc) => { cc.moveTo(-5, -20); cc.quadraticCurveTo(-12, -17, -11, -9); cc.quadraticCurveTo(-10, 0, 0, 0); cc.quadraticCurveTo(10, 0, 11, -9); cc.quadraticCurveTo(12, -17, 5, -20); cc.closePath(); }, tint || '#D2693A', { sh: 2, hl: [-5, -12, 2, 3] });
     toon(c, (cc) => ell(cc, 0, -20.4, 6.6, 2.2, 0), '#B0502A', { sh: 0, lw: 1.4 });
     tLine(c, (cc) => { cc.moveTo(-10.4, -11); cc.quadraticCurveTo(0, -8.4, 10.4, -11); }, '#2A1A20', 1.6);
     c.restore();
   }
-  function drawToonLyre(c, x, y, s) {
+  function drawToonLyre(c, x, y, s, tint) {
     c.save(); c.translate(x, y); c.scale(s, s);
-    const G1 = '#FFD66B';
+    const G1 = tint || '#FFD66B';
     tInkLine(c, (cc) => { cc.moveTo(-4, 0); cc.quadraticCurveTo(-11, -8, -9, -20); cc.quadraticCurveTo(-8, -25, -11, -27); }, G1, 2.6);
     tInkLine(c, (cc) => { cc.moveTo(4, 0); cc.quadraticCurveTo(11, -8, 9, -20); cc.quadraticCurveTo(8, -25, 11, -27); }, G1, 2.6);
     tInkLine(c, (cc) => { cc.moveTo(-9.4, -21); cc.lineTo(9.4, -21); }, G1, 1.8);
@@ -5545,56 +5901,184 @@ window.G = window.G || {};
     toon(c, (cc) => ell(cc, 0, 0, 6.6, 3.4, 0), '#B87A3A', { sh: 1, lw: 1.6 });
     c.restore();
   }
+  // DUEL §4.4: a relic's decal, a small inked mark stamped on the held weapon (art_fx draws it on projectiles)
+  function drawDecal(c, id, x, y, r) {
+    c.save(); c.translate(x, y);
+    const o = { sh: 0, lw: 0.9 };
+    switch (id) {
+      case 'oak_leaf':
+        toon(c, (cc) => { cc.moveTo(0, -r); for (let i = 0; i < 3; i++) { const yy = -r + (i + 0.5) * r * 0.62; cc.quadraticCurveTo(r * 0.9, yy - r * 0.2, r * 0.45, yy + r * 0.12); } cc.lineTo(0, r); for (let i = 2; i >= 0; i--) { const yy = -r + (i + 0.5) * r * 0.62; cc.lineTo(-r * 0.45, yy + r * 0.12); cc.quadraticCurveTo(-r * 0.9, yy - r * 0.2, 0, yy - r * 0.3); } cc.closePath(); }, '#7CC24C', o);
+        break;
+      case 'wing':
+        toon(c, (cc) => { cc.moveTo(-r, r * 0.4); cc.quadraticCurveTo(-r * 0.6, -r, r, -r * 0.8); cc.quadraticCurveTo(r * 0.5, -r * 0.2, r * 0.7, r * 0.1); cc.quadraticCurveTo(r * 0.1, 0, r * 0.3, r * 0.5); cc.quadraticCurveTo(-r * 0.3, r * 0.3, -r, r * 0.4); cc.closePath(); }, '#F4FCFF', o);
+        break;
+      case 'serpent_coil':
+        tInkLine(c, (cc) => { cc.moveTo(-r, r * 0.8); cc.quadraticCurveTo(-r, -r * 0.2, 0, -r * 0.2); cc.quadraticCurveTo(r * 0.9, -r * 0.2, r * 0.6, r * 0.5); cc.quadraticCurveTo(r * 0.2, r, -r * 0.1, r * 0.3); cc.lineTo(r * 0.4, -r * 0.9); }, '#62C24C', r * 0.36);
+        break;
+      case 'star': toon(c, (cc) => star(cc, 0, 0, r, r * 0.45, 5), '#FFE45E', o); break;
+      case 'flame':
+        toon(c, (cc) => { cc.moveTo(0, -r * 1.1); cc.quadraticCurveTo(r * 0.3, -r * 0.3, r * 0.8, -r * 0.2); cc.quadraticCurveTo(r, r * 0.8, 0, r); cc.quadraticCurveTo(-r, r * 0.8, -r * 0.7, 0); cc.quadraticCurveTo(-r * 0.4, -r * 0.4, 0, -r * 1.1); cc.closePath(); }, '#FF8A2E', o);
+        break;
+      case 'moon':
+        toon(c, (cc) => { cc.arc(0, 0, r, Math.PI * 0.3, Math.PI * 1.7); cc.arc(r * 0.45, 0, r * 0.78, Math.PI * 1.55, Math.PI * 0.45, true); cc.closePath(); }, '#E8F0F5', o);
+        break;
+      case 'bull_head':
+        toon(c, (cc) => { cc.moveTo(-r, -r * 0.7); cc.quadraticCurveTo(-r * 0.9, -r * 0.1, -r * 0.4, -r * 0.1); cc.lineTo(-r * 0.35, r * 0.6); cc.quadraticCurveTo(0, r * 1.05, r * 0.35, r * 0.6); cc.lineTo(r * 0.4, -r * 0.1); cc.quadraticCurveTo(r * 0.9, -r * 0.1, r, -r * 0.7); cc.quadraticCurveTo(r * 0.5, -r * 0.35, 0, -r * 0.35); cc.quadraticCurveTo(-r * 0.5, -r * 0.35, -r, -r * 0.7); cc.closePath(); }, '#F4F1EA', o);
+        break;
+      case 'lyre_string':
+        tInkLine(c, (cc) => { cc.moveTo(-r * 0.7, -r); cc.quadraticCurveTo(-r * 0.9, r * 0.7, 0, r * 0.8); cc.quadraticCurveTo(r * 0.9, r * 0.7, r * 0.7, -r); }, '#FFD66B', r * 0.3);
+        tLine(c, (cc) => { cc.moveTo(0, -r * 0.8); cc.lineTo(0, r * 0.7); }, '#FFF6D0', r * 0.16, true);
+        break;
+      case 'jar_spout':
+        toon(c, (cc) => { cc.moveTo(-r * 0.4, -r); cc.lineTo(r * 0.4, -r); cc.quadraticCurveTo(r, -r * 0.3, r * 0.7, r * 0.6); cc.quadraticCurveTo(0, r * 1.1, -r * 0.7, r * 0.6); cc.quadraticCurveTo(-r, -r * 0.3, -r * 0.4, -r); cc.closePath(); }, '#E8A848', o);
+        break;
+      default: if (id) toon(c, (cc) => circ(cc, 0, 0, r * 0.8), '#FFF4D6', o);
+    }
+    c.restore();
+  }
+  function drawToonPelta(c, x, y, ang, col) {
+    // the Amazon pelta: a crescent shield with two lobes and a bronze boss
+    c.save(); c.translate(x, y); c.rotate(ang + Math.PI / 2);
+    toon(c, (cc) => {
+      cc.moveTo(-12, -6); cc.quadraticCurveTo(-14, 9, 0, 11); cc.quadraticCurveTo(14, 9, 12, -6);
+      cc.quadraticCurveTo(8, -2, 5, -7); cc.quadraticCurveTo(0, -1.5, -5, -7); cc.quadraticCurveTo(-8, -2, -12, -6); cc.closePath();
+    }, col || '#3E8EE0', { sh: 2, hl: [-6, 2, 2.4, 3, 0.3] });
+    toon(c, (cc) => circ(cc, 0, 3, 2.6), '#E0A84A', { sh: 0.6, lw: 1.2 });
+    c.restore();
+  }
   function toonProp(c, D, g, front, P) {
     const x = g.hx, y = g.hy, pa = g.ang;
-    switch (D.prop) {
-      case 'club': drawToonClub(c, x, y, pa, 1); return;
+    const tint = P && P.propTint ? P.propTint : null;
+    const prop = P && P.duelProp && D.duelProp ? D.duelProp : D.prop;
+    let dx = x, dy = y;   // where the relic decal goes
+    switch (prop) {
+      case 'club': drawToonClub(c, x, y, pa, 1, tint); dx = x + Math.cos(pa) * 22; dy = y + Math.sin(pa) * 22; break;
       case 'bow': {
         c.save(); c.translate(x, y); c.rotate(pa);
-        tInkLine(c, (cc) => { cc.moveTo(-2, -16); cc.quadraticCurveTo(9, 0, -2, 16); }, '#B87A3A', 2.4);
+        tInkLine(c, (cc) => { cc.moveTo(-2, -16); cc.quadraticCurveTo(9, 0, -2, 16); }, tint || '#B87A3A', 2.4);
         tLine(c, (cc) => { cc.moveTo(-2, -16); cc.lineTo(-2, 16); }, '#F4F1EA', 0.8, true);
-        c.restore(); return;
+        c.restore(); dx = x + Math.cos(pa) * 4; dy = y + Math.sin(pa) * 4; break;
       }
       case 'flame': {
-        toon(c, (cc) => { cc.moveTo(x - 5, y - 2); cc.quadraticCurveTo(x - 6, y - 10, x, y - 17); cc.quadraticCurveTo(x + 1, y - 10, x + 4, y - 12); cc.quadraticCurveTo(x + 7, y - 5, x + 5, y - 2); cc.quadraticCurveTo(x, y + 2, x - 5, y - 2); cc.closePath(); }, '#C86BFF', { sh: 0, lw: 1.6, raw: TV.thrall });
+        toon(c, (cc) => { cc.moveTo(x - 5, y - 2); cc.quadraticCurveTo(x - 6, y - 10, x, y - 17); cc.quadraticCurveTo(x + 1, y - 10, x + 4, y - 12); cc.quadraticCurveTo(x + 7, y - 5, x + 5, y - 2); cc.quadraticCurveTo(x, y + 2, x - 5, y - 2); cc.closePath(); }, tint || '#C86BFF', { sh: 0, lw: 1.6, raw: TV.thrall });
         toon(c, (cc) => ell(cc, x, y - 5, 2.4, 3.6, 0), '#F4D8FF', { sh: 0, lw: 0, raw: true });
-        return;
+        dx = x + 6; dy = y + 1; break;
       }
       case 'wand': {
         c.save(); c.translate(x, y); c.rotate(pa);
-        tInkLine(c, (cc) => { cc.moveTo(-3, 0); cc.lineTo(17, 0); }, '#E8F0F5', 1.8);
+        tInkLine(c, (cc) => { cc.moveTo(-3, 0); cc.lineTo(17, 0); }, tint || '#E8F0F5', 1.8);
         toonStar(c, 19, 0, 4.2, '#7CFFE6');
-        c.restore(); return;
+        c.restore(); dx = x + Math.cos(pa) * 9; dy = y + Math.sin(pa) * 9 - 3; break;
       }
       case 'labrys': {
         c.save(); c.translate(x, y); c.rotate(pa);
         tInkLine(c, (cc) => { cc.moveTo(-4, 0); cc.lineTo(22, 0); }, '#8A5A2A', 2.4);
-        toon(c, (cc) => { cc.moveTo(18, -1); cc.quadraticCurveTo(13, -9, 19, -14); cc.quadraticCurveTo(22, -8, 24, -1); cc.quadraticCurveTo(22, 8, 19, 14); cc.quadraticCurveTo(13, 9, 18, 1); cc.closePath(); }, '#D8DEE8', { sh: 1.4, hl: [17, -7, 1.4, 2] });
-        c.restore(); return;
+        toon(c, (cc) => { cc.moveTo(18, -1); cc.quadraticCurveTo(13, -9, 19, -14); cc.quadraticCurveTo(22, -8, 24, -1); cc.quadraticCurveTo(22, 8, 19, 14); cc.quadraticCurveTo(13, 9, 18, 1); cc.closePath(); }, tint || '#D8DEE8', { sh: 1.4, hl: [17, -7, 1.4, 2] });
+        c.restore(); dx = x + Math.cos(pa) * 19; dy = y + Math.sin(pa) * 19; break;
       }
+      case 'pelta': drawToonPelta(c, x, y, pa, tint); dx = x; dy = y + 2; break;
       case 'spool': {
-        toon(c, (cc) => circ(cc, x, y - 1, 5), '#E0303A', { sh: 1.4, hl: [x - 1.8, y - 3, 1.4, 1] });
+        toon(c, (cc) => circ(cc, x, y - 1, 5), tint || '#E0303A', { sh: 1.4, hl: [x - 1.8, y - 3, 1.4, 1] });
         if (!TV.far) tLine(c, (cc) => { cc.moveTo(x - 4, y - 3); cc.lineTo(x + 3, y + 2); cc.moveTo(x - 3, y + 2); cc.lineTo(x + 4, y - 3); }, '#A81E28', 0.9);
-        tLine(c, (cc) => { cc.moveTo(x + 4, y); cc.quadraticCurveTo(x + 12, y + 8, x + 6, y + 18); }, '#E0303A', 1.2);
-        return;
+        tLine(c, (cc) => { cc.moveTo(x + 4, y); cc.quadraticCurveTo(x + 12, y + 8, x + 6, y + 18); }, tint || '#E0303A', 1.2);
+        dx = x - 5; dy = y - 6; break;
       }
-      case 'jar': drawToonJar(c, x, y + 8, 0.72); return;
-      case 'lyre': drawToonLyre(c, x, y + 6, 0.8); return;
+      case 'jar': drawToonJar(c, x, y + 8, 0.72, tint); dx = x; dy = y + 2; break;
+      case 'lyre': drawToonLyre(c, x, y + 6, 0.8, tint); dx = x; dy = y - 4; break;
       case 'robe': {
-        toon(c, (cc) => { cc.moveTo(x - 6, y - 3); cc.quadraticCurveTo(x, y - 7, x + 7, y - 3); cc.lineTo(x + 8, y + 12); cc.quadraticCurveTo(x + 2, y + 9, x - 1, y + 14); cc.quadraticCurveTo(x - 4, y + 8, x - 7, y + 11); cc.closePath(); }, '#B86BFF', { sh: 1.6 });
+        toon(c, (cc) => { cc.moveTo(x - 6, y - 3); cc.quadraticCurveTo(x, y - 7, x + 7, y - 3); cc.lineTo(x + 8, y + 12); cc.quadraticCurveTo(x + 2, y + 9, x - 1, y + 14); cc.quadraticCurveTo(x - 4, y + 8, x - 7, y + 11); cc.closePath(); }, tint || '#B86BFF', { sh: 1.6 });
         tLine(c, (cc) => { cc.moveTo(x - 6.6, y + 9); cc.quadraticCurveTo(x - 3, y + 6, x - 1, y + 12); }, '#FFD23F', 1.2);
-        return;
+        dx = x + 1; dy = y + 5; break;
       }
       default: return;
     }
+    if (P && P.decal && !TV.far) drawDecal(c, P.decal, dx, dy, 3.6);
   }
 
   // ---- figure sprites and drawRunner with a view --------------------------------------------------
-  function toonFig(id, view, anim, k, b, mode, seated) {
-    const key = 'toon:runner:' + id + ':' + view + ':' + anim + ':' + k + ':' + b + ':' + mode + (seated ? ':S' : '');
-    return sprite(key, TFIG_BOX, b, (c) => {
-      const P = toonPose(id, anim, k, view);
+  // DUEL §1.2: the on-foot sprite box (≤ 80 × 120 u; the seated/rider box stays TFIG_BOX)
+  const RUN_BOX = { x0: -40, y0: -114, w: 80, h: 120 };
+  // o: {onFoot, guard, tint: '#hex' (the held weapon recoloured), decal: decalId}
+  // DUEL §1.2: every on-foot pose fits the 80 × 120 u sprite box. The pose is measured once (an unclipped probe
+  // render at 2 px/u); a pose that overruns first swings its arms toward the vertical, shrinks the held prop and eases
+  // its lean, then any rest is taken by a small sideways shift and a uniform scale about the feet. Cached per pose.
+  const FIT = new Map();
+  const FIT_LIM = { x: 38.5, y0: -112.5, y1: 5 };
+  let fitCv = null;
+  function probeBox(id, view, P) {
+    const K = 2, W = 220, H = 230, OX = 110, OY = 170;   // x −110..110 u, y −170..60 u
+    if (!fitCv) fitCv = makeCanvas(W * K, H * K);
+    const c = fitCv.getContext('2d', { willReadFrequently: true });   // read back once per new pose
+    c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, W * K, H * K);
+    c.setTransform(K, 0, 0, K, OX * K, OY * K);
+    withToon('n', TOL, () => renderToon(c, id, view, P));
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    const d = c.getImageData(0, 0, W * K, H * K).data;
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (let y = 0; y < H * K; y++) {
+      const row = y * W * K * 4;
+      for (let x = 0; x < W * K; x++) {
+        if (d[row + x * 4 + 3] <= 8) continue;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+    }
+    if (x1 < 0) return null;
+    return [x0 / K - OX, y0 / K - OY, (x1 + 1) / K - OX, (y1 + 1) / K - OY];
+  }
+  function footPose(id, anim, k, view, o) {
+    const guardOn = !!(o && o.guard);
+    const P = toonPose(id, anim, k, view, { onFoot: true, guard: guardOn });
+    if (anim === 'run' || anim === 'shade' || !TOON[id]) return P;   // the run cycle is drawn to fit
+    const fk = id + '|' + view + '|' + anim + '|' + k + '|' + (guardOn ? 1 : 0);
+    let F = FIT.get(fk);
+    if (!F) {
+      F = { rot: 0, pk: 1, tk: 1, by: 0, fit: null };
+      const fits = (b) => b[0] >= -FIT_LIM.x && b[2] <= FIT_LIM.x && b[1] >= FIT_LIM.y0 && b[3] <= FIT_LIM.y1;
+      let bb = probeBox(id, view, P);
+      for (let it = 0; bb && !fits(bb) && it < 4; it++) {
+        // the feet stay planted whatever P.by is, so a foot below the box comes from the lean: ease it
+        if (bb[3] > FIT_LIM.y1 && anim !== 'killed') F.tk = Math.max(0.4, F.tk * 0.75);
+        else if (bb[3] > FIT_LIM.y1) F.by -= bb[3] - FIT_LIM.y1 + 0.5;
+        if (bb[0] < -FIT_LIM.x || bb[2] > FIT_LIM.x || bb[1] < FIT_LIM.y0) {
+          F.rot = Math.min(1, F.rot + 0.3); F.pk = Math.max(0.7, F.pk * 0.9);
+          if (anim !== 'killed') F.tk = Math.max(0.5, F.tk * 0.8);
+        }
+        applyFit(P, F, id, anim, k, view, guardOn);
+        bb = probeBox(id, view, P);
+      }
+      if (bb && !fits(bb)) {
+        const cx = (bb[0] + bb[2]) / 2, lim = anim === 'killed' ? 24 : 8;
+        const dx = clamp(-cx, -lim, lim);
+        const dy = Math.min(0, FIT_LIM.y1 - bb[3]);   // a foot still below the box: lift the whole figure
+        const s = Math.min(1, FIT_LIM.x / Math.max(1e-3, -(bb[0] + dx)), FIT_LIM.x / Math.max(1e-3, bb[2] + dx), (FIT_LIM.y0 - dy) / Math.min(-1e-3, bb[1]));
+        F.fit = { s: Math.max(0.5, s * 0.99), dx: dx * s, dy };
+      }
+      FIT.set(fk, F);
+    }
+    return applyFit(P, F, id, anim, k, view, guardOn);
+  }
+  function applyFit(P, F, id, anim, k, view, guardOn) {
+    const base = toonPose(id, anim, k, view, { onFoot: true, guard: guardOn });
+    P.by = (base.by || 0) + F.by;
+    P.tilt = (base.tilt || 0) * F.tk;
+    P.propK = F.pk;
+    if (base.arms) P.arms = base.arms.map((A) => {
+      if (!F.rot) return Object.assign({}, A);
+      const t = Math.abs(A.a) > Math.PI / 2 ? Math.sign(A.a) * Math.PI : 0;
+      return Object.assign({}, A, { a: lerp(A.a, t, F.rot * 0.6), e: (A.e || 0) * (1 - F.rot * 0.5) });
+    });
+    P.fit = F.fit;
+    return P;
+  }
+  function toonFig(id, view, anim, k, b, mode, seated, o) {
+    const onFoot = !!(o && o.onFoot), guardOn = !!(o && o.guard), tint = o && o.tint, decal = o && o.decal;
+    const key = (onFoot ? 'toon:' : 'toon:runner:') + id + ':' + view + ':' + anim + ':' + k + ':' + b + ':' + mode +
+      (seated ? ':S' : '') + (onFoot ? ':F' : '') + (guardOn ? ':g' : '') + (tint || decal ? ':' + (tint || '') + '/' + (decal || '') : '');
+    return sprite(key, onFoot ? RUN_BOX : TFIG_BOX, b, (c) => {
+      const P = onFoot ? footPose(id, anim, k, view, o) : toonPose(id, anim, k, view, o);
       if (seated) P.seated = true;
+      if (tint) P.propTint = tint;
+      if (decal) P.decal = decal;
       return withToon(mode, TOL, () => renderToon(c, id, view, P));
     });
   }
@@ -5608,18 +6092,36 @@ window.G = window.G || {};
     if (Math.abs(x - v.x) > 30 || Math.abs(y - v.y) > 4) return null;
     return v;
   }
+  // DUEL §1.2: the anim/frame a draw call asks for, on foot or on the old deck
+  const SEATED_OF = { run: 'ride', strike: 'attack', cast: 'attack', dash: 'ride', knock: 'hurt', pose: 'freed' };
+  const PROP_ANIMS = { attack: 1, ability: 1, strike: 1, cast: 1, dash: 1, pose: 1 };
+  function runnerFrame(s, onFoot) {
+    const t = num(s.t, 0);
+    let anim = s.anim, guardOn = !!s.guard, k0 = null;
+    if (POSE_ALIAS[anim]) { const A = POSE_ALIAS[anim]; guardOn = guardOn || A[2]; k0 = A[1]; anim = 'pose'; }
+    if (!ANIM_FRAMES[anim]) anim = onFoot ? 'run' : 'ride';
+    if (onFoot && anim === 'ride') anim = 'run';
+    if (!onFoot && SEATED_OF[anim]) anim = SEATED_OF[anim];
+    const at = clamp(num(s.animT, 0), 0, 1);
+    let k = animFrame(anim, at, t);
+    if (onFoot && (anim === 'run' || anim === 'shade')) k = runFrame(t, s.speed);
+    else if (anim === 'strike') k = (clamp(Math.round(num(s.step, 1)), 1, 4) - 1) * 2 + k;
+    else if (anim === 'dash') k = num(s.dashDir, 0) === 0 ? 1 : 0;   // frame 0 lateral (core mirrors it for left), 1 back
+    else if (anim === 'pose') { if (k0 != null) k = k0; if (guardOn) k = 0; }
+    if (!onFoot && anim === 'freed' && k0 != null) k = k0 ? 4 : 1;
+    return { anim, k, at, t, guard: guardOn && anim === 'pose' && k === 0 };
+  }
   function drawToonRunner(ctx, id, x, y, s) {
     const view = s.view === 'front' ? 'front' : 'back';
-    const t = num(s.t, 0);
-    const anim = ANIM_FRAMES[s.anim] ? s.anim : 'ride';
-    const at = clamp(num(s.animT, 0), 0, 1);
-    const k = animFrame(anim, at, t);
+    const onFoot = s.onFoot !== false;           // DUEL: on foot whenever a view is set, unless told otherwise
+    const F = runnerFrame(s, onFoot);
+    const anim = F.anim, k = F.k, at = F.at, t = F.t;
     const sc = num(s.scale, 1);
-    const onDeck = !s.onFoot;
+    const onDeck = !onFoot;
     let alpha = num(s.alpha, 1), dx = 0, dy = 0, rot = 0, gs = 1;
     if (anim === 'shade') {
       alpha *= 0.55 * (s.animT == null ? 1 : clamp(at * 1.6, 0, 1));
-      dy = Math.sin(t * 2.4 + id.length) * 2;
+      dy = onFoot ? 0 : Math.sin(t * 2.4 + id.length) * 2;
       if (s.animT != null && at < 1) dy += (1 - ease(at)) * 22;
     } else if (anim === 'killed') {
       // topples backward toward the camera: down the screen, growing, then gone
@@ -5633,9 +6135,22 @@ window.G = window.G || {};
     if (alpha <= 0.005) return;
     const ps = pxScale(ctx) * sc * gs;
     const far = isFar(ps);
-    const b = hob(ps);
+    const fam = 'r:' + id + ':' + view;
+    const b = lockedHob(fam, ps);
+    // a relic: the held weapon tinted and stamped (ATTACK's relic, SPECIAL's while casting the ability)
+    let fo = null;
+    if (onFoot) {
+      fo = { onFoot: true, guard: F.guard };
+      if (PROP_ANIMS[anim] && anim !== 'shade') {
+        const btn = anim === 'ability' ? 'special' : 'attack';
+        const tn = s.tint && typeof s.tint[btn] === 'string' ? s.tint[btn] : null, dc = s.relic && typeof s.relic[btn] === 'string' ? s.relic[btn] : null;
+        if (tn) fo.tint = tn;
+        if (dc) fo.decal = dc;
+      }
+    }
     const mode = anim === 'shade' ? (far ? 'sf' : 's') : (far ? 'f' : 'n');
-    const e = toonFig(id, view, anim, k, b, mode, !!s.seated);
+    const seated = !!s.seated && !onFoot;
+    const e = toonFig(id, view, anim, k, b, mode, seated, fo);
     const vh = onDeck && anim !== 'shade' ? toonVehAt(ctx, x, y) : null;
     const lean = clamp(num(s.lean, 0), -1, 1);
     ctx.save();
@@ -5654,7 +6169,7 @@ window.G = window.G || {};
     if (!(s.rim > 0 && anim !== 'shade' && blitRim(ctx, e, 0, 0, 1, num(s.rim, 0)))) blit(ctx, e, 0, 0, 1);
     const thr = clamp(num(s.thrall, 0), 0, 1);
     if (thr > 0.01 && anim !== 'shade') {
-      const et = toonFig(id, view, anim, k, b, far ? 'tf' : 't', !!s.seated);
+      const et = toonFig(id, view, anim, k, b, far ? 'tf' : 't', seated, fo);
       const ga = ctx.globalAlpha;
       ctx.globalAlpha = ga * thr;
       blit(ctx, et, 0, 0, 1);
@@ -5664,11 +6179,17 @@ window.G = window.G || {};
     }
     const fl = clamp(num(s.flash, 0), 0, 1);
     if (fl > 0.01) {
-      const ew = toonFig(id, view, anim, k, b, far ? 'wf' : 'w', !!s.seated);
-      const ga = ctx.globalAlpha; ctx.globalAlpha = ga * fl; blit(ctx, ew, 0, 0, 1); ctx.globalAlpha = ga;
+      // fixer: in a duel (bucket lock on) the hit flash is the sprite's own white silhouette (one drawImage, built
+      // from the cached sprite) instead of a white-flash twin rendered mid-fight for every frame that gets hit
+      if (LOCK.on) blitFlash(ctx, e, 0, 0, 1, fl * FLASH_SIL_A);
+      else {
+        const ew = toonFig(id, view, anim, k, b, far ? 'wf' : 'w', seated, fo);
+        const ga = ctx.globalAlpha; ctx.globalAlpha = ga * fl; blit(ctx, ew, 0, 0, 1); ctx.globalAlpha = ga;
+      }
     }
     ctx.restore();
     if (vh && (anim !== 'killed' || at < 0.3)) drawToonCarRail(ctx, vh);
+    if (onFoot && anim !== 'shade' && !far) warmNote(id, view, b, mode, fo);
   }
 
   // ---- the chariot from behind: bronze car, two automaton horses ahead ------------------------------
@@ -6218,6 +6739,12 @@ window.G = window.G || {};
   const BOSS_PH = new WeakMap();
   function mountSprite(mid, MT, layer, pose, f, extraKey, b, mode, P) {
     const key = 'toon:boss:' + mid + ':front:' + layer + ':' + pose + extraKey + ':' + f + ':' + b + ':' + mode;
+    // integrator (DUEL §5): a duel boss is hit almost all the time, so a new mount pose queues its white-flash twin on
+    // the warm queue (one sprite per frame) instead of rendering it mid-fight on the first hit
+    if (false && LOCK.on && (mode === 'n' || mode === 'f') && !cacheGet(key)) {   // fixer: duel flashes use silhouettes now
+      const wm = mode === 'n' ? 'w' : 'wf', Pc = Object.assign({}, P);
+      WARM.q.push(() => mountSprite(mid, MT, layer, pose, f, extraKey, b, wm, Pc));
+    }
     return sprite(key, MT.box, b, (c) => withToon(mode, TOL_BOSS, () => MT.draw(c, layer, P)));
   }
   function drawToonBoss(ctx, bossId, x, y, s) {
@@ -6228,8 +6755,17 @@ window.G = window.G || {};
     const thrall = clamp(num(s.thrall, 1), 0, 1);
     const gone = clamp(num(s.mountGone, 0), 0, 1);
     const flash = clamp(num(s.flash, 0), 0, 1);
-    const att = s.attack || null, at = clamp(num(s.attackT, 0), 0, 1), tel = clamp(num(s.telegraph, 0), 0, 1);
+    let att = s.attack || null, at = clamp(num(s.attackT, 0), 0, 1), tel = clamp(num(s.telegraph, 0), 0, 1);
     const sc = num(s.scale, 1);
+    // DUEL §1.2: duel poses over the same mount sprites (transforms and rider anims; no extra mount sprites)
+    const duel = typeof s.duelPose === 'string';
+    const dp = duel && s.duelPose !== 'idle' ? s.duelPose : null;
+    const hitF = dp === 'hit' || dp === 'clash' ? (s.hitT != null ? (num(s.hitT, 0) > 0.08 ? 0 : 1) : Math.floor(fract(t * 6) * 2)) : 0;
+    if (dp === 'windup' && tel <= 0) tel = 1;
+    if (dp === 'active' && !att) { att = 'duel'; at = 0.3; tel = 0; }
+    if (dp && dp !== 'windup') tel = Math.min(tel, dp === 'active' ? 0 : tel);
+    if (dp === 'broken' || dp === 'recover' || dp === 'hit' || dp === 'clash') { att = null; tel = 0; }
+    if (dp && WARM.last) warmRunner(WARM.last.id, 'duel', 0, WARM.last.view);
     // a phase change plays the roar pose for 0.9 s
     let roar = false;
     if (s && typeof s === 'object') {
@@ -6238,7 +6774,7 @@ window.G = window.G || {};
       if (s.phase !== r.ph) { r.ph = s.phase; r.t = t; }
       roar = t >= r.t && t - r.t < 0.9;
     }
-    const air = mid === 'colchian_drakon' && num(s.airborne, 0) > 0.5;
+    const air = mid === 'colchian_drakon' && num(s.airborne, 0) > 0.5 && dp !== 'broken';
     const mp = mountPoseFor(mid, att, at, tel);
     const P = { f: 0, pose: 'run', open: 0, bite: -1, rear: 0 };
     let rate = 1.4, lunge = 0;
@@ -6249,19 +6785,25 @@ window.G = window.G || {};
     else if (mp === 'lunge' || mp === 'leap' || mp === 'stomp' || mp === 'shout' || mp === 'howl') { P.pose = air ? 'air' : 'atk'; P.open = 1; lunge = 1; }
     else if (att && tel <= 0 && at < 0.55) { P.open = mid === 'minotaur' ? 0.6 : 1; if (!air) P.pose = 'atk'; }
     if (roar) { P.open = 1; if (!air) P.pose = 'atk'; }
-    if (P.pose === 'run' || P.pose === 'air') P.f = Math.floor(fract(t * rate) * 6) % 6;
+    if (dp === 'active' && !air) { P.pose = 'atk'; P.open = 1; lunge = 1; }
+    if (P.pose === 'run' || P.pose === 'air') P.f = duel ? (Math.floor(fract(t * rate) * 2) % 2) * 3 : Math.floor(fract(t * rate) * 6) % 6;   // DUEL §1.2 px budget: idle 2 frames
     else P.f = Math.floor(fract(t * 8) * 2) % 2;
+    if (dp === 'broken') { P.pose = 'run'; P.f = 0; P.open = 0; }
     if (P.pose === 'atk' && mid === 'minotaur' && (mp === 'charge' || att === 'horn_charge')) P.open = 0.4;
     const ps = pxScale(ctx) * sc;
     const far = isFar(ps);
-    const b = hob(ps);
+    const b = lockedHob('b:' + mid, ps);
     const mmode = far ? 'f' : 'n';
     const xk = (P.open ? ':o' + P.open : '') + (P.bite >= 0 ? ':b' + P.bite : '') + (P.rear ? ':r' : '') + (P.pose === 'atk' && mid === 'minotaur' ? ':c' : '');
     // the rider: thrall pose from the boss state
-    let ranim = 'ride', rk = Math.floor(fract(t * 2) * 8) % 8;
+    let ranim = 'ride', rk = duel ? (Math.floor(fract(t * 2) * 2) % 2) * 4 : Math.floor(fract(t * 2) * 8) % 8;
     if (tel > 0) { ranim = 'ability'; rk = 1 + (Math.floor(t * 6) % 2); }
     else if (att && at < 0.9) { ranim = 'attack'; rk = Math.min(3, Math.floor(at * 4)); }
     else if (roar) { ranim = 'ability'; rk = 2; }
+    if (dp === 'broken') { ranim = 'hurt'; rk = 0; }
+    else if (dp === 'recover') { ranim = 'hurt'; rk = 1; }
+    else if (dp === 'hit' || dp === 'clash') { ranim = 'hurt'; rk = hitF; }
+    else if (dp === 'active') { ranim = 'attack'; rk = 2; }
     const showRider = s.rider !== false && TOON[id] !== undefined;
     // the defeat: flee down the road (away, shrinking) or crumble into the ground
     let fx = 0, fy = 0, fs = 1, fa = 1, sink = 0;
@@ -6270,6 +6812,8 @@ window.G = window.G || {};
       if (crumble) { sink = ease(gone) * MT.h * 1.05; fa = 1 - seg(gone, 0.85, 1); }
       else { const u = ease(gone); fy = -u * 110; fs = 1 - 0.74 * u; fa = 1 - seg(gone, 0.75, 1); }
     }
+    // broken: the mount kneels (front legs folded under, −18% height), easing back up over the break's last 20%
+    if (dp === 'broken' && gone <= 0) sink = MT.h * 0.18 * (s.broken01 != null ? clamp(num(s.broken01, 1) * 5, 0, 1) : 1);
     const lean = clamp(s.lean != null ? num(s.lean, 0) : num(s.vx, 0) / 300, -1, 1);
     ctx.save();
     ctx.translate(x, y);
@@ -6290,11 +6834,16 @@ window.G = window.G || {};
     const tremble = tel > 0 ? Math.sin(t * 60) * 0.6 : 0;
     ctx.translate(tremble, 0);
     if (tel > 0) ctx.scale(1 + 0.05 * tel, 1 - 0.1 * tel);
+    else if (dp === 'active') ctx.scale(1.08, 1.12);                                   // lunging at the camera, +12% stretch
+    else if (dp === 'recover') { ctx.translate(0, MT.h * 0.04); ctx.scale(1.01, 0.96); } // slumped 4% lower
+    else if (dp === 'hit') { const k6 = hitF ? 0.97 : 0.94; ctx.translate(0, -MT.h * (1 - k6) * 0.5); ctx.scale(k6, k6); }   // pushed 6% away
+    else if (dp === 'clash') { ctx.rotate(hitF ? -0.03 : -0.07); ctx.scale(0.96, hitF ? 1.02 : 1.05); }               // recoil, head thrown back
     else if (lunge || (P.pose === 'atk' && !P.rear)) ctx.scale(1.05, 1.03);
     const back = mountSprite(mid, MT, 'back', P.pose, P.f, xk, b, mmode, P);
     const front = mountSprite(mid, MT, 'front', P.pose, P.f, xk, b, mmode, P);
     const flashOver = (e, layer) => {
       if (flash <= 0.01) return;
+      if (LOCK.on) { blitFlash(ctx, layer ? (layer === 'back' ? back : front) : e, 0, 0, 1, flash * FLASH_SIL_A); return; }   // fixer: see drawToonRunner
       const ew = layer ? mountSprite(mid, MT, layer, P.pose, P.f, xk, b, far ? 'wf' : 'w', P) : e;
       const ga = ctx.globalAlpha; ctx.globalAlpha = ga * flash; blit(ctx, ew, 0, 0, 1); ctx.globalAlpha = ga;
     };
@@ -6305,9 +6854,12 @@ window.G = window.G || {};
       const D = TOON[id];
       ctx.save();
       ctx.translate(MT.seat[0], MT.seat[1] + 25 * D.h);
-      const rb = hob(ps * fs);
-      const en = toonFig(id, 'front', ranim, rk, rb, far ? 'f' : 'n', true);
-      blit(ctx, en, 0, 0, 1);
+      const rb = lockedHob('rider:' + id, ps * fs);
+      if (dp === 'broken') { ctx.translate(0, 4 * D.h); ctx.rotate(0.12); }                     // the rider slumps forward
+      else if (dp === 'hit' || dp === 'clash') { ctx.translate(0, -3 * (1 - hitF)); ctx.rotate(-0.1 * (1 - hitF * 0.6)); }  // head snapped back
+      // in a duel a rider fully in thrall draws only its thrall sprite (half the sprites, DUEL §1.2 budget)
+      const thrOnly = duel && thrall >= 0.99;
+      if (!thrOnly) blit(ctx, toonFig(id, 'front', ranim, rk, rb, far ? 'f' : 'n', true), 0, 0, 1);
       if (thrall > 0.01) {
         const et = toonFig(id, 'front', ranim, rk, rb, far ? 'tf' : 't', true);
         const ga = ctx.globalAlpha;
@@ -6319,7 +6871,7 @@ window.G = window.G || {};
         // the thread to the Underworld, faint
         if (!far) { ctx.strokeStyle = 'rgba(92,242,214,' + (0.35 * thrall) + ')'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, -96); ctx.lineTo(0, -400); ctx.stroke(); }
       }
-      if (flash > 0.01) flashOver(toonFig(id, 'front', ranim, rk, rb, far ? 'wf' : 'w', true), null);
+      if (flash > 0.01) flashOver(LOCK.on ? toonFig(id, 'front', ranim, rk, rb, thrOnly ? (far ? 'tf' : 't') : (far ? 'f' : 'n'), true) : toonFig(id, 'front', ranim, rk, rb, far ? 'wf' : 'w', true), null);
       ctx.restore();
     };
     if (!MT.riderOver) drawRider();
@@ -6355,12 +6907,13 @@ window.G = window.G || {};
   // the props, and the car's rear panel. A victim leaving the car falls TOWARD the camera: down the
   // screen and scaled up 1 → 1.8 while rotating, then gone off the bottom.
   const TBETRAY_DX = 18;
-  function toonFigAt(ctx, id, view, anim, k, x, y, o) {
+  const TBETRAY_DX_FOOT = 40;   // DUEL §1.2: on foot the betrayer runs at lateral +40
+  function toonFigAt0(ctx, id, view, anim, k, x, y, o) {
     o = o || T0;
     const ps = pxScale(ctx) * num(o.s, 1);
     const far = isFar(ps);
     const mode = o.mode ? o.mode + (far && (o.mode === 't' || o.mode === 's') ? 'f' : '') : (far ? 'f' : 'n');
-    const e = toonFig(id, view, anim, k, hob(ps), MODE_FLAGS[mode] ? mode : (far ? 'f' : 'n'));
+    const e = toonFig(id, view, anim, k, hob(ps), MODE_FLAGS[mode] ? mode : (far ? 'f' : 'n'), false, o.onFoot ? { onFoot: true } : null);
     ctx.save();
     ctx.translate(x, y);
     if (o.rot) ctx.rotate(o.rot);
@@ -6386,10 +6939,14 @@ window.G = window.G || {};
     const t = clamp(num(t01, 0), 0, 1);
     const id = String(victimId || 'alkaios');
     const sc = num(s && s.scale, 1);
-    const vx = x, deck = y - TDECK * sc, bx = x + TBETRAY_DX * sc;
-    const vh = toonVehAt(ctx, x, y);
+    // DUEL §1.2: on foot (core always passes s.onFoot) the victim runs on the ground and the betrayer runs at +40
+    const onFoot = !(s && s.onFoot === false);
+    const vx = x, deck = onFoot ? y : y - TDECK * sc, bx = x + (onFoot ? TBETRAY_DX_FOOT : TBETRAY_DX) * sc;
+    const vh = onFoot ? null : toonVehAt(ctx, x, y);
     const rail = () => { if (vh) drawToonCarRail(ctx, vh); };
+    const RIDE = onFoot ? 'run' : RIDE;
     const rideK = Math.floor(fract(t * 8) * 8) % 8;
+    const toonFigAt = (c2, id2, view, anim, k, px, py, o) => toonFigAt0(c2, id2, view, anim, k, px, py, Object.assign({ onFoot }, o || {}));
     const fall = (u0, anim, k, extra) => {
       const u = seg(t, u0, 1), F = towardCamera(u);
       toonFigAt(ctx, id, 'back', anim, k, vx + (extra || 0) * u * sc, deck + F.dy * sc, { s: sc * F.s, rot: F.rot, a: F.a });
@@ -6399,7 +6956,7 @@ window.G = window.G || {};
         const u1 = seg(t, 0, 0.3), pop = 0.55;
         if (t < pop) {
           const wob = t > 0.3 ? Math.sin(t * 90) * 2 * seg(t, 0.3, 0.5) : 0;
-          toonFigAt(ctx, id, 'back', t > 0.3 ? 'hurt' : 'ride', t > 0.3 ? 0 : rideK, vx + wob * sc, deck, { s: sc, mode: t > 0.33 ? 'v' : 'n' });
+          toonFigAt(ctx, id, 'back', t > 0.3 ? 'hurt' : RIDE, t > 0.3 ? 0 : rideK, vx + wob * sc, deck, { s: sc, mode: t > 0.33 ? 'v' : 'n' });
           // the robe settles over the shoulders from above
           ctx.save(); ctx.translate(vx + wob * sc, deck - (1 - ease(u1)) * 60 * sc); ctx.scale(sc, sc);
           withToon('n', TOL, () => {
@@ -6425,7 +6982,7 @@ window.G = window.G || {};
       case 'golden_apple_trip': {
         const ua = seg(t, 0, 0.4);
         const leave = 0.22;
-        if (t < leave) { toonFigAt(ctx, id, 'back', 'ride', rideK, vx, deck, { s: sc }); rail(); }
+        if (t < leave) { toonFigAt(ctx, id, 'back', RIDE, rideK, vx, deck, { s: sc }); rail(); }
         else { rail(); fall(leave, 'freed', 1, -14); }
         if (ua < 1) {
           const ax = lerp(bx - 8 * sc, vx - 16 * sc, ua), ay = deck - 34 * sc + (ua * ua * 150 - Math.sin(ua * Math.PI * 3) * 6) * sc;
@@ -6439,7 +6996,7 @@ window.G = window.G || {};
         const app = ease(seg(t, 0, 0.18)) * (1 - seg(t, 0.85, 1));
         if (t < 0.42) {
           const u = seg(t, 0.2, 0.42);
-          toonFigAt(ctx, id, 'back', u > 0 ? 'hurt' : 'ride', u > 0 ? 0 : rideK, vx, deck + u * 34 * sc, { s: sc * (1 - u * 0.35), rot: u * 0.5 });
+          toonFigAt(ctx, id, 'back', u > 0 ? 'hurt' : RIDE, u > 0 ? 0 : rideK, vx, deck + u * 34 * sc, { s: sc * (1 - u * 0.35), rot: u * 0.5 });
         }
         if (app > 0.01) drawCauldron(ctx, vx, deck + 6 * sc, 0.95 * sc * app, t * 3, seg(t, 0.4, 0.5) * (1 - seg(t, 0.5, 0.6)));
         rail();
@@ -6458,7 +7015,7 @@ window.G = window.G || {};
       case 'swine_flick': {
         const pop = 0.32;
         if (t < pop) {
-          toonFigAt(ctx, id, 'back', 'ride', rideK, vx, deck, { s: sc });
+          toonFigAt(ctx, id, 'back', RIDE, rideK, vx, deck, { s: sc });
           rail();
           const u = seg(t, 0.05, pop);
           twinkle(ctx, lerp(bx - 10 * sc, vx, u), lerp(deck - 74 * sc, deck - 62 * sc, u) - Math.sin(u * Math.PI) * 14 * sc, 6 * sc, 0.9);
@@ -6475,7 +7032,7 @@ window.G = window.G || {};
       }
       case 'labrys_bonk': {
         const hit = 0.3;
-        if (t < hit) { toonFigAt(ctx, id, 'back', 'ride', rideK, vx, deck, { s: sc }); rail(); }
+        if (t < hit) { toonFigAt(ctx, id, 'back', RIDE, rideK, vx, deck, { s: sc }); rail(); }
         else { rail(); const u = seg(t, hit, 1), F = towardCamera(u); toonFigAt(ctx, id, 'back', 'killed', 1, vx - u * 20 * sc, deck + F.dy * sc - Math.sin(u * Math.PI) * 30 * sc, { s: sc * F.s, rot: u * 14, a: F.a }); }
         // the flat of the labrys swings in from the betrayer
         const sw = seg(t, 0, hit) * (1 - seg(t, hit + 0.1, hit + 0.3));
@@ -6502,8 +7059,8 @@ window.G = window.G || {};
         if (t > 0.3) ctx.quadraticCurveTo((px + dX) / 2, py - 12 * sc + Math.sin(t * 20) * 4 * sc, dX, y - 30 * sc);
         ctx.stroke(); ctx.restore();
         const a = 1 - seg(t, 0.68, 0.76);
-        if (t < 0.18) { toonFigAt(ctx, id, 'back', 'ride', rideK, vx, deck, { s: sc }); rail(); }
-        else { rail(); if (a > 0) toonFigAt(ctx, id, 'back', 'ride', rideK, px, py, { s: sc * (1 - walk * 0.15), a }); }
+        if (t < 0.18) { toonFigAt(ctx, id, 'back', RIDE, rideK, vx, deck, { s: sc }); rail(); }
+        else { rail(); if (a > 0) toonFigAt(ctx, id, 'back', RIDE, rideK, px, py, { s: sc * (1 - walk * 0.15), a }); }
         if (t > 0.85) twinkle(ctx, dX, y - 50 * sc, 6 * sc, 1 - seg(t, 0.85, 1));
         return;
       }
@@ -6513,7 +7070,7 @@ window.G = window.G || {};
         const jarS = ease(seg(t, 0, 0.12)) * (1 - seg(t, 0.9, 1)) * (1 + (t > 0.5 && t < 0.7 ? Math.sin(t * 80) * 0.06 : 0));
         if (suck < 1) {
           const px = lerp(vx, jx, suck * suck), py = lerp(deck, jy - 18 * sc, suck * suck);
-          toonFigAt(ctx, id, 'back', suck > 0 ? 'hurt' : 'ride', suck > 0 ? 0 : rideK, px, py, { s: sc * (1 - suck * 0.95), sx: 1 - suck * 0.4, sy: 1 + suck * 0.6, rot: suck * 3 });
+          toonFigAt(ctx, id, 'back', suck > 0 ? 'hurt' : RIDE, suck > 0 ? 0 : rideK, px, py, { s: sc * (1 - suck * 0.95), sx: 1 - suck * 0.4, sy: 1 + suck * 0.6, rot: suck * 3 });
         }
         rail();
         if (jarS > 0.01) {
@@ -6546,14 +7103,14 @@ window.G = window.G || {};
         const a = 1 - seg(t, 0.75, 1);
         ctx.save();
         if (sink > 0) { ctx.beginPath(); ctx.rect(x - 200 * sc, deck - 300 * sc, 400 * sc, 300 * sc); ctx.clip(); }
-        toonFigAt(ctx, id, turned ? 'front' : 'back', turned ? 'hurt' : 'ride', turned ? 1 : rideK, vx, deck + sink * 70 * sc, { s: sc, mode: t > 0.4 ? 'g' : 'n', a: t > 0.4 ? a * 0.8 : 1 });
+        toonFigAt(ctx, id, turned ? 'front' : 'back', turned ? 'hurt' : RIDE, turned ? 1 : rideK, vx, deck + sink * 70 * sc, { s: sc, mode: t > 0.4 ? 'g' : 'n', a: t > 0.4 ? a * 0.8 : 1 });
         ctx.restore();
         rail();
         return;
       }
       default: {
         // an unknown move: the victim simply topples out toward the camera
-        if (t < 0.2) { toonFigAt(ctx, id, 'back', 'ride', rideK, vx, deck, { s: sc }); rail(); }
+        if (t < 0.2) { toonFigAt(ctx, id, 'back', RIDE, rideK, vx, deck, { s: sc }); rail(); }
         else { rail(); fall(0.2, 'killed', 1, 0); }
       }
     }
@@ -6589,6 +7146,235 @@ window.G = window.G || {};
     c.restore();
   }
 
+  // ---- DUEL §1.3: the stare-down face close-ups ------------------------------------------------------
+  // One static picture per call (the caller caches it). The figure is the RESTYLE toon figure at close range with its
+  // own head key; the face is redrawn as a glare: the boss in thrall looking down (top panel), the runner looking up
+  // (bottom panel). Framing: eye line at 0.62·h (down) or 0.40·h (up), pupils 0.30·h apart, face centre at 0.56·w or
+  // 0.44·w, so the two faces sit offset and look across at each other.
+  const CU_VIOLET = '#7B3FF2', CU_DEEP = '#2A1640', CU_ORANGE = '#FFB347';
+  // fixer: each boss face has its own eye shape and mouth (the hair, skin and key already differ): ery = eye height,
+  // tilt = outer corners up (almond), mouth one of grim | frown | snarl | smirk | teeth | pout, lash = an outer flick
+  const CU_FACE = {
+    alkaios: { ery: 3.0, tilt: 0.0, mouth: 'grim' },
+    deianira: { ery: 2.9, tilt: 0.14, mouth: 'frown', lash: true },
+    atalanta: { ery: 2.5, tilt: 0.2, mouth: 'snarl' },
+    medea: { ery: 2.7, tilt: 0.3, mouth: 'smirk', lash: true },
+    circe: { ery: 3.0, tilt: 0.22, mouth: 'smirk', lash: true },
+    penthesilea: { ery: 2.6, tilt: 0.08, mouth: 'teeth' },
+    ariadne: { ery: 3.3, tilt: 0.04, mouth: 'frown', lash: true },
+    pandora: { ery: 3.4, tilt: -0.04, mouth: 'pout' },
+    orpheus: { ery: 2.8, tilt: -0.1, mouth: 'grim' },
+  };
+  function closeupFace(c, D, o) {
+    const down = o.look !== 'up', thr = !!o.thrall, glare = o.glare;
+    const FV = CU_FACE[o.id] || CU_FACE.alkaios;
+    const ey = -60.4, ex = 4.3;
+    const skinCel = celOf(tc(D.skin));
+    // the face shading inside the head disc, cut to the disc by sampling (no clip: a clip costs a mask at this scale).
+    // fixer: a translucent dark-violet shade (it darkens the lit and the cel skin alike), so it reads as a shadow and
+    // not as a hard grey band across the face
+    const HR = 10.2, band = (top, bot, fill) => {
+      const N = 24, up = [], dn = [];
+      for (let i = 0; i <= N; i++) {
+        const x = -HR + 2 * HR * i / N, hw = Math.sqrt(Math.max(0, HR * HR - x * x));
+        const y0 = Math.max(top(x), -61 - hw), y1 = Math.min(bot(x), -61 + hw);
+        if (y1 > y0) { up.push([x, y0]); dn.push([x, y1]); }
+      }
+      if (!up.length) return;
+      c.beginPath(); c.moveTo(up[0][0], up[0][1]);
+      for (const q of up) c.lineTo(q[0], q[1]);
+      for (let i = dn.length - 1; i >= 0; i--) c.lineTo(dn[i][0], dn[i][1]);
+      c.closePath(); c.fillStyle = fill; c.fill();
+    };
+    const qy = (a, b, x) => { const u = (x + 11) / 22; return (1 - u) * (1 - u) * a + 2 * u * (1 - u) * b + u * u * a; };
+    if (down) {
+      // a cel-shadow band from the brow over the eye sockets: dips under each eye, rises over the nose bridge
+      band((x) => qy(-67.4, -65.6, x), (x) => { const ax = Math.abs(x); return ax < 1.6 ? -59.4 + ax * 0.3 : -56.8 - Math.max(0, ax - 6.8) * 0.9; }, 'rgba(42,22,64,0.26)');
+    } else {
+      // chin raised: the underside of the jaw catches the warm light from below
+      band((x) => qy(-55.2, -50.6, x), () => -48, skinCel);
+    }
+    // the eyes, both at once (one path per colour: each fill or stroke has a fixed raster cost on a phone)
+    const SD = [-1, 1], lw = 0.34;
+    const each = (fn) => { c.beginPath(); for (const sd of SD) fn(sd, sd * ex); };
+    // up (the runner glaring up at the boss): narrowed eyes, the pupils high under half-lowered lids
+    const ery = down ? FV.ery : 2.7, erx = 3.2;
+    const tiltOf = (sd) => down ? -sd * FV.tilt : -sd * 0.06;
+    const eyeP = (sd, x) => { c.moveTo(x + erx * Math.cos(tiltOf(sd)), ey + erx * Math.sin(tiltOf(sd))); c.ellipse(x, ey, erx, ery, tiltOf(sd), 0, TAU); };
+    const ixOf = (x) => x + (down ? -0.48 : 0.48), iy = down ? ey + Math.min(1.15, ery - 1.9) : ey + 0.1;
+    // lid line: down = lowered over 45% of the eye (glare, DUEL §1.3 says 40%); up = half lowered; the inner end lower in both
+    const lid = down ? ey - 3.4 + 6.4 * 0.45 * glare : ey - ery + 1.9 * glare;
+    if (thr) {
+      // two glow rings round each teal eye, baked into the picture once (three cel steps, under the eyes so the iris
+      // itself stays pure teal)
+      const gx = (x) => x - 0.48, gy = iy;
+      // (fixer: tighter and more saturated, so they read as a teal glow and not as grey goggles over the skin)
+      each((sd, x) => { c.moveTo(gx(x) + 4.1, gy); c.arc(gx(x), gy, 4.1, 0, TAU); c.moveTo(gx(x) + 3.4, gy); c.arc(gx(x), gy, 3.4, 0, TAU, true); });
+      c.fillStyle = 'rgba(92,242,214,0.16)'; c.fill();
+      each((sd, x) => { c.moveTo(gx(x) + 3.4, gy); c.arc(gx(x), gy, 3.4, 0, TAU); });
+      c.fillStyle = 'rgba(92,242,214,0.30)'; c.fill();
+    }
+    // sclera
+    each(eyeP);
+    c.fillStyle = thr ? CU_DEEP : '#FFFFFF'; c.fill();
+    // iris and pupil: inside the eye (no clip: a clip costs a mask at close-up scale)
+    each((sd, x) => { c.moveTo(ixOf(x) + 1.98, iy); c.arc(ixOf(x), iy, 1.98, 0, TAU); });
+    c.fillStyle = thr ? TEAL : tc(D.eye || '#2A1A10'); c.fill();
+    const pr = thr ? 0.75 : 1.05;
+    each((sd, x) => { c.moveTo(ixOf(x) + pr, iy); c.arc(ixOf(x), iy, pr, 0, TAU); });
+    c.fillStyle = thr ? '#E9FFFB' : TINK; c.fill();
+    if (!thr) { each((sd, x) => { c.moveTo(ixOf(x) - 0.15, iy + 0.35); c.arc(ixOf(x) - 0.7, iy + 0.35, 0.5, 0, TAU); }); c.fillStyle = '#FFFFFF'; c.fill(); }
+    // the upper lid: the part of the (tilted) eye above the slanted lid line (outer end high, inner end low), built
+    // as a polygon in the eye's own frame so it never spills past the outline (no clip)
+    each((sd, x) => {
+      const a = tiltOf(sd), ca = Math.cos(a), sa = Math.sin(a), sl = -sd / 4, NS = 10, top = [], bot = [];
+      for (let i = 0; i <= NS; i++) {
+        const u = -erx + 2 * erx * i / NS, hv = ery * Math.sqrt(Math.max(0, 1 - (u * u) / (erx * erx)));
+        const vl = (lid - ey + u * (sl * ca - sa)) / (ca + sl * sa);
+        const v1 = Math.min(hv, vl);
+        if (v1 <= -hv) continue;
+        top.push([x + u * ca + hv * sa, ey + u * sa - hv * ca]);
+        bot.push([x + u * ca - v1 * sa, ey + u * sa + v1 * ca]);
+      }
+      if (top.length < 2) return;
+      c.moveTo(top[0][0], top[0][1]);
+      for (let i = 1; i < top.length; i++) c.lineTo(top[i][0], top[i][1]);
+      for (let i = bot.length - 1; i >= 0; i--) c.lineTo(bot[i][0], bot[i][1]);
+      c.closePath();
+    });
+    c.fillStyle = skinCel; c.fill();
+    c.strokeStyle = TINK; c.lineCap = 'round'; c.lineJoin = 'round';
+    each(eyeP);
+    c.lineWidth = lw; c.stroke();
+    each((sd, x) => { c.moveTo(x + sd * 3.4, lid - 0.85); c.lineTo(x - sd * 3.4, lid + 0.85); });
+    c.lineWidth = 0.75; c.stroke();
+    if (down && FV.lash) { each((sd, x) => { c.moveTo(x + sd * 3.0, lid - 0.75); c.lineTo(x + sd * 4.4, lid - 1.7); }); c.lineWidth = 0.55; c.stroke(); }
+    if (!down) { each((sd, x) => { c.moveTo(x - 2.4, ey + ery + 0.5); c.quadraticCurveTo(x, ey + ery + 1.1, x + 2.4, ey + ery + 0.5); }); c.lineWidth = 0.3; c.stroke(); }
+    // heavy brows in a V, inner ends low (down: grit angle ×1.6; up: a hard scowl up at the boss)
+    const th = 1.45;
+    each((sd) => {
+      const o1 = down ? [sd * 8.4, -67.6] : [sd * 8.4, -67.4], i1 = down ? [sd * 1.5, -63.2] : [sd * 1.6, -64.0];
+      c.moveTo(o1[0], o1[1] - th * 0.5); c.lineTo(i1[0], i1[1] - th * 0.6); c.lineTo(i1[0], i1[1] + th * 0.6); c.lineTo(o1[0], o1[1] + th * 0.5); c.closePath();
+    });
+    c.fillStyle = tc(D.hair); c.fill(); c.lineWidth = lw; c.stroke();
+    if (thr) {
+      // two thin teal vein marks under each eye, spreading out and down from the outer corner (veins, not tears)
+      each((sd, x) => {
+        c.moveTo(x + sd * 1.8, ey + ery + 0.4); c.lineTo(x + sd * 3.2, ey + ery + 1.5); c.lineTo(x + sd * 3.0, ey + ery + 2.6);
+        c.moveTo(x + sd * 3.2, ey + ery + 1.5); c.lineTo(x + sd * 4.6, ey + ery + 1.9);
+      });
+      c.strokeStyle = TEAL; c.lineWidth = 0.32; c.stroke();
+    }
+    // nose
+    c.beginPath(); c.moveTo(0.3, -58.2); c.quadraticCurveTo(1.8, -56.6, 0.2, -55.9);
+    c.strokeStyle = TINK; c.lineWidth = 0.32; c.stroke();
+    if (down) {
+      const m = FV.mouth;
+      c.beginPath();
+      if (m === 'frown') { c.moveTo(-3.4, -52.4); c.quadraticCurveTo(0, -54.6, 3.4, -52.4); }
+      else if (m === 'smirk') { c.moveTo(-3.4, -53.0); c.quadraticCurveTo(0.6, -53.0, 3.6, -54.6); }
+      else if (m === 'pout') { c.moveTo(-2.2, -53.4); c.quadraticCurveTo(0, -53.9, 2.2, -53.4); c.moveTo(-1.6, -52.2); c.quadraticCurveTo(0, -51.5, 1.6, -52.2); }
+      else if (m === 'grim' || m === 'snarl') { c.moveTo(-3.6, -53.2); c.quadraticCurveTo(0, -53.8, 3.6, -52.9); if (m === 'grim') { c.moveTo(-1.8, -51.6); c.quadraticCurveTo(0, -51.1, 1.8, -51.6); } }
+      if (m !== 'teeth') { c.lineWidth = 0.55; c.stroke(); }
+      if (m === 'snarl' || m === 'teeth') {
+        // bared teeth: one side (snarl) or a clenched row (teeth)
+        const x0 = m === 'snarl' ? 0.4 : -3.2, x1 = 3.4;
+        c.beginPath(); c.moveTo(x0, -54.3); c.quadraticCurveTo((x0 + x1) / 2, m === 'snarl' ? -55.3 : -54.7, x1, m === 'snarl' ? -54.9 : -54.3); c.lineTo(x1 - 0.3, -52.3); c.quadraticCurveTo((x0 + x1) / 2, -51.9, x0 + 0.2, -52.4); c.closePath();
+        c.fillStyle = '#F4F0E6'; c.fill(); c.strokeStyle = TINK; c.lineWidth = 0.4; c.stroke();
+        c.beginPath(); c.moveTo(x0 + 0.2, -53.3); c.lineTo(x1 - 0.2, -53.4);
+        for (let tx = x0 + 1.1; tx < x1 - 0.4; tx += 1.2) { c.moveTo(tx, -54.4); c.lineTo(tx, -52.3); }
+        c.lineWidth = 0.2; c.stroke();
+      }
+    } else {
+      // gritted teeth, the mouth widened
+      c.beginPath(); c.moveTo(-4.4, -54.6); c.quadraticCurveTo(0, -55.4, 4.4, -54.6); c.lineTo(4.0, -51.8); c.quadraticCurveTo(0, -51.2, -4.0, -51.8); c.closePath();
+      c.fillStyle = '#FFFFFF'; c.fill(); c.strokeStyle = TINK; c.lineWidth = 0.42; c.stroke();
+      c.beginPath(); c.moveTo(-4.2, -53.2); c.lineTo(4.2, -53.2);
+      for (const tx of [-2.6, -0.9, 0.9, 2.6]) { c.moveTo(tx, -54.9); c.lineTo(tx, -51.6); }
+      c.lineWidth = 0.22; c.stroke();
+      // a scuff on one cheek
+      c.beginPath(); c.moveTo(5.4, -57.6); c.lineTo(8.2, -56.8); c.moveTo(5.8, -56.6); c.lineTo(8.0, -55.8); c.moveTo(6.4, -55.6); c.lineTo(7.8, -55.1);
+      c.strokeStyle = '#B0503A'; c.lineWidth = 0.3; c.stroke();
+    }
+    // rim light: violet down the right edge (thrall) or warm orange along the jaw from below, as a crescent inside the
+    // head's edge (no clip)
+    const rim = (a0, a1, wid, col) => {
+      c.beginPath(); c.arc(0, -61, 10.45, a0, a1); c.arc(0, -61, 10.45 - wid, a1 - 0.08, a0 + 0.08, true); c.closePath();
+      c.fillStyle = col; c.fill();
+    };
+    if (thr) rim(-1.0, 0.95, 1.1, CU_VIOLET);
+    if (!down) rim(0.45 * Math.PI, 0.92 * Math.PI, 1.0, CU_ORANGE);
+  }
+  function closeupBg(c, w, h, cx, cy, down, thr, id) {
+    const base = down || thr ? CU_DEEP : bannerOf(id);
+    const ray = down || thr ? CU_VIOLET : lt(bannerOf(id), 0.3);
+    c.fillStyle = base; c.fillRect(0, 0, w, h);
+    const R = Math.hypot(Math.max(cx, w - cx), Math.max(cy, h - cy)) + 4;
+    c.save(); c.translate(cx, cy);
+    c.fillStyle = mix(base, ray, 0.6);   // opaque (pre-mixed at 60%): no blending over the panel
+    c.beginPath();
+    // each ray starts at r0: the centre, where all 14 converge (the costliest part to raster), is under the head
+    const rr0 = h * 0.2;
+    for (let i = 0; i < 14; i++) {
+      const a = i / 14 * TAU, d = TAU / 14 * 0.27, ca = Math.cos(a - d), sa = Math.sin(a - d), cb = Math.cos(a + d), sb = Math.sin(a + d);
+      c.moveTo(ca * rr0, sa * rr0); c.lineTo(ca * R, sa * R); c.lineTo(cb * R, sb * R); c.lineTo(cb * rr0, sb * rr0); c.closePath();
+    }
+    c.fill();
+    c.restore();
+    // specks: teal (thrall) or orange
+    c.fillStyle = down || thr ? TEAL : '#FF9A3D';
+    c.globalAlpha = 0.7;
+    c.beginPath();
+    const r0 = Math.max(1, h * 0.007);
+    for (let i = 0; i < 28; i++) circ(c, hash(i * 3.1 + 1) * w, hash(i * 5.3 + 2) * h, r0 * (0.6 + hash(i * 7.7) * 0.9));
+    c.fill();
+    c.globalAlpha = 1;
+  }
+  function drawFaceCloseup(ctx, id, w, h, o) {
+    w = Math.max(1, num(w, 422)); h = Math.max(1, num(h, 363));
+    const down = o.look !== 'up';
+    const thr = !!o.thrall;
+    const glare = clamp(num(o.glare, 1), 0, 1);
+    const cx = w * (down ? 0.56 : 0.44), cy = h * (down ? 0.62 : 0.40);
+    // the panel clip, snapped to whole device px when the transform is a plain scale (a fractional clip edge costs an
+    // anti-aliased mask under every later fill: ~5 ms on the phone profile)
+    const m = ctx.getTransform ? ctx.getTransform() : null;
+    if (o.clip === false) { /* o.clip false (the app icon): the figure may run past the panel */ }
+    else if (m && Math.abs(m.b) < 1e-6 && Math.abs(m.c) < 1e-6) {
+      const x0 = Math.round(m.e), y0 = Math.round(m.f), x1 = Math.round(m.e + w * m.a), y1 = Math.round(m.f + h * m.d);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.beginPath(); ctx.rect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)); ctx.clip();
+      ctx.setTransform(m);
+    } else { ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip(); }
+    if (o.bg !== false) closeupBg(ctx, w, h, cx, cy, down, thr, id);
+    const D = TOON[id];
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    if (!D) {
+      // unknown id: a palette-coloured face disc with the two glaring eyes
+      const col = ((G.DATA && G.DATA.CARTOON && G.DATA.CARTOON.palette) || {}).stone || '#C7C1D9';
+      const r = 0.34 * h;
+      ctx.beginPath(); circ(ctx, cx, cy + 0.06 * h, r); ctx.fillStyle = col; ctx.fill();
+      ctx.strokeStyle = TINK; ctx.lineWidth = Math.max(2, 0.014 * h); ctx.stroke();
+      for (const sd of [-1, 1]) {
+        const x = cx + sd * 0.15 * h;
+        ctx.beginPath(); ell(ctx, x, cy, 0.06 * h, 0.05 * h, 0); ctx.fillStyle = thr ? CU_DEEP : '#FFFFFF'; ctx.fill(); ctx.stroke();
+        ctx.beginPath(); circ(ctx, x - sd * 0.01 * h, cy + (down ? 0.015 : -0.015) * h, 0.025 * h); ctx.fillStyle = thr ? TEAL : TINK; ctx.fill();
+        ctx.beginPath(); ctx.moveTo(x - sd * 0.08 * h, cy - 0.09 * h); ctx.lineTo(x + sd * 0.04 * h, cy - (down ? 0.05 : 0.11) * h); ctx.lineWidth = Math.max(3, 0.03 * h); ctx.stroke();
+      }
+      return;
+    }
+    // pupils 0.30·h apart: the figure's pupils are 8.6 figure units apart, and renderToon scales by D.h
+    const S = 0.30 * h / (8.6 * D.h);
+    ctx.translate(cx, cy);
+    ctx.scale(S, S);
+    ctx.translate(0, 60.4 * D.h);
+    const P = { by: 0, sx: 1, sy: 1, tilt: 0, ph: 0.25, eyes: 'open', mouth: 'grit', legs: 0, look: 0, slung: true, aura: 0, ghost: false,
+      legPose: 'plant', arms: [{ side: -1, a: 0.22, e: 0.1 }, { side: 1, a: 0.22, e: 0.1 }], closeup: { look: down ? 'down' : 'up', thrall: thr, glare, id } };
+    const plk = TLWK;
+    TLWK = 0.16; TV.cu = true;
+    try { withToon(thr ? 't' : 'n', TOL, () => renderToon(ctx, id, 'front', P)); } finally { TLWK = plk; TV.cu = false; }
+  }
+
   // ---- dispatch -----------------------------------------------------------------------------------
   const hasView = (s) => !!(s && (s.view === 'back' || s.view === 'front'));
 
@@ -6597,10 +7383,9 @@ window.G = window.G || {};
   // =====================================================================================
   function initChars() {
     try {
-      const b = bucketOf((typeof window !== 'undefined' && window.devicePixelRatio) || 1);
-      vehicleSprites(b);
-      for (let f = 0; f < 8; f++) { horseSprite(f, false, b); horseSprite(f, true, b); }
-      for (let k = 0; k < 8; k++) figEntry('fig|alkaios|normal|ride|' + k + '|' + b, 'alkaios', figurePose('alkaios', 'ride', k), b, 'normal', FIG_BOX);
+      // DUEL: no chariot or horse sprites any more; the first runner's on-foot run cycle is queued (one per frame)
+      const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+      warmEnqueue('alkaios', 'back', hob(dpr * 1.6), 'n', { onFoot: true }, 'run');
       glowSprite(TEAL); glowSprite('#FFB347'); auraSprite();
     } catch (err) { report(err); }
   }
@@ -6627,6 +7412,8 @@ window.G = window.G || {};
     }
     if (cachePx < 0) cachePx = 0;
     lastVehicle = null;
+    // a full trim (the face close-ups, a scene change) also drops pending pre-warm work, so it never re-fills what was freed
+    if (keep === 0) { WARM.q.length = 0; WARM.seen.clear(); }
   }
   ART.initChars = initChars;
   ART.trimCharsCaches = trimCharsCaches;
@@ -6643,8 +7430,39 @@ window.G = window.G || {};
   ART.drawHeadKey = guard(drawHeadKey);
   ART.drawBetrayal = guard(function (ctx, moveId, victimId, x, y, t01, s) { if (hasView(s)) drawToonBetrayal(ctx, moveId, victimId, num(x, 0), num(y, 0), t01, s); else drawBetrayal(ctx, moveId, victimId, x, y, t01); });
   ART.BETRAYER_DX = BETRAYER_DX;            // side view: the betrayer's deck offset
-  ART.BETRAYER_DX_BACK = TBETRAY_DX;        // back view: the betrayer's lateral offset (RESTYLE §2.5, +18 u)
+  ART.BETRAYER_DX_BACK = TBETRAY_DX_FOOT;   // back view: the betrayer's lateral offset, on foot (DUEL §1.2, +40 u)
+  ART.BETRAYER_DX_DECK = TBETRAY_DX;        // the old deck offset (RESTYLE §2.5, +18 u), for s.onFoot === false
   ART.drawTitleArt = guard(drawTitleArt);
+  // DUEL §1.2, §1.3, §5
+  ART.drawFaceCloseup = guard(function (ctx, id, w, h, o) { drawFaceCloseup(ctx, String(id || ''), w, h, o || {}); });
+  ART.lockBucket = function (on, Z) { return lockBucket(on, Z); };
+  ART.relockBucket = function () { relockBucket(); };
+  ART._cacheStats = function (detail) {
+    const st = { px: Math.round(cachePx), sprites: CACHE.size, misses: MISS.n, locked: LOCK.on, warmQueue: WARM.q.length };
+    if (detail) {
+      const groups = {};
+      for (const [k, e] of CACHE) { const g = k.split(':').slice(0, k.indexOf('toon:boss') === 0 ? 4 : 3).join(':'); groups[g] = (groups[g] || 0) + e.px; }
+      st.groups = groups; st.lastMisses = MISS.keys.slice();
+      // px by family and bucket (a family holding two buckets at once shows here)
+      const byB = {};
+      for (const [k, e] of CACHE) { const m = /:(\d+(?:\.\d+)?):(?:n|t|w|f|tf|wf|s|sf|v|g)(?::|$)/.exec(k); const g = k.split(':').slice(0, k.indexOf('toon:boss') === 0 ? 4 : 3).join(':') + '@' + (m ? (+m[1]).toFixed(2) : '?'); byB[g] = (byB[g] || 0) + e.px; }
+      st.byBucket = byB;
+      if (detail === 'keys') st.keys = Array.from(CACHE.keys()).map((k) => k + ' ' + CACHE.get(k).px);
+    }
+    return st;
+  };
+  ART.warmRunner = function (id, set, px, view) { try { return warmRunner(id, set, num(px, 0), view); } catch (err) { report(err); return 0; } };
+  ART.RUN_BOX = RUN_BOX;
+  // test hook: one on-foot figure rendered straight into ctx (no cache, no clip) so a test can measure its real extent
+  ART._fitOf = function (id, view, anim, k, guardOn) { const P = footPose(String(id), anim, k | 0, view === 'front' ? 'front' : 'back', { guard: !!guardOn }); return P.fit ? { s: +P.fit.s.toFixed(3), dx: +P.fit.dx.toFixed(1) } : { s: 1, dx: 0 }; };   // test hook: the box fit of an on-foot pose
+  ART._renderToonFigure = guard(function (ctx, id, view, anim, k, o) {
+    o = o || {};
+    const v = view === 'front' ? 'front' : 'back';
+    const P = o.onFoot !== false ? footPose(id, anim, k, v, { guard: !!o.guard }) : toonPose(id, anim, k, v, { guard: !!o.guard });
+    if (o.tint) P.propTint = o.tint;
+    if (o.decal) P.decal = o.decal;
+    withToon(o.mode || 'n', TOL, () => renderToon(ctx, id, view === 'front' ? 'front' : 'back', P));
+  });
   // art_world.js owns init(); this stand-in only exists if that file failed to load.
   if (typeof ART.init !== 'function') {
     ART.init = function () {
