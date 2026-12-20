@@ -587,8 +587,10 @@ window.G = window.G || {};
       m.state = m.state || 'enter';
       m.edgeX = clampX(world, w - N(e.radius, 20) - 10, N(e.radius, 20));
       setAnim(e, 'run');
-      // From 2.5 km, 30% of spawns are a cavalry line of 3 in 3 different stripes, 0.5 s apart (DESIGN §6.1)
-      if (!spawningSquad && !m.squadMember && N(world.distance, 0) >= N(P.cavalryFrom, 2500) && rng(world) < N(P.cavalryChance, 0.3) && typeof world.spawnEnemy === 'function') {
+      // From 2.5 km, 30% of spawns are a cavalry line of 3 in 3 different stripes, 0.5 s apart (DESIGN §6.1).
+      // A Stampede unicorn (core sets e.stampede and its stripe before spawn) never brings a squad: the event's
+      // waves keep their count and their free gap (§8.4).
+      if (!spawningSquad && !m.squadMember && !e.stampede && m.stripeY == null && N(world.distance, 0) >= N(P.cavalryFrom, 2500) && rng(world) < N(P.cavalryChance, 0.3) && typeof world.spawnEnemy === 'function') {
         spawningSquad = true;
         m.squad = [];
         try {
@@ -625,8 +627,24 @@ window.G = window.G || {};
             m.state = 'tele'; m.stateT = 0;
             const sy = clampRoadY(world, m.stripeY != null ? m.stripeY : r.y, 25);
             m.sy = sy;
-            const fire = () => { if (!e.dead) { m.state = 'charge'; m.stateT = 0; sfx(world, 'atk_monokeros'); } };
-            m.tg = eTele(e, world, { shape: 'stripe', x: m.edgeX, y: sy, width: N(P.stripeWidth, 50), len: m.edgeX + 30, dir: -1, delay: N(P.stripeSec, 1), onFire: fire });
+            let fired = false;
+            const fire = () => { if (!fired && !e.dead) { fired = true; m.state = 'charge'; m.stateT = 0; sfx(world, 'atk_monokeros'); } };
+            // The stripe outlives its warning: when the 1.0 s is up the charge starts and the same telegraph stays on
+            // the lane, faded and trimmed to the road ahead of the unicorn, until the unicorn has passed the chariot,
+            // so the lane never reads as safe while the charge is still coming (players and autopilot, §3.7).
+            const hold = (tg, dt, w) => {
+              if (!tg.holding) {
+                if (tg.elapsed + dt < tg.delay) return;
+                fire();
+                tg.holding = true; tg.held = 0; tg.onFire = null; tg.alpha = N(P.stripeHoldAlpha, 0.4);
+              }
+              tg.held += dt;
+              const rr = runnerOf(w);
+              if (e.dead || e.pig || e.pigged || e.charmed || e.fleeing || e.x < rr.x - N(rr.radius, 16) - 20 || tg.held > N(P.stripeHoldMaxSec, 6)) { cancelTg(tg); return; }
+              tg.x = Math.min(m.edgeX, e.x + N(e.radius, 20)); tg.len = tg.x + 30;
+              tg.delay = tg.elapsed + dt + 1e-3; // never fires again; its progress stays full
+            };
+            m.tg = eTele(e, world, { shape: 'stripe', x: m.edgeX, y: sy, width: N(P.stripeWidth, 50), len: m.edgeX + 30, dir: -1, delay: N(P.stripeSec, 1), onFire: fire, update: hold });
             if (m.squad && m.squad.length) {
               const ys = squadStripes(world, sy, m.squad.length);
               for (let i = 0; i < m.squad.length; i++) { const c = m.squad[i]; if (c && !c.dead && c.mem) { c.mem.stripeY = ys[i]; c.mem.startIn = N(P.cavalryGap, 0.5) * (i + 1); } }
@@ -1832,7 +1850,8 @@ window.G = window.G || {};
           const T = Math.max(0.3, N(a.returnSec, 2)), u = clamp01(run.st / T);
           turnTo(b, 1, dt);
           const hx = bHoldX(b, world);
-          b.x = lerp(run.rx0, hx, smooth(u));
+          // ease-out: the mount comes back into view at once (70% of it within about 0.4 s), then settles at the hold point
+          b.x = lerp(run.rx0, hx, 1 - Math.pow(1 - u, 2.2));
           const yIn = clamp01(u / 0.25), yOut = clamp01((u - 0.7) / 0.3);
           const yHold = clamp(b.mem.driftY, lanes(world)[0] - 10, lanes(world)[2] + 10);
           b.y = yOut > 0 ? lerp(run.edgeY, yHold, smooth(yOut)) : lerp(run.ry0, run.edgeY, smooth(yIn));

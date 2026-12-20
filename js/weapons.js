@@ -182,7 +182,7 @@ window.G = window.G || {};
   function coinScale(world) {
     const f = DATA().coinScale;
     const km = distKm(world);
-    return typeof f === 'function' ? num(f(km), 1 + 0.2 * km) : 1 + 0.2 * km;
+    return typeof f === 'function' ? num(f(km), 1 + 0.1 * km) : 1 + 0.1 * km;
   }
   function scrollSpeed(world) {
     if (world) {
@@ -409,14 +409,14 @@ window.G = window.G || {};
   }
   /** DESIGN "densest": the 160 u grid cell with the most enemies within range; aimed at the centroid of that
    *  cell's enemies (inside the cell, and a better aim than its geometric centre). Returns up to k cells. */
-  function densestCells(world, x, y, range, k) {
+  function densestCells(world, x, y, range, k, pred) {
     const L = enemiesOf(world);
     const cells = new Map();
     const r2 = range * range;
     const C = num(DATA().TARGETING && DATA().TARGETING.densest && DATA().TARGETING.densest.cell, 160);
     for (let i = 0; i < L.length; i++) {
       const e = L[i];
-      if (!hittable(e)) continue;
+      if (!hittable(e) || (pred && !pred(e))) continue;
       const dx = e.x - x, dy = e.y - y;
       if (dx * dx + dy * dy > r2) continue;
       const key = Math.floor(e.x / C) + ',' + Math.floor(e.y / C);
@@ -1529,18 +1529,28 @@ window.G = window.G || {};
       const sp = num(Sx.speed, 350) * c.ps;
       const range = num(Sx.range, 700);
       const br = num(Sx.area, 55) * c.am;
-      for (let i = 0; i < n; i++) {
-        const k = Math.ceil(i / 2);
-        const sgn = i % 2 === 1 ? firstDir : -firstDir;
-        const y = clamp(o.y + (i === 0 ? 0 : sgn * k * off), top, bot);
+      // with a boss ahead in reach, the first bossApples apples of the throw are bowled forward along its ground line
+      // instead (it never comes up behind the chariot, so the apples would otherwise never touch it)
+      const boss = world.boss;
+      const fwd = boss && hittable(boss) && boss.x > o.x && boss.x - o.x <= range ? Math.min(n, Math.max(0, Math.round(num(Sx.bossApples, 0)))) : 0;
+      const roll = (y, dir) => {
         const p = carrier(c, {
-          kind: c.kind, x: o.x - 20, y, vx: -sp, radius: num(Sx.radius, 10), life: range / sp + 0.5, phase: 'roll', update: appleUpdate,
+          kind: c.kind, x: o.x + 20 * dir, y, vx: sp * dir, radius: num(Sx.radius, 10), life: range / sp + 0.5, phase: 'roll', update: appleUpdate,
         });
         if (p) {
           p.traveled = 0; p.range = range; p.br = br; p.dmg = num(Sx.damage, 20);
           p.slowF = num(Sx.slow, 0.5); p.slowS = num(Sx.slowSec, num(Sx.duration, 2)) * c.dm;
           p.coinBonus = num(Sx.coinBonus, 0); p.hs = hsrc(c); p.cRef = c; p.burst = false;
         }
+      };
+      for (let i = 0; i < fwd; i++) {
+        const k = Math.ceil(i / 2), sgn = i % 2 === 1 ? 1 : -1;
+        roll(clamp(boss.y + (i === 0 ? 0 : sgn * k * Math.min(off, eR(boss) * 0.6)), top, bot), 1);
+      }
+      for (let i = 0; i < n - fwd; i++) {
+        const k = Math.ceil(i / 2);
+        const sgn = i % 2 === 1 ? firstDir : -firstDir;
+        roll(clamp(o.y + (i === 0 ? 0 : sgn * k * off), top, bot), -1);
       }
       csfx(c, 'fire_' + c.kind);
       return true;
@@ -1944,16 +1954,30 @@ window.G = window.G || {};
       const n = Math.max(1, num(Sx.count, 1));
       const len = num(Sx.length, 190) * c.am;
       const wid = num(Sx.width, 40) * c.am;
-      const right = o.x - num(Sx.behindOffset, 60);
-      const ys = [clamp(o.y, roadTop(world) + wid / 2, roadBottom(world) - wid / 2)];
+      const top = roadTop(world), bot = roadBottom(world);
+      let right = o.x - num(Sx.behindOffset, 60), y0 = o.y;
+      // DESIGN §4.5: behind the chariot when a pursuer is in that stretch (one lane either side); most of the horde comes
+      // from ahead, so otherwise each strip is laid across one of the densest packs on the road within aimRange (the
+      // densest first; extra strips without a pack of their own take the adjacent lanes), and with no one in reach it
+      // holds and is laid the moment someone comes (DESIGN §4.0)
+      let cells = null;
+      if (!inRect(world, right - len / 2, o.y, len / 2 + 30, wid / 2 + 70).length) {
+        const onRoad = (e) => e.y >= top - 10 && (!e.flying || e.isBoss || e.diving);
+        cells = densestCells(world, o.x, o.y, num(Sx.aimRange, 520), n, onRoad).filter((q) => q && q.n > 0);
+        if (!cells.length) return false;
+        right = cells[0].x + len / 2; y0 = cells[0].y;
+      }
+      const at = [{ r: right, y: clamp(y0, top + wid / 2, bot - wid / 2) }];
       for (let i = 1; i < n; i++) {
+        if (cells && cells[i]) { at.push({ r: cells[i].x + len / 2, y: clamp(cells[i].y, top + wid / 2, bot - wid / 2) }); continue; }
+        const ys = at.filter((q) => q.r === right).map((q) => q.y);
         const prev = ys[ys.length - 1];
         const adj = adjacentLaneY(world, prev, (up, dn) => (ys.indexOf(up) < 0 ? up : dn));
-        ys.push(adj !== null && ys.indexOf(adj) < 0 ? adj : clamp(prev + 70 * (i % 2 ? 1 : -1), roadTop(world) + 20, roadBottom(world) - 20));
+        at.push({ r: right, y: adj !== null && ys.indexOf(adj) < 0 ? adj : clamp(prev + 70 * (i % 2 ? 1 : -1), roadTop(world) + 20, roadBottom(world) - 20) });
       }
-      for (const y of ys) {
+      for (const q of at) {
         strip(c, {
-          x0: right - len, y, len, wid, life: num(Sx.duration, 4) * c.dm, dps: num(Sx.dps, 6), tick: num(Sx.tick, 0.5),
+          x0: q.r - len, y: q.y, len, wid, life: num(Sx.duration, 4) * c.dm, dps: num(Sx.dps, 6), tick: num(Sx.tick, 0.5),
           slow: num(Sx.slow, 0.5), stuck: num(Sx.stuck, 0) * c.dm, scale: len / (l1Size(c.base, 'length') || 190),
         });
       }
@@ -2084,7 +2108,15 @@ window.G = window.G || {};
       const { S: Sx, o, world } = c;
       const len = num(Sx.range, num(Sx.area, 240)) * c.am;
       const half = (num(Sx.spread, 120) / 2) * DEG;
-      const ang = Math.PI;
+      // DESIGN §4.6: toward the pursuers behind; with no one in that cone it turns on the densest pack in reach
+      // (a boss included), and with no one in reach it holds and cries the moment someone comes (DESIGN §4.0)
+      let ang = Math.PI;
+      if (!inCone(world, o.x, o.y, ang, half, len).length) {
+        const cell = densestCells(world, o.x, o.y, len + 80, 1)[0];
+        if (!cell) return false;
+        ang = Math.atan2(cell.y - o.y, cell.x - o.x);
+        if (!inCone(world, o.x, o.y, ang, half, len).length) return false;
+      }
       const hs = hsrc(c);
       const vuln = num(Sx.vuln, 0.2), vsec = num(Sx.vulnSec, num(Sx.duration, 3)) * c.dm;
       const stun = num(Sx.stun, 0) * c.dm;
@@ -2472,10 +2504,25 @@ window.G = window.G || {};
       const m = w.mem;
       const n = num(Sx.count, 1) + c.ca;
       const stun = num(Sx.stun, 0.5) * c.dm;
-      orbitSync(c, 'orbs', n, {
+      const orbs = orbitSync(c, 'orbs', n, {
         r: num(Sx.area, 120) * c.am, omega: num(Sx.omega, 1.2), radius: num(Sx.radius, 18) * c.am, damage: num(Sx.damage, 10),
         tick: num(Sx.tick, 0.6) * c.rehit, status: stun > 0 ? { stun: { sec: stun } } : null,
       }, dt);
+      // a boss never comes inside the orbit, so each orb lances a ray of light at a boss within rayRange every rayEvery s
+      // (rayMult × the orb's damage; the orbit's bossMult applies as for any hit)
+      const boss = world.boss;
+      const rayEvery = num(Sx.rayEvery, 0);
+      if (rayEvery > 0 && boss && hittable(boss)) {
+        m.ray = num(m.ray, 0) + dt;
+        if (m.ray >= rayEvery * c.rehit) {
+          m.ray = 0;
+          const hs = hsrc(c), rr = num(Sx.rayRange, 450);
+          for (const p of orbs) {
+            if (!p || Math.hypot(boss.x - p.x, boss.y - p.y) - eR(boss) > rr) continue;
+            if (hitE(hs, boss, num(Sx.damage, 10) * num(Sx.rayMult, 1), {})) fxAdd(world, 'lightning', p.x, p.y, { x2: boss.x, y2: boss.y - eR(boss) * 0.5, life: 0.16, color: '#FFF2B0' });
+          }
+        }
+      } else m.ray = 0;
       if (c.shade || c.borrowed) return;
       m.heal = num(m.heal, 0) + dt;
       const every = Math.max(0.5, num(Sx.healEvery, 5));

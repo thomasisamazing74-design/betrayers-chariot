@@ -93,7 +93,7 @@ window.G = window.G || {};
     cssW: 960, cssH: 540, dpr: 1, view: { w: 960, h: 540, scale: 1, originY: 0, offsetX: 0, offsetY: 0 },
     phone: false, coarse: false, lowDpr: false, reducedMotion: false,
     lastNow: 0, acc: 0, raf: 0, frameDt: 1 / 60,
-    perf: { sum: 0, n: 0, t: 0, upT: 0, fpsT: 0, fpsN: 0 }, fps: 60, enemyCap: 80, enemyCapBase: 80,
+    perf: { sum: 0, n: 0, t: 0, upT: 0, fpsT: 0, fpsN: 0, dprUpT: 0, sinceDprDown: 1e9 }, fps: 60, enemyCap: 80, enemyCapBase: 80, dprDyn: null, dprChanges: 0,
     debugSpeed: 1, god: false, nextSeed: null,
     settings: null, settingsFromCfg: false, settingsT: 0,
     keys: {}, drag: null, touches: {}, touchCount: 0, lastTouchDown: 0,
@@ -140,7 +140,8 @@ window.G = window.G || {};
     if (v === 'reduced' || S.reducedMotion) return num(dget('JUICE.shake.reduced', 0.5), 0.5);
     return 1;
   }
-  function flashesOn() { const v = setting('flashes', 'on'); return v !== 'reduced' && v !== 'off' && v !== false; }
+  /** Full-screen flashes: off when the setting says so, and while the device asks for reduced motion (a save made earlier keeps 'on'). */
+  function flashesOn() { if (S.reducedMotion) return false; const v = setting('flashes', 'on'); return v !== 'reduced' && v !== 'off' && v !== false; }
 
   /* ================================================================== view sizing (DESIGN §3.3) */
   function fallbackComputeView(cssW, cssH) {
@@ -182,6 +183,7 @@ window.G = window.G || {};
     if (!cv) return;
     let dpr = HAS_DOM ? num(window.devicePixelRatio, 1) : 1;
     dpr = Math.min(dpr, num(dget('PERF.dprCap', 2), 2));
+    if (S.dprDyn != null) dpr = Math.min(dpr, S.dprDyn);   // desktop step-down under load (perfTrack)
     if (S.phone && S.lowDpr) dpr = Math.min(dpr, num(dget('PERF.phoneDpr', 1.5), 1.5));
     dpr = Math.max(0.5, dpr);
     S.dpr = dpr;
@@ -514,6 +516,8 @@ window.G = window.G || {};
     if (!G.DATA) { warn('startRun', 'G.DATA is missing; cannot start a run'); return false; }
     cfg = cfg || {};
     if (R && !R.ended) { cleanupLoops(); }
+    // drop the art caches the last run built before this one builds its sprites (pairs with art's trimCaches)
+    if (G.ART && typeof G.ART.trimCaches === 'function') safe('ART.trimCaches', G.ART.trimCaches, G.ART);
     readSettings(cfg);
     const DD = G.DATA;
     const sv = getSave();
@@ -1313,6 +1317,9 @@ window.G = window.G || {};
     };
     if (def.body) { e.w = def.body.w; e.h = def.body.h; }
     if (opts.targetY != null) e.targetY = opts.targetY;
+    // a Stampede unicorn charges its own wave's stripe and brings no squad (DESIGN §8.4; FOES.monokeros reads both)
+    if (opts.stampede) { e.stampede = true; e.mem.stripeY = num(opts.stripeY, e.y); }
+    else if (opts.stripeY != null) e.mem.stripeY = opts.stripeY;
     e.px = e.x; e.py = e.y;
     R.enemies.push(e);
     const impl = foeImpl(e);
@@ -2073,6 +2080,8 @@ window.G = window.G || {};
     const T0 = tr.T;
     tr.T += dtReal;
     const b = tr.b;
+    // updateBoss stops at b.defeated, so the 0.3 s white flash from startTurning counts down here (in colour after it)
+    if (b && b.flashT > 0) b.flashT = Math.max(0, b.flashT - dtReal);
     const H0 = dget('HANDOFF', {});
     // skip (once seen) or Short Turnings: jump from 1.0 s to 3.8 s
     const skipTo = num(H0.skipTo, 3.8), skipAfter = num(H0.skipAfter, 1);
@@ -2221,7 +2230,7 @@ window.G = window.G || {};
     compact(R.enemies, e => !e.dead);
     R.pshots.length = 0; R.allies.length = 0; R.eshots.length = 0; R.zones.length = 0; R.rings.length = 0; R.tgs.length = 0;
     R.boss = null; W.boss = null;
-    R.storm = 0; R.bridge = 0; R.bridgeT = 0; R.ambushT = 0; R.amphoraT = 0; R.oasisRegenT = 0; R.sirens = null;
+    R.storm = 0; R.bridge = 0; R.bridgeT = 0; R.heldEvent = null; R.ambushT = 0; R.amphoraT = 0; R.oasisRegenT = 0; R.sirens = null;
     takeReins(newId, tr.carry || { slots: {} });
     const r = R.runner;
     r.invuln = num(dget('HANDOFF.invulnSec', 3), 3);
@@ -2735,6 +2744,12 @@ window.G = window.G || {};
     // hazards in progress end at the warning (events never overlap it)
     if (R.stormT > 0) R.stormT = Math.min(R.stormT, 1);
     R.ambushT = 0;
+    // a late bridge ends here so its railings ramp out before the boss rides in; a held-back gift is dropped
+    if (R.bridgeT > 0) R.bridgeT = 0;
+    R.heldEvent = null;
+    // every pickup on screen flies to the chariot now, so the leg's XP is not left scrolling off the left edge
+    const vw = V().w;
+    for (let i = 0; i < R.pickups.length; i++) { const p = R.pickups[i]; if (!p.dead && p.x >= 0 && p.x <= vw) p.mag = true; }
     // let the art module build the mount's sprite cache now (DESIGN §7.1, §14.5)
     try { if (G.ART && typeof G.ART.prepareBoss === 'function') G.ART.prepareBoss(R.plannedBoss); } catch (err) { warn('ART.prepareBoss', err); }
   }
@@ -2742,7 +2757,45 @@ window.G = window.G || {};
   /* ================================================================== events and set-pieces (DESIGN §8.4) */
   function evd(id) { return dget('EVENTS.' + id, EMPTY); }
   function eventH() { return H(dkmNow()); }
+  /**
+   * Unicorn Stampede layout (DESIGN §8.4), rolled once per stampede: a free gap of st.free u at a random
+   * height, and st.per stripe centres (between roadTop + half a stripe and roadBottom - half a stripe) that
+   * cover the rest of the road without touching the gap. The road above and below the gap each get a share of
+   * the stripes by length; a side too short for a whole stripe stays clear (the gap is then wider).
+   */
+  function stampedeLayout(st) {
+    const VV = V();
+    let top = VV.roadTop, bot = VV.roadBottom;
+    if (R.bridge > 0.5) { top = num(dget('EVENTS.bridge.roadTop', 342), 342); bot = num(dget('EVENTS.bridge.roadBottom', 468), 468); }
+    const def = enemyDef(st.id);
+    const hw = num(def && def.params && def.params.stripeWidth, 50) / 2;
+    const n = Math.max(1, Math.round(num(st.per, 3)));
+    const free = clamp(num(st.free, 60), 0, Math.max(0, bot - top - 2 * hw));
+    let gapY = top + R.rng() * Math.max(0, bot - top - free);
+    // centre ranges that keep a whole stripe off the gap
+    const segsAt = (g) => [[top + hw, g - hw], [g + free + hw, bot - hw]].filter((q) => q[1] >= q[0] - 1e-6);
+    let segs = segsAt(gapY);
+    if (!segs.length) { gapY = R.rng() < 0.5 ? top : bot - free; segs = segsAt(gapY); }   // a narrow road (the bridge): gap at an edge
+    st.gapY = gapY; st.gapH = free;
+    const ys = [];
+    const place = (q, k) => {
+      if (k <= 0) return;
+      if (k === 1) { ys.push((q[0] + q[1]) / 2); return; }
+      for (let i = 0; i < k; i++) ys.push(q[0] + (q[1] - q[0]) * i / (k - 1));
+    };
+    if (segs.length === 2) {
+      const ca = segs[0][1] - segs[0][0] + 2 * hw, cb = segs[1][1] - segs[1][0] + 2 * hw;
+      const na = n === 1 ? (ca >= cb ? 1 : 0) : clamp(Math.round(n * ca / (ca + cb)), 1, n - 1);
+      place(segs[0], na); place(segs[1], n - na);
+    } else if (segs.length === 1) place(segs[0], n);
+    else for (let i = 0; i < n; i++) ys.push(i % 2 ? top + hw : bot - hw);
+    st.ys = ys.map((y) => Math.round(y * 10) / 10);
+    return st;
+  }
+  /** Gifts and choices that put a prop on the road wait while the bridge is up (DESIGN §8.4), so none lands on its planks. */
+  const HELD_EVENTS = { oasis: 1, oracle_shrine: 1, hermes_cart: 1, golden_ram: 1, tomb_hoard: 1, cursed_amphora: 1 };
   function startEvent(id) {
+    if (HELD_EVENTS[id] && (R.bridge > 0 || R.bridgeT > 0)) { R.heldEvent = id; return; }
     const E = evd(id);
     const VV = V();
     const r = R.runner;
@@ -2783,6 +2836,7 @@ window.G = window.G || {};
       case 'unicorn_stampede': {
         banner(E.banner || 'HOOVES!', 'warn', 2);
         R.stampede = { wave: 0, waves: num(E.waves, 3), per: num(E.perWave, 3), gap: num(E.waveGap, 1.5), t: 0, id: E.enemyId || 'monokeros', free: num(E.minFreeGap, 60) };
+        stampedeLayout(R.stampede);
         break;
       }
       case 'sirens_rock': {
@@ -2790,8 +2844,11 @@ window.G = window.G || {};
         const rock = addProp('sirens_rock', x, y, { radius: 40, noTarget: true, hp: 1 });
         const hp = num(E.sirenHp, 50) * eventH();
         const sir = [];
+        // the Sirens sit on the rock's top contour (art_world's sirens_rock blob) and draw after it (sortY), so the
+        // player sees what to shoot; hits still follow their own x and y
+        const seat = [-37, -41];
         for (let i = 0; i < num(E.sirens, 2); i++) {
-          const s2 = addProp('siren', x - 22 + i * 44, y - 16 - (i % 2) * 10, { hp, radius: num(E.sirenR, 16), noTarget: false, flying: true });
+          const s2 = addProp('siren', x - 22 + i * 44, y + seat[i % 2], { hp, radius: num(E.sirenR, 16), noTarget: false, flying: true, sortY: y + 1 });
           s2.onKilled = (e) => { const c = num(E.sirenCoins, 10) * coinScale(dkmNow()) * num(R.runner.stats.coinMult, 1); coinBurst(e.x, e.y, c, 'events'); };
           sir.push(s2);
         }
@@ -2916,17 +2973,10 @@ window.G = window.G || {};
     if (st) {
       st.t -= dt;
       if (st.t <= 0) {
-        const lo = VV.roadTop + 16, hi = VV.roadBottom - 10;
-        const gapY = lo + R.rng() * (hi - lo - st.free);
-        const ys = [];
-        let tries = 0;
-        while (ys.length < st.per && tries++ < 40) {
-          const y = lo + R.rng() * (hi - lo);
-          if (y > gapY - 18 && y < gapY + st.free + 18) continue;
-          if (ys.some(q => Math.abs(q - y) < 34)) continue;
-          ys.push(y);
-        }
-        for (let i = 0; i < ys.length; i++) queueSideSpawn(st.id, 1, false, { side: 'ahead', y: ys[i], stampede: true });
+        // every wave runs on the same stripes around the one free gap rolled at the start (DESIGN §8.4)
+        if (!st.ys) stampedeLayout(st);
+        const ys = st.ys;
+        for (let i = 0; i < ys.length; i++) queueSideSpawn(st.id, 1, false, { side: 'ahead', y: ys[i], stripeY: ys[i], stampede: true });
         st.wave++;
         st.t = st.gap;
         if (st.wave >= st.waves) R.stampede = null;
@@ -2951,6 +3001,8 @@ window.G = window.G || {};
     // bridge
     if (R.bridgeT > 0) { R.bridgeT -= dt; R.bridge = Math.min(1, R.bridge + dt); }
     else if (R.bridge > 0) R.bridge = Math.max(0, R.bridge - dt);
+    // a gift held back while the bridge was up comes once the railings are gone (dropped if the warning came first)
+    if (R.heldEvent && !(R.bridgeT > 0) && !(R.bridge > 0)) { const id = R.heldEvent; R.heldEvent = null; if (!R.warned && R.stage === 'road' && !R.turning) startEvent(id); }
     // oasis regen, amphora
     if (R.oasisRegenT > 0) { R.oasisRegenT -= dt; healRunnerQuiet(num(evd('oasis').regen, 2) * dt); }
     if (R.amphoraT > 0) R.amphoraT -= dt;
@@ -3263,6 +3315,7 @@ window.G = window.G || {};
     music(reason === 'quit' ? 'results' : 'results');
     if (reason !== 'quit') sfx('run_over');
     S.idleBiome = R.biome ? R.biome.id : S.idleBiome;
+    if (G.ART && typeof G.ART.trimCaches === 'function') safe('ART.trimCaches', G.ART.trimCaches, G.ART);
     const h = S.hooks && S.hooks.onRunEnd;
     if (typeof h === 'function') safe('hooks.onRunEnd', h, S.hooks, result);
     return result;
@@ -3338,8 +3391,18 @@ window.G = window.G || {};
     const sc = num(v.scale, 1) || 1;
     return { x: (cx - rx - num(v.offsetX, 0)) / sc, y: (cy - ry - num(v.offsetY, 0)) / sc };
   }
+  // a press that lands on the DOM over or around the canvas (the HUD strips) steers too, unless it is on a control
+  // or an open screen; the canvas's own presses bubble here as well, so this is the one pointerdown listener
+  const NO_DRAG_SEL = 'button, input, select, textarea, a, label, [data-action], .wep, .abil, .autobtn, .screen.on';
+  function pointerTargetOk(ev) {
+    const t = ev && ev.target;
+    if (!t || t === S.canvas) return true;
+    try { if (t.closest && t.closest(NO_DRAG_SEL)) return false; } catch (err) { return false; }
+    return true;
+  }
   function onPointerDown(ev) {
     if (!R || R.ended) return;
+    if (!pointerTargetOk(ev)) return;
     const touch = ev.pointerType === 'touch' || ev.pointerType === 'pen';
     if (R.turning) { requestSkip(); return; }
     const m = R.modal;
@@ -3369,6 +3432,15 @@ window.G = window.G || {};
     const sc = num(S.view.scale, 1) || 1;
     d.tx = d.rx + (ev.clientX - d.cx) / sc * d.sens;
     d.ty = d.ry + (ev.clientY - d.cy) / sc * d.sens;
+    // keep the target inside the bounds the runner uses this frame; past an edge, re-anchor that axis to the finger,
+    // so the first movement back steers at once instead of first dragging the target back to the edge
+    const r = R.runner;
+    const b = r.unclamped || r.surging ? { x0: 12, x1: V().w - 12, y0: V().roadTop + 8, y1: V().roadBottom - 2 } : getBox();
+    if (b) {
+      const tx = clamp(d.tx, b.x0, b.x1), ty = clamp(d.ty, b.y0, b.y1);
+      if (tx !== d.tx) { d.tx = d.rx = tx; d.cx = ev.clientX; }
+      if (ty !== d.ty) { d.ty = d.ry = ty; d.cy = ev.clientY; }
+    }
     markManual();
     if (ev.cancelable) ev.preventDefault();
   }
@@ -3392,12 +3464,18 @@ window.G = window.G || {};
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
-    cv.addEventListener('pointerdown', onPointerDown);
+    // listen on the canvas's container (#app), so a drag from the HUD's empty strip background steers as well
+    const host = cv.parentElement || cv;
+    host.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove, { passive: false });
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
     cv.addEventListener('contextmenu', ev => { if (R && !R.ended) ev.preventDefault(); });
     window.addEventListener('resize', () => resize());
+    // iOS reports the rotated size late: measure again a little after the turn (cheap when nothing changed)
+    const late = () => { [150, 400, 900].forEach(ms => setTimeout(() => { try { resize(); } catch (err) { warn('resize', err); } }, ms)); };
+    window.addEventListener('orientationchange', late);
+    try { if (window.visualViewport) window.visualViewport.addEventListener('resize', () => resize()); } catch (err) { /* ignore */ }
     try {
       const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
       S.reducedMotion = !!mq.matches;
@@ -3512,10 +3590,17 @@ window.G = window.G || {};
       if (tg.safe) { safeY = tg.shape === 'lane' && typeof tg.lane === 'number' ? (V().lanes || [335, 405, 475])[tg.lane | 0] : tg.y; }
       else if (tg.shape === 'band') band = true;
     }
+    // while home itself is in danger (a cloud on the boss home), the pull toward it is left out
+    const homeDanger = dangerScore(hx, hy, DG, safeY);
+    const cw = homeDanger > 0 ? 0 : num(A.centreWeight, 0.1);
+    // the candidates: here, the point it is already heading for (so it can finish a move into a narrow safe band,
+    // such as the 10-30 u between two Dart Fan lines, instead of re-centring 55 u away every think), then 8 directions
+    const prev = ap.tx != null && dist(ap.tx, ap.ty, r.x, r.y) > 2 && dist(ap.tx, ap.ty, r.x, r.y) <= step * 1.5;
     let best = null, bs = -Infinity;
-    for (let k = -1; k < dirs; k++) {
+    for (let k = -2; k < dirs; k++) {
       let cx = r.x, cy = r.y;
-      if (k >= 0) { const a = (k / dirs) * TAU; cx += Math.cos(a) * step; cy += Math.sin(a) * step; }
+      if (k === -1) { if (!prev) continue; cx = ap.tx; cy = ap.ty; }
+      else if (k >= 0) { const a = (k / dirs) * TAU; cx += Math.cos(a) * step; cy += Math.sin(a) * step; }
       cx = clamp(cx, box.x0, box.x1); cy = clamp(cy, box.y0, box.y1);
       let danger = dangerScore(cx, cy, DG, safeY);
       let pull = 0;
@@ -3524,7 +3609,7 @@ window.G = window.G || {};
         const d = dist(p.x, p.y, cx, cy);
         if (d < magR) pull += 1 / Math.max(8, d);
       }
-      let score = -danger + num(A.pickupWeight, 0.25) * pull * 100 - 0 + num(A.centreWeight, 0.1) * (-dist(cx, cy, hx, hy) / 100);
+      let score = -danger + num(A.pickupWeight, 0.25) * pull * 100 - 0 + cw * (-dist(cx, cy, hx, hy) / 100);
       if (safeY != null) score += num(A.safeWeight, 0.5) * (-Math.abs(cy - safeY) / 100);
       if (band) score += 0.6 * (cx - r.x) / step;
       if (score > bs + 1e-6) { bs = score; best = { x: cx, y: cy }; }
@@ -3559,17 +3644,24 @@ window.G = window.G || {};
       const rr = br + (e.isBoss ? e.radius : e.radius * 0.5);
       if (dist2(x, y, e.x, e.y) <= rr * rr) s += bw * (e.isBoss ? 2 : 1);
     }
+    // zones and telegraphs count from the runner's radius + a pad out and score more the deeper the point sits
+    // (1 + depth), so every step outward is better (a stripe's centre line too) and the edge is clear of the real
+    // hit test. Round shapes and zones use zonePad (20); stripes, lanes and lines a smaller linePad (8), so the
+    // 60-70 u gaps between parallel lines (Dart Fan, a Stampede's free gap) stay clear instead of overlapping pads.
+    const pad = num(r.radius, 16) + num(DG.zonePad, 20), lpad = num(r.radius, 16) + num(DG.linePad, 8);
     for (let i = 0; i < R.tgs.length; i++) {
       const tg = R.tgs[i];
       if (tg.done || tg.wait > 0 || tg.info || tg.safe) continue;
       const sh = tg.shape;
       if (sh === 'band') continue;
-      if (!insideShape(sh, tg, x, y, r.radius * 0.8)) continue;
-      if (sh === 'circle' || sh === 'cone' || sh === 'arc' || sh === 'ring') s += num(DG.areaTelegraph, 200);
+      const round = sh === 'circle' || sh === 'cone' || sh === 'arc' || sh === 'ring';
+      const pd = round ? pad : lpad;
+      if (!insideShape(sh, tg, x, y, pd)) continue;
+      if (round) s += num(DG.areaTelegraph, 400) * (1 + shapeDepth(sh, tg, x, y, pd));
       else if (safeY != null && Math.abs(y - safeY) < num(V().laneHeight, 70) / 2) s += 0;
-      else s += num(DG.lineTelegraph, 300);
+      else s += num(DG.lineTelegraph, 300) * (1 + shapeDepth(sh, tg, x, y, pd));
     }
-    for (let i = 0; i < R.zones.length; i++) { const z = R.zones[i]; if (!z.dead && insideShape(z.shape, z, x, y, r.radius * 0.6)) s += num(DG.zone, 150); }
+    for (let i = 0; i < R.zones.length; i++) { const z = R.zones[i]; if (!z.dead && insideShape(z.shape, z, x, y, pad)) s += num(DG.zone, 250) * (1 + shapeDepth(z.shape, z, x, y, pad)); }
     const win = num(DG.ringWindow, 0.5);
     for (let i = 0; i < R.rings.length; i++) {
       const rg = R.rings[i];
@@ -3578,6 +3670,72 @@ window.G = window.G || {};
       if (rg.r <= d + 12 && rg.r + rg.speed * win >= d - 12 && !inGap(rg, Math.atan2(y - rg.y, x - rg.x))) s += num(DG.ring, 150);
     }
     return s;
+  }
+  /**
+   * 0..1, how deep (x, y) sits inside a shape padded by pad (the same shapes and pads as insideShape): 1 on its
+   * centre (a circle's centre, a stripe's or line's centre line, a ring's middle), 0 at the padded edge. For a
+   * cone or arc it is the smaller of the radial and the angular depth, for boxes the smaller of the two axes.
+   */
+  function shapeDepth(shape, q, x, y, pad) {
+    const lin = (d, half) => (half > 0 ? clamp01((half - Math.abs(d)) / half) : 0);
+    switch (shape) {
+      case 'ring': {
+        const r1 = num(q.r, 60), r0 = num(q.r0, r1 - num(q.width, 20));
+        return lin(dist(x, y, q.x, q.y) - (r0 + r1) / 2, Math.abs(r1 - r0) / 2 + pad);
+      }
+      case 'cone': case 'arc': {
+        const d = dist(x, y, q.x, q.y);
+        const r1 = shape === 'cone' ? num(q.len, num(q.r, 240)) : num(q.r, 120), r0 = shape === 'cone' ? 0 : num(q.r0, 0);
+        let dep = r0 > 0 ? lin(d - (r0 + r1) / 2, (r1 - r0) / 2 + pad) : clamp01((r1 + pad - d) / (r1 + pad));
+        const sp = spreadU(q.spread, shape === 'cone' ? Math.PI / 3 : 0);
+        if (sp > 0 && sp < TAU - 1e-3 && d > pad + 4) {
+          const half = sp / 2 + Math.atan2(pad, Math.max(1, d));
+          dep = Math.min(dep, clamp01((half - angDiff(Math.atan2(y - q.y, x - q.x), angU(q.angle, 0))) / half));
+        }
+        return dep;
+      }
+      case 'stripe': case 'lane': case 'safe': case 'chevron': {
+        let cy = q.y;
+        const h = num(q.width, shape === 'lane' ? num(V().laneHeight, 70) : 50);
+        if (shape === 'lane' && typeof q.lane === 'number') { const L = V().lanes || [335, 405, 475]; if (L[q.lane | 0] !== undefined) cy = L[q.lane | 0]; }
+        return lin(y - num(cy, y), h / 2 + pad);
+      }
+      case 'column': return lin(x - num(q.x, x), num(q.width, num(q.r, 30) * 2) / 2 + pad);
+      case 'line': {
+        let x2 = q.x2, y2 = q.y2;
+        if (typeof x2 !== 'number' || typeof y2 !== 'number') { const a = angU(q.angle, 0), L = num(q.len, 600); x2 = q.x + Math.cos(a) * L; y2 = q.y + Math.sin(a) * L; }
+        const hw = Math.max(6, num(q.width, 20) / 2) + pad;
+        return clamp01((hw - Math.sqrt(segDist2(x, y, q.x, q.y, x2, y2))) / hw);
+      }
+      case 'path': {
+        const pts = q.points;
+        if (!Array.isArray(pts) || pts.length < 2) return 0;
+        const hw = num(q.width, 36) / 2 + pad;
+        let best = Infinity;
+        for (let i = 1; i < pts.length; i++) {
+          const a = pts[i - 1], b = pts[i];
+          const ax = Array.isArray(a) ? a[0] : a.x, ay = Array.isArray(a) ? a[1] : a.y, bx = Array.isArray(b) ? b[0] : b.x, by = Array.isArray(b) ? b[1] : b.y;
+          best = Math.min(best, segDist2(x, y, ax, ay, bx, by));
+        }
+        return clamp01((hw - Math.sqrt(best)) / hw);
+      }
+      case 'band': return 0;
+      case 'bracket': {
+        const L = num(q.len, V().w * 0.6), h = num(q.width, 60);
+        const dir = num(q.dir, -1) === 0 ? -1 : (num(q.dir, -1) < 0 ? -1 : 1);
+        const x0 = dir < 0 ? q.x - L : q.x, x1 = dir < 0 ? q.x : q.x + L;
+        return Math.min(lin(y - q.y, h / 2 + pad), lin(x - (x0 + x1) / 2, (x1 - x0) / 2 + pad));
+      }
+      case 'rect': {
+        if (q.x0 != null) return Math.min(lin(x - (q.x0 + q.x1) / 2, (q.x1 - q.x0) / 2 + pad), lin(y - (q.y0 + q.y1) / 2, (q.y1 - q.y0) / 2 + pad));
+        const w2 = num(q.w, num(q.width, 100)) / 2, h2 = num(q.h, num(q.height, 60)) / 2;
+        return Math.min(lin(x - q.x, w2 + pad), lin(y - q.y, h2 + pad));
+      }
+      default: {   // circle, glow, spawn and unknown shapes are circles in insideShape
+        const Rp = num(q.r, 40) + pad;
+        return Rp > 0 ? clamp01((Rp - dist(x, y, num(q.x, 0), num(q.y, 0))) / Rp) : 0;
+      }
+    }
   }
   function autopilotAbility(dt) {
     const ap = R.ap;
@@ -3833,6 +3991,9 @@ window.G = window.G || {};
       const zx = z.shape === 'rect' && z.x0 != null ? (z.x0 + z.x1) / 2 : z.x, zy = z.shape === 'rect' && z.y0 != null ? (z.y0 + z.y1) / 2 : z.y;
       drawCall('drawEffect', ctx, z.effect || 'zone', zx, zy, s);
     }
+    // the player's landed area weapons (weapons.js zone(): phase 'zone') lie on the ground too, under bodies and
+    // telegraphs, so enemies, the boss and red warnings stay on top of them
+    for (let i = 0; i < R.pshots.length; i++) { const p = R.pshots[i]; if (p.phase === 'zone' && !p.hidden && !p.noDraw) drawPlayerShot(ctx, p, a); }
     for (let i = 0; i < R.rings.length; i++) {
       const rg = R.rings[i];
       const s = rg._s || (rg._s = { seed: R.uid++ });
@@ -3859,7 +4020,7 @@ window.G = window.G || {};
       const e = R.enemies[i];
       if (e.dead && e !== R.boss) continue;
       const air = !e.isBoss && !!e.flying && !e.prop;
-      e._dy = ip(e, a, 'y');
+      e._dy = e.sortY != null ? e.sortY : ip(e, a, 'y');
       (air ? FLYER_DRAW : ENEMY_DRAW).push(e);
     }
     const chariot = { isChariot: true, _dy: ip(R.runner, a, 'y') };
@@ -3879,11 +4040,8 @@ window.G = window.G || {};
     // projectiles: the player's, then the enemy's on top so threats always read
     for (let i = 0; i < R.pshots.length; i++) {
       const p = R.pshots[i];
-      if (p.hidden || p.noDraw) continue;
-      const x = ip(p, a, 'x'), y = ip(p, a, 'y');
-      if (p._fade != null) ctx.globalAlpha = clamp01(p._fade / num(dget('HANDOFF.fadeOutSec', 0.3), 0.3));
-      if (!drawCall('drawProjectile', ctx, p.kind, x, y, num(p.angle, 0), p)) { ctx.fillStyle = '#FFE9A8'; ctx.beginPath(); ctx.arc(x, y, Math.max(2, p.radius), 0, TAU); ctx.fill(); }
-      ctx.globalAlpha = 1;
+      if (p.hidden || p.noDraw || p.phase === 'zone') continue;   // landed zones were drawn in the ground layer
+      drawPlayerShot(ctx, p, a);
     }
     for (let i = 0; i < R.eshots.length; i++) {
       const p = R.eshots[i];
@@ -3907,6 +4065,12 @@ window.G = window.G || {};
     drawBannersAndCaptions(ctx);
     if (R.flash > 0 && flashesOn()) { ctx.fillStyle = 'rgba(255,255,255,' + (R.flash * 0.55).toFixed(3) + ')'; ctx.fillRect(0, VV.top || 0, VV.w, VV.h); }
     if (R.boss && R.boss.enrageFlashT > 0) { ctx.fillStyle = 'rgba(226,59,59,' + (R.boss.enrageFlashT * 0.25).toFixed(3) + ')'; ctx.fillRect(0, VV.top || 0, VV.w, VV.h); }
+  }
+  function drawPlayerShot(ctx, p, a) {
+    const x = ip(p, a, 'x'), y = ip(p, a, 'y');
+    if (p._fade != null) ctx.globalAlpha = clamp01(p._fade / num(dget('HANDOFF.fadeOutSec', 0.3), 0.3));
+    if (!drawCall('drawProjectile', ctx, p.kind, x, y, num(p.angle, 0), p)) { ctx.fillStyle = '#FFE9A8'; ctx.beginPath(); ctx.arc(x, y, Math.max(2, p.radius), 0, TAU); ctx.fill(); }
+    ctx.globalAlpha = 1;
   }
   function fallbackTelegraph(ctx, tg) {
     ctx.save();
@@ -4128,11 +4292,26 @@ window.G = window.G || {};
       ctx.save();
       ctx.globalAlpha = clamp01((T - 1.0) / 0.15) * clamp01((2.0 - T) / 0.2);
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.font = 'italic 600 ' + (VV.w < 700 ? 15 : 18) + 'px Cinzel, "Times New Roman", serif';
-      const x = clamp(R.runner.x + 40, 150, VV.w - 150), y = R.runner.y - 120;
-      const w = Math.min(VV.w - 40, ctx.measureText('\u201C' + tr.lines.freed + '\u201D').width + 28);
-      ctx.fillStyle = 'rgba(26,18,32,0.85)'; ctx.fillRect(x - w / 2, y - 18, w, 36);
-      ctx.fillStyle = '#F5ECD9'; ctx.fillText('\u201C' + tr.lines.freed + '\u201D', x, y);
+      let fs = VV.w < 700 ? 15 : 18;
+      const font = () => { ctx.font = 'italic 600 ' + fs + 'px Cinzel, "Times New Roman", serif'; };
+      font();
+      // measured first: a line wider than 80% of the view splits at the space nearest its middle, and the box is
+      // kept whole inside the view with 10 u to spare (DESIGN §8.5)
+      const text = '\u201C' + tr.lines.freed + '\u201D';
+      let lines = [text];
+      if (ctx.measureText(text).width > 0.8 * VV.w - 28) {
+        const mid = text.length / 2;
+        let cut = -1;
+        for (let i = 0; i < text.length; i++) if (text[i] === ' ' && (cut < 0 || Math.abs(i - mid) < Math.abs(cut - mid))) cut = i;
+        if (cut > 0) lines = [text.slice(0, cut), text.slice(cut + 1)];
+      }
+      let tw = Math.max.apply(null, lines.map((l) => ctx.measureText(l).width));
+      if (tw > VV.w - 48) { fs = Math.max(10, Math.floor(fs * (VV.w - 48) / tw)); font(); tw = Math.max.apply(null, lines.map((l) => ctx.measureText(l).width)); }
+      const w = tw + 28, lh = fs + 6, h = lines.length > 1 ? Math.max(56, lh * 2 + 16) : 36;
+      const x = clamp(R.runner.x + 40, w / 2 + 10, VV.w - w / 2 - 10), y = R.runner.y - 120;
+      ctx.fillStyle = 'rgba(26,18,32,0.85)'; ctx.fillRect(x - w / 2, y - h / 2, w, h);
+      ctx.fillStyle = '#F5ECD9';
+      for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], x, y + (i - (lines.length - 1) / 2) * lh);
       ctx.restore();
     }
     // letterbox bars from 1.8 s and behind the hand-off card
@@ -4310,12 +4489,31 @@ window.G = window.G || {};
       P.sum = 0; P.n = 0; P.t = 0;
       S.lastAvgMs = avg;
       const hidden = HAS_DOM && document.hidden;
+      P.sinceDprDown += win;
       if (!hidden && R && !R.ended && !R.modal) {
-        if (avg > num(C.downFrameMs, 20)) { S.enemyCap = Math.max(num(C.floor, 30), S.enemyCap - num(C.downStep, 10)); P.upT = 0; }
-        else if (avg < num(C.upFrameMs, 15)) {
+        // desktop: a slow window first steps the canvas resolution down (2 -> 1.5 -> 1, at most once a window) and
+        // cuts the enemy cap only once it is at 1; phones keep their own one-way rule below
+        if (avg > num(C.downFrameMs, 20)) {
+          if (!S.phone && S.dpr > 1) {
+            S.dprDyn = S.dpr > 1.5 ? 1.5 : 1; applyDpr();
+            S.dprChanges++; P.sinceDprDown = 0;
+          } else S.enemyCap = Math.max(num(C.floor, 30), S.enemyCap - num(C.downStep, 10));
+          P.upT = 0; P.dprUpT = 0;
+        } else if (avg < num(C.upFrameMs, 15)) {
           P.upT += win;
           if (P.upT >= num(C.upEverySec, 5)) { P.upT = 0; S.enemyCap = Math.min(S.enemyCapBase, S.enemyCap + num(C.upStep, 5)); }
         } else P.upT = 0;
+        // one notch back up after 15 s of windows under 12 ms, and never within 60 s of a step down (no oscillation:
+        // at most 2 changes a minute)
+        if (!S.phone && S.dprDyn != null && S.dprDyn < num(dget('PERF.dprCap', 2), 2)) {
+          if (avg < num(dget('PERF.dprUpFrameMs', 12), 12)) P.dprUpT += win; else P.dprUpT = 0;
+          if (P.dprUpT >= num(dget('PERF.dprUpSec', 15), 15) && P.sinceDprDown >= num(dget('PERF.dprHoldSec', 60), 60)) {
+            P.dprUpT = 0;
+            const cap = num(dget('PERF.dprCap', 2), 2);
+            S.dprDyn = S.dprDyn < 1.5 ? Math.min(cap, 1.5) : cap;
+            applyDpr(); S.dprChanges++;
+          }
+        }
       }
       if (S.phone && !S.lowDpr && avg > num(dget('PERF.phoneFrameMs', 18), 18) && !hidden) { S.lowDpr = true; applyDpr(); }
     }
@@ -4339,7 +4537,7 @@ window.G = window.G || {};
     W.random = function (range) { return R ? randomEnemy(range) : null; };
     W.randomEnemy = W.random;
     W.densest = function (x, y, range, cell) { return R ? densest(x, y, range, cell) : null; };
-    W.dangerAt = function (x, y) { return R ? dangerScore(num(x, R.runner.x), num(y, R.runner.y), dget('AUTOPILOT', EMPTY), null) : 0; };
+    W.dangerAt = function (x, y) { return R ? dangerScore(num(x, R.runner.x), num(y, R.runner.y), dget('AUTOPILOT.danger', EMPTY) || EMPTY, null) : 0; };
     // actions
     W.addProjectile = function (p) { if (!p || !R) return p; if (p.hostile) return enemyShot(p); return addPlayerProjectile(p, W); };
     W.damage = function (e, amount, opts) { return R ? dealDamage(e, amount, opts, R.runner.stats, W) : 0; };

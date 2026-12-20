@@ -938,6 +938,7 @@ window.G = window.G || {};
         const r = src.runnerStats[rid];
         if (!isObj(r)) continue;
         out.runnerStats[rid] = { met: Math.max(0, num(r.met, 0)), driven: Math.max(0, num(r.driven, 0)), betrayals: Math.max(0, num(r.betrayals, 0)), bestDist: Math.max(0, num(r.bestDist, 0)), kills: Math.max(0, num(r.kills, 0)) };
+        if (num(r.lastSeen, 0) > 0) out.runnerStats[rid].lastSeen = r.lastSeen;
       }
     }
     out.bestRun = isObj(src.bestRun) ? {
@@ -946,20 +947,64 @@ window.G = window.G || {};
     } : null;
     out.runsPlayed = Math.max(num(src.runsPlayed, 0), out.stats.runs);
     out.recentRuns = (Array.isArray(src.recentRuns) ? src.recentRuns : []).filter(isObj)
-      .map((r) => ({ drachmae: Math.max(0, num(r.drachmae, 0)), minutes: Math.max(0, num(r.minutes, 0)) })).slice(-5);
+      .map((r) => {
+        const e = { drachmae: Math.max(0, num(r.drachmae, 0)), minutes: Math.max(0, num(r.minutes, 0)) };
+        if (typeof r.id === 'string' && r.id) e.id = r.id;
+        return e;
+      }).slice(-5);
     out.seenBetrayal = {};
     if (isObj(src.seenBetrayal)) for (const k in src.seenBetrayal) if (src.seenBetrayal[k]) out.seenBetrayal[k] = true;
     out.seenBossIntro = !!src.seenBossIntro;
     out.bowl = { pending: Math.max(0, num(src.bowl && src.bowl.pending, 0)) };
+    // 3-way merge fields (CONTRACT: settingsAt, recentRuns[].id, pendingRun) and the reset marker
+    out.settingsAt = Math.max(0, num(src.settingsAt, 0));
+    out.resetAt = Math.max(0, num(src.resetAt, 0));
+    const pr = src.pendingRun;
+    out.pendingRun = isObj(pr) && typeof pr.id === 'string' && pr.id ? {
+      id: pr.id, coins: Math.max(0, Math.floor(num(pr.coins, 0))), distance: Math.max(0, num(pr.distance, 0)), timeSec: Math.max(0, num(pr.timeSec, 0)),
+      kills: Math.max(0, Math.floor(num(pr.kills, 0))), legs: Math.max(1, Math.floor(num(pr.legs, 1))), level: Math.max(1, Math.floor(num(pr.level, 1))),
+      chain: Array.isArray(pr.chain) ? pr.chain.filter((x) => typeof x === 'string') : [], at: Math.max(0, num(pr.at, 0)),
+    } : null;
     return out;
   }
+  const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
+  /* ---------------------------------------------------------------- localStorage (this device; shared by its tabs) */
+  let localOk = true;                     // false once localStorage throws (the artifact sandbox): see saveBlocked()
+  let tabBase = null, tabBaseRaw = null;  // the copy this page last wrote to, or adopted from, localStorage
+  function readLocalRaw() {
+    try { const t = window.localStorage.getItem(SAVE_KEY()); localOk = true; return t; } catch (e) { localOk = false; return null; }
+  }
   function readLocal() {
-    try { const t = window.localStorage.getItem(SAVE_KEY()); return t ? JSON.parse(t) : null; } catch (e) { return null; }
+    const t = readLocalRaw();
+    if (!t) return null;
+    try { const d = JSON.parse(t); if (isObj(d)) { tabBase = normalize(d); tabBaseRaw = t; } return d; } catch (e) { return null; }
+  }
+  /** Another tab wrote a copy since this page last synced with localStorage: merge it in (3-way, base = tabBase). */
+  function syncTabs() {
+    if (!save || !localOk) return false;
+    const raw = readLocalRaw();
+    if (!raw || raw === tabBaseRaw) return false;
+    let other = null;
+    try { other = JSON.parse(raw); } catch (e) { return false; }      // a torn write: the next sync takes it
+    if (!isObj(other)) return false;
+    const before = contentKey(save);
+    save = merge3(tabBase, save, other);
+    tabBase = normalize(other); tabBaseRaw = raw;
+    return contentKey(save) !== before;
   }
   function writeLocal() {
     if (!save) return;
-    try { window.localStorage.setItem(SAVE_KEY(), JSON.stringify(save)); } catch (e) { /* private mode or full: keep going */ }
+    let merged = false;
+    try {
+      merged = syncTabs();
+      const txt = JSON.stringify(save);
+      window.localStorage.setItem(SAVE_KEY(), txt);
+      tabBase = clone(save); tabBaseRaw = txt;
+      localOk = true;
+    } catch (e) { localOk = false; /* private mode, full or sandboxed: keep going */ }
+    if (merged) adopted();
+    noteStorage();
   }
 
   /**
@@ -983,9 +1028,132 @@ window.G = window.G || {};
     pumpHosted();
   }
 
+  /* ---------------------------------------------------------------- 3-way merge (CONTRACT: Load) */
+  const ADD_STATS = ['runs', 'kills'];
+  const ADD_RS = ['met', 'driven', 'betrayals', 'kills'];
+  function contentKey(s) {
+    if (!isObj(s)) return '';
+    const c = Object.assign({}, s);
+    delete c.savedAt; delete c.lastSeen;
+    try { return JSON.stringify(c); } catch (e) { return ''; }
+  }
+  function maxLevels(a, b) {
+    const o = {};
+    [a || {}, b || {}].forEach((x) => { for (const k in x) o[k] = Math.max(num(o[k], 0), num(x[k], 0)); });
+    return levelsOf(o);
+  }
+  function capOf(s) {
+    const keep = save;
+    save = s;
+    try { return num(bowlCap(), 0); } catch (e) { return 0; } finally { save = keep; }
+  }
+  /**
+   * Merges two copies that grew apart from a common base (the last copy both sides shared):
+   * counters add both sides' gains, levels and bests take the max, sets take the union, recentRuns
+   * joins by id, settings follow the later settingsAt, a reset since the base wins.
+   */
+  function merge3(base, local, remote) {
+    const B = normalize(isObj(base) ? base : null), L = normalize(local), R = normalize(remote);
+    const lastSeen = Math.max(L.lastSeen, R.lastSeen);
+    const fin = (o) => { o.lastSeen = lastSeen; return o; };
+    if (L.resetAt > B.resetAt || R.resetAt > B.resetAt) return fin(L.resetAt >= R.resetAt ? L : R);
+    const lk = contentKey(L), bk = contentKey(B), rk = contentKey(R);
+    if (lk === bk) return fin(R);                 // nothing changed here since the last sync: take theirs as it is
+    if (rk === bk || rk === lk) return fin(L);    // nothing changed there: keep ours
+    const add = (r, l, b) => Math.max(0, num(r, 0) + num(l, 0) - num(b, 0));
+    const O = clone(L.savedAt >= R.savedAt ? L : R);   // fields this version does not know: from the newer copy
+    O.v = 1;
+    O.bank = Math.floor(add(R.bank, L.bank, B.bank));
+    O.upgrades = maxLevels(R.upgrades, L.upgrades);
+    O.runnerUpgrades = {};
+    Object.keys(Object.assign({}, R.runnerUpgrades, L.runnerUpgrades)).forEach((rid) => {
+      const l = maxLevels(R.runnerUpgrades[rid], L.runnerUpgrades[rid]);
+      if (Object.keys(l).length) O.runnerUpgrades[rid] = l;
+    });
+    O.met = R.met.slice();
+    L.met.forEach((id) => { if (O.met.indexOf(id) < 0) O.met.push(id); });
+    O.stats = {};
+    Object.keys(Object.assign({}, L.stats, R.stats)).forEach((k) => {
+      O.stats[k] = ADD_STATS.indexOf(k) >= 0 ? add(R.stats[k], L.stats[k], B.stats[k]) : Math.max(num(R.stats[k], 0), num(L.stats[k], 0));
+    });
+    // settings: the copy with the later settingsAt; on a tie, the side that changed them since the base
+    const sj = (x) => JSON.stringify(x.settings);
+    const localSettings = L.settingsAt !== R.settingsAt ? L.settingsAt > R.settingsAt : (sj(R) === sj(B) && sj(L) !== sj(B));
+    O.settings = clone(localSettings ? L.settings : R.settings);
+    O.settingsAt = Math.max(L.settingsAt, R.settingsAt);
+    O.story = Object.assign({}, R.story, L.story, { introSeen: !!(R.story.introSeen || L.story.introSeen) });
+    O.runnerStats = {};
+    Object.keys(Object.assign({}, R.runnerStats, L.runnerStats)).forEach((rid) => {
+      const r = R.runnerStats[rid] || {}, l = L.runnerStats[rid] || {}, b = B.runnerStats[rid] || {};
+      const o = { met: 0, driven: 0, betrayals: 0, bestDist: Math.max(num(r.bestDist, 0), num(l.bestDist, 0)), kills: 0 };
+      ADD_RS.forEach((k) => { o[k] = add(r[k], l[k], b[k]); });
+      const ls = Math.max(num(r.lastSeen, 0), num(l.lastSeen, 0));
+      if (ls > 0) o.lastSeen = ls;
+      O.runnerStats[rid] = o;
+    });
+    O.bestRun = !R.bestRun ? L.bestRun : !L.bestRun ? R.bestRun : (L.bestRun.distance > R.bestRun.distance ? L.bestRun : R.bestRun);
+    O.runsPlayed = Math.max(add(R.runsPlayed, L.runsPlayed, B.runsPlayed), O.stats.runs);
+    const ids = (list) => new Set(list.map((e) => e.id).filter(Boolean));
+    const bIds = ids(B.recentRuns), rIds = ids(R.recentRuns);
+    O.recentRuns = R.recentRuns.concat(L.recentRuns.filter((e) => e.id && !bIds.has(e.id) && !rIds.has(e.id))).slice(-num(OFF().recentRuns, 5));
+    O.seenBetrayal = Object.assign({}, R.seenBetrayal, L.seenBetrayal);
+    O.seenBossIntro = !!(R.seenBossIntro || L.seenBossIntro);
+    O.bowl = { pending: add(R.bowl.pending, L.bowl.pending, B.bowl.pending) };
+    const cap = capOf(O);
+    if (cap > 0) O.bowl.pending = Math.min(O.bowl.pending, cap);
+    const done = ids(O.recentRuns);
+    O.pendingRun = [L.pendingRun, R.pendingRun].filter((p) => p && !done.has(p.id)).sort((a, b) => b.at - a.at)[0] || null;
+    O.resetAt = Math.max(L.resetAt, R.resetAt);
+    O.savedAt = Math.max(now(), L.savedAt + 1, R.savedAt + 1);
+    return fin(O);
+  }
+  /**
+   * With no base yet (first sync on this device, or a hot copy): the copy this page started from, its
+   * counters floored to the remote's, so old data merges as a max and only this session's gains add.
+   */
+  function floorBase(boot, remote) {
+    const b = normalize(isObj(boot) ? boot : null), r = normalize(remote);
+    b.bank = Math.min(b.bank, r.bank);
+    b.runsPlayed = Math.min(b.runsPlayed, r.runsPlayed);
+    ADD_STATS.forEach((k) => { b.stats[k] = Math.min(num(b.stats[k], 0), num(r.stats[k], 0)); });
+    b.bowl.pending = Math.min(b.bowl.pending, r.bowl.pending);
+    for (const rid in b.runnerStats) {
+      const x = b.runnerStats[rid], y = r.runnerStats[rid] || {};
+      ADD_RS.forEach((k) => { x[k] = Math.min(num(x[k], 0), num(y[k], 0)); });
+    }
+    return b;
+  }
+  let refreshTimer = 0;
+  /** The save was replaced by a merged copy: settings and menus follow (on the next tick, never mid-handler). */
+  function adopted() {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => { applyAudioSettings(); applyGameSettings(); refreshMenus(); }, 0);
+  }
+  function adopt(next) {
+    if (!isObj(next)) return;
+    const before = contentKey(save);
+    save = next;
+    writeLocal();
+    if (contentKey(save) !== before) adopted();
+  }
+
+  /* ---------------------------------------------------------------- the hosted per-user store */
+  const BASE_KEY = 'myth_chase_base_v1';
+  let memBase = null;      // the base when localStorage throws
+  let bootCopy = null;     // the save this page started from (local or hot copy): the base before the first sync
+  function getBase() {
+    try { const t = window.localStorage.getItem(BASE_KEY); if (t) { const d = JSON.parse(t); if (isObj(d)) return normalize(d); } } catch (e) { /* memory below */ }
+    return memBase ? normalize(memBase) : null;
+  }
+  function setBase(copy) {
+    memBase = normalize(copy);
+    try { window.localStorage.setItem(BASE_KEY, JSON.stringify(memBase)); } catch (e) { /* kept in memory */ }
+  }
+
   const hosted = {
     state: 'idle', doc: null, readAnswered: false, reading: false, readTries: 0,
-    writing: false, dirty: false, soft: false, force: false, lastWrite: 0, timer: 0, knownRemote: 0,
+    writing: false, dirty: false, soft: false, force: false, again: false, lastWrite: 0, timer: 0, knownRemote: 0,
+    setFails: 0, failToast: false,
   };
   function withTimeout(p, ms) {
     return new Promise((resolve, reject) => {
@@ -1006,22 +1174,30 @@ window.G = window.G || {};
 
   async function connectHosted() {
     const c = window.claude;
-    if (!c || typeof c.use !== 'function') { hosted.state = 'off'; return; }
+    if (!c || typeof c.use !== 'function') { hostedOff(); return; }
     hosted.state = 'connecting';
     try {
-      const db = await c.use('db');
-      if (!db || typeof db.doc !== 'function') { hosted.state = 'off'; return; }
-      const user = await c.use('user');
-      if (!user || typeof user.id !== 'function') { hosted.state = 'off'; return; }
+      const [db, user] = await Promise.all([c.use('db'), c.use('user')]);
+      if (!db || typeof db.doc !== 'function' || !user || typeof user.id !== 'function') { hostedOff(); return; }
       const id = await user.id();
-      if (!id) { hosted.state = 'off'; return; }
+      if (!id) { hostedOff(); return; }
       hosted.doc = db.doc('data/users/' + id + '/save');
       hosted.state = 'ready';
       firstHostedRead();
     } catch (e) {
-      hosted.state = 'off';
+      hostedOff();
       warn('hosted save store unavailable; playing on the local copy', e && e.message);
     }
+  }
+  function hostedOff() { hosted.state = 'off'; noteStorage(); bootCredit(); }
+  /** Merges a copy read from the hosted store into ours; that copy becomes the base. */
+  function mergeRemote(data) {
+    if (!isObj(data) || !save) return;
+    syncTabs();
+    const base = getBase() || floorBase(bootCopy, data);
+    adopt(merge3(base, save, data));
+    setBase(data);
+    hosted.knownRemote = num(data.savedAt, 0);
   }
   /** Reads until the store answers for real; a cached not-found, a timeout or an error is not an answer. */
   function firstHostedRead() {
@@ -1029,28 +1205,32 @@ window.G = window.G || {};
     hosted.reading = true;
     withTimeout(hosted.doc.get(), 15000).then((snap) => {
       hosted.reading = false;
+      if (hosted.readAnswered) return;
       const exists = snapExists(snap);
-      const cached = snapCached(snap);
-      if (exists) {
-        const data = snapData(snap);
-        if (data) { hosted.knownRemote = num(data.savedAt, 0); adoptIfNewer(data); }
-      }
-      if (!cached) {
-        hosted.readAnswered = true;
-        // our copy is newer (or the store was empty): the hosted copy catches up now
-        if (!exists || num(save.savedAt, 0) > hosted.knownRemote) { hosted.dirty = true; hosted.force = true; }
-        pumpHosted();
-      } else retryHostedRead();
+      if (exists) { const data = snapData(snap); if (data) mergeRemote(data); }
+      if (snapCached(snap)) { retryHostedRead(); return; }
+      hosted.readAnswered = true;
+      noteStorage();
+      bootCredit();
+      // the hosted copy catches up with what was merged here (or is created)
+      if (!exists || contentKey(save) !== contentKey(getBase())) { hosted.dirty = true; hosted.force = true; }
+      pumpHosted(0);
     }, () => { hosted.reading = false; retryHostedRead(); });
   }
   function retryHostedRead() {
     hosted.readTries++;
+    noteStorage();
+    if (hosted.readTries >= 3) bootCredit();      // the store keeps failing: credit the bowl from what we have
     const wait = Math.min(60000, 2000 * Math.pow(2, Math.min(5, hosted.readTries - 1)));
     setTimeout(firstHostedRead, wait);
   }
   function pumpHosted(delay) {
     clearTimeout(hosted.timer);
     hosted.timer = setTimeout(flushHosted, Math.max(0, num(delay, 0)));
+  }
+  function hostedIdle() {
+    hosted.writing = false;
+    if (hosted.again || hosted.dirty || hosted.soft) { hosted.again = false; pumpHosted(0); }
   }
   async function flushHosted() {
     if (hosted.state !== 'ready' || !hosted.readAnswered) return;    // never write before the first read answered
@@ -1063,48 +1243,57 @@ window.G = window.G || {};
     hosted.writing = true;
     const wasDirty = hosted.dirty, wasSoft = hosted.soft;
     hosted.dirty = false; hosted.soft = false; hosted.force = false;
+    let stage = 'get';
     try {
-      // another device may have saved since we last looked: take its copy if it is newer than ours
-      try {
-        const snap = await withTimeout(hosted.doc.get(), 8000);
-        if (snapExists(snap) && !snapCached(snap)) {
-          const data = snapData(snap);
-          const at = num(data && data.savedAt, 0);
-          if (data && at !== hosted.knownRemote && at > num(save.savedAt, 0)) {
-            hosted.knownRemote = at;
-            adoptIfNewer(data);
-            hosted.writing = false;
-            return;
-          }
-        }
-      } catch (e) { /* the write below still goes ahead */ }
+      // re-read first: another device or tab may have saved since we last looked; merge its copy in
+      const snap = await withTimeout(hosted.doc.get(), 8000);
+      if (snapExists(snap)) { const data = snapData(snap); if (data) mergeRemote(data); }
+      stage = 'set';
       const payload = clone(save);
       await withTimeout(hosted.doc.set(payload), 20000);
+      setBase(payload);
       hosted.lastWrite = now();
       hosted.knownRemote = num(payload.savedAt, 0);
+      hosted.setFails = 0;
+      if (hosted.failToast) { hosted.failToast = false; noteStorage(); }
     } catch (e) {
+      if (stage === 'set' && ++hosted.setFails >= 3 && !hosted.failToast) {
+        hosted.failToast = true;
+        toast('Cloud save failed, retrying.');
+        noteStorage();
+      }
       hosted.dirty = hosted.dirty || wasDirty;
       hosted.soft = hosted.soft || wasSoft;
       hosted.lastWrite = now();
       pumpHosted(HOSTED_GAP_MS());
     }
-    hosted.writing = false;
-    if (hosted.again || hosted.dirty || hosted.soft) { hosted.again = false; pumpHosted(0); }
+    hostedIdle();
+  }
+  /** One read and merge outside the write path (the tab came back): resolves once merged, failed or skipped. */
+  function hostedPeek() {
+    if (hosted.state !== 'ready' || !hosted.readAnswered || hosted.writing) return Promise.resolve(false);
+    hosted.writing = true;
+    return withTimeout(hosted.doc.get(), 5000).then((snap) => {
+      if (snapExists(snap)) { const d = snapData(snap); if (d) mergeRemote(d); }
+      return true;
+    }, () => false).then((r) => { hostedIdle(); return r; });
   }
 
-  /** Takes another copy (hosted, hot or another tab) if its savedAt is later than ours. */
-  function adoptIfNewer(data) {
-    if (!isObj(data) || !save) return false;
-    if (num(data.savedAt, 0) <= num(save.savedAt, 0)) return false;
-    const keepPending = save.bowl ? save.bowl.pending : 0;
-    save = normalize(data);
-    // a bowl that filled here meanwhile is not lost to a copy that never saw it
-    if (keepPending > save.bowl.pending) save.bowl.pending = Math.min(keepPending, bowlCap());
-    writeLocal();
-    applyAudioSettings();
-    applyGameSettings();
-    refreshMenus();
-    return true;
+  /* ---------------------------------------------------------------- storage health (DESIGN §11.8) */
+  /** Nothing can keep progress: localStorage throws and the hosted store is off or keeps failing. */
+  function saveBlocked() {
+    if (localOk) return false;
+    return hosted.state === 'off' || (!hosted.readAnswered && hosted.readTries >= 3);
+  }
+  function noteStorage() {
+    if (!screensEl) return;
+    const on = saveBlocked();
+    screensEl.querySelectorAll('.nosave').forEach((n) => n.classList.toggle('hidden', !on));
+  }
+  function noSaveLine() {
+    const p = el('p', 'nosave' + (saveBlocked() ? '' : ' hidden'), "Progress can't be saved in this view.");
+    p.setAttribute('role', 'status');
+    return p;
   }
 
   /* ================================================================== */
@@ -1214,7 +1403,12 @@ window.G = window.G || {};
     const ids = (D().TEMPLE_ORDER || []).concat(save.met.map((rid) => 'oath_' + rid));
     return ids.some((id) => upgradeOf(id) && affordable(id));
   }
-  function buy(id) {
+  const lastBuy = { id: null, at: 0 };
+  function buy(id, ev) {
+    // a double-tap on Buy is one purchase (the second click of a browser double-click counts as one up to 450 ms)
+    const gap = performance.now() - lastBuy.at;
+    if (lastBuy.id === id && (gap < 250 || (ev && ev.detail >= 2 && gap < 450))) return null;
+    lastBuy.id = id; lastBuy.at = performance.now();
     if (!affordable(id)) { sfx('ui_deny'); return false; }
     const u = upgradeOf(id);
     const cost = priceOf(id);
@@ -1330,6 +1524,8 @@ window.G = window.G || {};
     if (leavers[prev] && prev !== id) { try { leavers[prev](); } catch (e) { warn('leave ' + prev, e); } }
     curScreen = id;
     curParams = params;
+    // a toast from the last screen would cover this one's footer (DESIGN §12.15)
+    if (prev !== id && fxEl) fxEl.querySelectorAll('.toast').forEach((t) => t.remove());
     for (const k in scr) scr[k].classList.toggle('on', k === id);
     if (appEl) appEl.setAttribute('data-screen', id);
     appEl.classList.toggle('in-run', !!RUN_SCREENS[id] || (id === 'settings' && !!params.inRun));
@@ -1384,13 +1580,16 @@ window.G = window.G || {};
     fxEl.appendChild(t);
     setTimeout(() => { if (t.parentNode) t.parentNode.removeChild(t); }, 2900);
   }
+  /** Arms on the first tap, confirms on a second tap 0.5 to 3 s later (a double-click or double-tap only arms). */
   function twoStep(btn, label, armedLabel, onConfirm) {
-    let armed = false, timer = 0;
+    let armed = false, timer = 0, armedAt = 0;
     const disarm = () => { armed = false; btn.textContent = label; btn.classList.remove('armed'); };
     btn.addEventListener('click', () => {
       if (!armed) {
-        armed = true; btn.textContent = armedLabel; btn.classList.add('armed'); click();
+        armed = true; armedAt = performance.now(); btn.textContent = armedLabel; btn.classList.add('armed'); click();
         clearTimeout(timer); timer = setTimeout(disarm, 3000);
+      } else if (performance.now() - armedAt < 500) {
+        // the second half of the arming gesture: stay armed, the 3 s timer keeps running
       } else { clearTimeout(timer); disarm(); onConfirm(); }
     });
   }
@@ -1442,6 +1641,7 @@ window.G = window.G || {};
     foot.appendChild(row);
     col.appendChild(foot);
     root.appendChild(col);
+    col.appendChild(noSaveLine());
     root.appendChild(el('div', 'version', 'v1'));
     updateTitleBits();
     startTitleLoop();
@@ -1589,8 +1789,43 @@ window.G = window.G || {};
   }
 
   function rideFromTitle() {
+    // in the artifact, wait a moment for the hosted save (a returning player skips the story and keeps the bank)
+    if (window.claude && !hosted.readAnswered && hosted.state !== 'off' && hosted.readTries < 3) { waitForSave(); return; }
+    rideNow();
+  }
+  function rideNow() {
     if (save && !save.story.introSeen) show('story', { then: 'run' });
     else startRun({});
+  }
+  const rideWait = { on: false, poll: 0, node: null };
+  /** 'Fetching your save...' with 'Play anyway' under RIDE, for up to 4 s; the title itself never waits. */
+  function waitForSave() {
+    if (rideWait.on) return;
+    const foot = scr.title && scr.title.querySelector('.title-foot');
+    if (!foot) { rideNow(); return; }
+    rideWait.on = true;
+    const line = el('div', 'fetch-line');
+    line.setAttribute('role', 'status');
+    line.appendChild(el('span', '', 'Fetching your save...'));
+    const b = button('Play anyway', 'ghost small', () => endRideWait(true));
+    b.setAttribute('data-action', 'play-anyway');
+    line.appendChild(b);
+    const ride = foot.querySelector('[data-action="ride"]');
+    foot.insertBefore(line, ride ? ride.nextSibling : null);
+    rideWait.node = line;
+    const t0 = now();
+    rideWait.poll = setInterval(() => {
+      if (curScreen !== 'title') { endRideWait(false); return; }
+      if (hosted.readAnswered || hosted.state === 'off' || hosted.readTries >= 3 || now() - t0 >= 4000) endRideWait(true);
+    }, 100);
+  }
+  function endRideWait(go) {
+    if (!rideWait.on) return;
+    rideWait.on = false;
+    clearInterval(rideWait.poll);
+    if (rideWait.node && rideWait.node.parentNode) rideWait.node.parentNode.removeChild(rideWait.node);
+    rideWait.node = null;
+    if (go && curScreen === 'title') rideNow();
   }
 
   /* ================================================================== */
@@ -1671,14 +1906,25 @@ window.G = window.G || {};
     msg.appendChild(el('b', '', fmtInt(n)));
     msg.appendChild(document.createTextNode(parts.slice(1).join(fmtInt(n))));
     card.appendChild(msg);
+    const note = el('p', 'note hidden');
+    card.appendChild(note);
     const b = button((D().OFFLINE && D().OFFLINE.button) || 'Collect', 'primary', () => {
-      collectBowl(b);
+      const got = collectBowl(b);
       show(p.back || 'title');
+      // another tab or device collected this bowl meanwhile (the 3-way merge emptied it)
+      if (!got && n >= 1) toast('Already collected on another device.');
     }, true);
     b.setAttribute('data-action', 'collect');
     card.appendChild(b);
     w.appendChild(card);
   };
+  /** A line on the open offline card (a toast would cover its Collect button). */
+  function offlineNote(text) {
+    const n = scr.offline && scr.offline.querySelector('.note');
+    if (!n) { toast(text); return; }
+    n.textContent = text;
+    n.classList.remove('hidden');
+  }
 
   /* ================================================================== */
   /* Settings (DESIGN §12.13)                                            */
@@ -1691,7 +1937,8 @@ window.G = window.G || {};
     card.appendChild(el('h2', '', 'Settings'));
     const s = settings();
     const changed = (key, val, live) => {
-      s[key] = val;
+      settings()[key] = val;     // the save may have been replaced by a merged copy since the screen opened
+      if (save) save.settingsAt = now();
       if (key === 'sfx' || key === 'music') applyAudioSettings();
       applyGameSettings();
       if (!live) commit(false);
@@ -1715,7 +1962,28 @@ window.G = window.G || {};
       const paint = () => inp.style.setProperty('--v', ((Number(inp.value) - min) / (max - min) * 100).toFixed(1) + '%');
       paint();
       inp.addEventListener('input', () => { const v = toVal(Number(inp.value)); out.textContent = show2(v); paint(); changed(key, v, true); });
-      inp.addEventListener('change', () => { changed(key, toVal(Number(inp.value)), false); if (key === 'sfx') sfx('coin'); });
+      inp.addEventListener('change', () => { if (swipe && swipe.vert) return; changed(key, toVal(Number(inp.value)), false); if (key === 'sfx') sfx('coin'); });
+      // touch: a mostly vertical move (or the page taking the pan) is a scroll, not a setting: put the value back
+      let swipe = null;
+      inp.addEventListener('pointerdown', (e) => { swipe = e.pointerType === 'touch' ? { v: inp.value, x: e.clientX, y: e.clientY, vert: false } : null; });
+      inp.addEventListener('pointermove', (e) => {
+        if (!swipe || swipe.vert) return;
+        if (Math.abs(e.clientY - swipe.y) - Math.abs(e.clientX - swipe.x) > 10) swipe.vert = true;
+      });
+      const swipeEnd = (e) => {
+        const sw = swipe;
+        if (!sw) return;
+        if (e.type === 'pointercancel') sw.vert = true;
+        setTimeout(() => {
+          if (swipe === sw) swipe = null;
+          if (!sw.vert || inp.value === sw.v) return;
+          inp.value = sw.v;
+          const v = toVal(Number(sw.v));
+          out.textContent = show2(v); paint(); changed(key, v, false);
+        }, 0);
+      };
+      inp.addEventListener('pointerup', swipeEnd);
+      inp.addEventListener('pointercancel', swipeEnd);
       box.appendChild(inp); box.appendChild(out);
       const r = row(label, '', box, true);
       return r;
@@ -1745,7 +2013,7 @@ window.G = window.G || {};
       b.setAttribute('aria-label', label);
       b.addEventListener('click', () => {
         click();
-        const v = !s[key];
+        const v = !settings()[key];
         b.classList.toggle('on', v);
         b.setAttribute('aria-checked', String(v));
         changed(key, v, false);
@@ -1774,6 +2042,7 @@ window.G = window.G || {};
     const back = button('Back', 'primary', () => { if (inRun) show('pause'); else show('title'); });
     back.setAttribute('data-action', 'back');
     acts.appendChild(back);
+    card.appendChild(noSaveLine());
     card.appendChild(acts);
     w.appendChild(card);
   };
@@ -1782,14 +2051,15 @@ window.G = window.G || {};
     const fresh = normalize(null);
     fresh.savedAt = Math.max(now(), num(save && save.savedAt, 0) + 1);
     fresh.lastSeen = now();
+    fresh.resetAt = now();       // a reset wins the 3-way merge over copies from before it
     save = fresh;
     writeLocal();
     hosted.dirty = true; hosted.force = true;
     pumpHosted();
     applyAudioSettings();
     applyGameSettings();
-    toast('The thread is spun anew.');
     show('title');
+    toast('The thread is spun anew.');
   }
 
   /* ================================================================== */
@@ -1920,9 +2190,10 @@ window.G = window.G || {};
         b.appendChild(coinIcon());
         b.appendChild(el('span', '', fmtInt(cost)));
         b.setAttribute('aria-label', 'Buy ' + u.name + ' level ' + (lv + 1) + ' for ' + fmtInt(cost) + ' drachmae');
-        b.addEventListener('click', () => {
-          if (buy(id)) { renderTemple(true); flashTile(id); }
-          else denyWiggle(b);
+        b.addEventListener('click', (ev) => {
+          const ok = buy(id, ev);
+          if (ok) { renderTemple(true); flashTile(id); }
+          else if (ok === false) denyWiggle(b);
         });
       }
       b.type = 'button';
@@ -1966,7 +2237,7 @@ window.G = window.G || {};
         b.appendChild(coinIcon());
         b.appendChild(el('span', '', fmtInt(cost)));
         b.setAttribute('aria-label', 'Swear ' + (levels[lv] ? levels[lv].name : 'the Oath') + ' for ' + runnerName(rid) + ' for ' + fmtInt(cost) + ' drachmae');
-        b.addEventListener('click', () => { if (buy(id)) renderTemple(true); else denyWiggle(b); });
+        b.addEventListener('click', (ev) => { const ok = buy(id, ev); if (ok) renderTemple(true); else if (ok === false) denyWiggle(b); });
       }
       b.type = 'button';
       right.appendChild(b);
@@ -2241,6 +2512,12 @@ window.G = window.G || {};
     top.appendChild(hud.dist);
     hud.chainInline = el('div', 'chain-inline chain-mini');
     top.appendChild(hud.chainInline);
+    // overlay layouts: Chain and Momentum ride in the top bar, off the road (strips keep them by the ability button)
+    hud.topBadges = el('div', 'badges top-badges');
+    hud.chainBadge2 = el('span', 'badge hidden');
+    hud.moBadge2 = el('span', 'badge mo hidden');
+    hud.topBadges.appendChild(hud.chainBadge2); hud.topBadges.appendChild(hud.moBadge2);
+    top.appendChild(hud.topBadges);
     hud.coins = el('div', 'hud-coins');
     hud.coins.appendChild(coinIcon());
     hud.coinsT = el('span', '', '0');
@@ -2302,9 +2579,9 @@ window.G = window.G || {};
       const cv = el('canvas');
       ic.appendChild(cv);
       const s = el('span', 'slot', sl);
-      ic.appendChild(s);
       const pips = el('div', 'pips');
-      w.appendChild(ic); w.appendChild(pips);
+      // the slot letter is a corner tab outside the icon box (it no longer sits on the weapon art)
+      w.appendChild(ic); w.appendChild(pips); w.appendChild(s);
       hud.weps.appendChild(w);
       hud.wepEls.push({ node: w, cv, slot: s, pips });
       hud.wepKeys.push('');
@@ -2502,13 +2779,13 @@ window.G = window.G || {};
     const ap = !!h.autopilot;
     if (hud.auto.classList.contains('on') !== ap) { hud.auto.classList.toggle('on', ap); hud.auto.setAttribute('aria-pressed', String(ap)); }
     const turn = num(h.turnings, run.turnings);
-    hud.chainBadge.classList.toggle('hidden', turn <= 0);
-    hud.moBadge.classList.toggle('hidden', turn <= 0);
+    [hud.chainBadge, hud.moBadge, hud.chainBadge2, hud.moBadge2].forEach((n) => n.classList.toggle('hidden', turn <= 0));
     if (turn > 0) {
       let cb = 1 + 0.1 * turn, mo = Math.min(0.5, 0.05 * turn);
       try { if (D().chainBounty) cb = D().chainBounty(turn); if (D().momentum) mo = D().momentum(turn); } catch (e) { /* fallback */ }
-      setText(hud.chainBadge, 'Chain ' + fmtMult(cb));
-      setText(hud.moBadge, 'Momentum +' + Math.round(mo * 100) + '%');
+      const ct = 'Chain ' + fmtMult(cb), mt = 'Momentum +' + Math.round(mo * 100) + '%';
+      setText(hud.chainBadge, ct); setText(hud.chainBadge2, ct);
+      setText(hud.moBadge, mt); setText(hud.moBadge2, mt);
     }
   }
 
@@ -2550,7 +2827,7 @@ window.G = window.G || {};
   }
   function resetRun(cfg) {
     clearTimeout(run.skipTimer); clearTimeout(run.betrayalTimer); clearTimeout(run.abandonTimer);
-    run.active = true; run.ended = false; run.cfg = cfg;
+    run.active = true; run.ended = false; run.cfg = cfg; run.id = newId();
     const start = (cfg && cfg.startRunner) || FIRST();
     run.chain = [start];
     run.segs = [{ id: start, from: 0, to: null, kills0: 0 }];
@@ -2587,6 +2864,7 @@ window.G = window.G || {};
       return false;
     }
     const cfg = buildRunConfig();
+    const firstRun = num(save.stats.runs, 0) === 0;
     resetRun(cfg);
     runnerStat(cfg.startRunner).driven++;
     commit(false);
@@ -2603,11 +2881,23 @@ window.G = window.G || {};
     musicState({ runnerId: cfg.startRunner, leg: 1 });
     renderHud(pollHud());
     startHudPoll();
+    if (firstRun) controlsHint();
     if (opts.opening) {
       const op = (D().STORY && D().STORY.opening) || { who: FIRST(), line: 'Run now. Weep later.' };
       speech(op.who || FIRST(), op.line);
     }
     return true;
+  }
+  /** The very first run: how to steer, over the canvas for 3.5 s (it fades; under reduced motion it just goes). */
+  function controlsHint() {
+    if (!hudEl) return;
+    hudEl.querySelectorAll('.ctl-hint').forEach((n) => n.remove());
+    let coarse = false;
+    try { coarse = window.matchMedia('(pointer: coarse)').matches; } catch (e) { coarse = false; }
+    const t = el('div', 'ctl-hint', (coarse ? 'Drag anywhere to steer' : 'Arrows / WASD or drag to steer') + ' \u00b7 weapons fire on their own');
+    t.setAttribute('role', 'status');
+    hudEl.appendChild(t);
+    setTimeout(() => { if (t.parentNode) t.parentNode.removeChild(t); }, 3500);
   }
   /** Core raised a run hook without the UI starting the run (a debug path): adopt it. */
   function ensureRun() {
@@ -2778,7 +3068,9 @@ window.G = window.G || {};
   }
 
   /* ---------------------------------------------------------------- level-up (§12.6) */
-  const lu = { choices: [], openedAt: 0, autoTimer: 0, picked: false, due: false };
+  const lu = { choices: [], openedAt: 0, autoTimer: 0, picked: false, due: false, downAt: 0 };
+  /** A pointer click counts only if its press began after the cards appeared (a thumb held while steering does not pick); keys always count. */
+  const freshPress = (ev) => !ev || ev.detail === 0 || lu.downAt > lu.openedAt;
   const LOCK_MS = () => 1000 * num(D().LEVELUP && D().LEVELUP.inputLockSec, 0.35);
   function openLevelUp(choices) {
     lu.choices = Array.isArray(choices) ? choices.slice() : [];
@@ -2870,21 +3162,31 @@ window.G = window.G || {};
     const n = takeAmount();
     return { kind: 'coins', id: 'take_drachmae', skip: true, amount: n, level: 0, rarity: 'common', title: 'Take drachmae', desc: '+' + n + ' drachmae' };
   }
+  /** Cards side by side when they fit across the safe area; short landscape screens get the compact row. */
   function cardsWide(n) {
-    const w = appEl.clientWidth, h = appEl.clientHeight;
-    return w >= n * 232 + 24 && h >= 520;
+    let w = appEl.clientWidth;
+    try { const cs = getComputedStyle(scr.levelup); w -= num(parseFloat(cs.paddingLeft), 12) + num(parseFloat(cs.paddingRight), 12) - 24; } catch (e) { /* the plain width */ }
+    // phones on their side (short): the compact row's cards share the width down to 176 px each, so an
+    // iPhone in Safari landscape (notch insets both sides) still gets the row instead of a scrolling column
+    const per = appEl.clientHeight < 520 ? 176 : 232;
+    return w >= n * per + 24;
+  }
+  function cardsClass(n) {
+    if (!cardsWide(n)) return 'cards';
+    return 'cards row' + (appEl.clientHeight < 520 ? ' compact' : '');
   }
   function renderLevelUp(root, keepLock) {
     clear(root);
     clearTimeout(lu.autoTimer);
     if (!keepLock) lu.openedAt = now();
+    if (!root._downHook) { root._downHook = true; root.addEventListener('pointerdown', () => { lu.downAt = now(); }, true); }
     const h = pollHud();
     const head = el('div', 'lu-head');
     head.appendChild(el('h2', '', lu.due ? 'Betrayer\u2019s Due' : 'Level Up'));
     if (lu.due) head.appendChild(el('div', 'due', 'A free card for the new driver, rare or better'));
     else head.appendChild(el('div', 'muted', 'Level ' + Math.max(1, Math.floor(num(h && h.level, 1))) + ': choose one'));
     root.appendChild(head);
-    const cards = el('div', 'cards' + (cardsWide(lu.choices.length) ? ' row' : ''));
+    const cards = el('div', cardsClass(lu.choices.length));
     cards.setAttribute('role', 'list');
     const R = D().RARITY || {};
     const autoOn = !!gameCall('getAutopilot');
@@ -2899,7 +3201,7 @@ window.G = window.G || {};
       card.setAttribute('data-choice', String(i));
       card.setAttribute('aria-label', info.name + ', ' + info.lv + ', ' + (rar.label || '') + ': ' + info.desc);
       const ic = el('div', 'ic');
-      ic.appendChild(iconCanvas(info.kind, info.id, big ? 96 : 64));
+      ic.appendChild(iconCanvas(info.kind, info.id, big && !cards.classList.contains('compact') ? 96 : 64));
       card.appendChild(ic);
       const tx = el('div', 'tx');
       tx.appendChild(el('div', 'nm', info.name));
@@ -2909,7 +3211,7 @@ window.G = window.G || {};
       card.appendChild(el('span', 'rr', rar.label || ''));
       card.appendChild(el('span', 'key', String(i + 1)));
       if (i === autoIdx) card.appendChild(ringSvg('cd'));
-      card.addEventListener('click', () => pickCard(i));
+      card.addEventListener('click', (ev) => { if (freshPress(ev)) pickCard(i); });
       cards.appendChild(card);
     });
     root.appendChild(cards);
@@ -2918,12 +3220,12 @@ window.G = window.G || {};
     const rr = el('button', 'btn' + (n > 0 ? '' : ' off'), fmtD((D().LEVELUP && D().LEVELUP.rerollText) || 'Reroll ({n})', { n }));
     rr.type = 'button';
     rr.setAttribute('data-action', 'reroll');
-    rr.addEventListener('click', doReroll);
+    rr.addEventListener('click', (ev) => { if (freshPress(ev)) doReroll(); });
     foot.appendChild(rr);
     const tk = el('button', 'btn ghost', fmtD((D().LEVELUP && D().LEVELUP.takeCoinsText) || 'Take +{n} drachmae', { n: fmtInt(takeAmount()) }));
     tk.type = 'button';
     tk.setAttribute('data-action', 'take');
-    tk.addEventListener('click', doTake);
+    tk.addEventListener('click', (ev) => { if (freshPress(ev)) doTake(); });
     foot.appendChild(tk);
     root.appendChild(foot);
     if (autoIdx >= 0) {
@@ -2951,6 +3253,7 @@ window.G = window.G || {};
       lu.choices = r.slice();
       run.rerolls = typeof r.rerolls === 'number' ? r.rerolls : Math.max(0, run.rerolls - 1);
       click();
+      lu.openedAt = now() - LOCK_MS() + 300;      // the lock re-arms for 300 ms: a double-tap spends one reroll
     } else { run.rerolls = 0; sfx('ui_deny'); }
     renderLevelUp(scr.levelup, true);
   }
@@ -3013,6 +3316,9 @@ window.G = window.G || {};
     const card = panel('ho');
     card.setAttribute('role', 'dialog');
     const mid = el('div', 'mid');
+    // two flows: the story (portraits, lines, curse, caption) and the kit; side by side on short landscape screens
+    const colA = el('div', 'ho-col ho-story'), colB = el('div', 'ho-col ho-kit');
+    mid.appendChild(colA); mid.appendChild(colB);
     const pors = el('div', 'pors');
     const big = portraitCanvas(to, phone ? 64 : 96, phone ? 64 : 96, null, 'big');
     if (phone) { big.style.width = '64px'; big.style.height = '64px'; }
@@ -3022,7 +3328,7 @@ window.G = window.G || {};
     fallen.appendChild(fc);
     if (phone) { fallen.style.width = '64px'; fallen.style.height = '64px'; fc.style.width = '64px'; fc.style.height = '64px'; }
     pors.appendChild(fallen);
-    mid.appendChild(pors);
+    colA.appendChild(pors);
     const rTo = runnerOf(to);
     const lines = el('div', 'lines');
     const freed = (info.lines && info.lines.freed) || (rTo && rTo.lines && rTo.lines.freed) || '';
@@ -3034,12 +3340,18 @@ window.G = window.G || {};
       q.appendChild(el('span', 'who', runnerName(to)));
       lines.appendChild(q);
     });
-    mid.appendChild(lines);
+    colA.appendChild(lines);
+    // the first Turning ever: the line that explains the whole betrayal loop goes before the kit, above the fold
+    if (first) {
+      const cu = el('div', 'curse', STORYT('curse', ''));
+      cu.appendChild(el('span', 'by', '\u2014 ' + STORYT('curseBy', 'Atropos')));
+      colA.appendChild(cu);
+    }
     const HO = D().HANDOFF || {};
     const cap = el('div', 'cap');
     cap.appendChild(el('span', 'f', fmtD(HO.captionFalls || '{NAME} FALLS.', { NAME: runnerName(from).toUpperCase() })));
     cap.appendChild(document.createTextNode(fmtD(HO.captionTakes || '{NAME} TAKES THE REINS.', { NAME: runnerName(to).toUpperCase() })));
-    mid.appendChild(cap);
+    colA.appendChild(cap);
     // the new kit, slot by slot (DESIGN §5.2)
     const kit = el('div', 'kit');
     const lv = slotLevels(h);
@@ -3074,7 +3386,7 @@ window.G = window.G || {};
       row.appendChild(t);
       kit.appendChild(row);
     });
-    mid.appendChild(kit);
+    colB.appendChild(kit);
     const tr = el('div', 'trait-row');
     const tcell = (k, name, desc) => {
       const c = el('button', 'tcell');
@@ -3088,21 +3400,16 @@ window.G = window.G || {};
     };
     if (rTo && rTo.trait) tcell('TRAIT', rTo.trait.name, rTo.trait.desc);
     if (rTo && rTo.ability) tcell('ABILITY', rTo.ability.name, rTo.ability.desc);
-    mid.appendChild(tr);
+    colB.appendChild(tr);
     let chain = 1 + 0.1 * run.turnings, mo = Math.min(0.5, 0.05 * run.turnings);
     try { if (D().chainBounty) chain = D().chainBounty(run.turnings); if (D().momentum) mo = D().momentum(run.turnings); } catch (e) { /* fallback */ }
-    mid.appendChild(el('div', 'carry', fmtD(HO.summary || 'Lv {level} \u00b7 {blessings} blessings \u00b7 {coins} drachmae \u00b7 Chain \u00d7{chain} \u00b7 Momentum +{momentum}%', {
+    colB.appendChild(el('div', 'carry', fmtD(HO.summary || 'Lv {level} \u00b7 {blessings} blessings \u00b7 {coins} drachmae \u00b7 Chain \u00d7{chain} \u00b7 Momentum +{momentum}%', {
       level: Math.max(1, Math.floor(num(h && h.level, 1))),
       blessings: h && Array.isArray(h.blessings) ? h.blessings.length : 0,
       coins: fmtInt(h && h.coins),
       chain: (Math.round(chain * 10) / 10).toFixed(1),
       momentum: Math.round(mo * 100),
     }).replace(/(^|[^\d,.])1 blessings\b/, (m, pre) => pre + '1 blessing')));
-    if (first) {
-      const cu = el('div', 'curse', STORYT('curse', ''));
-      cu.appendChild(el('span', 'by', '\u2014 ' + STORYT('curseBy', 'Atropos')));
-      mid.appendChild(cu);
-    }
     card.appendChild(mid);
     const pin = el('div', 'pin');
     const b = button(HO.button || 'TAKE THE REINS', 'primary', () => confirmHandoff());
@@ -3238,27 +3545,46 @@ window.G = window.G || {};
       breakdown: isObj(result.breakdown) ? result.breakdown : null,
       spans: Array.isArray(result.chainSpans) ? result.chainSpans : null,
       quit: run.abandoning || result.killedBy === 'quit' || result.reason === 'quit',
+      id: run.id,
     };
+    if (save) save.pendingRun = null;      // every ending, abandon included, banks the run below
     const summary = applyRunToSave(r);
     resetHud();
     run.lastResults = { r, summary };
     show('results', run.lastResults);
   }
-  function applyRunToSave(r) {
+  /**
+   * Banks a finished (or cut-short) run: drachmae, stats, a recentRuns entry with the run's id, bests, met.
+   * A run already banked under the same id (cut short on another page, then finished here) adds only the rest.
+   */
+  function bankRun(r) {
     const st = save.stats;
-    const best = { distance: r.distance > st.bestDistance && r.distance > 0, legs: r.legs > st.bestLegs, chain: r.chain.length > st.longestChain && r.chain.length > 1 };
-    save.bank += r.coins;
-    st.runs += 1;
-    save.runsPlayed = Math.max(save.runsPlayed + 1, st.runs);
-    st.kills += r.kills;
+    const id = r.id || newId();
+    const minutes = Math.round(num(r.timeSec, 0) / 6) / 10;
+    const prev = save.recentRuns.find((e) => e.id === id);
+    if (prev) {
+      save.bank += Math.max(0, r.coins - prev.drachmae);
+      prev.drachmae = Math.max(prev.drachmae, r.coins);
+      prev.minutes = Math.max(prev.minutes, minutes);
+    } else {
+      save.bank += r.coins;
+      st.runs += 1;
+      save.runsPlayed = Math.max(save.runsPlayed + 1, st.runs);
+      st.kills += r.kills;
+      save.recentRuns.push({ id, drachmae: r.coins, minutes });
+      save.recentRuns = save.recentRuns.slice(-num(OFF().recentRuns, 5));
+    }
     st.bestDistance = Math.max(st.bestDistance, Math.round(r.distance));
     st.bestLegs = Math.max(st.bestLegs, r.legs);
     st.longestChain = Math.max(st.longestChain, r.chain.length);
     st.mostTurnings = Math.max(st.mostTurnings, r.chain.length - 1);
-    save.recentRuns.push({ drachmae: r.coins, minutes: Math.round(r.timeSec / 6) / 10 });
-    save.recentRuns = save.recentRuns.slice(-num(OFF().recentRuns, 5));
-    if (!save.bestRun || r.distance > save.bestRun.distance) save.bestRun = { distance: Math.round(r.distance), minutes: Math.round(r.timeSec / 6) / 10, drachmae: r.coins, chain: r.chain.slice() };
-    r.chain.forEach((id) => { if (save.met.indexOf(id) < 0 && (!D().RUNNERS || D().RUNNERS[id])) save.met.push(id); });
+    if (!save.bestRun || r.distance > save.bestRun.distance) save.bestRun = { distance: Math.round(r.distance), minutes, drachmae: r.coins, chain: r.chain.slice() };
+    r.chain.forEach((rid) => { if (save.met.indexOf(rid) < 0 && (!D().RUNNERS || D().RUNNERS[rid])) save.met.push(rid); });
+  }
+  function applyRunToSave(r) {
+    const st = save.stats;
+    const best = { distance: r.distance > st.bestDistance && r.distance > 0, legs: r.legs > st.bestLegs, chain: r.chain.length > st.longestChain && r.chain.length > 1 };
+    bankRun(r);
     const newly = r.chain.filter((id, i) => run.startMet.indexOf(id) < 0 && r.chain.indexOf(id) === i);
     // segments: who drove which stretch
     let segs = run.segs.slice();
@@ -3394,7 +3720,9 @@ window.G = window.G || {};
     if (!appEl) return;
     const w = appEl.clientWidth || window.innerWidth || 400;
     const h = appEl.clientHeight || window.innerHeight || 800;
-    const strips = w < num(D().UI && D().UI.stripsBelowWidth, 600) || w / Math.max(1, h) < 1;
+    // a small phone on its side (iPhone SE: 568 x 320) keeps the overlaid HUD: strips there would leave the road 144 px tall
+    const shortLand = h < 480 && w / Math.max(1, h) >= 1.3;
+    const strips = (w < num(D().UI && D().UI.stripsBelowWidth, 600) && !shortLand) || w / Math.max(1, h) < 1;
     const mode = strips ? 'strips' : 'overlay';
     appEl.classList.toggle('strips', strips);
     appEl.classList.toggle('overlay-mode', !strips);
@@ -3404,7 +3732,7 @@ window.G = window.G || {};
     if (changed && hud.bossLabel) requestAnimationFrame(fitBossLabel);
     if (curScreen === 'levelup') {
       const c = scr.levelup.querySelector('.cards');
-      if (c && c.classList.contains('row') !== cardsWide(lu.choices.length)) renderLevelUp(scr.levelup, true);
+      if (c && c.className !== cardsClass(lu.choices.length)) renderLevelUp(scr.levelup, true);
     }
     if (curScreen === 'results') {
       const c = scr.results.querySelector('.chainbox');
@@ -3482,23 +3810,156 @@ window.G = window.G || {};
   /* ================================================================== */
   /* Sound unlock on the first gesture                                   */
   /* ================================================================== */
+  // iOS starts WebAudio only inside touchend or click, and a call, Siri or the lock screen can leave the context
+  // 'interrupted' or 'suspended' later: every gesture tries again until it runs (unlock() is cheap once running).
   const UNLOCK_EVENTS = ['pointerdown', 'touchend', 'keydown', 'click'];
-  function unlockAudio() {
-    try { if (G.SFX && typeof G.SFX.unlock === 'function') G.SFX.unlock(); } catch (e) { /* ignore */ }
-    applyAudioSettings();
-    let done = true;
-    try { if (G.SFX && typeof G.SFX.isUnlocked === 'function') done = !!G.SFX.isUnlocked(); } catch (e) { done = true; }
-    if (done) UNLOCK_EVENTS.forEach((ev) => window.removeEventListener(ev, unlockAudio, true));
+  function audioRunning() {
+    try {
+      if (!G.SFX || typeof G.SFX.isUnlocked !== 'function' || !G.SFX.isUnlocked()) return false;
+      const st = typeof G.SFX._state === 'function' ? G.SFX._state() : null;
+      return !st || st.state === undefined || st.state === 'running';
+    } catch (e) { return true; }
+  }
+  function unlockAudio(e) {
+    try {
+      if (!G.SFX || typeof G.SFX.unlock !== 'function') return;
+      if (document.visibilityState === 'hidden') return;
+      const first = typeof G.SFX.isUnlocked === 'function' ? !G.SFX.isUnlocked() : false;
+      // a finger going down is not an audio gesture on iOS: make the context on its touchend instead
+      if (first && e && e.type === 'pointerdown' && e.pointerType && e.pointerType !== 'mouse') return;
+      if (!first && audioRunning()) return;
+      G.SFX.unlock();
+      if (first) applyAudioSettings();
+    } catch (err) { /* audio is optional */ }
+  }
+
+  /* ================================================================== */
+  /* iPhone: viewport, touch guards, audio session, Home Screen app      */
+  /* ================================================================== */
+  // iOS reports the new size late after a rotation or a toolbar change: measure now and again a little later.
+  let dvhOk = true;
+  try { dvhOk = !!(window.CSS && CSS.supports && CSS.supports('height', '100dvh')); } catch (e) { dvhOk = true; }
+  let remeasureTimers = [];
+  function measureViewport() {
+    if (dvhOk) return;
+    try {
+      const h = Math.round(window.innerHeight || document.documentElement.clientHeight || 0);
+      if (h > 0) {
+        document.documentElement.style.setProperty('--app-h', h + 'px');
+        document.documentElement.classList.add('app-h');
+      }
+    } catch (e) { /* the CSS fallbacks stand */ }
+  }
+  function remeasure() {
+    measureViewport();
+    onResize();
+    remeasureTimers.forEach(clearTimeout);
+    remeasureTimers = [120, 350, 800].map((ms) => setTimeout(() => { measureViewport(); onResize(); }, ms));
+  }
+  /** Where a touch began: true when it can scroll something (a screen, the hand-off story, a slider). */
+  let touchScrolls = false, lastCanvasTouchEnd = 0, lastPointerTouch = false;
+  function scrollableFrom(node) {
+    for (let n = node; n && n !== document.body && n !== document.documentElement; n = n.parentNode) {
+      if (n.nodeType !== 1) continue;
+      const tag = n.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (n === canvasEl) return false;
+      if (n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1) {
+        let oy = '', ox = '';
+        try { const cs = getComputedStyle(n); oy = cs.overflowY; ox = cs.overflowX; } catch (e) { /* ignore */ }
+        if (/(auto|scroll)/.test(oy) || /(auto|scroll)/.test(ox)) return true;
+      }
+    }
+    return false;
+  }
+  function installTouchGuards() {
+    const opt = { passive: false };
+    const stop = (e) => { try { if (e.cancelable) e.preventDefault(); } catch (x) { /* ignore */ } };
+    // Safari's own pinch gestures (iOS ignores user-scalable=no)
+    ['gesturestart', 'gesturechange', 'gestureend'].forEach((ev) => document.addEventListener(ev, stop, opt));
+    document.addEventListener('touchstart', (e) => {
+      touchScrolls = scrollableFrom(e.target);
+      if (e.touches && e.touches.length > 1) touchScrolls = false;     // two fingers never zoom the page
+    }, { passive: true });
+    // no rubber-band scroll of the page: only a touch that began on something scrollable may move it
+    document.addEventListener('touchmove', (e) => {
+      if (!touchScrolls || (e.touches && e.touches.length > 1) || (typeof e.scale === 'number' && e.scale !== 1)) stop(e);
+    }, opt);
+    // a quick second tap on the road never zooms (taps on buttons are left alone)
+    document.addEventListener('touchend', (e) => {
+      if (e.target !== canvasEl) return;
+      const t = Date.now();
+      if (t - lastCanvasTouchEnd < 320) stop(e);
+      lastCanvasTouchEnd = t;
+    }, opt);
+    document.addEventListener('dblclick', stop, opt);
+    document.addEventListener('pointerdown', (e) => { lastPointerTouch = e.pointerType === 'touch' || e.pointerType === 'pen'; }, { capture: true, passive: true });
+    // no long-press callout or menu on a phone (sliders keep theirs)
+    document.addEventListener('contextmenu', (e) => {
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+      if (lastPointerTouch) stop(e);
+    }, opt);
+    document.addEventListener('selectstart', (e) => {
+      const t = e.target;
+      if (t && t.nodeType === 1 && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+      stop(e);
+    }, opt);
+  }
+  /** iOS 17+: game sound mixes with the player's music and follows the ring/silent switch. */
+  function setAudioSession() {
+    try {
+      const s = navigator.audioSession;
+      if (s && (s.type === 'auto' || !s.type)) s.type = 'ambient';
+    } catch (e) { /* not on this browser */ }
+  }
+  /** The offline service worker: only for the page served top-level from its own https site (or localhost). */
+  function registerServiceWorker() {
+    try {
+      if (window.top !== window.self) return;            // inside the claude.ai artifact frame: never
+      const loc = window.location;
+      // http only on this machine, and only when asked (?sw=1): a worker that has claimed a local test page
+      // serves its reloads itself, so page.route() file swaps in the self-tests would never be seen
+      const local = loc.protocol === 'http:' && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(loc.hostname) && /[?&]sw=1(&|$)/.test(loc.search || '');
+      if (loc.protocol !== 'https:' && !local) return;
+      if (!('serviceWorker' in navigator)) return;
+      const go = () => {
+        try {
+          const p = navigator.serviceWorker.register('sw.js', { scope: './', updateViaCache: 'none' });
+          if (p && p.catch) p.catch((e) => warn('service worker not registered', e && e.message));
+        } catch (e) { /* storage blocked */ }
+      };
+      if (document.readyState === 'complete') setTimeout(go, 1200);
+      else window.addEventListener('load', () => setTimeout(go, 1200), { once: true });
+    } catch (e) { /* not available here */ }
+  }
+  function onPageShow(e) {
+    remeasure();
+    // back from the bfcache (iOS app switcher, back/forward): come back to the pause screen, not a fight
+    if (e && e.persisted && run.active && curScreen === 'run') pauseFromUi();
+  }
+  function setupPhone() {
+    measureViewport();
+    try { installTouchGuards(); } catch (e) { warn('touch guards', e); }
+    setAudioSession();
+    window.addEventListener('orientationchange', remeasure);
+    window.addEventListener('resize', measureViewport);
+    window.addEventListener('pageshow', onPageShow);
+    try { if (window.visualViewport) window.visualViewport.addEventListener('resize', remeasure); } catch (e) { /* ignore */ }
+    try { if (window.navigator.standalone === true) document.documentElement.classList.add('standalone'); } catch (e) { /* ignore */ }
+    registerServiceWorker();
   }
 
   /* ================================================================== */
   /* Clock: lastSeen every 10 s, live bowl on menus, visibility          */
   /* ================================================================== */
   const clock = { lastSeenAt: 0, lastLive: 0 };
+  /** The away credit waits for the save to be known (CONTRACT: Offline earnings); `wait` covers a re-read on return. */
+  const away = { done: false, wait: false, timer: 0 };
   function bowlTick(force) {
     if (!save) return;
     const t = now();
-    if (document.visibilityState === 'hidden') { clock.lastLive = t; return; }
+    if (document.visibilityState === 'hidden' || !away.done || away.wait) { clock.lastLive = t; return; }
     if (t < save.lastSeen) { save.lastSeen = t; clock.lastSeenAt = t; clock.lastLive = t; softCommit(); return; }
     // a long silent gap while "visible" (the machine slept): that was time away
     if (save.lastSeen && t - save.lastSeen > 30000) {
@@ -3506,7 +3967,8 @@ window.G = window.G || {};
       clock.lastSeenAt = t; clock.lastLive = t;
       if (add > 0 && bowlWhole() >= 1) offerOfflineCard();
     }
-    const liveScreen = MENU[curScreen] && curScreen !== 'story' && !run.active;
+    // the offline card shows a fixed amount, so the bowl does not fill under it
+    const liveScreen = MENU[curScreen] && curScreen !== 'story' && curScreen !== 'offline' && !run.active;
     if (liveScreen && clock.lastLive && holdBowlLock()) {
       const dtMin = Math.min(2000, Math.max(0, t - clock.lastLive)) / 60000;
       const add = bowlCredit(dtMin, true);
@@ -3522,33 +3984,90 @@ window.G = window.G || {};
     else if (curScreen === 'temple') templeBowl();
   }
   function offerOfflineCard() {
-    if (run.active || !MENU[curScreen] || curScreen === 'offline' || curScreen === 'story') return;
+    if (run.active || rideWait.on || !MENU[curScreen] || curScreen === 'offline' || curScreen === 'story') return false;
     show('offline', { back: curScreen === 'results' && !run.lastResults ? 'title' : curScreen });
+    return true;
+  }
+  /**
+   * The boot credit, once the save is known: after the first hosted read answered, the store is off or keeps
+   * failing, or 8 s passed with a local copy to credit from. Banks a run cut short first (CONTRACT pendingRun).
+   */
+  function bootCredit() {
+    if (away.done || !save || !started) return;
+    away.done = true;
+    clearTimeout(away.timer);
+    const cut = bankPendingRun();
+    const add = creditAway();
+    clock.lastSeenAt = now(); clock.lastLive = now();
+    const card = add > 0 && bowlWhole() >= 1 && offerOfflineCard();
+    if (!card) refreshMenus();
+    if (cut) {
+      const msg = 'Your last ride was cut short: +' + fmtInt(cut.coins) + ' drachmae banked';
+      if (card) offlineNote(msg); else toast(msg);
+    }
+  }
+  /** While run.active, a hide or pagehide stores the run so far (CONTRACT pendingRun); finishRun clears it. */
+  function storePendingRun() {
+    if (!run.active || run.ended || !save) return false;
+    pollHud();
+    const r = resultFromHud();
+    save.pendingRun = { id: run.id || (run.id = newId()), coins: Math.floor(r.coins), distance: r.distance, timeSec: r.timeSec, kills: r.kills, legs: r.legs, level: r.level, chain: r.chain, at: now() };
+    save.savedAt = Math.max(now(), num(save.savedAt, 0) + 1);
+    return true;
+  }
+  /** Banks a stored pendingRun as a quit, once (its id goes into recentRuns). Returns { coins } or null. */
+  function bankPendingRun() {
+    const p = save && save.pendingRun;
+    if (!p) return null;
+    if (run.active && p.id === run.id) return null;          // this page's own run, still going
+    save.pendingRun = null;
+    if (save.recentRuns.some((e) => e.id === p.id)) { commit(true); return null; }
+    const coins = Math.max(0, Math.floor(num(p.coins, 0)));
+    bankRun({ id: p.id, coins, distance: p.distance, timeSec: p.timeSec, kills: p.kills, legs: p.legs, chain: p.chain.length ? p.chain : [FIRST()] });
+    commit(true);
+    return { coins };
+  }
+  /** The page is going away or into the background: keep what can be kept, at once. */
+  function saveOnHide() {
+    if (away.done && !away.wait) save.lastSeen = now();
+    const pr = storePendingRun();
+    writeLocal();
+    hosted.soft = true;
+    if (pr) hosted.dirty = true;
+    // in the sandbox the hosted copy is the only one: a change still waiting out the 20 s gap goes now
+    if (hosted.dirty || hosted.soft) { hosted.force = true; flushHosted(); }
+    releaseBowlLock();
   }
   function onVisibility() {
     if (!save) return;
     if (document.visibilityState === 'hidden') {
-      save.lastSeen = now();
-      writeLocal();
-      hosted.soft = true;
-      pumpHosted();
-      releaseBowlLock();
+      saveOnHide();
+      // come back to the pause screen, not to a fight already under way
+      if (run.active && curScreen === 'run') pauseFromUi();
     } else {
-      const add = creditAway();
       clock.lastSeenAt = now(); clock.lastLive = now();
-      if (add > 0 && bowlWhole() >= 1) offerOfflineCard();
-      else refreshMenus();
+      if (!away.done) return;                       // the boot credit still waits for the save
+      if (syncTabs()) adopted();
+      away.wait = true;
+      // another device may have played meanwhile: read and merge before crediting the time away
+      hostedPeek().then(() => {
+        away.wait = false;
+        const add = creditAway();
+        clock.lastSeenAt = now(); clock.lastLive = now();
+        if (!(add > 0 && bowlWhole() >= 1 && offerOfflineCard())) refreshMenus();
+      });
     }
   }
   function onPageHide() {
     if (!save) return;
-    save.lastSeen = now();
-    writeLocal();
-    releaseBowlLock();
+    saveOnHide();
+    // iOS may freeze or kill the page from here: come back paused, never mid-fight
+    if (run.active && curScreen === 'run') pauseFromUi();
   }
   function onStorage(e) {
-    if (!e || e.key !== SAVE_KEY() || !e.newValue || run.active) return;
-    try { adoptIfNewer(JSON.parse(e.newValue)); } catch (err) { /* ignore a torn write */ }
+    if (!e || !save) return;
+    if (e.key !== null && e.key !== SAVE_KEY()) return;
+    if (syncTabs()) adopted();
   }
 
   /* ================================================================== */
@@ -3566,6 +4085,7 @@ window.G = window.G || {};
     applyAudioSettings();
     applyGameSettings();
     UNLOCK_EVENTS.forEach((ev) => window.addEventListener(ev, unlockAudio, true));
+    setupPhone();
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
@@ -3576,7 +4096,7 @@ window.G = window.G || {};
     try { if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { iconCache.clear(); if (curScreen === 'title') titleArt.cw = 0; }); } catch (e) { /* ignore */ }
     applyLayout();
     show('title');
-    // hot reload: snapshot the save, and start from the hot copy when it is newer
+    // hot reload: snapshot the save, and merge the hot copy in at start
     const hot = window.claude && window.claude.hot;
     try { if (hot && typeof hot.snapshot === 'function') hot.snapshot(() => save); } catch (e) { /* optional */ }
     const go = (data) => { if (started) return; started = true; start(data); };
@@ -3589,13 +4109,13 @@ window.G = window.G || {};
     setInterval(() => bowlTick(false), 1000 * num(OFF().liveTickSec, 1));
   }
   function start(hotData) {
-    if (isObj(hotData) && num(hotData.savedAt, 0) > num(save.savedAt, 0)) { save = normalize(hotData); writeLocal(); applyAudioSettings(); applyGameSettings(); }
-    const add = creditAway();
+    // the hot copy and ours share no known base: old data merges as a max, nothing is counted twice
+    if (isObj(hotData) && num(hotData.savedAt, 0) > 0) adopt(merge3(floorBase(save, hotData), save, hotData));
+    bootCopy = clone(save);
     clock.lastSeenAt = now(); clock.lastLive = now();
-    if (curScreen === 'title') {
-      if (bowlWhole() >= 1 && add > 0) show('offline', { back: 'title' });
-      else updateTitleBits();
-    }
+    if (curScreen === 'title') updateTitleBits();
+    // the away credit waits for the hosted read; with a local copy to credit from, at most 8 s
+    if (num(save.lastSeen, 0) > 0) away.timer = setTimeout(bootCredit, 8000);
     connectHosted();
   }
 
@@ -3629,6 +4149,8 @@ window.G = window.G || {};
         const fresh = normalize(null);
         fresh.savedAt = Math.max(now(), num(save.savedAt, 0) + 1);
         fresh.lastSeen = now();
+        fresh.resetAt = now();
+        tabBase = null; tabBaseRaw = null;
         save = fresh;
         writeLocal();
         hosted.dirty = true; hosted.force = true;

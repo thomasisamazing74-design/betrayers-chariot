@@ -292,9 +292,10 @@ window.G = window.G || {};
     frost: pal(['#9CE0FF', '#4A8AC8', '#FFFFFF'], null, null, { glow: '#BFEFFF' }),
     shock: pal(['#FFF27A', '#C8A02A', '#FFFFFF'], null, null, { glow: '#FFF6A0', zig: true }),
     gold: pal(K.gold, null, null, { glow: '#FFE08A' }),
-    woe: pal(['#8A5AC8', '#4A2A78', '#D8C0FF'], null, null, { glow: '#A070E0' }),
+    // the player's woes: a violet body with an amber core and a gold trail (warm = the player's, §14.1)
+    woe: pal(['#8A5AC8', '#4A2A78', '#D8C0FF'], null, null, { glow: '#FFC848', core: '#FFE08A', trail: '#FFC83A' }),
   };
-  const WOE = pal(['#5A4A78', '#2E2444', '#8A78B0'], K.lilac, null, { glow: '#B06BFF' });
+  const WOE = pal(['#6A54A0', '#3A2C5C', '#9A88C8'], ['#FFB020', '#B8760B', '#FFE08A'], null, { glow: '#FFD54A', core: '#FFF6D0', rim: '#FFC848' });
   const PF = {
     fire: { a: '#FF7A1A', b: '#FFB347', core: '#FFF4C8', ol: '#7A2A0A', glow: '#FF8A2A' },
     gold: { a: '#FFB020', b: '#FFD54A', core: '#FFFCE8', ol: '#7A4A0A', glow: '#FFD54A' },
@@ -689,6 +690,7 @@ window.G = window.G || {};
       q.bezierCurveTo(-0.5, 6.8, 5.6, 5.4, 5.6, 0); q.closePath();
     };
     form(g, tail, P.a, P.aD, P.aL, iw(1.1), 3, 1);
+    if (P.trail) { streak(g, -15, -2, 3.2, P.trail, 0.9); streak(g, -10, -2, 1.3, '#FFF3B0', 0.9); }
     g.fillStyle = P.core; g.beginPath(); pE(g, 1, -0.4, 2.8, 2.3, 0); g.fill();
     if (P.zig) { g.strokeStyle = '#FFFFFF'; g.lineWidth = 0.9; g.beginPath(); g.moveTo(-3, -1); g.lineTo(-6, 1); g.lineTo(-8, -1); g.lineTo(-11, 1); g.stroke(); }
     if (P.hostile) {
@@ -703,10 +705,16 @@ window.G = window.G || {};
     for (let s = -1; s <= 1; s += 2) {
       form(g, (q) => { q.moveTo(-1, s * 0.6); q.quadraticCurveTo(-7.4, s * (up ? 7 : 6.2), -4.8, s * (up ? 9.8 : 7.8)); q.quadraticCurveTo(-1, s * (up ? 7.4 : 6.2), 1, s * 1); q.closePath(); }, P.aD, P.aD, P.a, iw(0.9), 0, 0.7);
       form(g, (q) => { q.moveTo(1.4, s * 0.8); q.quadraticCurveTo(1.4, s * (up ? 11.2 : 8.8), -5.4, s * (up ? 11.6 : 9.2)); q.quadraticCurveTo(-2.6, s * (up ? 5 : 4.4), -1.2, s * 0.8); q.closePath(); }, P.a, P.aD, P.aL, iw(1), 1.6, 0.6);
+      if (P.rim) {
+        // the player's woes: a gold leading edge on each forewing
+        g.strokeStyle = P.rim; g.lineWidth = 1.1;
+        g.beginPath(); g.moveTo(1.2, s * 1.6); g.quadraticCurveTo(1.4, s * (up ? 11 : 8.6), -5.2, s * (up ? 11.4 : 9)); g.stroke();
+      }
       g.fillStyle = P.b; g.beginPath(); g.arc(-1.4, s * (up ? 6.6 : 5.4), 1.3, 0, TAU); g.fill();
       g.fillStyle = P.core; g.beginPath(); g.arc(-1.6, s * (up ? 6.3 : 5.1), 0.45, 0, TAU); g.fill();
     }
     form(g, (q) => pE(q, -0.4, 0, 4.6, 1.8, 0), P.aD, P.aD, P.a, iw(0.9), 0, 0.6);
+    if (P.rim) { g.fillStyle = P.b; g.beginPath(); pE(g, -0.2, 0, 3, 1.05, 0); g.fill(); g.fillStyle = P.core; g.beginPath(); pE(g, 0.4, -0.2, 1.4, 0.5, 0); g.fill(); }
     form(g, (q) => pC(q, 4.4, 0, 1.6), P.aD, P.aD, P.a, iw(0.8), 0, 0.4);
     g.strokeStyle = inkCol; g.lineWidth = 0.7; g.beginPath(); g.moveTo(5.4, -0.8); g.quadraticCurveTo(7.6, -2.2, 8.6, -3.6); g.moveTo(5.4, 0.8); g.quadraticCurveTo(7.6, 2.2, 8.6, 3.6); g.stroke();
     g.fillStyle = P.hostile ? WHITE : P.bL; g.beginPath(); g.arc(5, -0.6, 0.5, 0, TAU); g.arc(5, 0.6, 0.5, 0, TAU); g.fill();
@@ -1001,13 +1009,32 @@ window.G = window.G || {};
   // pre-rotated copies, built lazily per angle bucket (48 for steady headings, 24 for spinning things),
   // so a rotated sprite is an axis-aligned blit; capped by a pixel budget, past which we rotate live
   let rotPx = 0;
-  const ROT_MAX = 5e6;
-  function dropRot(b) {
+  const ROT_MAX = 5e6, ROT_MAX_PHONE = 2.5e6;
+  // phones (a coarse pointer or a page under 600 px wide) get the smaller budget: iOS caps total canvas memory
+  // (half that again on a 1x phone, whose copies are a quarter the size)
+  const PHONE = { v: false, t: -1e9, lo: false };
+  function rotMax() {
+    const tn = perfNow();
+    if (tn - PHONE.t > 1000) {
+      PHONE.t = tn;
+      try {
+        PHONE.v = HAS_DOM && ((window.innerWidth > 0 && window.innerWidth < 600) ||
+          !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches));
+        PHONE.lo = HAS_DOM && (+window.devicePixelRatio || 1) < 1.5;
+      } catch (e) { PHONE.v = false; }
+    }
+    return PHONE.v ? ROT_MAX_PHONE * (PHONE.lo ? 0.5 : 1) : ROT_MAX;
+  }
+  // drops a bucket's rotated copies; release = also free their canvases now (only outside a draw call)
+  function dropRot(b, release) {
     for (let h = 0; h < 2; h++) {
       const arr = b[h];
       for (let i = 0; i < arr.length; i++) {
         const s = arr[i]; if (!s) continue;
-        for (const R of [s.r24, s.r48]) if (R) for (let j = 0; j < R.length; j++) if (R[j]) rotPx -= R[j].c.width * R[j].c.height;
+        for (const R of [s.r24, s.r48]) if (R) for (let j = 0; j < R.length; j++) if (R[j] && R[j].c) {
+          rotPx -= R[j].c.width * R[j].c.height;
+          if (release) { R[j].c.width = 0; R[j].c.height = 0; }
+        }
         s.r24 = undefined; s.r48 = undefined;
       }
     }
@@ -1021,7 +1048,7 @@ window.G = window.G || {};
     if (R === undefined) { R = new Array(n); if (n === 24) sp.r24 = R; else sp.r48 = R; }
     let r = R[b];
     if (r !== undefined) return r;
-    if (rotPx > ROT_MAX || !sp.c) return null;
+    if (rotPx > rotMax() || !sp.c) return null;
     const an = b * TAU / n, c = Math.cos(an), s = Math.sin(an);
     const x0 = -sp.ax, x1 = sp.w - sp.ax, y0 = -sp.ay, y1 = sp.h - sp.ay;
     const px0 = x0 * c - y0 * s, px1 = x1 * c - y0 * s, px2 = x0 * c - y1 * s, px3 = x1 * c - y1 * s;
@@ -1152,7 +1179,8 @@ window.G = window.G || {};
     def('wisp_gold', 32, 20, 20, 10, 2, E_wisp, WISP.gold, { halo: WISP.gold.glow, hr: 10, ha: 0.55 });
     def('wisp_woe', 32, 20, 20, 10, 2, E_wisp, WISP.woe, { halo: WISP.woe.glow, hr: 10, ha: 0.5 });
     def('chaos', 32, 20, 20, 10, 2, E_wisp, PL.chaosF, { halo: '#C8A0FF', hr: 11, ha: 0.55 });
-    def('moth', 24, 28, 12, 14, 2, E_moth, WOE, { hpal: pal(['#3A2E44', '#1E1626', '#6A5A78'], K.hostile, null, { hostile: true, glow: MAG, core: WHITE }), fit: 22, hr: 10 });
+    def('moth', 24, 28, 12, 14, 2, E_moth, WOE, { hpal: pal(['#3A2E44', '#1E1626', '#6A5A78'], K.hostile, null, { hostile: true, glow: MAG, core: WHITE }), fit: 22, hr: 10, halo: '#FFD54A', ha: 0.42 });
+    def('woe_trail', 24, 8, 20, 4, 1, (g) => { streak(g, -19, -1, 4.6, '#FFC83A', 0.8); streak(g, -13, -1, 1.8, '#FFF3B0', 0.95); }, WOE, { noHalo: true });
     def('gift', 22, 26, 11, 14, 1, E_gift, PL.gift, { fit: 20 });
     def('hope', 36, 36, 18, 18, 2, E_hope, PL.hope, { halo: '#FFE9A0', hr: 17, ha: 0.6, fit: 28 });
     def('lyre', 28, 30, 14, 15, 1, E_lyre, PL.lyre, { fit: 26 });
@@ -1231,8 +1259,63 @@ window.G = window.G || {};
   }
 
   // ---------------------------------------------------------------- live area drawings
+  // the player's band sprite: clear centre, colour gathering toward the edge (unit radius, like blobS)
+  const BAND = new Map();
+  function bandS(col) {
+    let s = BAND.get(col);
+    if (s) return s;
+    const size = 128, c = mk(size, size);
+    s = { c: c, w: 2, h: 2, ax: 1, ay: 1 };
+    if (c) {
+      const g = c.getContext('2d'), h = size / 2;
+      const gr = g.createRadialGradient(h, h, 0, h, h, h);
+      gr.addColorStop(0, 'rgba(255,255,255,0.10)'); gr.addColorStop(0.55, 'rgba(255,255,255,0.18)');
+      gr.addColorStop(0.84, 'rgba(255,255,255,0.7)'); gr.addColorStop(0.95, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, size, size);
+      g.globalCompositeOperation = 'source-in'; g.fillStyle = col; g.fillRect(0, 0, size, size);
+    }
+    BAND.set(col, s);
+    return s;
+  }
+  // The player's venom (look 0) and fire (look 1) clouds: a clear rim and a light, mostly see-through inside,
+  // so bodies, red telegraphs and damage numbers read through 3+ stacked clouds. The inside is drawn with
+  // 'screen' (overlaps only lighten, never pile into a dark blob) and its fill alpha stays at or under 0.32.
+  function A_cloudP(ctx, x, y, R, al, T, look) {
+    const ga = ctx.globalAlpha, op = ctx.globalCompositeOperation;
+    const col = look === 1 ? '#FF9A3A' : '#7CFF6B';
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = ga * al * 0.32; blit(ctx, bandS(col), x, y, R);
+    const b = blobS(col);
+    for (let i = 0; i < 3; i++) {
+      const a = i * TAU / 3 + T * 0.35;
+      const rr = R * (0.5 + 0.08 * Math.sin(T * 1.7 + i * 2.1));
+      ctx.globalAlpha = ga * al * 0.1;
+      blit(ctx, b, x + Math.cos(a) * rr, y + Math.sin(a) * rr * 0.92, R * 0.42);
+    }
+    ctx.globalCompositeOperation = op;
+    // rim: a deep under-stroke so it reads on pale ground, then the bright dashed friendly edge
+    const rr = Math.max(1, R * 0.96);
+    ctx.globalAlpha = ga * al * 0.55; ctx.lineWidth = 3.6; ctx.strokeStyle = look === 1 ? '#B8481A' : '#2F7A2A';
+    ctx.beginPath(); ctx.arc(x, y, rr, 0, TAU); ctx.stroke();
+    ctx.globalAlpha = ga * al * 0.9; ctx.lineWidth = 2; ctx.strokeStyle = look === 1 ? '#FFC870' : '#9CFF8E';
+    ctx.setLineDash(DASH_RING); ctx.lineDashOffset = -T * 14;
+    ctx.beginPath(); ctx.arc(x, y, rr, 0, TAU); ctx.stroke();
+    ctx.setLineDash(NOD);
+    // rising bubbles, or flames for the Shirt of Fire, kept small and sparse
+    const bub = spr('bub_green', false, 0);
+    for (let i = 0; i < 6; i++) {
+      const ph = (T * 0.7 + i * 0.37) % 1;
+      const a = i * 2.39 + 0.7, d = R * (0.2 + 0.55 * rnd(7, i));
+      const px = x + Math.cos(a) * d, py = y + Math.sin(a) * d * 0.8 - ph * R * 0.3;
+      ctx.globalAlpha = ga * al * 0.8 * (1 - ph) * (ph < 0.15 ? ph / 0.15 : 1);
+      if (look === 1) blit(ctx, spr('flame_fire', false, (i + (T * 9 | 0)) % 3), px, py, 0.5 + 0.2 * rnd(3, i));
+      else blit(ctx, bub, px, py, 0.7 + 0.5 * rnd(5, i));
+    }
+    ctx.globalAlpha = ga;
+  }
   function A_cloud(ctx, x, y, R, al, T, look) {
     if (R <= 0 || al <= 0) return;
+    if (look !== 2) { A_cloudP(ctx, x, y, R, al, T, look); return; }
     const ga = ctx.globalAlpha;
     const col = look === 2 ? '#A0306A' : (look === 1 ? '#FF9A3A' : '#7CFF6B');
     const deep = look === 2 ? HAZ : (look === 1 ? '#D8541E' : '#2F9A2A');
@@ -1280,7 +1363,17 @@ window.G = window.G || {};
       }
     }
     ctx.closePath();
-    ctx.globalAlpha = ga * al * (hostile ? 0.5 : 0.62); ctx.fillStyle = hostile ? HAZ : '#1F3A1C'; ctx.fill();
+    if (hostile) {
+      ctx.globalAlpha = ga * al * 0.5; ctx.fillStyle = HAZ; ctx.fill();
+    } else {
+      // the player's puddle: a light venom film ('screen', so stacked puddles only lighten; fill alpha <= 0.3)
+      // with a clear rim, so bodies, telegraphs and numbers read through it
+      const op = ctx.globalCompositeOperation;
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = ga * al * 0.24; ctx.fillStyle = '#7CFF6B'; ctx.fill();
+      ctx.globalCompositeOperation = op;
+      ctx.globalAlpha = ga * al * 0.6; ctx.lineWidth = 4; ctx.strokeStyle = '#2F7A2A'; ctx.stroke();
+    }
     ctx.globalAlpha = ga * al * 0.95; ctx.lineWidth = 2.2; ctx.strokeStyle = hostile ? MAG : '#7CFF6B'; ctx.stroke();
     // wet gloss toward the light
     ctx.globalAlpha = ga * al * 0.55; ctx.strokeStyle = hostile ? MAG_L : '#C8FFB8'; ctx.lineWidth = 1.6;
@@ -1538,6 +1631,7 @@ window.G = window.G || {};
     for (let i = 0; i < n; i++) {
       const a = i * TAU / n + T * 2.4 * (i & 1 ? 1 : 0.85);
       const rr = R * (0.72 + 0.16 * Math.sin(T * 3 + i * 1.3));
+      if (!hostile) blitR(ctx, spr('woe_trail', false, 0), x + Math.cos(a) * rr, y + Math.sin(a) * rr, a + PI / 2, 0.9, 0.9);
       blitR(ctx, spr('moth', hostile, ((T * 14 + i) | 0) & 1), x + Math.cos(a) * rr, y + Math.sin(a) * rr, a + PI / 2, 0.9, 0.9);
     }
     ctx.globalAlpha = ga;
@@ -1871,6 +1965,7 @@ window.G = window.G || {};
     const T = tOf(s);
     const R = num(s.r, num(s.radius, 0));
     if (sub === 'woe' || sub === 'moth' || (sub === '' && R > 0 && R < 30)) {
+      if (!H) blitR(ctx, spr('woe_trail', false, 0), x, y, ang, 1, 1);
       blitR(ctx, spr('moth', H, ((T * 14 + salt(s)) | 0) & 1), x, y, ang + PI / 2 * 0, 1, 1);
       return;
     }
@@ -4465,7 +4560,32 @@ window.G = window.G || {};
       glowS(TEAL); glowS('#FFD54A'); blobS(WHITE); puffS('#8A8478'); puffS('#C8945A');
     } catch (e) { warnOnce('initFx warm', e); }
   }
+  // Frees canvas memory between runs (art_world's G.ART.trimCaches calls it at run end and run start): every
+  // rotated copy, the sprite buckets of other pixel scales, and the icon caches, releasing their canvases at
+  // once (width = height = 0). The current scale's sprites stay; anything else is rebuilt on its next draw.
+  function freeCv(c) { if (c && c.width) { c.width = 0; c.height = 0; } }
+  function trimFxCaches() {
+    for (const k in SPR) {
+      const e = SPR[k];
+      if (!e) continue;
+      for (let i = 0; i < e.length; i++) {
+        const b = e[i];
+        if (!b) continue;
+        dropRot(b, true);
+        if (i === RESI) continue;
+        for (let h = 0; h < 2; h++) for (let j = 0; j < b[h].length; j++) if (b[h][j]) freeCv(b[h][j].c);
+        e[i] = null;
+        resUsed[i] = 0;
+      }
+    }
+    rotPx = 0;
+    for (const km of ICACHE.values()) for (const im of km.values()) for (const c of im.values()) freeCv(c);
+    ICACHE.clear();
+    for (const e of ENEMY_IMG.values()) if (e) freeCv(e.c);
+    ENEMY_IMG.clear();
+  }
   ART.initFx = initFx;
+  ART.trimFxCaches = trimFxCaches;
   ART.drawProjectile = drawProjectile;
   ART.drawEffect = drawEffect;
   ART.drawTelegraph = drawTelegraph;

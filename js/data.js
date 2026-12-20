@@ -183,8 +183,8 @@ window.G = window.G || {};
   function Dm(Dkm) { const d = Math.max(0, num(Dkm, 0)); return Math.min(3.5, 1 + 0.10 * d); }
   /** Enemy speed scale Sp(D). */
   function Sp(Dkm) { const d = Math.max(0, num(Dkm, 0)); return Math.min(1.4, 1 + 0.02 * d); }
-  /** Drachma value scale, 1 + 0.2D. */
-  function coinScale(Dkm) { return 1 + 0.2 * Math.max(0, num(Dkm, 0)); }
+  /** Drachma value scale, 1 + 0.1D (was 0.2D until the run-10 economy pass, DESIGN §11.7). */
+  function coinScale(Dkm) { return 1 + 0.1 * Math.max(0, num(Dkm, 0)); }
   /** XP value scale, 1 + 0.1D. */
   function xpScale(Dkm) { return 1 + 0.1 * Math.max(0, num(Dkm, 0)); }
   /** Director budget points per second B(D, n) (DESIGN §15.3). */
@@ -236,10 +236,29 @@ window.G = window.G || {};
     const n = Math.max(1, Math.floor(num(leg, 1)));
     return Math.min(BOSS_HP.cap, BOSS_HP.base + BOSS_HP.perLeg * (n - 1));
   }
-  /** Boss HP = base(n) × H(D) × hpMult × (1 + perStar × stars); D in km at arrival. */
-  function bossHp(leg, Dkm, hpMult, stars) {
+  /** Temple boss-HP factor from the save's Temple levels {upgradeId: level}:
+   *  min(1.6, 1 + 0.06 × (Whetstone + Bronze Heart)) (DESIGN §7.1). 1 with no upgrades. */
+  function bossHpTempleMult(upgradeLevels) {
+    const lv = upgradeLevels || {};
+    let sum = 0;
+    for (const id of BOSS_HP.templeRows) sum += Math.max(0, num(lv[id], 0));
+    return Math.min(BOSS_HP.templeCap, 1 + BOSS_HP.templePerLevel * sum);
+  }
+  /** The Temple factor of the current save (G.UI.getSave), 1 when there is no UI or save (node self-tests). */
+  function currentBossHpTempleMult() {
+    try {
+      const ui = window.G && window.G.UI;
+      const get = ui && (typeof ui.getSave === 'function' ? ui.getSave : (ui.debug && typeof ui.debug.getSave === 'function' ? ui.debug.getSave : null));
+      const sv = get ? get() : null;
+      return sv && sv.upgrades ? bossHpTempleMult(sv.upgrades) : 1;
+    } catch (err) { return 1; }
+  }
+  /** Boss HP = base(n) × H(D) × hpMult × (1 + perStar × stars) × templeMult; D in km at arrival.
+   *  templeMult: RunConfig.stats.bossHpTemple; left out, it is read from the current save (1 without one). */
+  function bossHp(leg, Dkm, hpMult, stars, templeMult) {
     const st = stars === undefined || stars === null ? bossStars(leg) : Math.max(0, num(stars, 0));
-    return bossBaseHp(leg) * H(Dkm) * num(hpMult, 1) * (1 + BOSS_HP.perStar * st);
+    const tm = templeMult === undefined || templeMult === null ? currentBossHpTempleMult() : Math.max(1, num(templeMult, 1));
+    return bossBaseHp(leg) * H(Dkm) * num(hpMult, 1) * (1 + BOSS_HP.perStar * st) * tm;
   }
   /** hpMult of a boss, with the first-run mercy for Deianira (DESIGN §2.2). */
   function bossHpMult(bossId, firstRunEver) {
@@ -272,24 +291,34 @@ window.G = window.G || {};
     const size = b ? b.size : 200;
     const x = num(runnerX, 0.5 * w) + BOSS_RULES.holdOffset;
     let lo, hi;
+    const edge = num(BOSS_RULES.holdRightMargin, 8);
     if (b && b.holdClamp === 'drakon') {
-      lo = 0.55 * w + 20 + 130 * k; hi = w - 80 * k;
+      // the tail tip (130 × k behind) stays 20 u right of the chariot box; its chest and spread wings (frontReach × k ahead) stay in view
+      lo = 0.55 * w + 20 + num(b.tailReach, 130) * k; hi = w - num(b.frontReach, 125) * k - edge;
     } else {
-      lo = 0.55 * w + 0.3 * size * k + 20; hi = w - 0.3 * size * k;
+      // the drawn mount reaches up to about 0.66 × size × k right of its ground point (the boar's tusks, the jar's handles):
+      // keep all of it inside the right edge
+      lo = 0.55 * w + 0.3 * size * k + 20; hi = w - num(BOSS_RULES.holdRightFrac, 0.66) * size * k - edge;
     }
     if (hi < lo) hi = lo;
     return clamp(x, lo, hi);
   }
-  /** The Drakon's airborne idle x range (DESIGN §7.5). */
+  /** The Drakon's airborne idle x range (DESIGN §7.5): [0.70w, min(0.85w, w − half its air-drawn wingspan − 10)],
+   *  so the spread wings stay inside the right edge (the upper bound never drops below 0.70w). */
   function drakonAirX(runnerX, viewW) {
     const w = num(viewW, 960);
-    return clamp(num(runnerX, 0.5 * w) + BOSS_RULES.holdOffset, 0.70 * w, 0.85 * w);
+    const B = BOSSES.medea, A = (B && B.air) || {};
+    const span = num(B && B.wingspan, 320) * bossDrawScale(w) * num(A.drawScale, 0.82);
+    const lo = num(A.xMinFrac, 0.70) * w;
+    let hi = Math.min(num(A.xMaxFrac, 0.85) * w, w - 0.5 * span - num(A.edgeMargin, 10));
+    if (hi < lo) hi = lo;
+    return clamp(num(runnerX, 0.5 * w) + BOSS_RULES.holdOffset, lo, hi);
   }
   /** Twin Sweep: length of the second telegraph, s (DESIGN §7.5). */
   function twinSweepSecondTelegraph(runnerMove) {
     return Math.min(2.0, Math.max(1.0, 150 / Math.max(1, num(runnerMove, 200))));
   }
-  /** Milestone stele drachmae, 10 × (1 + 0.2D) (DESIGN §8.2). */
+  /** Milestone stele drachmae, 10 × (1 + 0.1D) (DESIGN §8.2). */
   function milestoneCoins(Dkm) { return ROAD.milestoneCoins * coinScale(Dkm); }
 
   /** XP to the next level from level L (DESIGN §10.1). */
@@ -380,7 +409,12 @@ window.G = window.G || {};
       case 'shade': return '\u00d7' + round2(SHADES.damageBase + v) + ' Shade damage';
       case 'treasury': return '+' + pct(v) + '% rate, +' + l + ' h cap';
       case 'laurels': return '+' + pct(v) + '% damage and HP';
-      default: return '+' + round2(v) + (u.unit || '');
+      default: {
+        // '+1 reroll', '+1 start level', '+1 revive': singular at exactly 1 (' armour' and ' luck' have no plural s)
+        let unit = u.unit || '';
+        if (v === 1 && /s$/.test(unit)) unit = unit.slice(0, -1);
+        return '+' + round2(v) + unit;
+      }
     }
   }
   /** Oath cost for the next level (same formula as the Temple). */
@@ -416,7 +450,7 @@ window.G = window.G || {};
       cooldownMult: 1 - 0.03 * L('sundial_of_delos'),
       areaMult: 1 + 0.04 * L('forge_bellows'),
       xpMult: 1 + 0.06 * L('owl_of_athena'),
-      coinMult: 1 + 0.08 * L('purse_of_hermes'),
+      coinMult: 1 + 0.05 * L('purse_of_hermes'),
       magnet, magnetMult: magnet,
       armor: L('bronze_plating'),
       regen: 0.15 * L('spring_of_hebe'),
@@ -424,9 +458,10 @@ window.G = window.G || {};
       rerolls: LEVELUP.baseRerolls + L('oracle_reroll'),          // rerolls at run start (2 + Oracle)
       startLevel: 1 + L('victors_laurel'),
       revives: L('breath_of_asclepius'),
-      bossCoinMult: 1 + 0.15 * L('heros_ransom'),
+      bossCoinMult: 1 + 0.10 * L('heros_ransom'),
       shadeMult: Math.min(SHADES.damageMax, SHADES.damageBase + SHADES.damagePerBond * L('shade_bond')),
       offline: L('treasury_of_delphi'),
+      bossHpTemple: bossHpTempleMult(lv),                         // boss HP factor, passed to bossHp (DESIGN §7.1)
     };
   }
 
@@ -693,7 +728,7 @@ window.G = window.G || {};
       headKey: 'lion_hood', silhouetteKey: 'lion-ear hood plus club',
       palette: { banner: '#C9862B', cuirass: '#E0A040', cuirassDark: '#8A5A1E', hood: '#D9A441', mane: '#8A5A1E', beard: '#1B120C', skin: '#C98B5B', cloak: '#B0302A', skirt: '#6B4423', club: '#7A4E2A' },
       motif: { notes: ['D4', 'A4', 'D5', 'C5'], midi: [62, 69, 74, 72], fast: false },
-      bossDamageMult: 1.0,
+      bossDamageMult: 1.4,
       constellation: [[0.50, 0.05], [0.70, 0.12], [0.64, 0.36], [0.90, 0.56], [0.86, 0.95], [0.14, 0.95], [0.10, 0.56], [0.30, 0.12]],
     },
     deianira: {
@@ -714,7 +749,7 @@ window.G = window.G || {};
       headKey: 'braid', silhouetteKey: 'braid plus glowing robe',
       palette: { banner: '#5B2A86', peplos: '#5B2A86', border: '#E0A040', skin: '#F0D6C0', eyes: '#FFB347', hair: '#1B120C', braidWrap: '#E0A040', robeGlow: '#7CFF6B', vial: '#7CFF6B' },
       motif: { notes: ['F#4', 'G4', 'Eb4', 'D4'], midi: [66, 67, 63, 62], fast: false },
-      bossDamageMult: 1.0,
+      bossDamageMult: 1.1,
       constellation: [[0.48, 0.06], [0.63, 0.16], [0.62, 0.36], [0.82, 0.58], [0.80, 0.95], [0.20, 0.95], [0.22, 0.70], [0.34, 0.30]],
     },
     atalanta: {
@@ -735,7 +770,7 @@ window.G = window.G || {};
       headKey: 'ponytail', silhouetteKey: 'ponytail plus bow',
       palette: { banner: '#3E7A3A', hair: '#A4532A', chiton: '#3E7A3A', belt: '#6B4423', bearskin: '#5A3A22', bow: '#6B4A2B', string: '#FFFFFF', fletch: '#FFFFFF', skin: '#D8A27A' },
       motif: { notes: ['D5', 'C5', 'A4', 'G4'], midi: [74, 72, 69, 67], fast: true },
-      bossDamageMult: 1.0,
+      bossDamageMult: 0.8,
       constellation: [[0.50, 0.07], [0.64, 0.16], [0.62, 0.36], [0.82, 0.58], [0.80, 0.95], [0.20, 0.95], [0.16, 0.58], [0.22, 0.20]],
     },
     medea: {
@@ -756,7 +791,7 @@ window.G = window.G || {};
       headKey: 'sun_diadem', silhouetteKey: 'sun-ray diadem plus staff',
       palette: { banner: '#8E1B2C', skin: '#6B4226', kohl: '#FFC24A', diadem: '#FFC24A', robe: '#8E1B2C', hem: '#1A1A1A', staff: '#7A4E2A', snake: '#7FAF3A', cauldron: '#B8862E', bubbles: '#7CFF6B', hair: '#1B120C' },
       motif: { notes: ['A4', 'Bb4', 'A4', 'F#4'], midi: [69, 70, 69, 66], fast: false },
-      bossDamageMult: 1.0,
+      bossDamageMult: 0.8,
       summonColors: { body: '#B5562E', skin: '#C98B5B', rim: '#E0A040', eyes: '#FFB347' },
       constellation: [[0.50, 0.00], [0.70, 0.08], [0.63, 0.34], [0.84, 0.57], [0.82, 0.95], [0.18, 0.95], [0.16, 0.57], [0.30, 0.08]],
     },
@@ -778,7 +813,7 @@ window.G = window.G || {};
       headKey: 'golden_hair', silhouetteKey: 'long hair plus raised wand',
       palette: { banner: '#1F7A74', hair: '#E8C35A', gown: '#1F7A74', loom: '#C8D0D8', wand: '#B89A6A', wandTip: '#E9F7EF', goblet: '#E0A040', pig: '#F4A6B8', skin: '#E8C4A0' },
       motif: { notes: ['G4', 'Bb4', 'A4', 'Eb4'], midi: [67, 70, 69, 63], fast: false },
-      bossDamageMult: 1.0,
+      bossDamageMult: 1.5,
       constellation: [[0.50, 0.06], [0.66, 0.18], [0.72, 0.50], [0.84, 0.62], [0.82, 0.95], [0.18, 0.95], [0.16, 0.62], [0.28, 0.50]],
     },
     penthesilea: {
@@ -799,7 +834,7 @@ window.G = window.G || {};
       headKey: 'crested_helmet', silhouetteKey: 'crest plus crescent shield',
       palette: { banner: '#2F6FB0', scale: '#B8862E', tunic: '#2F6FB0', crest: '#C8102E', shield: '#E6EEF5', skin: '#B98A5E', braid: '#1B120C', labrys: '#C8CCD4' },
       motif: { notes: ['D4', 'D4', 'A4', 'G4'], midi: [62, 62, 69, 67], fast: false },
-      bossDamageMult: 1.0,
+      bossDamageMult: 1.5,
       constellation: [[0.46, 0.00], [0.68, 0.10], [0.65, 0.34], [0.92, 0.55], [0.88, 0.95], [0.12, 0.95], [0.08, 0.55], [0.30, 0.16]],
     },
     ariadne: {
@@ -820,7 +855,7 @@ window.G = window.G || {};
       headKey: 'star_crown', silhouetteKey: 'tiered skirt plus red ball',
       palette: { banner: '#D9A441', skirtA: '#D9A441', skirtB: '#2E5C9A', bolero: '#2E5C9A', hair: '#1B120C', stars: '#FFFFFF', thread: '#D3242E', skin: '#E3B896' },
       motif: { notes: ['A4', 'G4', 'F#4', 'Eb4'], midi: [69, 67, 66, 63], fast: false },
-      bossDamageMult: 1.0,
+      bossDamageMult: 1.8,
       constellation: [[0.50, 0.02], [0.66, 0.10], [0.64, 0.36], [0.84, 0.58], [0.90, 0.95], [0.10, 0.95], [0.16, 0.58], [0.34, 0.10]],
     },
     pandora: {
@@ -862,7 +897,7 @@ window.G = window.G || {};
       headKey: 'laurel_wreath', silhouetteKey: 'lyre plus wreath',
       palette: { banner: '#5DA9E9', chlamys: '#5DA9E9', chiton: '#F1E9D2', wreath: '#6FAE3E', hair: '#2A1A10', lyre: '#FFD66B', notes: '#FFD66B', skin: '#D9A882' },
       motif: { notes: ['D4', 'F#4', 'A4', 'D5'], midi: [62, 66, 69, 74], fast: false, arpeggio: true },
-      bossDamageMult: 1.0,
+      bossDamageMult: 0.9,
       constellation: [[0.50, 0.05], [0.67, 0.12], [0.63, 0.36], [0.84, 0.58], [0.82, 0.95], [0.18, 0.95], [0.16, 0.58], [0.33, 0.12]],
     },
   };
@@ -1040,10 +1075,10 @@ window.G = window.G || {};
         { text: 'Cooldown \u221220%', set: { cooldown: 2.08 } },
         { text: '+5 damage, knockback 160', set: { damage: 45, knock: 160 } },
       ] },
-    { id: 'golden_apples', name: 'Golden Apples', owner: 'atalanta', slot: 'C', archetype: 'special', targeting: 'behind',
-      desc: 'A golden apple rolls back along the road from the chariot\u2019s y and bursts on the first enemy it touches (or after 700 u): r 55, slow 50% for 2 s.',
-      notes: 'speed = roll speed leftward. offsetY = the second apple\u2019s offset up or down. coinBonus = extra drachmae dropped by enemies hit.',
-      base: { damage: 20, cooldown: 3.0, speed: 350, pierce: 0, area: 55, radius: 10, count: 1, range: 700, duration: 2, slow: 0.5, slowSec: 2, offsetY: 45, coinBonus: 0 },
+    { id: 'golden_apples', name: 'Golden Apples', owner: 'atalanta', slot: 'C', archetype: 'special', targeting: 'behind', areaBoss: true,
+      desc: 'A golden apple rolls back along the road from the chariot\u2019s y and bursts on the first enemy it touches (or after 700 u): r 55, slow 50% for 2 s. With a boss ahead within 700 u, it is bowled forward at the boss instead.',
+      notes: 'speed = roll speed leftward. offsetY = the second apple\u2019s offset up or down. coinBonus = extra drachmae dropped by enemies hit. bossApples = how many apples of a throw are bowled forward along the boss\u2019s ground line while a boss is ahead within range (DESIGN \u00a74.3).',
+      base: { damage: 20, cooldown: 3.0, speed: 350, pierce: 0, area: 55, radius: 10, count: 1, range: 700, duration: 2, slow: 0.5, slowSec: 2, offsetY: 45, coinBonus: 0, bossApples: 2 },
       ups: [
         { text: '+1 apple (45 u up or down), damage \u00d70.65', set: { count: 2, damage: 13 } },
         { text: 'Burst radius +25%', set: { area: 68.75 } },
@@ -1063,18 +1098,18 @@ window.G = window.G || {};
 
     /* ---------------- Medea ---------------- */
     { id: 'dragon_teeth', name: "Dragon's Teeth", owner: 'medea', slot: 'A', archetype: 'summon', targeting: 'nearest',
-      desc: 'Sows a dragon\u2019s tooth 60 u ahead; in 0.4 s a Sown Warrior (40 HP, lives 10 s) sprouts, runs at the nearest enemy and strikes.',
-      notes: 'damage = per strike, strikeCd = s between strikes; speed = warrior move u/s; hp = warrior HP; maxAlive; duration = warrior life; spear* = the L5 thrown spear.',
-      base: { damage: 10, strikeCd: 1, cooldown: 3.0, speed: 230, pierce: 0, radius: 12, count: 1, maxAlive: 2, hp: 40, duration: 10, sowAhead: 60, sprout: 0.4, spearDamage: 0, spearCd: 2, spearRange: 270, spearSpeed: 520 },
+      desc: 'Sows a dragon\u2019s tooth 60 u ahead; in 0.4 s a Sown Warrior (72 HP, lives 10 s, up to 3) sprouts, runs at the nearest enemy and strikes for 16.',
+      notes: 'damage = per strike, strikeCd = s between strikes; speed = warrior move u/s; hp = warrior HP; maxAlive; duration = warrior life; spear* = the L5 thrown spear. L1 was 2 warriors of 40 HP striking for 10 every 3 s until playtests measured 7 crowd DPS at L1: warriors in a crowd die to contact within about 3 s, so HP and the sowing rate, not the cap, set their damage (DESIGN \u00a74.4).',
+      base: { damage: 16, strikeCd: 1, cooldown: 2.5, speed: 230, pierce: 0, radius: 12, count: 1, maxAlive: 3, hp: 72, duration: 10, sowAhead: 60, sprout: 0.4, spearDamage: 0, spearCd: 2, spearRange: 270, spearSpeed: 520 },
       ups: [
-        { text: 'Up to 3 warriors', set: { maxAlive: 3 } },
-        { text: 'Warriors +30% HP, +10% damage', set: { hp: 52, damage: 11 } },
-        { text: 'Cooldown \u221220%', set: { cooldown: 2.4 } },
+        { text: 'Warriors +30% HP', set: { hp: 94 } },
+        { text: 'Warriors +10% damage', set: { damage: 17.6 } },
+        { text: 'Cooldown \u221220%', set: { cooldown: 2.0 } },
         { text: 'Warriors also throw a 14-damage spear every 2 s (range 270)', set: { spearDamage: 14 } },
       ],
       evolution: { id: 'army_of_colchis', name: 'Army of Colchis', blessing: 'athena_aegis',
         desc: 'Bronze-armoured warriors with double HP, up to 5; each explodes for 50 in 95 u when its life ends.',
-        stats: { maxAlive: 5, hp: 104 }, params: { hpMult: 2, maxAlive: 5, armoured: 1, deathBurst: { r: 95, damage: 50 } } } },
+        stats: { maxAlive: 5, hp: 188 }, params: { hpMult: 2, maxAlive: 5, armoured: 1, deathBurst: { r: 95, damage: 50 } } } },
     { id: 'hecates_bolt', name: "Hecate's Bolt", owner: 'medea', slot: 'B', archetype: 'homing', targeting: 'nearest',
       desc: 'Purple orbs that home on the nearest enemy (turn 4 rad/s).',
       notes: 'homing = turn rate rad/s.',
@@ -1118,7 +1153,7 @@ window.G = window.G || {};
         { text: 'Pierce 2, pig chance 25%', set: { pierce: 2, pigChance: 0.25 } },
       ],
       evolution: { id: 'aeaean_sorcery', name: 'Aeaean Sorcery', blessing: 'tyche_coin',
-        desc: 'Pigs pop in confetti for 25 in 80 u; 1 pig in 10 is golden and drops 5 \u00d7 (1 + 0.2D) drachmae.',
+        desc: 'Pigs pop in confetti for 25 in 80 u; 1 pig in 10 is golden and drops 5 \u00d7 (1 + 0.1D) drachmae.',
         stats: {}, params: { pigPop: { r: 80, damage: 25 }, goldenPigChance: 0.1, goldenPigCoins: 5 } } },
     { id: 'kykeon_goblet', name: 'Kykeon Goblet', owner: 'circe', slot: 'B', archetype: 'lob', lands: 'burst', targeting: 'densest',
       desc: 'A goblet of kykeon splashes the densest crowd (r 75): regulars are charmed for 3 s and fight the horde; elites are slowed 40% for 2 s.',
@@ -1131,11 +1166,11 @@ window.G = window.G || {};
         { text: 'Charmed enemies deal double damage to their kin', set: { kinMult: 4 } },
       ] },
     { id: 'loom_threads', name: 'Loom Threads', owner: 'circe', slot: 'C', archetype: 'strip', targeting: 'behind',
-      desc: 'A sticky woven strip (190 \u00d7 40 u) on the road 60 u behind the chariot: 6 dps and slow 50% for 4 s.',
-      notes: 'length \u00d7 width strip fixed to the road (scrolls left). behindOffset = gap behind the chariot. stuck = s an entering enemy is held.',
-      base: { dps: 6, tick: 0.5, cooldown: 4.0, speed: 0, pierce: PIERCE_ALL, count: 1, duration: 4, length: 190, width: 40, slow: 0.5, behindOffset: 60, stuck: 0 },
+      desc: 'A sticky woven strip (190 \u00d7 40 u) on the road 60 u behind the chariot, or across the densest pack within 520 u when no one is behind: 6 dps and slow 50% for 4 s.',
+      notes: 'length \u00d7 width strip fixed to the road (scrolls left). behindOffset = gap behind the chariot. stuck = s an entering enemy is held. aimRange = reach of the densest-pack fallback when no pursuer is in the stretch behind (DESIGN \u00a74.5).',
+      base: { dps: 6, tick: 0.5, cooldown: 4.0, speed: 0, pierce: PIERCE_ALL, count: 1, duration: 4, length: 190, width: 40, slow: 0.5, behindOffset: 60, stuck: 0, aimRange: 520 },
       ups: [
-        { text: '+1 strip (adjacent lane), dps \u00d70.67', set: { count: 2, dps: 4 } },
+        { text: '+1 strip (the next-densest pack, or the adjacent lane), dps \u00d70.67', set: { count: 2, dps: 4 } },
         { text: 'Strip damage +25%', set: { dps: 5 } },
         { text: 'Strips last 6 s', set: { duration: 6 } },
         { text: 'Enemies that enter are stuck for 1 s', set: { stuck: 1 } },
@@ -1186,7 +1221,7 @@ window.G = window.G || {};
         { text: 'Riders also sweep back right to left, damage \u00d70.62', set: { bothWays: 1, damage: 23 } },
       ] },
     { id: 'war_cry', name: 'War Cry', owner: 'penthesilea', slot: 'D', archetype: 'cone', targeting: 'behind',
-      desc: 'A 120\u00b0 cone toward the pursuers pushes them back 220 u; enemies hit take +20% damage for 3 s.',
+      desc: 'A 120\u00b0 cone toward the pursuers (or the densest pack in reach when no one is behind) pushes them back 220 u; enemies hit take +20% damage for 3 s.',
       notes: 'range/area = cone length; spread = cone angle, degrees; vuln = vulnerability for vulnSec.',
       base: { damage: 15, cooldown: 5.0, speed: 0, pierce: PIERCE_ALL, area: 240, count: 1, duration: 3, range: 240, knock: 220, spread: 120, vuln: 0.2, vulnSec: 3, stun: 0 },
       ups: [
@@ -1275,9 +1310,9 @@ window.G = window.G || {};
         { text: 'Fires 2 different bursts', set: { count: 2 } },
       ] },
     { id: 'hopes_light', name: "Hope's Light", owner: 'pandora', slot: 'D', archetype: 'orbit', targeting: 'self', alwaysOn: true,
-      desc: 'A bright, slow orb circles at r 120: it blinds (stun 0.5 s) and damages enemies it touches, and heals you 2 HP every 5 s.',
-      notes: 'omega = rad/s (not in DESIGN: slow); heal HP every healEvery s.',
-      base: { damage: 10, tick: 0.6, cooldown: 0, speed: 0, omega: 1.2, pierce: PIERCE_ALL, area: 120, radius: 18, count: 1, stun: 0.5, heal: 2, healEvery: 5 },
+      desc: 'A bright, slow orb circles at r 120: it blinds (stun 0.5 s) and damages enemies it touches, and heals you 2 HP every 5 s. Each orb also lances a ray of light at a boss every 1.2 s.',
+      notes: 'omega = rad/s (not in DESIGN: slow); heal HP every healEvery s. A boss never comes inside the orbit, so every rayEvery s each orb lances a ray at a boss within rayRange of it for rayMult \u00d7 its damage (the orbit\u2019s bossMult applies; DESIGN \u00a74.8).',
+      base: { damage: 10, tick: 0.6, cooldown: 0, speed: 0, omega: 1.2, pierce: PIERCE_ALL, area: 120, radius: 18, count: 1, stun: 0.5, heal: 2, healEvery: 5, rayEvery: 1.2, rayRange: 450, rayMult: 0.3 },
       ups: [
         { text: '+3 damage', set: { damage: 13 } },
         { text: 'Heals every 4 s', set: { healEvery: 4 } },
@@ -1460,14 +1495,14 @@ window.G = window.G || {};
    */
   const ENEMY_DEFS = [
     { id: 'spartos', name: 'Spartoi Skeleton', killerName: 'a Spartoi skeleton', kind: 'regular',
-      hp: 12, speed: 160, damage: 8, radius: 12, size: 34, coins: 1, coinChance: 0.5, xp: 1,
-      minDist: 0, cost: 1, pack: 1, side: 'behind', flying: false, mass: 0, deathPop: 'bones',
+      hp: 20, speed: 160, damage: 8, radius: 12, size: 34, coins: 1, coinChance: 0.1, xp: 1,
+      minDist: 0, cost: 1, pack: 4, side: 'behind', flying: false, mass: 0, deathPop: 'bones',
       spawn: { weight: 10, perKm: -0.5, limit: 3 },
       params: { turnRate: 2, bounceBack: 55, aheadChance: 0.2, aheadFromRoadSpeed: 15 },
       colors: { bone: '#D9D2BC', helmet: '#6E5238', shield: '#8A5A2E', eyes: '#5CF2D6' } },
     { id: 'harpy', name: 'Harpy', killerName: 'a harpy', kind: 'regular',
-      hp: 9, speed: 215, damage: 10, radius: 12, size: 30, coins: 1, coinChance: 0.5, xp: 1,
-      minDist: 150, cost: 1.5, pack: 1, side: 'sky_ahead', flying: true, mass: 0, deathPop: 'feathers',
+      hp: 8, speed: 215, damage: 10, radius: 12, size: 30, coins: 1, coinChance: 0.2, xp: 1,
+      minDist: 150, cost: 1.5, pack: 2, side: 'sky_ahead', flying: true, mass: 0, deathPop: 'feathers',
       spawn: { weight: 6, perKm: -0.2, limit: 3 },
       params: { hoverSec: 1, shadowR: 35, shadowSec: 0.9, diveDamage: 10, exitSide: 'left' },
       colors: { wings: '#4B3F5C', body: '#8C8794', talons: '#D9B44A', hair: '#1A1A1A', eyes: '#5CF2D6' } },
@@ -1560,7 +1595,7 @@ window.G = window.G || {};
   const GRAVE_TOUCHED = {
     hpMult: 4, sizeMult: 1.3, damageMult: 1.25,
     outline: 2.5, color: '#5CF2D6', crown: true,
-    coinMult: 5, xpShard: 'large',
+    coinMult: 2, xpShard: 'large',
     urnChance: 0.10, urnCoins: 20, urnLevelUpChance: 0.15,
     packMinDist: 3000,      // packs and flocks cannot be touched before 3 km; one random member is touched
     costMult: 3,
@@ -1650,7 +1685,7 @@ window.G = window.G || {};
   }
 
   const BOSS_DEFS = [
-    { runner: 'deianira', mountId: 'nessus', hpMult: 1.00, size: 220, freed: 'crumble', saddle: '#5B2A86',
+    { runner: 'deianira', mountId: 'nessus', hpMult: 0.70, size: 220, freed: 'crumble', saddle: '#5B2A86',
       freedText: 'Nessus crumbles into dust and river reeds under her as she leaps onto the chariot.',
       attacks: [
         atk('dart_fan', 'Dart Fan', 'hydra_darts', 'rider', 3, { tele: { shape: 'line', sec: 0.8 }, count: 3, offsets: [0, -70, 70], speed: 600, damage: 10, r: 5, poisonDps: 2, poisonSec: 3, star1: 'volley' }),
@@ -1679,8 +1714,8 @@ window.G = window.G || {};
       ] },
 
     { runner: 'medea', mountId: 'colchian_drakon', hpMult: 1.15, size: 260, wingspan: 320, freed: 'flee', saddle: '#8E1B2C', radius: 70, holdClamp: 'drakon',
-      headRadius: 26, headMult: 1.25, tailReach: 130, tailBase: 60,
-      air: { xMinFrac: 0.70, xMaxFrac: 0.85, yMin: 150, yMax: 195, shadowR: 70, shadowFollow: 60, returnY: [125, 150] },
+      headRadius: 26, headMult: 1.25, tailReach: 130, frontReach: 125, tailBase: 60,
+      air: { xMinFrac: 0.70, xMaxFrac: 0.85, drawScale: 0.82, edgeMargin: 10, yMin: 238, yMax: 254, shadowR: 70, shadowFollow: 60, returnY: [234, 242] },
       freedText: 'The thrall thread snaps and the Drakon\u2019s eyes turn from teal to gold. It shrugs Medea onto the chariot, gives one last roar and beats away into the sky until it is a speck.',
       attacks: [
         atk('fire_sweep', 'Fire Sweep', 'colchian_drakon', 'mount', 6, { tele: { shape: 'lane', sec: 1.2 }, lanes: 2, safeChevron: true, safeAlternate: ['far', 'near'], jetDeg: 16, sweepSec: 1.0, damage: 26, burnDps: 6, burnSec: 2, burnLanes: { sec: 1.5, dps: 8, tick: 0.5 }, airWaitsForMoving: true, star1: 'drakon', sound: 'dragon_fire' }),
@@ -1804,7 +1839,9 @@ window.G = window.G || {};
   const MOUNT_MOVING = ['nessus_trample', 'boar_rush', 'thrall_dash', 'strafing_run', 'wing_gust', 'take_off', 'crash_landing',
     'tail_swipe', 'lion_pounce', 'warhorse_charge', 'horn_charge', 'double_charge', 'scuttle_stomp', 'triple_bite'];
 
-  const BOSS_HP = { base: 1400, perLeg: 250, cap: 2400, perStar: 0.10 };
+  // temple: boss HP × min(templeCap, 1 + templePerLevel × (sum of the templeRows' Temple levels)), so a run-10 Temple
+  // (Whetstone 7 + Bronze Heart 7) meets bosses at × 1.6 and late-leg fights do not melt (DESIGN §7.1, §11.7)
+  const BOSS_HP = { base: 1400, perLeg: 250, cap: 2400, perStar: 0.10, templeRows: ['whetstone', 'bronze_heart'], templePerLevel: 0.06, templeCap: 1.6 };
 
   const BOSS_RULES = {
     warnBefore: 150,
@@ -1815,6 +1852,7 @@ window.G = window.G || {};
     holdMinFrac: 0.55,       // hold x ≥ 0.55w + 0.3 × size × k + 20
     holdSizeFrac: 0.3,
     holdMargin: 20,
+    holdRightFrac: 0.66, holdRightMargin: 8, // hold x ≤ w − 0.66 × size × k − 8, so the whole mount stays in view (the Drakon: ≤ w − 125k − 8)
     followSpeed: 60,
     driftSpeed: 60,
     wheelSec: 0.2,
@@ -2022,7 +2060,7 @@ window.G = window.G || {};
     { id: 'sundial_of_delos', name: 'Sundial of Delos', desc: '\u22123% cooldowns', stat: 'cooldownMult', effectPerLevel: 0.03, maxLevel: 8, baseCost: 120, costGrowth: 1.55, format: 'pctNeg' },
     { id: 'forge_bellows', name: 'Forge Bellows', desc: '+4% area', stat: 'areaMult', effectPerLevel: 0.04, maxLevel: 5, baseCost: 110, costGrowth: 1.60, format: 'pct' },
     { id: 'owl_of_athena', name: 'Owl of Athena', desc: '+6% XP', stat: 'xpMult', effectPerLevel: 0.06, maxLevel: 5, baseCost: 90, costGrowth: 1.60, format: 'pct' },
-    { id: 'purse_of_hermes', name: 'Purse of Hermes', desc: '+8% drachmae', stat: 'coinMult', effectPerLevel: 0.08, maxLevel: 10, baseCost: 75, costGrowth: 1.50, format: 'pct' },
+    { id: 'purse_of_hermes', name: 'Purse of Hermes', desc: '+5% drachmae', stat: 'coinMult', effectPerLevel: 0.05, maxLevel: 10, baseCost: 75, costGrowth: 1.50, format: 'pct' },
     { id: 'lodestone', name: 'Lodestone', desc: '+10% magnet radius', stat: 'magnetMult', effectPerLevel: 0.10, maxLevel: 5, baseCost: 50, costGrowth: 1.50, format: 'pct' },
     { id: 'bronze_plating', name: 'Bronze Plating', desc: '+1 armour', stat: 'armor', effectPerLevel: 1, maxLevel: 5, baseCost: 200, costGrowth: 1.80, format: 'flat', unit: ' armour' },
     { id: 'spring_of_hebe', name: 'Spring of Hebe', desc: '+0.15 HP/s regen', stat: 'regen', effectPerLevel: 0.15, maxLevel: 5, baseCost: 120, costGrowth: 1.60, format: 'regen' },
@@ -2030,7 +2068,7 @@ window.G = window.G || {};
     { id: 'oracle_reroll', name: "Oracle's Reroll", desc: '+1 reroll per run', stat: 'rerolls', effectPerLevel: 1, maxLevel: 3, baseCost: 250, costGrowth: 2.50, format: 'flat', unit: ' rerolls' },
     { id: 'victors_laurel', name: "Victor's Laurel", desc: 'Start each run 1 character level higher (free level-ups at 0 m)', stat: 'startLevel', effectPerLevel: 1, maxLevel: 5, baseCost: 200, costGrowth: 1.80, format: 'flat', unit: ' start levels' },
     { id: 'breath_of_asclepius', name: 'Breath of Asclepius', desc: '+1 revive per run: back at 50% HP, 2 s invulnerable, nearby enemies pushed away 250 u', stat: 'revives', effectPerLevel: 1, maxLevel: 2, baseCost: 1500, costGrowth: 4.00, format: 'flat', unit: ' revives', revive: { hpFrac: 0.5, invulnSec: 2, push: 250 } },
-    { id: 'heros_ransom', name: "Hero's Ransom", desc: '+15% boss and freeing drachmae', stat: 'bossCoinMult', effectPerLevel: 0.15, maxLevel: 5, baseCost: 150, costGrowth: 1.60, format: 'pct' },
+    { id: 'heros_ransom', name: "Hero's Ransom", desc: '+10% boss and freeing drachmae', stat: 'bossCoinMult', effectPerLevel: 0.10, maxLevel: 5, baseCost: 150, costGrowth: 1.60, format: 'pct' },
     { id: 'shade_bond', name: 'Shade Bond', desc: '+0.08 Shade damage (base 0.30)', stat: 'shadeMult', effectPerLevel: 0.08, maxLevel: 5, baseCost: 300, costGrowth: 1.70, format: 'shade' },
     { id: 'treasury_of_delphi', name: 'Treasury of Delphi', desc: 'Offering Bowl rate +15%, cap +1 h', stat: 'offline', effectPerLevel: 0.15, maxLevel: 8, baseCost: 150, costGrowth: 1.70, format: 'treasury' },
     { id: 'laurels_of_olympus', name: 'Laurels of Olympus', desc: '+3% damage and +3% max HP. Unlocks when the first 10 rows are all at L5 or more', stat: 'damageMult', stats: ['damageMult', 'maxHpMult'], effectPerLevel: 0.03, maxLevel: 999, baseCost: 4000, costGrowth: 1.22, format: 'laurels', endless: true,
@@ -2147,10 +2185,12 @@ window.G = window.G || {};
     danger: {
       projectileRange: 120, projectileK: 40, minTti: 0.15,
       bodyRange: 75, body: 25,
-      areaTelegraph: 200,          // circle, cone, arc
+      areaTelegraph: 400,          // circle, cone, arc: × (1 + depth), depth 1 at a circle's centre, 0 at its padded edge
       lineTelegraph: 300,          // stripe, column, lane, line, bracket, path
       bandTelegraph: 0,
-      zone: 150,
+      zone: 250,                   // hostile zone: × (1 + depth) for circles
+      zonePad: 20,                 // round shapes (circle, cone, arc) and hostile zones are tested out to runner radius + zonePad
+      linePad: 8,                  // stripes, columns, lanes, lines, brackets and paths only to radius + linePad, so 60-70 u gaps stay usable
       ring: 150, ringWindow: 0.5,
     },
     areaShapes: ['circle', 'cone', 'arc'],
@@ -2444,7 +2484,7 @@ window.G = window.G || {};
     legLength, roadSpeed, scrollSpeed, roadStart,
     H, Dm, Sp, coinScale, xpScale, budgetRate, eliteChance, difficulty,
     spawnWeight, spawnWeights, enemyAt, eventWeight,
-    bossStars, bossBaseHp, bossHp, bossHpMult, bossCoins, bossXp, freeingBonus,
+    bossStars, bossBaseHp, bossHp, bossHpMult, bossHpTempleMult, bossCoins, bossXp, freeingBonus,
     bossDrawScale, bossRadius, bossHoldX, drakonAirX, twinSweepSecondTelegraph, bossPhaseAt, bossAttack, bossBagWeight, bossTitle,
     milestoneCoins, xpToNext, xpForLevel, rarityOdds, rollRarity,
     costOf, rowCost, laurelsUnlocked, canBuyUpgrade, upgradeEffect, upgradeEffectText, oathCost, oathEffects, runConfigStats,

@@ -310,6 +310,22 @@ window.G = window.G || {};
   const CACHE = new Map();
   let cachePx = 0;
   const CACHE_BUDGET = 12e6; // pixels (~48 MB)
+  const CACHE_BUDGET_PHONE = 6e6; // phones: iOS caps total canvas memory (a coarse pointer or a page under 600 px)
+  const CACHE_BUDGET_PHONE_1X = 3.5e6; // a 1x phone draws its sprites at about a quarter of the pixels
+  const PHONE = { v: false, t: -1e9, lo: false };
+  function nowMs() { return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now(); }
+  function cacheBudget() {
+    const tn = nowMs();
+    if (tn - PHONE.t > 1000) {
+      PHONE.t = tn;
+      try {
+        PHONE.v = typeof window !== 'undefined' && ((window.innerWidth > 0 && window.innerWidth < 600) ||
+          !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches));
+        PHONE.lo = typeof window !== 'undefined' && (+window.devicePixelRatio || 1) < 1.5;
+      } catch (err) { PHONE.v = false; }
+    }
+    return PHONE.v ? (PHONE.lo ? CACHE_BUDGET_PHONE_1X : CACHE_BUDGET_PHONE) : CACHE_BUDGET;
+  }
   // A boss keeps its own share within the budget (DESIGN 14.5: one boss's cache within 24 MB);
   // past it, that boss's least recently used sprites go first.
   const POOL_BUDGET = 6e6;
@@ -317,13 +333,15 @@ window.G = window.G || {};
   const poolPx = { 'drakon|': 0 };
   const poolOf = (k) => { for (const p of POOLS) if (k.indexOf(p) === 0) return p; return null; };
   function pxAdd(k, d) { cachePx += d; const p = poolOf(k); if (p) poolPx[p] += d; }
+  let useT = 0; // refreshed by the public draw calls; stamps the sprites a frame uses
   function cacheGet(key) {
     const e = CACHE.get(key);
-    if (e) { CACHE.delete(key); CACHE.set(key, e); }
+    if (e) { CACHE.delete(key); CACHE.set(key, e); e.used = useT; }
     return e;
   }
   function cachePut(key, e) {
     e.key = key;
+    e.used = useT;
     CACHE.set(key, e);
     pxAdd(key, e.px);
     const pool = poolOf(key);
@@ -333,7 +351,8 @@ window.G = window.G || {};
         if (k !== key && k.indexOf(pool) === 0) { CACHE.delete(k); pxAdd(k, -v.px); }
       }
     }
-    while (cachePx > CACHE_BUDGET && CACHE.size > 8) {
+    const budget = cacheBudget();
+    while (cachePx > budget && CACHE.size > 8) {
       const k = CACHE.keys().next().value;
       const v = CACHE.get(k);
       CACHE.delete(k);
@@ -368,6 +387,7 @@ window.G = window.G || {};
     return e;
   }
   function blit(c, e, x, y, s) {
+    if (!e.cv.width) return;   // released by trimCharsCaches while a stale reference still held it
     c.drawImage(e.cv, x + e.x0 * s, y + e.y0 * s, e.w * s, e.h * s);
   }
   function silOf(e) {
@@ -2585,39 +2605,50 @@ window.G = window.G || {};
     form(c, (cc) => poly(cc, [].concat(...bl.map((v) => [v.x, v.y]))), '#8A6A3A', { sh: 1, rim: 1, hi: '#C9A060' });
     const s0 = T(-14, -2), s1 = T(-20, 26 + sw * 3), s2 = T(-10, 30 + sw * 3);
     form(c, (cc) => { cc.moveTo(s0.x - 3, s0.y); cc.quadraticCurveTo(s1.x - 6, (s0.y + s1.y) / 2, s1.x, s1.y); cc.lineTo(s2.x, s2.y); cc.quadraticCurveTo(s0.x + 4, s0.y + 12, s0.x + 5, s0.y); cc.closePath(); }, '#D9A441', { sh: 1.6, rim: 1.2, hi: '#F2C46D' });
-    // bull head with bronze-capped horns, teal nose ring
-    const hp = T(20, -88);
+    // bull head: a broad, deep skull under a heavy brow, a short square muzzle with flared nostrils and the
+    // teal nose ring, both bronze-capped horns rising and curving forward (the far one behind the head)
+    const hp = T(22, -86);
     const HP = (x, y) => addP(hp, rotP(x, y, lean * 0.6 + (charge ? 0.25 : 0)));
     const hpath = (pts) => (cc) => { const q = []; for (let i = 0; i < pts.length; i += 2) { const v = HP(pts[i], pts[i + 1]); q.push(v.x, v.y); } smooth(cc, q); };
     const horn = (pts, cap, far) => {
       const q = []; for (let i = 0; i < pts.length; i += 2) { const v = HP(pts[i], pts[i + 1]); q.push(v.x, v.y); }
-      form(c, (cc) => { cc.moveTo(q[0], q[1]); cc.bezierCurveTo(q[2], q[3], q[4], q[5], q[6], q[7]); cc.bezierCurveTo(q[8], q[9], q[10], q[11], q[12], q[13]); cc.closePath(); }, far ? '#A89E86' : '#D9D2BC', { sh: 1.6, rim: 1.2, hi: '#FFFFFF', lo: '#8A826C' });
+      form(c, (cc) => { cc.moveTo(q[0], q[1]); cc.bezierCurveTo(q[2], q[3], q[4], q[5], q[6], q[7]); cc.bezierCurveTo(q[8], q[9], q[10], q[11], q[12], q[13]); cc.closePath(); }, far ? '#B8AE96' : '#D9D2BC', { sh: 1.6, rim: 1.2, hi: '#FFFFFF', lo: '#8A826C' });
       const tip = V(q[6], q[7]);
       form(c, (cc) => circ(cc, tip.x, tip.y, 4.2), far ? '#6E5A36' : '#8A6A3A', { sh: 1, rim: 0.8, hi: '#C9A060' });
     };
-    horn([-10, -10, -26, -18, -34, -34, -28, -46, -26, -32, -16, -20, -4, -14], 0, true);
-    form(c, (cc) => smooth(cc, (() => { const q = []; for (const [x, y] of [[-14, -6], [-4, -18], [12, -18], [26, -8], [36, 4], [38, 14], [30, 18], [14, 14], [-6, 12], [-16, 4]]) { const v = HP(x, y); q.push(v.x, v.y); } return q; })()), HIDE, { sh: 3.4, rim: 2.4, hi: HL, lo: HD });
-    form(c, hpath([22, 0, 34, 4, 40, 12, 34, 20, 22, 16]), '#3E302A', { sh: 1.4, rim: 1.2, hi: '#6A5A50' });
-    const n1 = HP(36, 8);
-    fillP(c, (cc) => { ell(cc, n1.x, n1.y, 1.6, 1.1, 0); }, '#0A0606');
-    const ring = HP(33, 16);
-    strokeP(c, (cc) => circ(cc, ring.x, ring.y, 4.4), INK, 3.2);
-    strokeP(c, (cc) => circ(cc, ring.x, ring.y, 4.4), SOUL(), 1.6);
-    const ear = [HP(-10, -8), HP(-26, -2), HP(-12, 0)];
-    form(c, (cc) => poly(cc, [ear[0].x, ear[0].y, ear[1].x, ear[1].y, ear[2].x, ear[2].y]), HIDE, { sh: 1, rim: 1, hi: HL });
-    const eye = HP(14, -6);
+    horn([-8, -12, -20, -28, -14, -50, 4, -58, -6, -48, -6, -30, 4, -16], 0, true);
+    // the ear, out sideways under the horns
+    const ear = [HP(-6, -8), HP(-24, -10), HP(-28, -2), HP(-8, 0)];
+    form(c, (cc) => poly(cc, [ear[0].x, ear[0].y, ear[1].x, ear[1].y, ear[2].x, ear[2].y, ear[3].x, ear[3].y]), HIDE, { sh: 1, rim: 1, hi: HL });
+    form(c, hpath([-12, -8, -6, -20, 8, -25, 22, -20, 30, -8, 32, 6, 28, 20, 14, 26, -2, 22, -12, 10]), HIDE, { sh: 3.4, rim: 2.4, hi: HL, lo: HD });
+    // the broad muzzle
+    form(c, hpath([16, 2, 28, -4, 40, 2, 44, 14, 38, 26, 24, 28, 14, 20]), '#56463C', { sh: 2, rim: 1.4, hi: '#857464', lo: '#2A1E1A' });
+    const n1 = HP(33, 10), n2 = HP(40, 12);
+    fillP(c, (cc) => { ell(cc, n1.x, n1.y, 2.8, 1.9, 0.4); ell(cc, n2.x, n2.y, 2, 1.6, 0.2); }, '#0A0606');
+    const m0 = HP(24, 23), m1 = HP(40, 22);
+    strokeP(c, (cc) => { cc.moveTo(m0.x, m0.y); cc.lineTo(m1.x, m1.y); }, '#140C0A', 1.6);
+    const ring = HP(37, 19);
+    strokeP(c, (cc) => circ(cc, ring.x, ring.y, 5), INK, 3.4);
+    strokeP(c, (cc) => circ(cc, ring.x, ring.y, 5), SOUL(), 1.8);
+    // heavy brow ridge over a deep-set glowing eye, and the curly poll between the horns
+    const eye = HP(17, -6);
     eyeDot(c, eye.x, eye.y, 2.6);
-    const br = [HP(8, -11), HP(20, -9)];
-    strokeP(c, (cc) => { cc.moveTo(br[0].x, br[0].y); cc.lineTo(br[1].x, br[1].y); }, INK, 2.6);
-    horn([2, -14, 10, -30, 28, -40, 42, -38, 30, -30, 16, -22, 10, -12], 0, false);
+    const bw = [HP(4, -16), HP(26, -16), HP(30, -9), HP(20, -10), HP(6, -11)];
+    form(c, (cc) => smooth(cc, [].concat(...bw.map((v) => [v.x, v.y])), true, 0.4), HD, { sh: 0.8, rim: 1, hi: HL });
+    if (!M.flat) {
+      const cu = [HP(0, -20), HP(6, -22), HP(12, -20)];
+      strokeP(c, (cc) => { for (const v of cu) { cc.moveTo(v.x - 3, v.y + 1); cc.arc(v.x, v.y + 1, 3, Math.PI, TAU); } }, HL, 1.4);
+    }
+    horn([4, -16, -4, -32, 10, -50, 34, -52, 18, -44, 14, -30, 14, -18], 0, false);
     // near arm with the huge fist
     const handF = V(shF.x - sw * 24 + 6, shF.y + 50 - Math.abs(sw) * 6);
     const rF = ik(shF.x, shF.y, handF.x, handF.y, 34, 32, 1);
     limb(c, [shF.x, shF.y, rF.e.x, rF.e.y, rF.h.x, rF.h.y], 13, HIDE, { lo: HD, hi: HL });
     form(c, (cc) => circ(cc, rF.h.x, rF.h.y, 11), HIDE, { sh: 2.6, rim: 1.8, hi: HL, lo: HD });
     if (!M.flat) strokeP(c, (cc) => { cc.moveTo(rF.h.x + 3, rF.h.y - 7); cc.lineTo(rF.h.x + 5, rF.h.y + 2); cc.moveTo(rF.h.x + 8, rF.h.y - 4); cc.lineTo(rF.h.x + 9, rF.h.y + 4); }, HD, 1.4);
-    const seat = T(2, -74);
-    const hornA = HP(28, -38), hornB = HP(-28, -40);
+    // Ariadne sits back on his shoulders, behind the horns
+    const seat = T(-10, -72);
+    const hornA = HP(16, -38), hornB = HP(-8, -36);
     return { seat: [seat.x, seat.y - 2], stance: 'astride', eyes: [[eye.x, eye.y, 7]], horns: [hornA.x, hornA.y, hornB.x, hornB.y], ring: [ring.x, ring.y], top: hornA.y - 10 };
   }
 
@@ -2802,7 +2833,7 @@ window.G = window.G || {};
     calydonian_boar: { r: rBoar, box: { x0: -118, y0: -132, w: 236, h: 140 }, rate: 2.6, size: 190, fate: 'flee', body: [0, -60, 110, 55] },
     aiaian_lion: { r: rLion, box: { x0: -132, y0: -152, w: 262, h: 160 }, rate: 2.2, size: 200, fate: 'flee', body: [0, -80, 115, 65] },
     amazon_warhorse: { r: rWarhorse, box: { x0: -124, y0: -212, w: 226, h: 220 }, rate: 2.3, size: 170, fate: 'flee', body: [-6, -90, 100, 70] },
-    minotaur: { r: rMinotaur, box: { x0: -78, y0: -250, w: 160, h: 258 }, rate: 1.9, size: 200, fate: 'flee', body: [6, -110, 70, 110] },
+    minotaur: { r: rMinotaur, box: { x0: -78, y0: -250, w: 192, h: 258 }, rate: 1.9, size: 200, fate: 'flee', body: [6, -110, 70, 110] },
     pithos_of_ills: { r: rPithos, box: { x0: -100, y0: -172, w: 200, h: 180 }, rate: 2.8, size: 150, fate: 'crumble', body: [0, -90, 80, 80] },
     cerberus: { r: rCerberus, box: { x0: -150, y0: -168, w: 272, h: 176 }, rate: 2.4, size: 220, fate: 'flee', body: [-6, -84, 120, 64] },
     generic: { r: rGeneric, box: { x0: -96, y0: -118, w: 200, h: 126 }, rate: 2.2, size: 180, fate: 'flee', body: [0, -60, 90, 50] }
@@ -2898,7 +2929,8 @@ window.G = window.G || {};
   // The thread of the Underworld's hold: from the crown up out of the top of the screen.
   function drawThread(ctx, x, y, t, thrall, broken) {
     if (thrall <= 0.01) return;
-    const top = -40;
+    // off the top edge of the view: tall portrait views add sky above y = 0 (G.DATA.VIEW.top, DESIGN 3.3)
+    const top = num(G.DATA && G.DATA.VIEW && G.DATA.VIEW.top, 0) - 40;
     ctx.save();
     ctx.lineCap = 'round';
     if (!broken) {
@@ -3092,14 +3124,27 @@ window.G = window.G || {};
         const ga = ctx.globalAlpha;
         ctx.globalAlpha = ga * a;
         if (crumble) {
+          // crumbling top-down to ash: what is left fades with u, and the edge dissolves in thin
+          // jittered strips above the line (no clean-cut body stays), under crumbleDust's ash band
           const bx = MD.box;
           const u = gone;
           const cut = bx.y0 + (bx.h) * ease(u);
+          const dy = ease(u) * 12;
+          ctx.globalAlpha = ga * a * (1 - 0.9 * ease(u));
           ctx.save();
           ctx.beginPath(); ctx.rect(bx.x0 - 10, cut, bx.w + 20, bx.h + 20); ctx.clip();
-          ctx.translate(0, ease(u) * 12);
+          ctx.translate(0, dy);
           blit(ctx, e, 0, 0, 1);
           ctx.restore();
+          const ba = ctx.globalAlpha;
+          for (let j = 0; j < 4; j++) {
+            ctx.globalAlpha = ba * (0.62 - j * 0.15);
+            ctx.save();
+            ctx.beginPath(); ctx.rect(bx.x0 - 10, cut - (j + 1) * 6, bx.w + 20, 6); ctx.clip();
+            ctx.translate((hash(j * 7.3 + Math.floor(u * 40)) - 0.5) * (2 + j * 2), dy + j * 1.5);
+            blit(ctx, e, 0, 0, 1);
+            ctx.restore();
+          }
         } else blit(ctx, e, 0, 0, 1);
         ctx.globalAlpha = ga;
         return e;
@@ -3127,7 +3172,7 @@ window.G = window.G || {};
         }
         ctx.globalAlpha = 1;
       }
-      if (crumble) crumbleDust(ctx, MD.box, gone, mid);
+      if (crumble) crumbleDust(ctx, MD.box, gone, mid, eMain, t);
       // the rider, always on top of the mount's silhouette
       const riderA = s.rider === false ? 0 : s.rider === true ? 1 : clamp(1 - gone / 0.12, 0, 1);
       if (riderA > 0.01) {
@@ -3170,14 +3215,72 @@ window.G = window.G || {};
     }
     ctx.globalAlpha = 1;
   }
-  function crumbleDust(ctx, bx, u, mid) {
-    const cut = bx.y0 + bx.h * ease(u);
-    for (let i = 0; i < 18; i++) {
-      const hx = bx.x0 + 20 + hash(i * 1.7) * (bx.w - 40);
-      const fall = fract(u * 2.2 + hash(i * 3.3));
-      ctx.globalAlpha = (1 - u) * 0.8 * (1 - fall);
-      ctx.fillStyle = i % 3 === 0 && mid === 'nessus' ? '#6E7E3A' : '#8A7A66';
-      ctx.beginPath(); circ(ctx, hx + (hash(i) - 0.5) * 30 * fall, cut + fall * (-cut), 2 + hash(i * 9) * 3); ctx.fill();
+  // The sprite's solid extent per pixel row (local units), read once per cached frame, so the crumble's
+  // ash comes off the body's actual silhouette at the cut line. out = [xmin, xmax]; false when the row is empty.
+  function rowSpan(e, ly, out) {
+    if (!e || !e.cv) return false;
+    if (e.prof === undefined) {
+      e.prof = null;
+      try {
+        const W = e.cv.width, H = e.cv.height, d = e.cv.getContext('2d').getImageData(0, 0, W, H).data;
+        const n = Math.ceil(H / 2), p = new Int16Array(n * 2);
+        for (let r = 0; r < n; r++) {
+          let a = -1, b = -1;
+          const o = r * 2 * W;
+          for (let x = 0; x < W; x += 2) if (d[(o + x) * 4 + 3] > 60) { if (a < 0) a = x; b = x; }
+          p[r * 2] = a; p[r * 2 + 1] = b;
+        }
+        e.prof = { p, n, kx: e.w / W, ky: e.h / H };
+      } catch (err) { e.prof = null; }
+    }
+    const P = e.prof;
+    if (!P) return false;
+    const r0 = Math.floor((ly - e.y0) / P.ky / 2);
+    for (let d = 0; d < 6; d++) {
+      for (const r of [r0 + d, r0 - d]) {
+        if (r < 0 || r >= P.n || P.p[r * 2] < 0) continue;
+        out[0] = e.x0 + P.p[r * 2] * P.kx; out[1] = e.x0 + P.p[r * 2 + 1] * P.kx;
+        return true;
+      }
+    }
+    return false;
+  }
+  const SPAN = [0, 0];
+  const ASH = ['#8A7A66', '#B5A68E', '#6A5C4C'];
+  function crumbleDust(ctx, bx, u, mid, e, t) {
+    const ga = ctx.globalAlpha;
+    const cut = bx.y0 + bx.h * ease(u), dy = ease(u) * 12;
+    const fadeEnd = 1 - seg(u, 0.8, 1);
+    // falling ash: each grain leaves the line where the cut was when it broke off, then drops and fades
+    for (let i = 0; i < 64; i++) {
+      const fall = fract(u * 3 + hash(i * 3.3));
+      const ue = Math.max(0, u - fall / 3);
+      const ce = bx.y0 + bx.h * ease(ue);
+      let x0 = bx.x0 + 20, x1 = bx.x0 + bx.w - 20;
+      if (rowSpan(e, ce - ease(ue) * 12, SPAN)) { x0 = SPAN[0]; x1 = SPAN[1]; }
+      const hx = x0 + hash(i * 1.7) * (x1 - x0) + (hash(i) - 0.5) * 26 * fall - fall * 8;
+      const hy = ce + (-ce) * fall * fall;
+      const r = (2.5 + hash(i * 9) * 4.5) * (1 - fall * 0.4);
+      ctx.globalAlpha = ga * 0.9 * (1 - fall) * fadeEnd;
+      if (mid === 'nessus' && i % 5 === 0) {   // river reeds among the ash
+        ctx.strokeStyle = '#6E7E3A'; ctx.lineWidth = 1.8;
+        const a = hash(i * 5.1) * 3 + fall * 4;
+        ctx.beginPath(); ctx.moveTo(hx - Math.cos(a) * 6, hy - Math.sin(a) * 6); ctx.lineTo(hx + Math.cos(a) * 6, hy + Math.sin(a) * 6); ctx.stroke();
+        continue;
+      }
+      ctx.fillStyle = ASH[i % 3];
+      ctx.beginPath(); circ(ctx, hx, hy, r); ctx.fill();
+    }
+    // a dense band of ash puffs along the line itself, so the edge never reads as a clean cut
+    if (u < 0.98 && rowSpan(e, cut - dy, SPAN)) {
+      const w = SPAN[1] - SPAN[0], n = Math.max(6, Math.min(26, Math.round(w / 9)));
+      for (let i = 0; i < n; i++) {
+        const hx = SPAN[0] + (i + 0.5) / n * w + (hash(i * 4.7 + 1) - 0.5) * 8;
+        const hy = cut + (hash(i * 2.9) - 0.5) * 8 + Math.sin(t * 6 + i * 1.3) * 2;
+        ctx.globalAlpha = ga * (0.5 + 0.3 * hash(i * 6.1)) * fadeEnd;
+        ctx.fillStyle = ASH[(i + 1) % 3];
+        ctx.beginPath(); circ(ctx, hx, hy, 5 + hash(i * 8.3) * 6); ctx.fill();
+      }
     }
     ctx.globalAlpha = 1;
     // a settling dust heap (and river reeds for Nessus)
@@ -4763,14 +4866,36 @@ window.G = window.G || {};
   function guard(fn) {
     return function (ctx) {
       if (!ctx || typeof ctx.save !== 'function') return;
+      useT = nowMs();
       ctx.save();
       try { fn.apply(null, arguments); } catch (err) { report(err); } finally { ctx.restore(); }
     };
   }
+  // Frees canvas memory between runs (art_world's G.ART.trimCaches calls it at run end and run start): drops
+  // every sprite no draw call has used in the last `keepMs` (default 1 s), releasing its canvas and silhouette
+  // at once (width = height = 0). Anything needed again is rebuilt on its next draw.
+  function trimCharsCaches(keepMs) {
+    const keep = Math.max(0, num(keepMs, 1000)), tn = nowMs();
+    for (const [k, e] of Array.from(CACHE)) {
+      if (tn - num(e.used, -1e9) < keep) continue;
+      CACHE.delete(k);
+      pxAdd(k, -e.px);
+      if (e.cv) { e.cv.width = 0; e.cv.height = 0; }
+      if (e.sil) { e.sil.width = 0; e.sil.height = 0; e.sil = null; }
+    }
+    if (cachePx < 0) cachePx = 0;
+    lastVehicle = null;
+  }
   ART.initChars = initChars;
+  ART.trimCharsCaches = trimCharsCaches;
   ART.drawVehicle = guard(drawVehicle);
   ART.drawRunner = guard(drawRunner);
-  ART.drawBoss = guard(drawBoss);
+  // a boss drawn by the game (not the title art) tells art_world a Turning is near, so it warms the next biome
+  ART.drawBoss = guard(function (ctx, bossId, x, y, s) {
+    const U = G.ART && G.ART.util;
+    if (U && typeof U.noteBoss === 'function') U.noteBoss();
+    drawBoss(ctx, bossId, x, y, s);
+  });
   ART.drawPortrait = guard(drawPortrait);
   ART.drawHeadKey = guard(drawHeadKey);
   ART.drawBetrayal = guard(drawBetrayal);

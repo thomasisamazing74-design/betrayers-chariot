@@ -105,8 +105,54 @@ window.G = window.G || {};
     c.height = Math.max(1, Math.ceil(h));
     return c;
   }
+  // Phones (a coarse pointer or a page under 600 px wide) get smaller canvas budgets: iOS Safari and WKWebView
+  // cap total canvas memory and evict the page past it, which loses the run. Re-checked at most once a second.
+  const PHONE = { v: false, t: -1e9, dpr: 1 };
+  function isPhone() {
+    const tn = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+    if (tn - PHONE.t < 1000) return PHONE.v;
+    PHONE.t = tn;
+    try {
+      PHONE.v = typeof window !== 'undefined' && ((window.innerWidth > 0 && window.innerWidth < 600) ||
+        !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches));
+      PHONE.dpr = typeof window !== 'undefined' ? Math.min(2, Math.max(1, +window.devicePixelRatio || 1)) : 1;
+    } catch (err) { PHONE.v = false; }
+    return PHONE.v;
+  }
+  // the device pixel ratio as the main canvas uses it (core caps it at 2), refreshed with isPhone
+  function devDpr() { isPhone(); return PHONE.dpr; }
+  // Offscreen-canvas cache, LRU by pixels: about 6e6 px on desktop, 3e6 px on phones. Entries a frame drew in
+  // the last 1.5 s are never evicted (no rebuild churn, no popping), so the budget is soft when the working set
+  // is larger; past it, old resolution steps go first, then the least recently used. Evicted canvases are
+  // released at once (width = height = 0) rather than left for the GC.
   const CACHE = new Map();
+  const CC = { px: 0, tick: 0, evictT: -1e9, keepMs: 1500, built: 0, evicted: 0, log: null };
   let cacheWarned = 0;
+  function cacheBudget() { return isPhone() ? 3e6 : 6e6; }
+  function freeEntry(e) {
+    CC.px -= e.px || 0;
+    if (CC.px < 0) CC.px = 0;
+    if (e.canvas) { e.canvas.width = 0; e.canvas.height = 0; }
+    e.canvas = null;
+  }
+  // a background tile or enemy frame built for a resolution step the main canvas no longer uses
+  function staleRes(e) {
+    if (e.rk === 'bg') return !!BG.res && e.rr !== BG.res;
+    if (e.rk === 'en') return !!ENC.mainRes && e.rr !== Math.min(ENC.mainRes, e.mr || 3);
+    return false;
+  }
+  function evictCache(budget, keepMs) {
+    if (CC.px <= budget) return;
+    const cand = [];
+    for (const e of CACHE.values()) {
+      if (CC.tick - e.used < keepMs) continue;
+      // the current biome's tiles and the next biome's prebuilt ones stay, so a biome change never hitches
+      if (e.rk === 'bg' && (e.bk === BG.pinA || e.bk === BG.pinB) && !staleRes(e)) continue;
+      cand.push(e);
+    }
+    cand.sort((a, b) => (staleRes(b) - staleRes(a)) || (a.used - b.used));
+    for (let i = 0; i < cand.length && CC.px > budget; i++) { CACHE.delete(cand[i].key); freeEntry(cand[i]); CC.evicted++; if (CC.log) CC.log.push('-' + cand[i].key); }
+  }
   // Draws once into an offscreen canvas of w x h logical units at `res` px per unit.
   // The drawing function gets a context whose origin is the anchor (ax, ay) of the box.
   function cache(key, w, h, draw, opts) {
@@ -114,10 +160,11 @@ window.G = window.G || {};
     const res = opts.res || 1;
     const k = key + '@' + res;
     let e = CACHE.get(k);
-    if (e) return e;
+    if (e) { e.used = CC.tick; return e; }
     const ax = opts.ax || 0, ay = opts.ay || 0;
     const cv = makeCanvas(w * res, h * res);
-    e = { canvas: cv, w, h, res, ax, ay, key: k, bytes: cv ? cv.width * cv.height * 4 : 0 };
+    e = { canvas: cv, w, h, res, ax, ay, key: k, bytes: cv ? cv.width * cv.height * 4 : 0, px: cv ? cv.width * cv.height : 0,
+      used: CC.tick, rk: opts.rk || '', rr: opts.rr || 0, mr: opts.mr || 0, bk: opts.bk || '' };
     if (cv) {
       const c = cv.getContext('2d');
       c.setTransform(res, 0, 0, res, ax * res, ay * res);
@@ -126,10 +173,15 @@ window.G = window.G || {};
       }
     }
     CACHE.set(k, e);
+    CC.px += e.px;
+    CC.built++;
+    if (CC.log && CC.log.length < 5000) CC.log.push('+' + k);
+    // evict at most twice a second when everything over the budget is still in use
+    if (CC.px > cacheBudget() && CC.tick - CC.evictT > 500) { CC.evictT = CC.tick; evictCache(cacheBudget(), CC.keepMs); }
     return e;
   }
   function uncache(prefix) {
-    for (const k of Array.from(CACHE.keys())) if (k.indexOf(prefix) === 0) CACHE.delete(k);
+    for (const [k, e] of Array.from(CACHE)) if (k.indexOf(prefix) === 0) { CACHE.delete(k); freeEntry(e); }
   }
   // Draw a cache entry so its anchor lands on (x, y), scaled, optionally mirrored.
   function blit(ctx, e, x, y, sc, flip) {
@@ -1053,7 +1105,7 @@ window.G = window.G || {};
 
   // ================================================================== background runtime
   const now = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
-  const BG = { res: 0, used: [], warned: 0 };
+  const BG = { res: 0, used: [], warned: 0, pinA: '', pinB: '', bossT: -1e9, lastT: -1, lastWall: 0, lastKey: '', changedT: -1e9 };
   const LAYER = { far: FAR, mid: MID, near: NEAR, road: ROAD };
 
   function bgTile(key, layer, v, res) {
@@ -1067,7 +1119,7 @@ window.G = window.G || {};
       else if (layer === 'near') anchors = genNear(c, B, key, v);
       else if (layer === 'road') anchors = genRoad(c, B, key);
       else genRoadGlow(c);
-    }, { res: r, ax: 0, ay: -L.y0 });
+    }, { res: r, ax: 0, ay: -L.y0, rk: 'bg', rr: res, bk: key });
     if (anchors) e.anchors = anchors;
     return e;
   }
@@ -1101,12 +1153,17 @@ window.G = window.G || {};
     while (IDLE.length && now() - t0 < 7) { const f = IDLE.shift(); try { f(); } catch (e) { /* a failed prebuild just builds lazily later */ } }
     if (IDLE.length) idleTimer = setTimeout(runIdle, 34);
   }
-  const queued = Object.create(null);
+  const queued = Object.create(null);   // key@res -> -1 while its jobs wait, else when it was last checked
   function prebuildBiome(key, res) {
-    const k = key + '@' + res;
-    if (queued[k]) return;
-    queued[k] = 1;
-    for (const j of biomeJobs(key, res)) idle(j);
+    const k = key + '@' + res, q = queued[k];
+    if (q === -1 || (q !== undefined && CC.tick - q < 2000)) return;
+    queued[k] = CC.tick;
+    // still cached (or never evicted): nothing to do; else build it again in idle time
+    if (q !== undefined && CACHE.has('bg:' + key + ':road:0@' + res) && CACHE.has('bg:' + key + ':mid:0@' + res)) return;
+    queued[k] = -1;
+    const jobs = biomeJobs(key, res);
+    jobs.push(() => { queued[k] = CC.tick; });
+    for (const j of jobs) idle(j);
   }
 
   // soft (non-additive) dot sprite for smoke, dust and mist
@@ -1452,7 +1509,11 @@ window.G = window.G || {};
   const SCN = { cur: null, from: null, fadeT0: 0, lastT: -1, lastWall: 0 };
   ART.drawBackground = function (ctx, scrollX, t, biomeId, weather) {
     if (!ctx) return;
+    CC.tick = now();   // the cache's clock: entries drawn in the last 1.5 s are kept
     scrollX = +scrollX || 0; t = +t || 0;
+    // the boss window that warms the next biome (below) waits while the game is paused (the hand-off card)
+    if (t === BG.lastT && BG.lastWall) BG.bossT += CC.tick - BG.lastWall;
+    BG.lastT = t; BG.lastWall = CC.tick;
     const V = view();
     const pad = 18;
     const x0 = -pad, x1 = V.w + pad, yTop = V.top - pad;
@@ -1493,9 +1554,14 @@ window.G = window.G || {};
       if (WX.storm > 0.01) { ctx.fillStyle = rgba('#8A6A44', 0.24 * WX.storm); ctx.fillRect(x0, yTop, x1 - x0, 560 - yTop); }
       if (WX.night > 0.01) { ctx.fillStyle = rgba('#0B1030', 0.35 * WX.night); ctx.fillRect(x0, yTop, x1 - x0, 560 - yTop); }
       if (WX.eclipse > 0.01) { ctx.fillStyle = rgba('#5A0A0A', 0.25 * WX.eclipse); ctx.fillRect(x0, yTop, x1 - x0, 560 - yTop); }
-      // warm the next biome's tiles while the road is quiet
+      // warm (and keep) the next biome's tiles only while a boss is on the road: the biome changes at the
+      // Turning that follows it, and holding a second biome all leg long would double the background memory
       const nxt = BIOME_ORDER[(BIOME_ORDER.indexOf(key) + 1) % BIOME_ORDER.length];
-      prebuildBiome(nxt, res);
+      if (key !== BG.lastKey) { BG.lastKey = key; BG.changedT = CC.tick; }
+      // (not in the first 10 s of a biome: the freed mount still on screen belongs to the Turning just passed)
+      const bossNear = CC.tick - BG.bossT < 8000 && CC.tick - BG.changedT > 10000;
+      BG.pinA = key; BG.pinB = bossNear ? nxt : '';
+      if (bossNear) prebuildBiome(nxt, res);
       warmEnemies(res, ctx);
     } catch (err) {
       if (BG.warned++ < 3) console.warn('[art_world] drawBackground failed', err);
@@ -1718,23 +1784,31 @@ window.G = window.G || {};
     limb(c, -12, 0, 16, 0, 0.9, 0.9, '#6A4A2E', { ink: 1.1, sd: 0.6, lh: 0.4 });
     form(c, (cc) => poly(cc, [15, -2.2, 22, 0, 15, 2.2]), '#C08A3A', { ink: 1.1, sd: 0.8, lh: 0.6 });
     c.restore();
-    // spine, ribs, pelvis
+    // spine, then the ribcage: a dark chest hollow crossed by 4 bone-white ribs and a sternum, left clear of the
+    // (smaller, lower) shield so the skeleton reads at play size
     boneL(c, hipX, hipY, nx, ny, 2.1, false, 1.2);
+    c.fillStyle = rgba(INK, 0.62);
+    c.beginPath(); ell(c, nx + 2.6, ny + 5, 3.6, 4.6, 0.1); c.fill();
     for (let i = 0; i < 4; i++) {
-      const ry = ny + 2 + i * 2.2;
-      inkLine(c, (cc) => { cc.moveTo(lerp(nx, hipX, (i + 1) / 6) - 0.4, ry); cc.quadraticCurveTo(5.6 - i * 0.4, ry - 0.6, 4.4 - i * 0.5, ry + 2.4); }, 1.3, BONE, 0.9);
+      const ry = ny + 1.8 + i * 2.3, rx0 = lerp(nx, hipX, (i + 1) / 7);
+      inkLine(c, (cc) => { cc.moveTo(rx0 - 0.4, ry); cc.quadraticCurveTo(nx + 6.8 - i * 0.5, ry - 1.2, nx + 5.6 - i * 0.55, ry + 1.9); }, 1.6, BONE, 0.8);
     }
+    inkLine(c, (cc) => { cc.moveTo(nx + 6, ny + 1.4); cc.lineTo(nx + 4.6, ny + 8.2); }, 1.2, BONE, 0.7);
     form(c, (cc) => { cc.moveTo(hipX - 3.6, hipY - 1); cc.quadraticCurveTo(hipX, hipY - 3.4, hipX + 3.4, hipY - 1); cc.quadraticCurveTo(hipX + 1, hipY + 2, hipX - 3.6, hipY - 1); cc.closePath(); }, BONE, { ink: 1.2, sd: 1, lh: 0.4, shadow: BONE_SH });
-    // skull, jaw, rusted crestless helmet
-    const hx = nx + 2.4, hy = ny - 4;
-    blob(c, [hx - 3.6, hy + 1, hx - 3.8, hy - 3, hx, hy - 5.2, hx + 4, hy - 3.6, hx + 5.2, hy, hx + 3.8, hy + 2.6, hx + 0.4, hy + 3], BONE, { ink: 1.3, sd: 1.6, lh: 0.5, shadow: BONE_SH });
-    form(c, (cc) => poly(cc, [hx + 0.2, hy + 2.6, hx + 4.4, hy + 2.2, hx + 4, hy + 4.2, hx + 0.8, hy + 4.6]), BONE, { ink: 1.1, sd: 0.8, lh: 0.3, shadow: BONE_SH });
-    c.fillStyle = INK; c.beginPath(); ell(c, hx + 2.6, hy - 0.4, 1.6, 1.8); c.fill();
-    c.fillRect(hx + 2.2, hy + 2.3, 2, 0.6);
-    eye(c, hx + 2.7, hy - 0.4, 0.75);
-    blob(c, [hx - 4.6, hy + 1.6, hx - 4.8, hy - 3.2, hx - 1.2, hy - 6.6, hx + 3.8, hy - 6, hx + 5.6, hy - 2.6, hx + 1.6, hy - 2.8, hx - 1.2, hy - 1, hx - 1.4, hy + 2.2], '#6E5238', { ink: 1.3, sd: 1.4, lh: 0.8, light: '#A07A4A' });
+    // the bare skull: two dark sockets with teal eye-sparks, a nose hole, a grinning row of teeth over a
+    // hanging jaw; the rusted crestless helmet sits back on the crown like a cap, leaving the face open
+    const hx = nx + 2, hy = ny - 4.6;
+    blob(c, [hx - 4, hy + 1.2, hx - 4.2, hy - 3, hx - 0.4, hy - 5.8, hx + 4, hy - 4.6, hx + 6, hy - 0.8, hx + 5.6, hy + 2.6, hx + 2.6, hy + 3.4, hx - 0.6, hy + 3.4], BONE, { ink: 1.3, sd: 1.2, lh: 0.5, shadow: BONE_SH });
+    form(c, (cc) => poly(cc, [hx - 0.2, hy + 3.2, hx + 5.4, hy + 3.2, hx + 5, hy + 6, hx + 1.2, hy + 6.2, hx - 0.8, hy + 4.4]), BONE, { ink: 1.1, sd: 0.8, lh: 0.3, shadow: BONE_SH });
+    c.fillStyle = INK;
+    c.beginPath(); ell(c, hx + 3.6, hy - 0.2, 1.75, 2); ell(c, hx + 0.3, hy - 0.2, 1.2, 1.7); poly(c, [hx + 5.3, hy + 0.9, hx + 5.9, hy + 2.2, hx + 4.6, hy + 2.2]); c.fill();
+    c.fillRect(hx + 0.4, hy + 2.7, 5.2, 1.1);
+    c.fillStyle = '#F4F0E0';
+    for (let i = 0; i < 4; i++) { c.fillRect(hx + 0.9 + i * 1.2, hy + 2.7, 0.8, 0.5); c.fillRect(hx + 1.4 + i * 1.1, hy + 3.3, 0.7, 0.5); }
+    eye(c, hx + 3.7, hy - 0.2, 0.75); eye(c, hx + 0.4, hy - 0.2, 0.55);
+    blob(c, [hx - 5, hy + 1.6, hx - 5.2, hy - 3.4, hx - 1.4, hy - 7.4, hx + 3.6, hy - 6.8, hx + 6, hy - 3.8, hx + 2.6, hy - 3.2, hx - 1.4, hy - 2.6, hx - 2.4, hy + 1.8], '#6E5238', { ink: 1.3, sd: 1.4, lh: 0.8, light: '#A07A4A' });
     c.fillStyle = rgba('#A0522D', 0.8);
-    c.beginPath(); circ(c, hx - 2, hy - 3.6, 0.9); circ(c, hx + 1.6, hy - 5, 0.7); c.fill();
+    c.beginPath(); circ(c, hx - 2.4, hy - 3.8, 0.9); circ(c, hx + 1.4, hy - 5.6, 0.7); c.fill();
     // near leg
     a = legA(qN);
     k = joint(hipX + 0.6, hipY, 7, a[0]); ft = joint(k[0], k[1], 7.5, a[1]);
@@ -1742,12 +1816,15 @@ window.G = window.G || {};
     c.save();
     boneL(c, hipX + 0.6, hipY, k[0], k[1], 2.3, true, 1.2); boneL(c, k[0], k[1], ft[0], ft[1], 2, false, 1.2);
     boneL(c, ft[0] - 1, ft[1], ft[0] + 3.4, ft[1] + 0.2, 1.7, false, 1.1);
-    // shield on the near arm
+    // the near bone arm holding a small shield low and forward, below the ribs
     c.translate(hipX, hipY); c.rotate(lean); c.translate(-hipX, -hipY);
-    const sx = 5.2, sy = ny + 6 + shieldDY;
-    oval(c, sx, sy, 5.4, 7.2, 0, '#8A5A2E', { ink: 1.4, sd: 2.4, lh: 1, light: '#B8803E' });
-    c.strokeStyle = TEAL; c.lineWidth = 1.1; c.beginPath(); ell(c, sx, sy, 4.4, 6.2); c.stroke();
-    oval(c, sx + 0.4, sy, 1.6, 1.9, 0, '#B8862E', { ink: 0.8, sd: 0.6, lh: 0.4 });
+    const sx = 9.4, sy = ny + 10.6 + shieldDY;
+    const el = [nx + 2.4, ny + 6.6 + shieldDY * 0.4];
+    boneL(c, nx + 0.4, ny + 1.4, el[0], el[1], 1.8, true, 1.1);
+    boneL(c, el[0], el[1], sx - 1.2, sy - 0.4, 1.6, false, 1.1);
+    oval(c, sx, sy, 4.2, 5.4, 0, '#8A5A2E', { ink: 1.3, sd: 1.8, lh: 0.8, light: '#B8803E' });
+    c.strokeStyle = TEAL; c.lineWidth = 1; c.beginPath(); ell(c, sx, sy, 3.3, 4.5); c.stroke();
+    oval(c, sx + 0.3, sy, 1.3, 1.5, 0, '#B8862E', { ink: 0.8, sd: 0.5, lh: 0.3 });
     c.restore();
   }
   defEnemy('spartos', {
@@ -2188,7 +2265,12 @@ window.G = window.G || {};
     c.fillStyle = INK; c.beginPath(); circ(c, 33.2, -12, 0.7); c.fill();
     eye(c, 26.4, -15.6, 1);
     form(c, (cc) => { cc.moveTo(22.6, -18); cc.lineTo(15, -17.4); cc.lineTo(17.4, -14.4); cc.lineTo(10.6, -12.4); cc.lineTo(13.4, -9.4); cc.lineTo(6.6, -7); cc.lineTo(11, -4.4); cc.lineTo(17.6, -10); cc.closePath(); }, mane, { ink: 1.2, sd: 1, lh: 0.5, shadow: '#B8B0A0' });
-    // the skeleton rider
+    // near legs tucked under
+    h = limb2(c, -12, 7, -1.15 - fold, 7.4, -0.5 - fold, 7.8, 2.6, 1.6, 1.2, coat, legO); hoof(c, h[2], h[3], -0.5, 1);
+    h = limb2(c, 12, 8, 1.15 + fold, 6.6, -0.6, 7, 2.4, 1.5, 1.2, coat, legO); hoof(c, h[2], h[3], -0.6, 1);
+    // near wing, under the rider so the skeleton shows in every wing frame
+    c.save(); c.translate(2, -5); pegWing(c, wA, true); c.restore();
+    // the skeleton rider (a Spartoi: bare skull under a cap-like helmet, ribs over a dark chest hollow)
     const rx = -1, ry = -7;
     const lanceA = tele ? -0.55 : st === 'dive' ? 0.35 : 0.12;
     if (!atk) { // the lance, couched (or raised to throw)
@@ -2198,22 +2280,23 @@ window.G = window.G || {};
       c.restore();
     }
     boneL(c, rx, ry, rx + 1.6, ry - 11, 2, false, 1.2);
-    for (let i = 0; i < 3; i++) inkLine(c, (cc) => { const yy = ry - 9 + i * 2.2; cc.moveTo(rx + 1.2, yy); cc.quadraticCurveTo(rx + 5, yy - 0.4, rx + 3.6, yy + 2.2); }, 1.2, BONE, 0.9);
-    const sx = rx + 3.2, sy = ry - 14.6;
-    blob(c, [sx - 3.2, sy + 1, sx - 3.4, sy - 2.6, sx, sy - 4.8, sx + 3.6, sy - 3.4, sx + 4.8, sy, sx + 3.4, sy + 2.4, sx + 0.4, sy + 2.8], BONE, { ink: 1.2, sd: 1.4, lh: 0.4, shadow: BONE_SH });
-    c.fillStyle = INK; c.beginPath(); ell(c, sx + 2.4, sy - 0.4, 1.4, 1.6); c.fill();
-    eye(c, sx + 2.5, sy - 0.4, 0.65);
-    blob(c, [sx - 4.2, sy + 1.4, sx - 4.4, sy - 3, sx - 1, sy - 6.2, sx + 3.6, sy - 5.6, sx + 5.2, sy - 2.4, sx + 1.4, sy - 2.6, sx - 1.2, sy - 0.8, sx - 1.4, sy + 2], '#6E5238', { ink: 1.2, sd: 1.2, lh: 0.7, light: '#A07A4A' });
+    c.fillStyle = rgba(INK, 0.62); c.beginPath(); ell(c, rx + 3, ry - 6.4, 2.8, 3.8, 0.1); c.fill();
+    for (let i = 0; i < 3; i++) inkLine(c, (cc) => { const yy = ry - 9.4 + i * 2.3; cc.moveTo(rx + 1.2, yy); cc.quadraticCurveTo(rx + 5.6, yy - 0.8, rx + 4.2, yy + 2); }, 1.5, BONE, 0.8);
+    const sx = rx + 3, sy = ry - 15;
+    blob(c, [sx - 3.4, sy + 1, sx - 3.6, sy - 2.6, sx - 0.4, sy - 5, sx + 3.4, sy - 4, sx + 5.2, sy - 0.6, sx + 4.8, sy + 2.2, sx + 2.2, sy + 2.9, sx - 0.6, sy + 2.9], BONE, { ink: 1.2, sd: 1, lh: 0.4, shadow: BONE_SH });
+    form(c, (cc) => poly(cc, [sx - 0.2, sy + 2.7, sx + 4.6, sy + 2.7, sx + 4.3, sy + 5.1, sx + 1, sy + 5.3, sx - 0.7, sy + 3.8]), BONE, { ink: 1, sd: 0.6, lh: 0.3, shadow: BONE_SH });
+    c.fillStyle = INK;
+    c.beginPath(); ell(c, sx + 3.1, sy - 0.2, 1.5, 1.7); ell(c, sx + 0.3, sy - 0.2, 1, 1.4); poly(c, [sx + 4.6, sy + 0.8, sx + 5.1, sy + 1.9, sx + 4, sy + 1.9]); c.fill();
+    c.fillRect(sx + 0.4, sy + 2.3, 4.4, 0.95);
+    c.fillStyle = '#F4F0E0';
+    for (let i = 0; i < 4; i++) { c.fillRect(sx + 0.8 + i * 1, sy + 2.3, 0.65, 0.45); c.fillRect(sx + 1.2 + i * 0.95, sy + 2.8, 0.6, 0.45); }
+    eye(c, sx + 3.2, sy - 0.2, 0.65); eye(c, sx + 0.4, sy - 0.2, 0.45);
+    blob(c, [sx - 4.3, sy + 1.4, sx - 4.5, sy - 3, sx - 1.2, sy - 6.4, sx + 3.2, sy - 5.8, sx + 5.2, sy - 3.2, sx + 2.2, sy - 2.7, sx - 1.2, sy - 2.2, sx - 2, sy + 1.6], '#6E5238', { ink: 1.2, sd: 1.2, lh: 0.7, light: '#A07A4A' });
     // the rider's near leg along the flank and lance arm
     boneL(c, rx + 0.4, ry, rx + 6, ry + 4, 2, true, 1.1); boneL(c, rx + 6, ry + 4, rx + 4.4, ry + 10, 1.7, false, 1.1);
     if (atk) { boneL(c, sx - 1, sy + 5, sx + 5, sy + 2, 1.6, true, 1.1); boneL(c, sx + 5, sy + 2, sx + 11, sy + 4, 1.4, false, 1.1); }
     else if (tele) { boneL(c, sx - 1, sy + 5, sx - 4, sy - 1, 1.6, true, 1.1); boneL(c, sx - 4, sy - 1, sx + 0.6, sy - 4.4, 1.4, false, 1.1); }
     else { boneL(c, sx - 1, sy + 5, sx + 2, sy + 9, 1.6, true, 1.1); boneL(c, sx + 2, sy + 9, sx + 4.4, sy + 6, 1.4, false, 1.1); }
-    // near legs tucked under
-    h = limb2(c, -12, 7, -1.15 - fold, 7.4, -0.5 - fold, 7.8, 2.6, 1.6, 1.2, coat, legO); hoof(c, h[2], h[3], -0.5, 1);
-    h = limb2(c, 12, 8, 1.15 + fold, 6.6, -0.6, 7, 2.4, 1.5, 1.2, coat, legO); hoof(c, h[2], h[3], -0.6, 1);
-    // near wing
-    c.save(); c.translate(2, -5); pegWing(c, wA, true); c.restore();
     c.restore();
   }
   defEnemy('pegasos', {
@@ -3057,7 +3140,7 @@ window.G = window.G || {};
   };
   function enemyFrame(o, st, f, variant, res) {
     const base = 'en:' + o.id + ':' + st + ':' + f + ':';
-    const opts = { res, ax: o.ax, ay: o.ay };
+    const opts = { res, ax: o.ax, ay: o.ay, rk: 'en', rr: res, mr: maxResOf(o) };
     if (variant === 'n') {
       let got = null;
       const e = cache(base + 'n', o.bw, o.bh, (c) => { FANCH = {}; try { o.draw(c, st, f, o.states[st] || 1); } finally { got = FANCH; FANCH = null; } }, opts);
@@ -3102,7 +3185,8 @@ window.G = window.G || {};
       const o = EN[id];
       if (!o) continue;
       for (const st in o.states) for (let f = 0; f < o.states[st]; f++) {
-        idle(() => { if (ENC.mainRes === r) { const rr = Math.min(r, maxResOf(o)); enemyFrame(o, st, f, 'n', rr); enemyFrame(o, st, f, 'w', rr); } });
+        // only while the cache has room: past its budget a prebuilt frame would just be evicted again
+        idle(() => { if (ENC.mainRes === r && CC.px < cacheBudget() * 0.85) { const rr = Math.min(r, maxResOf(o)); enemyFrame(o, st, f, 'n', rr); enemyFrame(o, st, f, 'w', rr); } });
       }
     }
   }
@@ -3253,7 +3337,8 @@ window.G = window.G || {};
   // drawn instead from a copy pre-scaled to their device size, quantised to steps of 1.6% of the box
   // (1.5 to 3 px), and blitted 1:1 at whole device pixels. LRU bounded by bytes; at most `cap` new copies per
   // 12 ms window, past which a frame falls back to the direct scaled draw.
-  const SNAP = { map: new Map(), bytes: 0, budget: 36e6, win: 0, made: 0, cap: 8, on: true };
+  // bytes: 24 MB on desktop, 16 MB on phones (8 MB on a 1x phone, whose copies are a quarter the size)
+  const SNAP = { map: new Map(), bytes: 0, budget: 24e6, phoneBudget: 16e6, win: 0, made: 0, cap: 8, on: true };
   function snapFree(c) { SNAP.bytes -= c.bytes; c.cv.width = 0; c.cv.height = 0; }
   function snapGet(k) { const c = SNAP.map.get(k); if (c) { SNAP.map.delete(k); SNAP.map.set(k, c); } return c; }
   // q = box size in whole steps of `step` px
@@ -3278,7 +3363,8 @@ window.G = window.G || {};
     c = { cv, ax: flip ? fw - e.ax * Dq : e.ax * Dq, ay: e.ay * Dq, bytes: cv.width * cv.height * 4 };
     SNAP.map.set(k, c);
     SNAP.bytes += c.bytes;
-    while (SNAP.bytes > SNAP.budget && SNAP.map.size > 1) {
+    const budget = isPhone() ? SNAP.phoneBudget * (devDpr() < 1.5 ? 0.5 : 1) : SNAP.budget;
+    while (SNAP.bytes > budget && SNAP.map.size > 1) {
       const old = SNAP.map.keys().next().value;
       snapFree(SNAP.map.get(old));
       SNAP.map.delete(old);
@@ -3449,6 +3535,34 @@ window.G = window.G || {};
     }
     initDepth--;
   };
+  // Frees canvas memory between runs (core calls it at run end and run start): every exact-size copy, the
+  // background tiles and enemy frames of resolution steps no longer in use, and idle entries past the budget;
+  // then the other art files' own trims. Anything needed again is rebuilt on its next draw.
+  ART.trimCaches = function () {
+    try {
+      snapClear();
+      for (const [k, e] of Array.from(CACHE)) if (staleRes(e)) { CACHE.delete(k); freeEntry(e); }
+      evictCache(cacheBudget(), CC.keepMs);
+    } catch (err) { console.warn('[art_world] trimCaches failed', err); }
+    for (const fn of ['trimCharsCaches', 'trimFxCaches']) {
+      if (typeof ART[fn] === 'function') { try { ART[fn](); } catch (err) { console.warn('[art_world] ' + fn + ' failed', err); } }
+    }
+  };
+  // for tests: what the world caches hold now
+  ART.util.cacheStats = (log) => {
+    if (log === true && !CC.log) CC.log = [];
+    const out = { px: CC.px, entries: CACHE.size, budget: cacheBudget(), built: CC.built, evicted: CC.evicted, snapBytes: SNAP.bytes, snapEntries: SNAP.map.size, phone: isPhone() };
+    if (log === false && CC.log) { out.log = CC.log; CC.log = null; }
+    if (log === 'detail') {   // px by key family (first two key parts) and resolution
+      const by = {};
+      for (const e of CACHE.values()) { const k = e.key.split(':').slice(0, 2).join(':') + '@' + e.res; by[k] = (by[k] || 0) + e.px; }
+      out.detail = by;
+    }
+    return out;
+  };
+  ART.util.isPhone = isPhone;
+  // art_chars calls this on every drawBoss: a boss on the road means the next biome is near (see drawBackground)
+  ART.util.noteBoss = () => { BG.bossT = now(); };
   ART.util.tube = tube;
   ART.util.softDot = softDot;
   ART.util.biomes = BIOMES;
