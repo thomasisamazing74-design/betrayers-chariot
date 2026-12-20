@@ -228,20 +228,26 @@ window.G = window.G || {};
   function scrollSpeed(leg) { return roadSpeed(leg) * VIEW.unitsPerMetre; }
 
   /** Enemy HP scale H(D), D in km (DESIGN §15.2). */
-  function H(Dkm) { const d = Math.max(0, num(Dkm, 0)); return 1 + 0.6 * d + 0.06 * d * d; }
-  /** Enemy damage scale Dm(D). */
-  function Dm(Dkm) { const d = Math.max(0, num(Dkm, 0)); return Math.min(3.5, 1 + 0.10 * d); }
+  //  Balance pass (DESIGN §15.2, §18): the square term was 0.06; at 0.03 the horde (and boss HP) grows slower than
+  //  before, so a fresh-save runner can still clear the road at legs 3 to 5.
+  function H(Dkm) { const d = Math.max(0, num(Dkm, 0)); return 1 + 0.6 * d + 0.03 * d * d; }
+  /** Enemy damage scale Dm(D) = min(3.5, 1 + 0.02D). Balance pass: the slope was 0.10, but the runner's max HP does
+   *  not grow with D, so road hits outgrew every runner by leg 3 (DESIGN §15.2, §18). Bosses get their own per-leg
+   *  multiplier on top (bossDamageMult, BOSS_FAIR). */
+  function Dm(Dkm) { const d = Math.max(0, num(Dkm, 0)); return Math.min(3.5, 1 + 0.02 * d); }
   /** Enemy speed scale Sp(D). */
   function Sp(Dkm) { const d = Math.max(0, num(Dkm, 0)); return Math.min(1.4, 1 + 0.02 * d); }
   /** Drachma value scale, 1 + 0.1D (was 0.2D until the run-10 economy pass, DESIGN §11.7). */
   function coinScale(Dkm) { return 1 + 0.1 * Math.max(0, num(Dkm, 0)); }
   /** XP value scale, 1 + 0.1D. */
-  function xpScale(Dkm) { return 1 + 0.1 * Math.max(0, num(Dkm, 0)); }
+  //  Balance pass: 1 + 0.16D (was 0.1D), so the thinner horde of the lower budget slope still pays the same XP.
+  function xpScale(Dkm) { return 1 + 0.16 * Math.max(0, num(Dkm, 0)); }
   /** Director budget points per second B(D, n) (DESIGN §15.3). */
   function budgetRate(Dkm, leg) {
     const d = Math.max(0, num(Dkm, 0));
     const n = Math.max(1, Math.floor(num(leg, 1)));
-    return 1.0 + 0.30 * Math.pow(d, 0.9) + 0.15 * (n - 1);
+    // balance pass (DESIGN §15.3, §18): was 1 + 0.30 D^0.9 + 0.15 (n − 1)
+    return 1.0 + 0.18 * Math.pow(d, 0.9) + 0.10 * (n - 1);
   }
   /** Grave-touched chance per eligible regular spawn E(D) (DESIGN §15.5). */
   function eliteChance(Dkm) { return Math.min(0.25, 0.02 + 0.015 * Math.max(0, num(Dkm, 0))); }
@@ -286,13 +292,17 @@ window.G = window.G || {};
     const n = Math.max(1, Math.floor(num(leg, 1)));
     return Math.min(BOSS_HP.cap, BOSS_HP.base + BOSS_HP.perLeg * (n - 1));
   }
-  /** Temple boss-HP factor from the save's Temple levels {upgradeId: level}:
-   *  min(1.6, 1 + 0.06 × (Whetstone + Bronze Heart)) (DESIGN §7.1). 1 with no upgrades. */
+  /** Temple boss-HP factor from the save's Temple levels {upgradeId: level} (DESIGN §7.1). 1 with no upgrades.
+   *  Up to templeKnee levels of the templeRows (Whetstone, Bronze Heart, Laurels of Olympus): 1 + 0.06 per level,
+   *  so 1.6 at 10 levels as before; past the knee + 0.045 per level, to templeCap 2.6 (balance pass: a full Temple
+   *  with Laurels melted early bosses in under 15 s at the old 1.6 cap). */
   function bossHpTempleMult(upgradeLevels) {
     const lv = upgradeLevels || {};
     let sum = 0;
     for (const id of BOSS_HP.templeRows) sum += Math.max(0, num(lv[id], 0));
-    return Math.min(BOSS_HP.templeCap, 1 + BOSS_HP.templePerLevel * sum);
+    const k = BOSS_HP.templeKnee;
+    const f = 1 + BOSS_HP.templePerLevel * Math.min(sum, k) + BOSS_HP.templePerLevelPastKnee * Math.max(0, sum - k);
+    return Math.min(BOSS_HP.templeCap, f);
   }
   /** The Temple factor of the current save (G.UI.getSave), 1 when there is no UI or save (node self-tests). */
   function currentBossHpTempleMult() {
@@ -316,6 +326,20 @@ window.G = window.G || {};
     if (!b) return 1;
     if (firstRunEver && bossId === FIRST_BOSS_RUNNER) return FIRST_RUN.deianiraHpMult;
     return b.hpMult;
+  }
+  /** Balance pass (DESIGN §7.1 "Fair fights"): the boss's damage multiplier on top of Dm(D), by leg (the last entry of
+   *  BOSS_FAIR.damageByLeg holds for every later leg) and by boss. foes.js applies it once when the boss spawns. */
+  function bossDamageMult(leg, bossId) {
+    const n = Math.max(1, Math.floor(num(leg, 1)));
+    const t = BOSS_FAIR.damageByLeg;
+    const byLeg = t.length ? num(t[Math.min(n, t.length) - 1], 1) : 1;
+    return byLeg * num(BOSS_FAIR.damageByBoss[bossId], 1);
+  }
+  /** Share of the HP the road took that comes back when a boss arrives (0 to 1), by leg (last entry for later legs). */
+  function bossArrivalHeal(leg) {
+    const n = Math.max(1, Math.floor(num(leg, 1)));
+    const t = BOSS_FAIR.arrivalHealByLeg;
+    return t.length ? Math.max(0, Math.min(1, num(t[Math.min(n, t.length) - 1], 0))) : 0;
   }
   /** Boss drachmae: min(80, 40 + 10(n−1)) × (1 + 0.1D) × Hero's Ransom (DESIGN §7.1, §11.2). */
   function bossCoins(leg, Dkm, bossCoinMult) {
@@ -504,7 +528,7 @@ window.G = window.G || {};
       coinMult: 1 + 0.05 * L('purse_of_hermes'),
       magnet, magnetMult: magnet,
       armor: L('bronze_plating'),
-      regen: 0.15 * L('spring_of_hebe'),
+      regen: 0.3 + 0.15 * L('spring_of_hebe'),                   // 0.3 HP/s base for everyone (balance pass, DESIGN §18)
       luck: 5 * L('favour_of_tyche'),
       rerolls: LEVELUP.baseRerolls + L('oracle_reroll'),          // rerolls at run start (2 + Oracle)
       startLevel: 1 + L('victors_laurel'),
@@ -1582,7 +1606,7 @@ window.G = window.G || {};
     { id: 'monokeros', name: 'Unicorn Charger', killerName: 'a unicorn', kind: 'regular',
       hp: 60, speed: 570, damage: 18, radius: 20, size: 60, coins: 4, coinChance: 1, xp: 5,
       minDist: 800, cost: 5, pack: 1, side: 'ahead', flying: false, mass: 0.6, deathPop: 'tufts',
-      spawn: { weight: 2, perKm: 0.2, limit: 4 },
+      spawn: { weight: 2, perKm: 0.15, limit: 3 },
       params: { stripeWidth: 50, stripeSec: 1.0, chargeSpeed: 570, frontResist: 0.5, cavalryFrom: 2500, cavalryChance: 0.3, cavalryCount: 3, cavalryGap: 0.5, cavalryCostMult: 2.5 },
       colors: { coat: '#C9C3D6', mane: '#6E6488', hooves: '#1A1A1A', horn: '#5CF2D6', eyes: '#5CF2D6' } },
     { id: 'centaur', name: 'Centaur Raider', killerName: 'a centaur raider', kind: 'regular',
@@ -1620,20 +1644,20 @@ window.G = window.G || {};
       colors: { feathers: '#B8862E', beak: '#B8862E', eyes: '#5CF2D6' } },
     { id: 'cyclops', name: 'Cyclops Hurler', killerName: 'a cyclops', kind: 'regular',
       hp: 140, speed: 80, damage: 12, radius: 30, size: 95, coins: 8, coinChance: 1, xp: 20,
-      minDist: 3400, cost: 10, pack: 1, side: 'ahead', flying: false, mass: 0.8, deathPop: 'tufts',
-      spawn: { weight: 1.5, perKm: 0.1, limit: 3 },
+      minDist: 5000, cost: 10, pack: 1, side: 'ahead', flying: false, mass: 0.8, deathPop: 'tufts',
+      spawn: { weight: 1, perKm: 0.1, limit: 2 },
       shots: { boulder: 'cyclops_boulder' },
-      params: { stopXFrac: 0.80, throwEvery: 4, raiseSec: 1.2, stripeWidth: 50, boulderSpeed: 650, boulderDamage: 22, boulderR: 18 },
+      params: { stopXFrac: 0.80, throwEvery: 5.5, raiseSec: 1.2, stripeWidth: 50, boulderSpeed: 650, boulderDamage: 12, boulderR: 18 },
       colors: { skin: '#6E7F8C', eye: '#FFFFFF', iris: '#5CF2D6', fur: '#5A3A22', boulder: '#7A7268' } },
     { id: 'khalkeos', name: 'Bronze Sentinel', killerName: 'a bronze sentinel', kind: 'regular',
-      hp: 220, speed: 55, damage: 15, radius: 34, size: 120, coins: 10, coinChance: 1, xp: 20,
-      minDist: 5300, cost: 14, pack: 1, side: 'ahead', flying: false, mass: 1, deathPop: 'scrap',
+      hp: 220, speed: 55, damage: 10, radius: 34, size: 120, coins: 10, coinChance: 1, xp: 20,
+      minDist: 7000, cost: 14, pack: 1, side: 'ahead', flying: false, mass: 1, deathPop: 'scrap',
       spawn: { weight: 1, perKm: 0.05, limit: 2 },
-      params: { laneBlock: 2, frontResist: 0.6, ankleR: 18, ankleMult: 2, punchEvery: 3, punchSec: 0.8, punchR: 50, punchDamage: 20, push: 120 },
+      params: { laneBlock: 2, frontResist: 0.6, ankleR: 18, ankleMult: 2, punchEvery: 4, punchSec: 0.8, punchR: 50, punchDamage: 15, push: 120 },
       colors: { bronze: '#4F8A7A', highlight: '#B8862E', slit: '#5CF2D6', vein: '#5CF2D6' } },
     { id: 'bone_chariot', name: 'Bone Chariot', killerName: 'a bone chariot', kind: 'elite',
       hp: 260, speed: 200, damage: 6, radius: 40, size: 110, coins: 15, coinChance: 1, xp: 25,
-      minDist: 1600, cost: 20, pack: 1, side: 'behind', flying: false, mass: 0.8, deathPop: 'bones', heavyElite: true,
+      minDist: 7500, cost: 20, pack: 1, side: 'behind', flying: false, mass: 0.8, deathPop: 'bones', heavyElite: true,
       spawn: { weight: 0.8, perKm: 0.05, limit: 1.5 },
       shots: { spear: 'bone_chariot_spear' },
       body: { w: 110, h: 50 },
@@ -1641,14 +1665,14 @@ window.G = window.G || {};
       colors: { bone: '#D9D2BC', manes: '#5CF2D6', scythe: '#9AA0A6' } },
     { id: 'hydra_spawn', name: 'Young Hydra', killerName: 'a young hydra', kind: 'elite',
       hp: 240, speed: 190, damage: 20, radius: 40, size: 120, coins: 30, coinChance: 1, xp: 60,
-      minDist: 6500, cost: 30, pack: 1, side: 'behind', flying: false, mass: 0.9, deathPop: 'scales', heavyElite: true,
+      minDist: 9500, cost: 30, pack: 1, side: 'behind', flying: false, mass: 0.9, deathPop: 'scales', heavyElite: true,
       spawn: { weight: 0.6, perKm: 0.05, limit: 1.5 },
       shots: { burst: 'hydra_spawn_shot' },
       params: { holdBehind: 250, heads: 3, headHp: 80, regrowSec: 6, regrowAs: 2, smallHeadHp: 30, maxHeads: 5, sealHits: 3, sealWindow: 3, burstEvery: 3, burstShots: 3, aimSec: 0.5, shotSpeed: 450, shotDamage: 8, bodyHittableWhenHeadless: 1 },
       colors: { body: '#2E4A2A', frills: '#5CF2D6', mouths: '#FF3D7F', cap: '#7A7A7A' } },
     { id: 'ker_reaper', name: 'Ker Reaper', killerName: 'a Ker reaper', kind: 'elite',
       hp: 300, speed: 215, damage: 22, radius: 22, size: 70, coins: 25, coinChance: 1, xp: 50,
-      minDist: 4000, cost: 25, pack: 1, side: 'behind', flying: false, floats: true, mass: 0.5, deathPop: 'dust', heavyElite: true,
+      minDist: 11000, cost: 25, pack: 1, side: 'behind', flying: false, floats: true, mass: 0.5, deathPop: 'dust', heavyElite: true,
       spawn: { weight: 0.6, perKm: 0.05, limit: 1.5 },
       params: { blinkEvery: 3, blinkSec: 0.4, blinkDist: 150, sweepAngle: 120, sweepSec: 0.7, sweepR: 120, sweepR0: 20, sweepDamage: 22, lowHpFrac: 0.5, lowHpSpeedMult: 1.3, lowHpBlinkEvery: 2 },
       colors: { robe: '#1A1420', skull: '#D9D2BC', eyes: '#5CF2D6', wings: '#1A1420', sickle: '#B8862E' } },
@@ -1702,7 +1726,7 @@ window.G = window.G || {};
     turningRampFrom: 0.3, turningRampSec: 8,
     surgeEvery: 45, surgeSec: 8, surgeMult: 2.0, surgeCaption: 'THE DEAD SURGE',
     eventMult: { grave_ambush: 2.5, dust_storm: 1.3, bridge: 0.8 },
-    mercy: { hpFrac: 0.25, mult: 0.8, maxSecPerLeg: 10 },
+    mercy: { hpFrac: 0.35, mult: 0.4, maxSecPerLeg: 30 },   // balance pass: was 0.25 / 0.8 / 10 s (DESIGN §15.3)
     rules: {
       noSpawnWithin: 160,
       chevronSec: 0.8,
@@ -1908,7 +1932,16 @@ window.G = window.G || {};
 
   // temple: boss HP × min(templeCap, 1 + templePerLevel × (sum of the templeRows' Temple levels)), so a run-10 Temple
   // (Whetstone 7 + Bronze Heart 7) meets bosses at × 1.6 and late-leg fights do not melt (DESIGN §7.1, §11.7)
-  const BOSS_HP = { base: 1400, perLeg: 250, cap: 2400, perStar: 0.10, templeRows: ['whetstone', 'bronze_heart'], templePerLevel: 0.06, templeCap: 1.6 };
+  const BOSS_HP = { base: 1400, perLeg: 250, cap: 2400, perStar: 0.10, templeRows: ['whetstone', 'bronze_heart', 'laurels_of_olympus'], templePerLevel: 0.06, templeKnee: 10, templePerLevelPastKnee: 0.045, templeCap: 2.6 };
+
+  // Balance pass (DESIGN §7.1 "Fair fights", §18): boss damage = attack damage × Dm(D) × damageByLeg[leg] ×
+  // damageByBoss[id] (leg 1 × 1.5 makes up for the flatter Dm; later legs ramp 0.7 → 0.95, tuned by test/polish_balance_sim.js
+  // to win rates of about 90/70/55/45% for bosses 1-4), and a boss heals arrivalHeal of the HP the road took.
+  const BOSS_FAIR = {
+    damageByLeg: [1.5, 0.7, 0.8, 0.9, 0.95],
+    damageByBoss: { medea: 0.8, penthesilea: 0.85 },
+    arrivalHealByLeg: [0.5],
+  };
 
   const BOSS_RULES = {
     warnBefore: 150,
@@ -2620,7 +2653,7 @@ window.G = window.G || {};
     legLength, roadSpeed, scrollSpeed, roadStart,
     H, Dm, Sp, coinScale, xpScale, budgetRate, eliteChance, difficulty,
     spawnWeight, spawnWeights, enemyAt, eventWeight,
-    bossStars, bossBaseHp, bossHp, bossHpMult, bossHpTempleMult, bossCoins, bossXp, freeingBonus,
+    bossStars, bossBaseHp, bossHp, bossHpMult, bossHpTempleMult, bossDamageMult, bossArrivalHeal, BOSS_FAIR, bossCoins, bossXp, freeingBonus,
     bossDrawScale, bossRadius, bossHoldX, drakonAirX, twinSweepSecondTelegraph, bossPhaseAt, bossAttack, bossBagWeight, bossTitle,
     milestoneCoins, xpToNext, xpForLevel, rarityOdds, rollRarity,
     costOf, rowCost, laurelsUnlocked, canBuyUpgrade, upgradeEffect, upgradeEffectText, oathCost, oathEffects, runConfigStats,

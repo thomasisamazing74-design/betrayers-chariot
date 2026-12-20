@@ -743,7 +743,9 @@ window.G = window.G || {};
     x.restore();
   }
 
+  let bfMistDefer = null;     // set while the story figures are painted on their layer: mist goes on top later
   function bfMist(x, x0, y0, r, a) {
+    if (bfMistDefer) { bfMistDefer(x, x0, y0, r, a); return; }
     const g = x.createRadialGradient(x0, y0, 4, x0, y0, r);
     g.addColorStop(0, 'rgba(92, 242, 214, ' + (a || 0.7) + ')'); g.addColorStop(1, 'rgba(92, 242, 214, 0)');
     x.fillStyle = g; x.beginPath(); x.ellipse(x0, y0, r, r * 0.45, 0, 0, TAU); x.fill();
@@ -792,10 +794,10 @@ window.G = window.G || {};
       bfHuman(x, 338, G0, 1.25, { veil: true, armF: 1.4, armF2: 2.6, dir: -1 });
       // the clawed hand reaching down from the top right, holding the shears
       x.save();
-      x.fillStyle = '#1A2433';
+      x.fillStyle = '#2E3F5C';
       bfPoly(x, [470, 28, 444, 28, 404, 100, 430, 106]);
       x.beginPath(); x.ellipse(408, 110, 18, 13, -0.5, 0, TAU); x.fill();
-      x.strokeStyle = '#1A2433'; x.lineCap = 'round';
+      x.strokeStyle = '#2E3F5C'; x.lineCap = 'round';
       [[-0.2, 30], [0.25, 28], [0.7, 24], [1.2, 18]].forEach((c) => {
         const a = Math.PI * 0.6 + c[0];
         x.lineWidth = 5; x.beginPath(); x.moveTo(400, 116); x.quadraticCurveTo(400 + Math.cos(a) * c[1] * 0.8, 116 + Math.sin(a) * c[1] * 0.5, 400 + Math.cos(a) * c[1], 116 + Math.sin(a) * c[1]); x.stroke();
@@ -852,6 +854,50 @@ window.G = window.G || {};
     },
   ];
 
+  // RESTYLE: the opening panels in the run's cartoon look. The old black-figure figures are painted on a clear
+  // layer in grape (incisions in lilac), given a thick ink outline, then set on a bright sky, hills and road.
+  const STORY_LAYERS = { fig: null, sil: null };
+  function storyLayer(key, w, h) {
+    let c = STORY_LAYERS[key];
+    if (!c) { c = STORY_LAYERS[key] = document.createElement('canvas'); }
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    return c;
+  }
+  function cartoonBackdrop(x, i) {
+    const W = BF.W, H = BF.H, G0 = BF.ground;
+    // sky: warm at the gate (panel 1), clear blue otherwise
+    const g = x.createLinearGradient(0, 0, 0, G0);
+    if (i === 0) { g.addColorStop(0, '#7FD3FF'); g.addColorStop(0.62, '#BFE8FF'); g.addColorStop(1, '#FFE0A8'); }
+    else if (i === 1) { g.addColorStop(0, '#9C8CFF'); g.addColorStop(0.6, '#C9BDFF'); g.addColorStop(1, '#FFE3F1'); }
+    else { g.addColorStop(0, '#5EC8FF'); g.addColorStop(0.65, '#A9E2FF'); g.addColorStop(1, '#E4F7FF'); }
+    x.fillStyle = g; x.fillRect(0, 0, W, H);
+    const ink = '#1A1020';
+    x.lineJoin = 'round'; x.lineCap = 'round';
+    // sun
+    x.fillStyle = '#FFD84A'; x.strokeStyle = ink; x.lineWidth = 3;
+    x.beginPath(); x.arc(i === 3 ? 72 : 410, 58, 24, 0, TAU); x.fill(); x.stroke();
+    x.fillStyle = 'rgba(255,255,255,0.55)'; x.beginPath(); x.arc((i === 3 ? 72 : 410) - 8, 50, 7, 0, TAU); x.fill();
+    // clouds
+    const cloud = (cx, cy, k) => {
+      x.beginPath();
+      x.arc(cx - 18 * k, cy, 12 * k, Math.PI * 0.5, Math.PI * 1.5);
+      x.arc(cx - 4 * k, cy - 10 * k, 14 * k, Math.PI, Math.PI * 1.9);
+      x.arc(cx + 14 * k, cy - 4 * k, 11 * k, Math.PI * 1.3, Math.PI * 0.5);
+      x.closePath();
+      x.fillStyle = '#FFFFFF'; x.fill(); x.lineWidth = 2.6; x.strokeStyle = ink; x.stroke();
+    };
+    cloud(i === 3 ? 360 : 110, 54, 1.1); cloud(i === 3 ? 230 : 250, 34, 0.8);
+    // hills
+    x.fillStyle = i === 1 ? '#8A7AD6' : '#7FB3E6';
+    x.beginPath(); x.moveTo(0, G0 - 34);
+    for (let k = 0; k <= 8; k++) x.quadraticCurveTo(k * 60 - 30, G0 - 64 - (k % 2) * 22, k * 60, G0 - 36);
+    x.lineTo(W, G0); x.lineTo(0, G0); x.closePath(); x.fill(); x.lineWidth = 2.6; x.strokeStyle = ink; x.stroke();
+    // grass and the road strip
+    x.fillStyle = '#7ED957'; x.fillRect(0, G0 - 10, W, H - G0 + 10);
+    x.fillStyle = '#E8B878'; x.fillRect(0, G0 - 2, W, H - G0 + 2);
+    x.fillStyle = '#F6D8A6'; for (let k = 0; k < 8; k++) x.fillRect(16 + k * 62, G0 + 22, 34, 6);
+    x.strokeStyle = ink; x.lineWidth = 3; x.beginPath(); x.moveTo(0, G0 - 10); x.lineTo(W, G0 - 10); x.moveTo(0, G0 - 2); x.lineTo(W, G0 - 2); x.stroke();
+  }
   function paintStoryPanel(c, i) {
     const x = c.getContext('2d');
     if (!x) return;
@@ -859,10 +905,33 @@ window.G = window.G || {};
     x.setTransform(k, 0, 0, k, 0, 0);
     x.clearRect(0, 0, BF.W, BF.H);
     try {
-      bfBackground(x);
-      x.save();
-      (STORY_PAINTERS[i] || STORY_PAINTERS[0])(x);
-      x.restore();
+      cartoonBackdrop(x, i);
+      const fig = storyLayer('fig', c.width, c.height), sil = storyLayer('sil', c.width, c.height);
+      const fx = fig.getContext('2d'), sx = sil.getContext('2d');
+      fx.setTransform(1, 0, 0, 1, 0, 0); fx.clearRect(0, 0, fig.width, fig.height);
+      fx.setTransform(k, 0, 0, k, 0, 0);
+      // the figures in cartoon colours: grape bodies, lilac incisions; mist is drawn later, over the outline
+      const keep = { black: BF.black, clay: BF.clay };
+      const mists = [];
+      const mistFn = bfMist;
+      BF.black = '#4B3470'; BF.clay = '#C4B0F0';
+      bfMistDefer = (xx, x0, y0, r, a) => { mists.push([x0, y0, r, a, xx.globalAlpha]); };
+      try {
+        fx.save();
+        (STORY_PAINTERS[i] || STORY_PAINTERS[0])(fx);
+        fx.restore();
+      } finally { BF.black = keep.black; BF.clay = keep.clay; bfMistDefer = null; }
+      // the ink silhouette of the figures, stamped round them as a thick outline
+      sx.setTransform(1, 0, 0, 1, 0, 0); sx.globalCompositeOperation = 'source-over';
+      sx.clearRect(0, 0, sil.width, sil.height); sx.drawImage(fig, 0, 0);
+      sx.globalCompositeOperation = 'source-in'; sx.fillStyle = '#1A1020'; sx.fillRect(0, 0, sil.width, sil.height);
+      sx.globalCompositeOperation = 'source-over';
+      x.setTransform(1, 0, 0, 1, 0, 0);
+      const d = 2.4 * k;
+      for (let a = 0; a < 8; a++) x.drawImage(sil, Math.cos(a * Math.PI / 4) * d, Math.sin(a * Math.PI / 4) * d);
+      x.drawImage(fig, 0, 0);
+      x.setTransform(k, 0, 0, k, 0, 0);
+      mists.forEach((m) => { x.save(); x.globalAlpha = m[4]; mistFn(x, m[0], m[1], m[2], m[3] * 0.8); x.restore(); });
     } catch (e) { warn('story panel', e); }
   }
 
@@ -2337,8 +2406,19 @@ window.G = window.G || {};
     if (!x) return;
     x.setTransform(r, 0, 0, r, 0, 0);
     const g = x.createLinearGradient(0, 0, 0, h);
-    g.addColorStop(0, '#05040C'); g.addColorStop(0.6, '#0E0B22'); g.addColorStop(1, '#1B1230');
+    // RESTYLE: a bright cartoon twilight (deep blue to violet to a pink horizon), never near-black at the edges
+    g.addColorStop(0, '#3A4FC4'); g.addColorStop(0.55, '#6B55D0'); g.addColorStop(1, '#C77BD0');
     x.fillStyle = g; x.fillRect(0, 0, w, h);
+    // a row of ink-outlined cartoon cloud bumps along the bottom
+    // (all circles stroked at double width, then filled: only the outer ink edge stays)
+    x.fillStyle = '#E9D8FF'; x.strokeStyle = '#1A1020'; x.lineWidth = 6; x.lineJoin = 'round';
+    const bump = Math.max(44, w / 7);
+    x.beginPath();
+    for (let n = 0, bx = -bump * 0.3; bx < w + bump; bx += bump * 0.8, n++) {
+      const r = bump * (n % 2 ? 0.48 : 0.62), cy = h + r * 0.35;
+      x.moveTo(bx + r, cy); x.arc(bx, cy, r, 0, TAU);
+    }
+    x.stroke(); x.fill();
     // the Milky Way: a soft diagonal band
     const mw = x.createLinearGradient(0, h * 0.9, w, h * 0.1);
     mw.addColorStop(0, 'rgba(120, 100, 200, 0)'); mw.addColorStop(0.5, 'rgba(150, 130, 230, 0.10)'); mw.addColorStop(1, 'rgba(120, 100, 200, 0)');
@@ -2861,6 +2941,9 @@ window.G = window.G || {};
     const ready = (bs.ultimate && typeof bs.ultimate.ready === 'boolean' ? bs.ultimate.ready : p >= 1 && !h.paused) && !u.active;
     const un = hud.btn.ultimate.node;
     if (un.classList.contains('ready') !== ready) un.classList.toggle('ready', ready);
+    // charged but held back (a heart shatter, a death, a card): the gold ring and glow go grey until it can fire
+    const heldBack = !ready && !u.active && (p >= 1 || hfx.playing || !!h.dead || !!h.runnerDead);
+    if (un.classList.contains('held') !== heldBack) un.classList.toggle('held', heldBack);
     if (un.classList.contains('active') !== !!u.active) un.classList.toggle('active', !!u.active);
     const al = (hud.btn.ultimate.name || 'Ultimate') + (u.active ? ', active' : ready ? ', ready' : ', charging ' + Math.round(p * 100) + '%');
     if (un._al !== al) { un._al = al; un.setAttribute('aria-label', 'Ultimate: ' + al); }
@@ -3553,6 +3636,8 @@ window.G = window.G || {};
       // RESTYLE §6.5
       case 'heart_lost':
         ensureRun();
+        // a boss-intro card (NEXT RUNNER) never stays over the shatter: drop it without resuming (the shatter resumes)
+        if (curScreen === 'boss_intro') { clearTimeout(bi.timer); show('run'); }
         heartStart(evt);
         break;
       case 'retry':
@@ -3602,6 +3687,8 @@ window.G = window.G || {};
   /* ---------------------------------------------------------------- boss intro (§12.7) */
   const bi = { timer: 0 };
   function openBossIntro(evt) {
+    // a heart shatter is playing: no card over it (heartFinish resumes the game; the boss arrives without its banner)
+    if (hfx.playing) { nextOverlay(); return; }
     const rid = evt.runnerId || evt.bossId;
     const bd = bossOf(rid) || bossOf(evt.bossId);
     const mountId = evt.mountId || (bd && bd.mountId);

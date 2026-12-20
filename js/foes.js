@@ -1517,8 +1517,30 @@ window.G = window.G || {};
     b.phase = 0; b.attack = null; b.telegraph = 0; b.attackT = 0;
     b.entering = true;
     if (!Array.isArray(b.hitCircles)) b.hitCircles = [];
+    bossFairness(b, world);
     const imp = BOSSES[b.id];
     if (imp && imp.init) imp.init(b, world);
+  }
+  /** Balance pass (DESIGN §7.1 "Fair fights"): scales the boss's damage by G.DATA.bossDamageMult(leg, bossId) (every
+   *  attack reads b.damage through bDm, and the touch damage), and heals the runner on arrival by
+   *  G.DATA.bossArrivalHeal(leg) of the HP the road took. Runs once per boss spawn, so a retry gets the same numbers. */
+  function bossFairness(b, world) {
+    const d = D();
+    if (!d || b._fair) return;
+    b._fair = true;
+    const leg = Math.max(1, Math.floor(N(world && world.leg, 1)));
+    let k = 1;
+    try { if (typeof d.bossDamageMult === 'function') k = N(d.bossDamageMult(leg, b.id), 1); } catch (err) { k = 1; }
+    if (k > 0 && k !== 1) {
+      b.damage = N(b.damage, diffDmg(world)) * k;
+      if (typeof b.contactDamage === 'number') b.contactDamage *= k;
+    }
+    let f = 0;
+    try { if (typeof d.bossArrivalHeal === 'function') f = N(d.bossArrivalHeal(leg), 0); } catch (err) { f = 0; }
+    const r = runnerOf(world);
+    if (f > 0 && r && N(r.hp, 0) > 0 && N(r.maxHp, 0) > r.hp && world && typeof world.heal === 'function') {
+      try { world.heal((r.maxHp - r.hp) * Math.min(1, f)); } catch (err) { /* ignore */ }
+    }
   }
   function specOf(b, id) { const S = SPECS[b.id]; return S && S[id] ? S[id] : null; }
   function setupPhase(b, world) {

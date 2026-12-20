@@ -4505,14 +4505,14 @@ window.G = window.G || {};
     }
   }
   // normal frame (or Grave-touched), status tint and hit flash; alpha < 1: translucent body under a full ink ring
-  function stackView(ctx, o, st, f, res, far, touched, tint, fl, alpha, strips, t) {
+  function stackView(ctx, o, st, f, res, far, touched, tint, fl, alpha, strips, t, noK) {
     const ga = ctx.globalAlpha;
     if (alpha < 0.999) ctx.globalAlpha = ga * alpha;
     putV(ctx, viewFrame(o, st, f, touched ? 't' : 'n', res, far), strips, t);
     if (tint) putV(ctx, viewFrame(o, st, f, tint, res, far), strips, t);
     if (fl > 0.01) { ctx.globalAlpha = ga * (alpha < 0.999 ? alpha : 1) * clamp(fl, 0, 1); putV(ctx, viewFrame(o, st, f, 'w', res, far), strips, t); }
     ctx.globalAlpha = ga;
-    if (alpha < 0.999) putV(ctx, viewFrame(o, st, f, 'k', res, far), strips, t);
+    if (alpha < 0.999 && !noK) putV(ctx, viewFrame(o, st, f, 'k', res, far), strips, t);
   }
   // squash and stretch (RESTYLE §2.1): wind-up −8% height over the first 30% of an attack, +10% on release,
   // a ±3% bob on the move cycle, 0.85 on hurt; returns [sx, sy]
@@ -4569,7 +4569,7 @@ window.G = window.G || {};
     let strips = 0;
     if (blinkK >= 0) { const vis = Math.abs(1 - 2 * blinkK); strips = 1 - vis; ctx.globalAlpha *= 0.15 + 0.85 * vis; }
     if (key === 'hydra_spawn') hydraView(ctx, view, s, t, ph, res, far, touched, tint, fl, alpha, st);
-    else stackView(ctx, o, st, f, res, far, touched, tint, fl, alpha, strips, t);
+    else stackView(ctx, o, st, f, res, far, touched, tint, fl, alpha, strips, t, !!s.noOutline);
     ctx.restore();
     // overlays: the Grave-touched flame crown, status marks and the HP bar, above the head
     const lift = (V.o.hover || 0) * sc;
@@ -4863,14 +4863,16 @@ window.G = window.G || {};
   }
 
   // ---- the scene for one biome in screen space
+  const SKYG = { k: '', g: null, ctx: null };
   function camScene(ctx, key, cam, scrollX, t) {
     const B = CB[key] || CB.argos;
     const W = cam.W, H = cam.H, ov = cam.overscan || 16, hz = cam.horizonY;
     const L = -ov, R = W + ov, T = -ov, Bt = H + ov;
     const res = camRes(ctx);
-    // sky
-    const g = ctx.createLinearGradient(0, T, 0, hz);
-    g.addColorStop(0, B.sky[0]); g.addColorStop(1, B.sky[1]);
+    // sky (the gradient object is kept while the biome, top and horizon stay the same: no new gradient a frame)
+    const gk = key + '|' + T + '|' + hz;
+    let g = SKYG.k === gk && SKYG.ctx === ctx ? SKYG.g : null;
+    if (!g) { g = ctx.createLinearGradient(0, T, 0, hz); g.addColorStop(0, B.sky[0]); g.addColorStop(1, B.sky[1]); SKYG.k = gk; SKYG.g = g; SKYG.ctx = ctx; }
     ctx.fillStyle = g; ctx.fillRect(L, T, R - L, hz - T + 2);
     // sun (or the underworld's pale moon)
     const sr = clamp(Math.min(W, H) * 0.07, 18, 60);

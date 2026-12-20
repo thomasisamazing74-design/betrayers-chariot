@@ -577,7 +577,8 @@ window.G = window.G || {};
     R.warned = false;
     R.warnT = 0;
     R.stage = 'road';
-    if (!retry) { R.mercyUsed = 0; R.cheatDeathUsed = false; R.legArriveDist = null; R.diffCap = null; }
+    R.mercyUsed = 0; // a retried leg gets its mercy back (balance pass, 20 Dec)
+    if (!retry) { R.cheatDeathUsed = false; R.legArriveDist = null; R.diffCap = null; }
     const prev = R.biome;
     R.biome = biomeFor(n);
     if (fromTurning && prev && prev.id !== R.biome.id) { R.biomeFrom = prev.id; R.biomeBlendT = 0; }
@@ -1558,7 +1559,7 @@ window.G = window.G || {};
     if (!def) { warn('spawnEnemy', 'unknown enemy id ' + id); return null; }
     if (!opts.force && countEnemies() >= S.enemyCap) return null;
     let sc = null;
-    try { sc = G.DATA.enemyAt ? G.DATA.enemyAt(id, R.distance, !!opts.touched) : null; } catch (err) { sc = null; }
+    try { sc = G.DATA.enemyAt ? G.DATA.enemyAt(id, diffDist(), !!opts.touched) : null; } catch (err) { sc = null; }
     if (!sc) sc = { hp: def.hp, damage: def.damage, speed: def.speed, coins: def.coins, coinChance: def.coinChance, xp: def.xp, radius: def.radius, size: def.size, cost: def.cost };
     const e = {
       uid: R.uid++, id, x: num(x, V().w + 40), y: num(y, 405), px: 0, py: 0, vx: 0, vy: 0, kx: 0, ky: 0,
@@ -4588,9 +4589,13 @@ window.G = window.G || {};
     const dpr = S.dpr;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
-    // never black (RESTYLE §1.5): the sky top colour behind everything, no VIEW clip, no letterbox
-    ctx.fillStyle = skyCol();
-    ctx.fillRect(0, 0, cv.width, cv.height);
+    // never black (RESTYLE §1.5): the sky top colour behind everything, no VIEW clip, no letterbox. When the last
+    // frame's backdrop drew (it covers the whole canvas plus overscan) this full-screen fill is skipped: on a phone it
+    // is 1.3 M pixels of overdraw every frame
+    if (!S.bgOk) {
+      ctx.fillStyle = skyCol();
+      ctx.fillRect(0, 0, cv.width, cv.height);
+    }
     const W0 = S.cssW || 960, H0 = S.cssH || 540;
     const lay = S.lay;
     if (!lay || Math.abs(num(lay.W, 0) - W0) > 0.5 || Math.abs(num(lay.H, 0) - H0) > 0.5) { try { S.lay = CAM().layout(W0, H0); } catch (err) { warn('CAM.layout', err); } }
@@ -4632,7 +4637,8 @@ window.G = window.G || {};
     const fr = c.frame();
     const w = { storm: 0, bridge: 0, distance: S.idleScroll / 10, speed: 120, focusX: st.x, focusY: st.y, cam: fr };
     setXf(ctx, false);
-    if (!drawCall('drawBackground', ctx, S.idleScroll, t, S.idleBiome, w)) fallbackBackground(ctx, S.idleScroll, fr);
+    S.bgOk = !!drawCall('drawBackground', ctx, S.idleScroll, t, S.idleBiome, w);
+    if (!S.bgOk) fallbackBackground(ctx, S.idleScroll, fr);
     // the title poster (RESTYLE §2.2): the next thrall boss on its mount, ahead on the road, facing the chariot
     drawIdleBoss(ctx, c, st, t);
     // the chariot from behind, riding
@@ -4738,7 +4744,7 @@ window.G = window.G || {};
     let it = POOL[POOL_N];
     if (!it) { it = { z: 0, zr: 0, sx: 0, sy: 0, k: 1, vis: 1, kind: 0, ref: null, lat: 0, alt: 0, wx: 0, kMul: 1, sqx: 1, sqy: 1, alpha: 1, ang: 0, r: 0, ground: false, shadow: 0 }; POOL[POOL_N] = it; }
     POOL_N++;
-    it.kind = kind; it.ref = ref; it.kMul = 1; it.sqx = 1; it.sqy = 1; it.alpha = 1; it.ang = 0; it.r = 0; it.ground = false; it.shadow = 0;
+    it.kind = kind; it.ref = ref; it.kMul = 1; it.sqx = 1; it.sqy = 1; it.alpha = 1; it.ang = 0; it.r = 0; it.ground = false; it.shadow = 0; it.noK = false;
     return it;
   }
   function byZ(p, q) { return q.z - p.z; }
@@ -4755,7 +4761,7 @@ window.G = window.G || {};
     const W0 = S.cssW || 960, H0 = S.cssH || 540;
     const vw = V().w;
     const fadeSec = Math.max(0.01, num(ccfg('spawnFadeSec', 0.35), 0.35));
-    const back = num(S.lay && S.lay.back, 260), zMin = num(S.lay && S.lay.zMin, 117);
+    const zMin = num(S.lay && S.lay.zMin, 117);
     const tr = R.turning;
     // the chariot (vehicle + runner + Shades in one item)
     {
@@ -4818,12 +4824,18 @@ window.G = window.G || {};
       if (it.zr < zMin && !e.prop) rearPush(it.sx, it.sy, -Math.PI / 2);
       else if ((it.sx < 0 || it.sx > W0) && !e.prop && it.z < 1400) rearPush(it.sx, clamp(it.sy, H0 * 0.3, H0 * 0.85), it.sx < 0 ? Math.PI : 0);
       if (cullOut(it, W0)) { POOL_N--; continue; }
-      // the button cluster hides it: a chevron on the cluster's top edge (counts toward the limit)
-      if (S.occl && S.occl.length) {
-        const cy = it.sy - it.r * it.k;
+      // the button cluster hides it: a chevron on the cluster's top edge (counts toward the limit), and the enemy itself
+      // fades under the buttons so a crowd there never turns into a dark mass behind them
+      if (S.occl && S.occl.length && !e.prop) {
+        const ex = zx(it.sx), cy = zy(it.sy - it.r * it.k);
         for (let j = 0; j < S.occl.length; j++) {
           const o = S.occl[j];
-          if (it.sx >= o.x && it.sx <= o.x + o.w && cy >= o.y && cy <= o.y + o.h) { rearPush(clamp(it.sx, o.x + 12, o.x + o.w - 12), o.y, -Math.PI / 2 - 1000); break; }
+          if (ex >= o.x && ex <= o.x + o.w && cy >= o.y && cy <= o.y + o.h) {
+            rearPush(clamp(ex, o.x + 12, o.x + o.w - 12), o.y, -Math.PI / 2 - 1000);
+            it.alpha = Math.min(it.alpha, num(ccfg('underButtonsAlpha', 0.3), 0.3));
+            it.noK = true;   // faded under the buttons without the extra outline pass (the chevron marks it)
+            break;
+          }
         }
       }
       DRAW.push(it);
@@ -4880,15 +4892,22 @@ window.G = window.G || {};
       c.project(x, lat, alt, it); it.lat = lat; it.alt = alt; it.wx = x; it.r = 14; it.shadow = 2; it.ang = u;
       DRAW.push(it);
     }
-    // rear translucency: a pursuer (z < back) overlapping the chariot draws at rearAlpha with a full outline
+    // rear translucency: the runner and chariot are the clearest thing on screen. Anything drawn over them (an enemy or
+    // an ally nearer the camera, between it and the chariot) whose drawn box overlaps the chariot's box draws at
+    // occluderAlpha with its ink outline at full alpha, and the hero is drawn again on top at heroXrayAlpha.
+    R._heroOcc = false;
     if (CHAR_IT) {
-      const ck = CHAR_IT.k, cx0 = CHAR_IT.sx - 42 * ck, cx1 = CHAR_IT.sx + 42 * ck, cy0 = CHAR_IT.sy - 95 * ck, cy1 = CHAR_IT.sy;
-      const ra = num(ccfg('rearAlpha', 0.55), 0.55);
+      const ck = CHAR_IT.k, cz = CHAR_IT.z;
+      const cx0 = CHAR_IT.sx - 50 * ck, cx1 = CHAR_IT.sx + 50 * ck, cy0 = CHAR_IT.sy - 135 * ck, cy1 = CHAR_IT.sy + 6 * ck;
+      const ra = Math.min(num(ccfg('rearAlpha', 0.55), 0.55), num(ccfg('occluderAlpha', 0.4), 0.4));
       for (let i = 0; i < DRAW.length; i++) {
         const it = DRAW[i];
-        if (it.kind !== K_ENEMY || !(it.z < back)) continue;
-        const ek = it.k, ex0 = it.sx - it.r * ek, ex1 = it.sx + it.r * ek, ey0 = it.sy - it.r * 2.2 * ek, ey1 = it.sy;
-        if (ex1 > cx0 && ex0 < cx1 && ey1 > cy0 && ey0 < cy1) it.alpha = ra;
+        if (it.kind !== K_ENEMY && it.kind !== K_ALLY) continue;
+        if (!(it.z < cz)) continue;   // nearer the camera than the chariot: drawn over it
+        if (it.kind === K_ENEMY && it.ref && it.ref.prop) continue;
+        // a pursuer's drawn height is about 4.4 radii (spartoi with spear and helmet), its width about 2.6
+        const ek = it.k, hw = it.r * 1.3 * ek, ex0 = it.sx - hw, ex1 = it.sx + hw, ey0 = it.sy - it.r * 4.4 * ek, ey1 = it.sy;
+        if (ex1 > cx0 && ex0 < cx1 && ey1 > cy0 && ey0 < cy1) { it.alpha = Math.min(it.alpha, ra); it.noK = false; R._heroOcc = true; }
       }
     }
     DRAW.sort(byZ);
@@ -4968,6 +4987,20 @@ window.G = window.G || {};
     }
     ctx.fill();
     ctx.globalAlpha = 1;
+    // the hero's soft ground ring: a cream ring with an ink edge round the chariot's shadow, so the player's spot on
+    // the road reads at a glance even inside a crowd
+    if (CHAR_IT && CHAR_IT.vis > 0.02 && !R.runnerDead) {
+      const ge = c.groundEllipse(CHAR_IT.wx, CHAR_IT.lat, num(ccfg('heroRingR', 44), 44), GE);
+      if (ge.rx > 2) {
+        const ry = Math.max(1, ge.ry);
+        ctx.lineWidth = Math.max(2, 0.09 * ge.rx);
+        ctx.strokeStyle = 'rgba(26,16,32,0.35)';
+        ctx.beginPath(); ctx.ellipse(ge.cx, ge.cy, ge.rx + 1.5, ry + 1, 0, 0, TAU); ctx.stroke();
+        ctx.lineWidth = Math.max(1.4, 0.06 * ge.rx);
+        ctx.strokeStyle = 'rgba(255,244,200,0.85)';
+        ctx.beginPath(); ctx.ellipse(ge.cx, ge.cy, ge.rx, ry, 0, 0, TAU); ctx.stroke();
+      }
+    }
   }
   /** Draws a flat ground thing: translate to the projected centre, flat-squash, and turn the art's x (along the road) to screen up. */
   function groundCall(ctx, c, latMul, x, y, s, fn, kind, ang) {
@@ -5010,7 +5043,8 @@ window.G = window.G || {};
     wx.cam = fr;
     // 0-1: the unshaken, overscanned backdrop
     setXf(ctx, false);
-    if (!drawCall('drawBackground', ctx, R.scrollX, R.t, biomeId, wx)) fallbackBackground(ctx, R.scrollX, fr);
+    S.bgOk = !!drawCall('drawBackground', ctx, R.scrollX, R.t, biomeId, wx);
+    if (!S.bgOk) fallbackBackground(ctx, R.scrollX, fr);
     // 2-5 carry the shake
     setXf(ctx, true);
     buildDraw(a);
@@ -5020,6 +5054,9 @@ window.G = window.G || {};
       try { drawItem(ctx, it, a); } catch (err) { warn('draw.item' + it.kind, err); }
     }
     ctx.globalAlpha = 1;
+    // something nearer the camera overlaps the chariot: draw the hero again over it, part-transparent (an x-ray), so the
+    // player always reads through a crowd of pursuers
+    if (R._heroOcc && CHAR_IT) { try { drawHeroXray(ctx, CHAR_IT, a); } catch (err) { warn('draw.heroXray', err); } }
     drawCall('drawForeground', ctx, R.scrollX, R.t, biomeId, wx);
     drawNumbers(ctx, a);
     // screen-space overlays: plain CSS px, no zoom, no shake
@@ -5044,7 +5081,8 @@ window.G = window.G || {};
     const k = it.k * it.kMul;
     const px = k * S.dpr * XF.Z;
     ctx.save();
-    ctx.globalAlpha = vis * (it.kind === K_ENEMY ? 1 : it.alpha);
+    // the player's chariot is never faded (not by the near plane, not by a blink): it is the clearest thing on screen
+    ctx.globalAlpha = it.kind === K_CHARIOT ? 1 : vis * (it.kind === K_ENEMY ? 1 : it.alpha);
     ctx.translate(it.sx, it.sy);
     ctx.scale(k * it.sqx, k * it.sqy);
     switch (it.kind) {
@@ -5053,7 +5091,7 @@ window.G = window.G || {};
         const e = it.ref, s = enemyS(e);
         const vx = num(e.vx, 0);
         s.view = num(e.facing, 1) < 0 || vx < -20 ? 'front' : 'back';
-        s.lean = clamp(num(e.vy, 0) / 300, -1, 1); s.px = px; s.alpha = it.alpha;
+        s.lean = clamp(num(e.vy, 0) / 300, -1, 1); s.px = px; s.alpha = it.alpha; s.noOutline = it.noK;
         if (!drawCall('drawEnemy', ctx, e.id, 0, 0, s)) {
           ctx.globalAlpha *= it.alpha;
           ctx.fillStyle = e.touched ? '#5CF2D6' : e.prop ? '#9A8A70' : '#C0567A'; ctx.strokeStyle = INK; ctx.lineWidth = 2.6;
@@ -5102,6 +5140,15 @@ window.G = window.G || {};
     }
     ctx.restore();
   }
+  function drawHeroXray(ctx, it, a) {
+    const k = it.k * it.kMul;
+    ctx.save();
+    ctx.globalAlpha = clamp01(num(ccfg('heroXrayAlpha', 0.72), 0.72));
+    ctx.translate(it.sx, it.sy);
+    ctx.scale(k * it.sqx, k * it.sqy);
+    drawChariotItem(ctx, it, a, k * S.dpr * XF.Z, true);
+    ctx.restore();
+  }
   const PK_S = {};
   function drawFxItem(ctx, it, px) {
     const e = it.ref;
@@ -5141,27 +5188,30 @@ window.G = window.G || {};
       ctx.fillStyle = '#5CF2D6'; ctx.beginPath(); ctx.arc(-b.radius * 0.35, -b.radius * 1.3, 5, 0, TAU); ctx.arc(b.radius * 0.35, -b.radius * 1.3, 5, 0, TAU); ctx.fill();
     }
   }
-  function drawChariotItem(ctx, it, a, px) {
+  function drawChariotItem(ctx, it, a, px, xray) {
     const r = R.runner;
     const tr = R.turning;
     const latMul = num(S.lay && S.lay.latMul, 1.15);
-    // invulnerability blink (8 Hz after a Turning, 10 Hz after a hit)
-    if (r.invuln > 0 && r.invuln < 50 && !tr) { const hz = num(r.blinkHz, 10); if (Math.floor(R.t * hz * 2) % 2) ctx.globalAlpha *= 0.45; }
+    // invulnerability blink (8 Hz after a Turning, 10 Hz after a hit): a pale tint pulse, never transparency, so the
+    // hero stays solid and readable while it blinks
+    let blinkFl = 0;
+    if (r.invuln > 0 && r.invuln < 50 && !tr) { const hz = num(r.blinkHz, 10); if (Math.floor(R.t * hz * 2) % 2) blinkFl = flashesOn() ? 0.16 : 0.1; }
     const vs = R._vs || (R._vs = {});
-    const hitFl = r.flashT > 0 ? 0.7 * clamp01(r.flashT / 0.12) : 0;
+    const hitFl = Math.max(blinkFl, r.flashT > 0 ? 0.55 * clamp01(r.flashT / 0.12) : 0);
+    const rim = xray ? 0 : num(ccfg('heroRimPx', 2.2), 2.2);
     const lean = clamp(num(r.vy, 0) / 300, -1, 1);
     vs.t = R.t; vs.speed = R.scroll; vs.tilt = clamp(r.vy / 900, -0.2, 0.2); vs.flash = hitFl; vs.damage = clamp01(1 - r.hp / Math.max(1, r.maxHp));
     vs.runnerId = R.runnerId;
-    vs.shades = R.shades.slice().reverse().map(s2 => s2.runnerId);
-    vs.view = 'back'; vs.lean = lean; vs.depth = 1; vs.alt = 0; vs.px = px; vs.alpha = 1;
+    if (!vs.shades || R._shN !== R.shades.length || R._shV !== R.shades) { vs.shades = R.shades.slice().reverse().map(s2 => s2.runnerId); R._shN = R.shades.length; R._shV = R.shades; }
+    vs.view = 'back'; vs.lean = lean; vs.depth = 1; vs.alt = 0; vs.px = px; vs.alpha = 1; vs.rim = rim; vs.xray = !!xray;
     if (!drawCall('drawVehicle', ctx, 0, 0, vs)) fallbackChariot(ctx);
     const rs = R._rs || (R._rs = {});
     rs.t = R.t; rs.flash = hitFl; rs.facing = 1; rs.onFoot = false;
-    rs.view = 'back'; rs.lean = lean; rs.depth = 1; rs.alt = 0; rs.px = px; rs.alpha = 1;
+    rs.view = 'back'; rs.lean = lean; rs.depth = 1; rs.alt = 0; rs.px = px; rs.alpha = 1; rs.rim = rim;
     if (tr) {
       const T = tr.T;
       const fs = R._fs || (R._fs = {});
-      fs.t = R.t; fs.flash = 0; fs.view = 'back'; fs.lean = 0; fs.depth = 1; fs.alt = 0; fs.px = px; fs.alpha = 1;
+      fs.t = R.t; fs.flash = 0; fs.view = 'back'; fs.lean = 0; fs.depth = 1; fs.alt = 0; fs.px = px; fs.alpha = 1; fs.rim = rim;
       const bdx = 18 * latMul;   // the betrayer stands +18 u lateral on the deck
       if (T >= 3.8) {
         rs.anim = 'ride'; rs.animT = 0;

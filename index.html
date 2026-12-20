@@ -285,6 +285,10 @@
   #hud-prog { position: fixed; top: calc(6px + var(--sat)); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: stretch;
     width: min(52vw, 260px, calc(100vw - 236px - 2 * max(var(--sal), var(--sar)))); }
   #app.landscape #hud-prog { width: min(40vw, 440px, calc(100vw - 252px - 2 * max(var(--sal), var(--sar)))); }
+  /* a cream backing card, so a big boss (the Drakon's horns and wings) flying up behind never muddies the bars */
+  #hud-prog::before { content: ''; position: absolute; left: -8px; right: -6px; top: -4px; bottom: -6px; z-index: -1; border-radius: 14px;
+    background: rgba(255, 248, 230, 0.88); border: 2.5px solid var(--cink); box-shadow: 0 3px 0 rgba(26, 16, 32, 0.55); pointer-events: none; }
+  #hud-prog { isolation: isolate; }
   #hud-prog .pl { text-align: center; font-size: 12px; line-height: 16px; letter-spacing: 0.04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; }
   #app.landscape #hud-prog .pl { font-size: 14px; line-height: 17px; }
   #hud-prog .pbar { position: relative; height: 16px; margin: 2px 14px 0 0; border-radius: 8px; border: 3px solid var(--cink); background: rgba(255, 255, 255, 0.7); box-shadow: 0 2px 0 var(--cink); }
@@ -348,6 +352,8 @@
   .abtn.abil::before { content: ''; position: absolute; inset: -9px; border-radius: 50%; pointer-events: none; background: conic-gradient(#FFC83D calc(var(--p, 0) * 1turn), rgba(26, 16, 32, 0.45) 0);
     -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 6px)); mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 6px)); }
   .abtn.abil::after { background: none; }
+  .abtn.abil.held::before { background: rgba(26, 16, 32, 0.45); }
+  .abtn.abil.held { box-shadow: 0 5px 0 var(--cink); }
   .abtn.abil.ready { box-shadow: 0 5px 0 var(--cink), 0 0 0 4px rgba(255, 200, 61, 0.55), 0 0 22px 6px rgba(255, 200, 61, 0.75); }
   .abtn.abil .rdy { position: absolute; left: 50%; top: -24px; transform: translateX(-50%); font-family: var(--hud); font-size: 15px; line-height: 1; color: #FFE45E; white-space: nowrap; display: none; pointer-events: none; }
   .abtn.abil.ready .rdy { display: block; animation: rdy 0.5s ease-in-out infinite alternate; }
@@ -773,6 +779,88 @@
   .bi .bn { font-family: var(--hud); font-weight: 400; color: var(--cink); letter-spacing: 0.02em; margin-top: 4px; }
   .bi .tl { color: #6A2A7A; }
   .bi .hint { color: var(--cink); border-top: 3px dashed rgba(26, 16, 32, 0.25); }
+
+  /* ---------------------------------------------------------------- RESTYLE fixer 2: every menu in the run's cartoon look
+     A bright sky fills each full-screen menu edge to edge (safe areas included: .screen is inset 0 with the padding
+     inside), panels are cream cards with a thick ink outline and ink text, and nothing near-black sits at an edge. */
+  :root { --sky-menu: radial-gradient(ellipse 70% 30% at 18% 14%, rgba(255,255,255,0.55), rgba(255,255,255,0) 70%),
+      radial-gradient(ellipse 60% 26% at 86% 30%, rgba(255,255,255,0.45), rgba(255,255,255,0) 70%),
+      linear-gradient(180deg, #5EC8FF 0%, #8ED8FF 46%, #CDEFFF 74%, #FFE6B0 100%); }
+  .screen.dark, #scr-story, #scr-offline { background: var(--sky-menu); }
+  .screen.dim { background: linear-gradient(180deg, rgba(94, 200, 255, 0.5), rgba(160, 222, 255, 0.42) 60%, rgba(255, 230, 176, 0.5)); }
+  #scr-pause.on, #scr-settings.on { background: var(--sky-menu); }
+  #scr-sky { background: linear-gradient(180deg, #3A4FC4, #6B55D0 55%, #C77BD0); }
+  .panel, .rcard { --text: #1A1020; --muted: #6B5A72; --dim: #8A7A90; --gold: #C9862B; --gold-hi: #B4620A; --coin: #B87800; --teal: #0F8F7C;
+    --good: #1E8E2C; --bad: #D0263A; --ink: #1A1020;
+    color: var(--cink); background: linear-gradient(180deg, #FFFDF6 0%, #FFF1D2 100%);
+    border: 4px solid var(--cink); border-radius: 20px; box-shadow: 0 7px 0 var(--cink), 0 16px 30px rgba(26, 16, 32, 0.22); }
+  .panel h2 { color: #FFC83D; }
+  .panel .muted { color: var(--muted); }
+  .rule { background: rgba(26, 16, 32, 0.18); }
+  .btn.ghost { background: linear-gradient(180deg, #FFFFFF, #E4EEFF); color: var(--cink); border-color: var(--cink); box-shadow: 0 4px 0 var(--cink); }
+  .btn.danger { background: linear-gradient(180deg, #FF8A8A, #E2455A); color: #fff; border-color: var(--cink); }
+  .btn.armed { background: linear-gradient(180deg, #FF5A6E, #C81E3A); color: #fff; border-color: var(--cink); }
+  .btn { background: linear-gradient(180deg, #8A6BE8 0%, #6A4BC8 100%); }
+  .btn.primary { background: linear-gradient(180deg, #FFE48A 0%, #FFC83D 55%, #F0A21E 100%); }
+  .title-row .btn { background: linear-gradient(180deg, #8A6BE8, #6A4BC8); }
+  .bowl-badge, .fetch-line, .title-col .nosave { background: #FFF8E6; border: 3px solid var(--cink); color: var(--cink); box-shadow: 0 3px 0 var(--cink); }
+  .bowl-badge b { color: #B87800; }
+  .nosave { color: #C8102E; text-shadow: none; }
+  .toast { background: #FFF8E6; color: var(--cink); border: 3px solid var(--cink); border-radius: 14px; box-shadow: 0 4px 0 var(--cink); font-family: var(--hud); }
+  /* story: a cream card round the cartoon panel, ink lettering on the sky */
+  .story-canvas-box { border-radius: 18px; border: 4px solid var(--cink); box-shadow: 0 7px 0 var(--cink), 0 14px 28px rgba(26, 16, 32, 0.2); background: #CDEFFF; }
+  .story-text { color: var(--cink); font-family: var(--hud); font-size: 19px; background: #FFF8E6; border: 3px solid var(--cink); border-radius: 16px; padding: 10px 14px; box-shadow: 0 4px 0 var(--cink); }
+  .story-text.speak { color: #B4620A; }
+  .story-dots i { background: #FFFFFF; box-shadow: 0 0 0 2.5px var(--cink); }
+  .story-dots i.on { background: #FFC83D; }
+  /* cells, tiles and tabs on the cream panels */
+  .stat, .bitem, .tcell, .oath, .rec, .rc-ta div, .step, .bowl, .tile { background: #FFFFFF; border: 2.5px solid var(--cink); border-radius: 12px; box-shadow: 0 3px 0 rgba(26, 16, 32, 0.8); }
+  .stat .v, .rec .v, .breakdown span b, .kitrow .t b, .rc-ta b, .tile .nm, .tcell .v { color: var(--cink); }
+  .stat .k, .rec .k, .tcell .k, .bestchain .k { color: var(--muted); }
+  .bitem .n, .tile .ds, .tcell .d, .rc-head .my, .rc-ta div { color: #4A3A52; }
+  .tile.maxed { border-color: #1E8E2C; }
+  .tile .lvp i { background: rgba(26, 16, 32, 0.15); }
+  .tile .lvp i.on { background: #FFC83D; box-shadow: 0 0 0 1px var(--cink); }
+  .step.own { background: #E4F8DF; color: #1E6E28; border-color: #1E8E2C; }
+  .step.own b { color: #1E8E2C; }
+  .bowl { background: linear-gradient(90deg, #FFF0C2, #FFFFFF); }
+  .bowl .meter { background: rgba(26, 16, 32, 0.15); }
+  .tab { background: #FFFFFF; color: var(--muted); border: 2.5px solid var(--cink); border-radius: 12px 12px 0 0; font-family: var(--hud); font-weight: 400; }
+  .tab.on { background: linear-gradient(180deg, #FFE48A, #FFC83D); color: var(--cink); border-color: var(--cink); }
+  .seg { border: 2.5px solid var(--cink); border-radius: 12px; }
+  .seg button { background: #FFFFFF; color: var(--muted); border-left: 2px solid var(--cink); font-family: var(--hud); font-weight: 400; }
+  .seg button.on { background: linear-gradient(180deg, #FFE48A, #FFC83D); color: var(--cink); }
+  .srow { border-bottom: 2px dashed rgba(26, 16, 32, 0.15); }
+  .tog::before { background: #E4DCEC; box-shadow: inset 0 0 0 2.5px var(--cink); }
+  .tog::after { background: #FFFFFF; box-shadow: 0 0 0 2.5px var(--cink); }
+  .tog.on::before { background: #6BE36B; }
+  .tog.on::after { background: #FFFFFF; }
+  input[type=range]::-webkit-slider-runnable-track { height: 10px; border-radius: 5px; border: 2px solid var(--cink); background: linear-gradient(90deg, #FFC83D var(--v, 50%), #FFFFFF var(--v, 50%)); }
+  input[type=range]::-webkit-slider-thumb { margin-top: -10px; background: #FFFFFF; border: 3px solid var(--cink); }
+  .rs h2 { color: #FF5A6E; }
+  .rs .hearts-line { color: #D0263A; }
+  .rs .best { color: #B87800; }
+  .coinsum .big { color: #FFC83D; text-shadow: -2px -2px 0 var(--cink), 2px -2px 0 var(--cink), -2px 2px 0 var(--cink), 2px 2px 0 var(--cink), 0 3px 0 var(--cink); }
+  .clink canvas, .ho .big, .ho .fallen canvas, .oath canvas.p, .rc-head canvas { background: #CDEFFF; box-shadow: 0 0 0 3px var(--cink); }
+  .clink.dead canvas { box-shadow: 0 0 0 3px #D0263A, 0 0 0 5px var(--cink); }
+  .kitrow canvas, .rc-w canvas, .card .ic { background: #3B2A55; }
+  .ho .pin { background: #FFF1D2; border-top: 3px solid var(--cink); border-radius: 0 0 16px 16px; }
+  .ho .cap .f { color: #6B5A72; }
+  .curse { color: #6A2A7A; background: #F6E8FF; border: 2.5px solid var(--cink); border-radius: 12px; }
+  .carry { color: #B4620A; }
+  .rc-boss canvas { background: linear-gradient(180deg, #8ED8FF, #CDEFFF); box-shadow: 0 0 0 3px var(--cink); border-radius: 12px; }
+  .rcard-wrap { background: rgba(58, 79, 196, 0.55); }
+  /* Sky of the Fallen: cartoon twilight; lettering in ink-outlined white */
+  .sky-col h2 { color: #FFFFFF; text-shadow: -2px -2px 0 var(--cink), 2px -2px 0 var(--cink), -2px 2px 0 var(--cink), 2px 2px 0 var(--cink), 0 3px 0 var(--cink); font-family: var(--hud); font-weight: 400; }
+  .sky-curse { color: #FFF4D6; font-family: var(--hud); font-style: normal; text-shadow: 0 2px 0 var(--cink); }
+  .const .cn { color: #FFFFFF; font-family: var(--hud); font-weight: 400; text-shadow: -1.5px -1.5px 0 var(--cink), 1.5px -1.5px 0 var(--cink), -1.5px 1.5px 0 var(--cink), 1.5px 1.5px 0 var(--cink); }
+  .const.unmet .cn { color: rgba(255, 255, 255, 0.7); }
+  .rec { background: #FFF8E6; }
+  .bestchain { color: #FFF4D6; font-family: var(--hud); }
+  .bestchain .k { color: #FFF4D6; text-shadow: 0 2px 0 var(--cink); }
+  /* the offline card and its message */
+  .off .msg b { color: #B87800; }
+  .off .note { color: #B4620A; }
 </style>
 </head>
 <body>

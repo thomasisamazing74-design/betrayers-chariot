@@ -412,6 +412,42 @@ window.G = window.G || {};
     c.drawImage(silOf(e), x + e.x0 * s, y + e.y0 * s, e.w * s, e.h * s);
     c.globalAlpha = ga;
   }
+  // the hero's sticker rim: the sprite's white silhouette dilated by `css` CSS px, under the sprite itself, so the
+  // player's chariot and runner stand out from the road and from any crowd. The dilated rim is built once per sprite
+  // (8 offset stamps on its own canvas) and cached beside it, so a frame costs one extra drawImage per sprite.
+  const RIM_D = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.71, 0.71], [-0.71, 0.71], [0.71, -0.71], [-0.71, -0.71]];
+  function rimOf(e, rp) {
+    // kept per rim width (at most 3 widths a sprite: the hero's scale moves a little as it steers)
+    const R0 = e.rims || (e.rims = []);
+    for (let i = 0; i < R0.length; i++) if (R0[i].rp === rp && R0[i].cv.width) return R0[i].cv;
+    const sil = silOf(e);
+    const cv = makeCanvas(sil.width + 2 * rp, sil.height + 2 * rp);
+    const c = cv.getContext('2d');
+    c.globalAlpha = 0.92;
+    for (let i = 0; i < 8; i++) c.drawImage(sil, rp + RIM_D[i][0] * rp, rp + RIM_D[i][1] * rp);
+    c.drawImage(sil, rp, rp);
+    // the sprite itself baked on top: a rimmed sprite is one drawImage a frame, not two
+    c.globalAlpha = 1;
+    c.drawImage(e.cv, rp, rp);
+    const px = cv.width * cv.height;
+    if (R0.length >= 3) { const old = R0.shift(); if (e.key) pxAdd(e.key, -old.px); else cachePx -= old.px; e.px -= old.px; old.cv.width = 0; }
+    R0.push({ rp, cv, px });
+    if (e.key) pxAdd(e.key, px); else cachePx += px;
+    e.px += px;
+    return cv;
+  }
+  /** Draws the sprite with its rim (baked together); false when there is no rim to draw (the caller blits as usual). */
+  function blitRim(c, e, x, y, s, css) {
+    if (!(css > 0) || !e || !e.cv || !e.cv.width) return false;
+    // the width is fixed in the sprite's own units (about css x 0.8 units: the hero is drawn near 1.2-1.6 CSS px a
+    // unit), so each sprite needs one rim canvas, never rebuilt as the chariot's scale wobbles
+    const sp = e.cv.width / e.w;                       // sprite px per unit
+    const rp = clamp(Math.round(css * 0.8 * sp), 1, 12);
+    const rc = rimOf(e, rp);
+    const ru = rp / sp;                                // the rim in units
+    c.drawImage(rc, x + (e.x0 - ru) * s, y + (e.y0 - ru) * s, (e.w + 2 * ru) * s, (e.h + 2 * ru) * s);
+    return true;
+  }
   function pxScale(ctx) {
     if (ctx && ctx.getTransform) {
       const m = ctx.getTransform();
@@ -455,6 +491,19 @@ window.G = window.G || {};
     c.globalCompositeOperation = 'lighter';
     c.globalAlpha = ga * clamp(a, 0, 1);
     c.drawImage(glowSprite(col), x - r, y - r, r * 2, r * 2);
+    c.globalCompositeOperation = op;
+    c.globalAlpha = ga;
+  }
+  // a big glow (a boss's thrall aura covers a third of a phone screen): only the texture's inner 82% is drawn, the
+  // outer ring being under 2.5% of the colour, so the blended area is a third smaller and the look the same
+  const GLOW_CROP = 0.82;
+  function glowCore(c, x, y, r, col, a) {
+    if (a <= 0.01 || r <= 0) return;
+    const op = c.globalCompositeOperation, ga = c.globalAlpha;
+    c.globalCompositeOperation = 'lighter';
+    c.globalAlpha = ga * clamp(a, 0, 1);
+    const g = glowSprite(col), h = 32 * GLOW_CROP, rr = r * GLOW_CROP;
+    c.drawImage(g, 32 - h, 32 - h, 2 * h, 2 * h, x - rr, y - rr, rr * 2, rr * 2);
     c.globalCompositeOperation = op;
     c.globalAlpha = ga;
   }
@@ -2014,7 +2063,7 @@ window.G = window.G || {};
     const damage = clamp(num(s.damage, 0), 0, 1);
     const rate = clamp(2.3 * Math.max(30, speed) / 150, 1.4, 3.3);
     const gp = t * rate;
-    const shades = Array.isArray(s.shades) ? s.shades.slice(-3) : [];
+    const shades = Array.isArray(s.shades) && !xray ? s.shades.slice(-3) : [];
     const banner = s.banner || bannerOf(s.runnerId || s.runner || s.id || 'alkaios');
     ctx.save();
     ctx.translate(x, y);
@@ -5602,7 +5651,7 @@ window.G = window.G || {};
       glow(ctx, 0, -48, 52 + p * 8, bannerOf(id), 0.55);
       glow(ctx, 0, -48, 30, '#FFF6D0', 0.35 + p * 0.2);
     }
-    blit(ctx, e, 0, 0, 1);
+    if (!(s.rim > 0 && anim !== 'shade' && blitRim(ctx, e, 0, 0, 1, num(s.rim, 0)))) blit(ctx, e, 0, 0, 1);
     const thr = clamp(num(s.thrall, 0), 0, 1);
     if (thr > 0.01 && anim !== 'shade') {
       const et = toonFig(id, view, anim, k, b, far ? 'tf' : 't', !!s.seated);
@@ -5723,26 +5772,32 @@ window.G = window.G || {};
     const sk = Math.tan(lean * 10 * Math.PI / 180);
     const hx = lean * 8;
     const HX = 27, HY = -50;   // the team runs ahead, either side of the driver: higher up the screen and smaller
+    const xray = !!s.xray, rim = xray ? 0 : num(s.rim, 0);
+    const GA = ctx.globalAlpha;
     ctx.save();
     ctx.translate(x, y);
     ctx.scale(sc, sc);
     // contact shadows of the horses (core draws the car's own)
-    ctx.fillStyle = 'rgba(26,16,32,0.24)';
-    ctx.beginPath(); ell(ctx, -HX + hx, HY + 1, 10, 3, 0); ell(ctx, HX + hx, HY + 1, 10, 3, 0); ctx.fill();
+    if (!xray) {
+      ctx.fillStyle = 'rgba(26,16,32,0.24)';
+      ctx.beginPath(); ell(ctx, -HX + hx, HY + 1, 10, 3, 0); ell(ctx, HX + hx, HY + 1, 10, 3, 0); ctx.fill();
+    }
     ctx.transform(1, 0, -sk, 1, 0, 0);
     // horses ahead (farther: higher up and smaller), the near-side one a quarter-beat behind
+    // the x-ray pass (core redraws the hero over pursuers that hide it) draws only the car: the horses run ahead,
+    // above the crowd behind, and half the cost goes
     const hs = [];
-    for (const sd of [-1, 1]) {
+    for (const sd of (xray ? [] : [-1, 1])) {
       const f = Math.floor(fract(gp + (sd > 0 ? 0.27 : 0)) * 8) % 8;
       const e = sprite('toon:horse:chariot:back:gallop:' + f + ':' + b + ':' + mode, THORSE_BOX, b, (c) => withToon(mode, TOL, () => renderToonHorse(c, f)));
       hs.push([sd, f, e]);
     }
     // the pole and the reins to the driver's hands
-    tInkLineCtx(ctx, (cc) => { cc.moveTo(0, -40); cc.quadraticCurveTo(hx * 0.5, -50, hx, -58); }, '#8A5A2A', 2.6);
-    tInkLineCtx(ctx, (cc) => { cc.moveTo(-HX + hx + 6, -84); cc.quadraticCurveTo(hx, -80, HX + hx - 6, -84); }, '#C9862B', 2.2);
+    if (!xray) tInkLineCtx(ctx, (cc) => { cc.moveTo(0, -40); cc.quadraticCurveTo(hx * 0.5, -50, hx, -58); }, '#8A5A2A', 2.6);
+    if (!xray) tInkLineCtx(ctx, (cc) => { cc.moveTo(-HX + hx + 6, -84); cc.quadraticCurveTo(hx, -80, HX + hx - 6, -84); }, '#C9862B', 2.2);
     for (const [sd, f, e] of hs) {
       ctx.save(); ctx.translate(sd * HX + hx, HY); ctx.scale(0.8, 0.8);
-      blit(ctx, e, 0, 0, 1);
+      if (!(rim && blitRim(ctx, e, 0, 0, 1, rim))) blit(ctx, e, 0, 0, 1);
       if (flash > 0) blitSil(ctx, e, 0, 0, 1, flash);
       const bob = -Math.abs(Math.sin(f / 8 * TAU)) * 2;
       glow(ctx, -6.6, -66 + bob, 4, '#FFB347', 0.45); glow(ctx, 6.6, -66 + bob, 4, '#FFB347', 0.45);
@@ -5750,14 +5805,14 @@ window.G = window.G || {};
     }
     ctx.strokeStyle = '#4A2E18'; ctx.lineWidth = 1.1; ctx.lineCap = 'round';
     ctx.beginPath();
-    for (const sd of [-1, 1]) { ctx.moveTo(sd * HX + hx - sd * 4, HY - 64 * 0.8); ctx.quadraticCurveTo(sd * 12 + hx * 0.5, -70, sd * 6, -TDECK - 34); }
+    for (const sd of (xray ? [] : [-1, 1])) { ctx.moveTo(sd * HX + hx - sd * 4, HY - 64 * 0.8); ctx.quadraticCurveTo(sd * 12 + hx * 0.5, -70, sd * 6, -TDECK - 34); }
     ctx.stroke();
     // the car
     const car = sprite('toon:car:chariot:back:wheel:' + wf + ':' + b + ':' + mode + ':' + banner, TCAR_BOX, b, (c) => withToon(mode, TOL, () => renderToonCar(c, wf, banner)));
-    blit(ctx, car, 0, 0, 1);
+    if (!(rim && blitRim(ctx, car, 0, 0, 1, rim))) blit(ctx, car, 0, 0, 1);
     if (flash > 0) blitSil(ctx, car, 0, 0, 1, flash);
     // the pennant on a pole at the right rear corner
-    drawToonPennant(ctx, t, banner, speed);
+    if (!xray) drawToonPennant(ctx, t, banner, speed);
     const rail = sprite('toon:car:chariot:back:rail:0:' + b + ':' + mode + ':' + banner, TRAIL_BOX, b, (c) => withToon(mode, TOL, () => renderToonRail(c, banner)));
     blit(ctx, rail, 0, 0, 1);
     if (flash > 0) blitSil(ctx, rail, 0, 0, 1, flash);
@@ -5769,14 +5824,14 @@ window.G = window.G || {};
       if (damage > 0.5) { ctx.moveTo(26, -41); ctx.lineTo(22, -36); ctx.lineTo(25, -31); ctx.moveTo(8, -38); ctx.lineTo(11, -33); ctx.lineTo(9, -29); }
       ctx.stroke();
     }
-    if (damage > 0.5) {
+    if (damage > 0.5 && !xray) {
       for (let i = 0; i < 3; i++) {
         const k = fract(t * 1.1 + i / 3);
-        ctx.globalAlpha = (1 - k) * 0.55 * (damage - 0.4);
+        ctx.globalAlpha = GA * (1 - k) * 0.55 * (damage - 0.4);
         ctx.fillStyle = '#5A5260';
         ctx.beginPath(); circ(ctx, -14 + i * 14 + Math.sin(t * 3 + i) * 3, -40 - k * 34, 3 + k * 7); ctx.fill();
       }
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = GA;
     }
     // Shades: small ghosts floating beside the car
     const shades = Array.isArray(s.shades) ? s.shades.slice(-3) : [];
@@ -5798,9 +5853,9 @@ window.G = window.G || {};
     // dust kicked up behind the wheels (screen space of this item, unskewed)
     ctx.save();
     ctx.translate(x, y); ctx.scale(sc, sc);
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < (xray ? 0 : 4); i++) {
       const k = fract(t * 2.4 + i / 4), sd = i % 2 ? 1 : -1;
-      ctx.globalAlpha = (1 - k) * 0.26;
+      ctx.globalAlpha = GA * (1 - k) * 0.26;
       ctx.fillStyle = '#F4E2C0';
       ctx.beginPath(); circ(ctx, sd * (32 + k * 10), -2 + k * 6 - hash(i + Math.floor(t * 2.4 + i / 4)) * 3, 2.5 + k * 6); ctx.fill();
     }
@@ -6226,7 +6281,7 @@ window.G = window.G || {};
     // the dark thrall aura behind the pair
     if (thrall > 0.01) {
       const p = 0.5 + 0.5 * Math.sin(t * 3);
-      glow(ctx, 0, -MT.h * 0.55, MT.h * (0.85 + p * 0.06), '#7B3FF2', 0.32 * thrall * fa);
+      glowCore(ctx, 0, -MT.h * 0.55, MT.h * (0.85 + p * 0.06), '#7B3FF2', 0.32 * thrall * fa);
     }
     ctx.globalAlpha *= fa;
     if (sink > 0) { ctx.beginPath(); ctx.rect(-400, -400, 800, 400); ctx.clip(); ctx.translate(0, sink); }
@@ -6280,7 +6335,7 @@ window.G = window.G || {};
     }
     const th = front.extra && front.extra.throat;
     if (th && P.open > 0) glow(ctx, th[0], th[1], 16, '#5CF2D6', 0.6);
-    if (s.enraged) glow(ctx, 0, -MT.h * 0.5, MT.h * 0.7, '#FF2E88', 0.12 + 0.08 * Math.sin(t * 10));
+    if (s.enraged) glowCore(ctx, 0, -MT.h * 0.5, MT.h * 0.7, '#FF2E88', 0.12 + 0.08 * Math.sin(t * 10));
     ctx.restore();
   }
   function dustPuffs(ctx, t, u, h, crumble) {
@@ -6568,6 +6623,7 @@ window.G = window.G || {};
       pxAdd(k, -e.px);
       if (e.cv) { e.cv.width = 0; e.cv.height = 0; }
       if (e.sil) { e.sil.width = 0; e.sil.height = 0; e.sil = null; }
+      if (e.rims) { e.rims.forEach((r) => { r.cv.width = 0; r.cv.height = 0; }); e.rims = null; }
     }
     if (cachePx < 0) cachePx = 0;
     lastVehicle = null;

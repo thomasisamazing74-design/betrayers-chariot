@@ -11,7 +11,7 @@
  *  - anything else (other hosts) is left to the network.
  */
 'use strict';
-const VERSION = 'chariot-2026-12-20-c4ad4f6b';
+const VERSION = 'chariot-2026-12-20-dba0084d';
 const GAME_CACHE = VERSION + '-game';
 const FONT_CACHE = 'chariot-fonts-v1';
 const FILES = [
