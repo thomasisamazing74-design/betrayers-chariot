@@ -108,7 +108,11 @@ window.G = window.G || {};
   /* ================================================================== */
   /* Sound (guarded G.SFX)                                               */
   /* ================================================================== */
-  function sfx(name, opts) { try { if (G.SFX && typeof G.SFX.play === 'function') G.SFX.play(name, opts); } catch (e) { /* audio is optional */ } }
+  const uiSfxLog = [];      // the UI's own sound calls (tests: G.UI.debug.sfxLog; core's S.sfxLog has core's)
+  function sfx(name, opts) {
+    uiSfxLog.push(name); if (uiSfxLog.length > 64) uiSfxLog.shift();
+    try { if (G.SFX && typeof G.SFX.play === 'function') G.SFX.play(name, opts); } catch (e) { /* audio is optional */ }
+  }
   function music(id) { try { if (G.SFX && typeof G.SFX.music === 'function') G.SFX.music(id); } catch (e) { /* ignore */ } }
   function musicState(o) { try { if (G.SFX && typeof G.SFX.setMusicState === 'function') G.SFX.setMusicState(o); } catch (e) { /* ignore */ } }
   const click = () => sfx('ui_click');
@@ -905,6 +909,7 @@ window.G = window.G || {};
     if (opt.flashes.indexOf(s.flashes) < 0) s.flashes = def.flashes;
     s.shortTurnings = !!s.shortTurnings;
     s.autopilot = !!s.autopilot;
+    s.autoFire = !!s.autoFire;
     s.damageNumbers = s.damageNumbers !== false;
     s.touchSens = Math.round(clamp(num(s.touchSens, def.touchSens), 1, 1.6) * 100) / 100;
     if (isFresh && reducedMotion()) { s.shake = 'reduced'; s.flashes = 'reduced'; }
@@ -1306,6 +1311,7 @@ window.G = window.G || {};
   }
   function applyGameSettings() {
     try { if (G.Game && typeof G.Game.setSettings === 'function') G.Game.setSettings(clone(settings())); } catch (e) { /* optional */ }
+    try { if (G.Game && typeof G.Game.setAutoFire === 'function') G.Game.setAutoFire(!!settings().autoFire); } catch (e) { /* optional */ }
   }
 
   /* ================================================================== */
@@ -1686,6 +1692,16 @@ window.G = window.G || {};
     const x = cv.getContext('2d');
     if (!x) return;
     x.setTransform(r, 0, 0, r, 0, 0);
+    // RESTYLE: the cartoon third-person poster is core's idle scene on the game canvas behind (chariot from
+    // behind, the next thrall boss ahead); this canvas only adds a soft scrim so the lettering reads on the sky
+    if (G.CAM && G.Game) {
+      x.clearRect(0, 0, w, h);
+      const g2 = x.createLinearGradient(0, 0, 0, h);
+      g2.addColorStop(0, 'rgba(26, 16, 32, 0.42)'); g2.addColorStop(0.24, 'rgba(26, 16, 32, 0)');
+      g2.addColorStop(0.78, 'rgba(26, 16, 32, 0)'); g2.addColorStop(1, 'rgba(26, 16, 32, 0.38)');
+      x.fillStyle = g2; x.fillRect(0, 0, w, h);
+      return;
+    }
     let ok = false;
     if (G.ART && typeof G.ART.drawTitleArt === 'function') {
       try { x.save(); G.ART.drawTitleArt(x, w, h, t); x.restore(); ok = true; } catch (e) { ok = false; x.restore(); }
@@ -2028,6 +2044,7 @@ window.G = window.G || {};
     seg('Flashes', 'flashes', opt.flashes);
     tog('Short Turnings', 'shortTurnings', 'Always skip ahead to the betrayal');
     tog('Autopilot on by default', 'autopilot', 'Each run starts with AUTO on');
+    tog('Auto-attack', 'autoFire', 'ATTACK and SPECIAL fire by themselves when a foe is in range');
     range('Touch sensitivity', 'touchSens', 100, 160, 5, (v) => Math.round(v) / 100, (v) => Math.round(v * 100), (v) => '\u00d7' + v.toFixed(2));
     tog('Damage numbers', 'damageNumbers');
     const acts = el('div', 'acts');
@@ -2485,82 +2502,57 @@ window.G = window.G || {};
   }
 
   /* ================================================================== */
-  /* In-run HUD (DESIGN §12.3 strips, §12.4 overlaid)                    */
+  /* In-run HUD (RESTYLE §4.3: full bleed, overlay only)                 */
   /* ================================================================== */
-  const hud = { wepEls: [], wepKeys: [], rid: null, bossKey: null, bossT0: null, nextKey: null, chainKey: '', abilId: null, abilP: -1 };
+  const hud = { rid: null, bossKey: null, bossT0: null, nextKey: null, chainKey: '', btnKeys: {}, heartsKey: '', heartLock: null, hpLast: -1, ultP: -1, occKey: '' };
+  const HEART_PATH_DEF = 'M0.5 0.92 C0.12 0.66 0 0.42 0.1 0.24 C0.2 0.06 0.42 0.04 0.5 0.22 C0.58 0.04 0.8 0.06 0.9 0.24 C1 0.42 0.88 0.66 0.5 0.92 Z';
+  const heartPathStr = () => (D().CARTOON && typeof D().CARTOON.heartPath === 'string' && D().CARTOON.heartPath) || HEART_PATH_DEF;
+  const HEARTS_MAX = () => Math.max(1, Math.floor(num(D().HEARTS && D().HEARTS.max, 3)));
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  let heartClipN = 0;
+  /** One HUD heart: inline SVG of the shared unit path, with a cel shadow on the right half and a highlight (§4.4). */
+  function heartSvg() {
+    const s = document.createElementNS(SVGNS, 'svg');
+    s.setAttribute('viewBox', '-0.06 -0.02 1.12 1');
+    s.setAttribute('class', 'heart full');
+    s.setAttribute('aria-hidden', 'true');
+    const id = 'hclip' + (heartClipN++);
+    const defs = document.createElementNS(SVGNS, 'defs');
+    const cp = document.createElementNS(SVGNS, 'clipPath');
+    cp.setAttribute('id', id);
+    const r = document.createElementNS(SVGNS, 'rect');
+    r.setAttribute('x', '0.5'); r.setAttribute('y', '0'); r.setAttribute('width', '0.6'); r.setAttribute('height', '1');
+    cp.appendChild(r); defs.appendChild(cp); s.appendChild(defs);
+    const b = document.createElementNS(SVGNS, 'path');
+    b.setAttribute('class', 'b'); b.setAttribute('d', heartPathStr());
+    const sh = document.createElementNS(SVGNS, 'path');
+    sh.setAttribute('class', 's'); sh.setAttribute('d', heartPathStr()); sh.setAttribute('clip-path', 'url(#' + id + ')');
+    const hl = document.createElementNS(SVGNS, 'ellipse');
+    hl.setAttribute('cx', '0.3'); hl.setAttribute('cy', '0.3'); hl.setAttribute('rx', '0.09'); hl.setAttribute('ry', '0.06');
+    s.appendChild(b); s.appendChild(sh); s.appendChild(hl);
+    return s;
+  }
+  /* the three buttons: [hud name, css class, label, key hint, data-action] */
+  const BTN_DEF = [
+    ['attack', 'attack', 'ATTACK', 'J', 'attack'],
+    ['special', 'special', 'SPECIAL', 'K', 'special'],
+    ['ultimate', 'abil', 'ULTIMATE', 'L', 'ability'],
+  ];
   const SLOT_KEYS = ['A', 'B', 'C', 'D'];
+  const held = {};          // button name -> true while a pointer or click holds it
 
   function buildHud() {
     clear(hudEl);
-    hudEl.className = 'strips';
-    const top = el('div', 'hud-top');
-    hud.chip = el('div', 'chip');
-    hud.chipCv = el('canvas');
-    hud.chip.appendChild(hud.chipCv);
-    top.appendChild(hud.chip);
-    hud.hpbox = el('div', 'hpbox');
-    hud.name = el('div', 'nm');
-    const hb = el('div', 'hpbar');
-    hud.hpFill = el('i'); hud.hpText = el('b');
-    hb.appendChild(hud.hpFill); hb.appendChild(hud.hpText);
-    hud.hpbox.appendChild(hud.name); hud.hpbox.appendChild(hb);
-    top.appendChild(hud.hpbox);
-    hud.dist = el('div', 'dist');
-    hud.distM = el('div', 'm', '0 m');
-    hud.legT = el('div', 'leg', 'LEG 1');
-    hud.dist.appendChild(hud.distM); hud.dist.appendChild(hud.legT);
-    top.appendChild(hud.dist);
-    hud.chainInline = el('div', 'chain-inline chain-mini');
-    top.appendChild(hud.chainInline);
-    // overlay layouts: Chain and Momentum ride in the top bar, off the road (strips keep them by the ability button)
-    hud.topBadges = el('div', 'badges top-badges');
-    hud.chainBadge2 = el('span', 'badge hidden');
-    hud.moBadge2 = el('span', 'badge mo hidden');
-    hud.topBadges.appendChild(hud.chainBadge2); hud.topBadges.appendChild(hud.moBadge2);
-    top.appendChild(hud.topBadges);
-    hud.coins = el('div', 'hud-coins');
-    hud.coins.appendChild(coinIcon());
-    hud.coinsT = el('span', '', '0');
-    hud.coins.appendChild(hud.coinsT);
-    top.appendChild(hud.coins);
+    hudEl.className = 'overlay';
+    // top left: pause, AUTO, coins, distance, chain badges
+    const tl = el('div', 'hud-tl');
     hud.pause = el('button', 'hud-btn hit');
     hud.pause.type = 'button';
     hud.pause.setAttribute('aria-label', 'Pause');
     hud.pause.setAttribute('data-action', 'pause');
     hud.pause.appendChild(svgIcon('pause'));
     hud.pause.addEventListener('click', () => { click(); pauseFromUi(); });
-    top.appendChild(hud.pause);
-    hudEl.appendChild(top);
-
-    const sub = el('div', 'hud-sub');
-    hud.xp = el('div', 'xpbar');
-    hud.xpFill = el('i'); hud.xpT = el('b', '', 'Lv 1');
-    hud.xp.appendChild(hud.xpFill); hud.xp.appendChild(hud.xpT);
-    sub.appendChild(hud.xp);
-    hud.legrow = el('div', 'legrow');
-    const lb = el('div', 'legbar');
-    hud.legFill = el('i');
-    hud.bosspt = el('div', 'bosspt');
-    hud.bossptCv = el('canvas');
-    hud.bosspt.appendChild(hud.bossptCv);
-    hud.bio = el('div', 'bio');
-    lb.appendChild(hud.legFill); lb.appendChild(hud.bosspt); lb.appendChild(hud.bio);
-    hud.legrow.appendChild(lb);
-    sub.appendChild(hud.legrow);
-    hud.bossrow = el('div', 'bossrow');
-    hud.bp = el('div', 'bp'); hud.bpCv = el('canvas'); hud.bp.appendChild(hud.bpCv);
-    hud.bTag = el('div', 'tag', STORYT('nextRunner', 'NEXT RUNNER'));
-    hud.bLbl = el('div', 'lbl');
-    hud.bBar = el('div', 'bossbar');
-    hud.bFill = el('i');
-    hud.bBar.appendChild(hud.bFill);
-    hud.bossrow.appendChild(hud.bp); hud.bossrow.appendChild(hud.bTag); hud.bossrow.appendChild(hud.bLbl); hud.bossrow.appendChild(hud.bBar);
-    sub.appendChild(hud.bossrow);
-    hud.chainRow = el('div', 'chainrow chain-mini');
-    sub.appendChild(hud.chainRow);
-    hudEl.appendChild(sub);
-
-    const bot = el('div', 'hud-bot');
+    tl.appendChild(hud.pause);
     hud.auto = el('button', 'autobtn hit');
     hud.auto.type = 'button';
     hud.auto.setAttribute('aria-label', 'Autopilot');
@@ -2569,54 +2561,199 @@ window.G = window.G || {};
     hud.auto.appendChild(document.createTextNode('AUTO'));
     hud.auto.appendChild(el('small', '', 'T'));
     hud.auto.addEventListener('click', () => { click(); toggleAutopilot(); });
-    bot.appendChild(hud.auto);
-    hud.weps = el('div', 'weps');
-    hud.wepEls = [];
-    hud.wepKeys = [];
-    SLOT_KEYS.forEach((sl) => {
-      const w = el('div', 'wep empty');
-      const ic = el('div', 'ic');
-      const cv = el('canvas');
-      ic.appendChild(cv);
-      const s = el('span', 'slot', sl);
-      const pips = el('div', 'pips');
-      // the slot letter is a corner tab outside the icon box (it no longer sits on the weapon art)
-      w.appendChild(ic); w.appendChild(pips); w.appendChild(s);
-      hud.weps.appendChild(w);
-      hud.wepEls.push({ node: w, cv, slot: s, pips });
-      hud.wepKeys.push('');
-    });
-    bot.appendChild(hud.weps);
-    const ac = el('div', 'abil-col');
+    tl.appendChild(hud.auto);
+    hud.coins = el('div', 'hud-coins ink-txt');
+    hud.coins.appendChild(coinIcon());
+    hud.coinsT = el('span', '', '0');
+    hud.coins.appendChild(hud.coinsT);
+    tl.appendChild(hud.coins);
+    hud.distM = el('div', 'hud-dist ink-txt', '0 m');
+    tl.appendChild(hud.distM);
     hud.badges = el('div', 'badges');
     hud.chainBadge = el('span', 'badge hidden');
     hud.moBadge = el('span', 'badge mo hidden');
     hud.badges.appendChild(hud.chainBadge); hud.badges.appendChild(hud.moBadge);
-    ac.appendChild(hud.badges);
-    hud.abil = el('button', 'abil hit');
-    hud.abil.type = 'button';
-    hud.abil.setAttribute('aria-label', 'Ability');
-    hud.abil.setAttribute('data-action', 'ability');
+    tl.appendChild(hud.badges);
+    hudEl.appendChild(tl);
+
+    // top centre: RUN n · Biome, the progress bar (runner head, boss portrait), the boss bar, the XP bar
+    hud.prog = el('div');
+    hud.prog.id = 'hud-prog';
+    hud.pl = el('div', 'pl ink-txt', 'RUN 1');
+    hud.prog.appendChild(hud.pl);
+    const pb = el('div', 'pbar');
+    hud.pFill = el('i');
+    hud.head = el('div', 'head');
+    hud.headCv = el('canvas');
+    hud.head.appendChild(hud.headCv);
+    hud.bosspt = el('div', 'boss');
+    hud.bossptCv = el('canvas');
+    hud.bosspt.appendChild(hud.bossptCv);
+    pb.appendChild(hud.pFill); pb.appendChild(hud.head); pb.appendChild(hud.bosspt);
+    hud.prog.appendChild(pb);
+    hud.bBar = el('div', 'bbar');
+    hud.bFill = el('i');
+    hud.bBar.appendChild(hud.bFill);
+    hud.prog.appendChild(hud.bBar);
+    hud.xp = el('div', 'xbar');
+    hud.xpFill = el('i');
+    hud.xp.appendChild(hud.xpFill);
+    hud.prog.appendChild(hud.xp);
+    hudEl.appendChild(hud.prog);
+
+    // top right: portrait circle with the HP ring and level badge, the hearts under it
+    hud.me = el('div');
+    hud.me.id = 'hud-me';
+    hud.me.appendChild(el('div', 'ring'));
     const face = el('div', 'face');
-    hud.abilCv = el('canvas');
-    face.appendChild(hud.abilCv);
-    hud.abil.appendChild(face);
-    hud.abil.appendChild(el('span', 'hint', 'SPACE'));
-    hud.abil.addEventListener('pointerdown', (e) => { e.preventDefault(); useAbility(); });
-    hud.abil.addEventListener('click', (e) => { if (e.detail === 0) useAbility(); });
-    ac.appendChild(hud.abil);
-    bot.appendChild(ac);
-    hudEl.appendChild(bot);
+    hud.meCv = el('canvas');
+    face.appendChild(hud.meCv);
+    hud.me.appendChild(face);
+    hud.lvl = el('div', 'lvl', '1');
+    hud.me.appendChild(hud.lvl);
+    hudEl.appendChild(hud.me);
+    hud.hearts = el('div');
+    hud.hearts.id = 'hud-hearts';
+    hud.hearts.setAttribute('role', 'img');
+    hudEl.appendChild(hud.hearts);
+    renderHearts(HEARTS_MAX(), HEARTS_MAX());
+
+    // bottom right: ATTACK, SPECIAL, ULTIMATE
+    hud.btns = el('div');
+    hud.btns.id = 'hud-btns';
+    hud.btn = {};
+    BTN_DEF.forEach(([name, cls, label, key, action]) => {
+      const b = el('button', 'abtn ' + cls + ' hit');
+      b.type = 'button';
+      b.setAttribute('data-action', action);
+      b.setAttribute('aria-label', capWord(label.toLowerCase()));
+      const cv = el('canvas');
+      b.appendChild(cv);
+      b.appendChild(el('span', 'lb ink-txt', label));
+      const cdn = el('span', 'cdn ink-txt', '');
+      b.appendChild(cdn);
+      b.appendChild(el('span', 'kh', name === 'ultimate' ? 'L / Space' : key));
+      let rdy = null;
+      if (name === 'ultimate') { rdy = el('span', 'rdy ink-txt', 'READY!'); b.appendChild(rdy); }
+      wireButton(b, name);
+      hud.btns.appendChild(b);
+      hud.btn[name] = { node: b, cv, cdn, id: null, cd: -1, denyAt: 0 };
+    });
+    hudEl.appendChild(hud.btns);
+
+    // the heart-shatter overlay (§4.5): created here, display:none whenever nothing plays
+    if (!hfx.cv) {
+      hfx.cv = el('canvas');
+      hfx.cv.id = 'heartfx';
+      hfx.cv.setAttribute('aria-hidden', 'true');
+      appEl.appendChild(hfx.cv);
+    }
   }
+
+  /* ---------------------------------------------------------------- the buttons */
+  function wireButton(b, name) {
+    // iOS: no callout, magnifier or selection on a long-held ATTACK
+    b.addEventListener('touchstart', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+    b.addEventListener('contextmenu', (e) => e.preventDefault());
+    b.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button > 0) return;
+      e.preventDefault();
+      try { b.setPointerCapture(e.pointerId); } catch (x) { /* capture is optional */ }
+      buttonPress(name);
+    });
+    const up = () => buttonRelease(name);
+    b.addEventListener('pointerup', up);
+    b.addEventListener('pointercancel', up);
+    b.addEventListener('lostpointercapture', up);
+    // keyboard activation (Enter / Space on a focused button) arrives as a click with detail 0: a tap
+    b.addEventListener('click', (e) => {
+      if (e.detail !== 0) return;
+      buttonPress(name);
+      setTimeout(() => buttonRelease(name), 80);
+    });
+  }
+  /** The first of the candidate labels that fits the node's width (the progress label on a narrow phone drops the
+   *  mount, then the run number), measured with a canvas in the node's own font; cached per width and text set. */
+  const fitCv = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+  function fitLabel(node, cands) {
+    cands = cands.filter((c) => typeof c === 'string' && c);
+    if (cands.length <= 1 || !node || !fitCv) return cands[0] || '';
+    const w = node.clientWidth;
+    const key = w + '|' + cands.join('|');
+    if (node._fitKey === key) return node._fitVal;
+    let font = node._fitFont, pick = cands[cands.length - 1];
+    try {
+      if (!font || node._fitW !== w) { const cs = getComputedStyle(node); font = cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily; node._fitFont = font; node._fitW = w; node._fitLs = parseFloat(cs.letterSpacing) || 0; node._fitPad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0); }
+      const c = fitCv.getContext('2d'); c.font = font;
+      const avail = w - num(node._fitPad, 0) - 1;
+      for (let i = 0; i < cands.length; i++) {
+        const t = cands[i];
+        if (c.measureText(t).width + t.length * num(node._fitLs, 0) <= avail) { pick = t; break; }
+      }
+    } catch (e) { pick = cands[0]; }
+    if (!(w > 0)) pick = cands[0];
+    node._fitKey = key; node._fitVal = pick;
+    return pick;
+  }
+  function hudButtons(h) { return (h && isObj(h.buttons)) ? h.buttons : null; }
+  /** True when the HUD says this button cannot fire now (so the press gets the deny shake at once). */
+  function notReady(name) {
+    const h = run.lastHud;
+    const bs = hudButtons(h);
+    if (name === 'ultimate') {
+      const u = (bs && bs.ultimate) || (h && h.ability);
+      if (!u) return false;
+      return !(u.ready || u.active || num(u.charge, 0) >= 1);
+    }
+    if (name === 'special' && bs && bs.special) {
+      const buf = num(D().CONTROLS && D().CONTROLS.actions && D().CONTROLS.actions.bufferSec, 0.15);
+      return !bs.special.ready && num(bs.special.cdSec, 0) > buf;
+    }
+    return false;
+  }
+  function denyButton(name) {
+    const key = name === 'ability' ? 'ultimate' : name;
+    const B = hud.btn && hud.btn[key];
+    if (!B) return;
+    const t = now();
+    if (t - B.denyAt < 350) return;
+    B.denyAt = t;
+    B.node.classList.remove('deny');
+    void B.node.offsetWidth;            // restart the animation
+    B.node.classList.add('deny');
+    setTimeout(() => B.node.classList.remove('deny'), 260);
+    sfx('ui_deny');
+  }
+  function buttonPress(name) {
+    if (!run.active || curScreen !== 'run' || hfx.playing) return;
+    if (held[name]) return;
+    held[name] = true;
+    const B = hud.btn[name];
+    if (B) B.node.classList.add('down');
+    if (notReady(name)) denyButton(name);
+    if (G.Game && typeof G.Game.buttonDown === 'function') gameCall('buttonDown', name);
+    else if (name === 'ultimate') gameCall('useAbility');
+  }
+  function buttonRelease(name) {
+    if (!held[name]) return;
+    held[name] = false;
+    const B = hud.btn && hud.btn[name];
+    if (B) B.node.classList.remove('down');
+    if (G.Game && typeof G.Game.buttonUp === 'function') gameCall('buttonUp', name);
+  }
+  function releaseAllButtons() { BTN_DEF.forEach(([name]) => buttonRelease(name)); }
 
   function setText(node, v) { v = String(v); if (node._v !== v) { node._v = v; node.textContent = v; } }
   function setW(node, f) { const v = (clamp(num(f, 0), 0, 1) * 100).toFixed(1) + '%'; if (node._w !== v) { node._w = v; node.style.width = v; } }
+  function setVar(node, k, v) { if (!node._vars) node._vars = {}; if (node._vars[k] !== v) { node._vars[k] = v; node.style.setProperty(k, v); } }
 
   function resetHud() {
-    hud.rid = null; hud.bossKey = null; hud.bossT0 = null; hud.nextKey = null; hud.chainKey = ''; hud.abilId = null; hud.abilP = -1;
-    hud.wepKeys = hud.wepKeys.map(() => '');
+    hud.rid = null; hud.bossKey = null; hud.bossT0 = null; hud.nextKey = null; hud.chainKey = ''; hud.btnKeys = {}; hud.heartsKey = ''; hud.heartLock = null; hud.hpLast = -1; hud.ultP = -1;
+    heartFinish(false);
+    releaseAllButtons();
     hudEl.classList.remove('boss-on');
-    hudEl.querySelectorAll('.hud-banner, .skip-pill, .speech').forEach((n) => n.remove());
+    hudEl.querySelectorAll('.hud-banner, .skip-pill, .speech, .ult-cut').forEach((n) => n.remove());
+    renderHearts(HEARTS_MAX(), HEARTS_MAX());
   }
 
   function nextBossId(h) {
@@ -2635,6 +2772,7 @@ window.G = window.G || {};
       if (typeof s.plannedBossId === 'string') return s.plannedBossId;
       if (typeof s.nextBossId === 'string') return s.nextBossId;
       if (typeof s.nextBoss === 'string') return s.nextBoss;
+      if (typeof s.plannedBoss === 'string') return s.plannedBoss;
     }
     if (h && num(h.leg, 1) === 1 && run.turnings === 0) return D().FIRST_BOSS_RUNNER || 'deianira';
     return null;
@@ -2655,58 +2793,82 @@ window.G = window.G || {};
     if (!mount && b && b.mount) { const m = (D().MOUNTS || {})[b.mount]; mount = m ? m.name : b.mount; }
     return { name, mount: String(mount || '').toUpperCase() };
   }
-  function setBossLabel(rid, b) {
-    const nm = bossNames(rid, b);
-    hud.bossLabel = nm;
-    clear(hud.bLbl);
-    hud.bossrow.classList.remove('two');
-    hud.bLbl.appendChild(document.createTextNode(nm.mount ? nm.name + ' ON ' + nm.mount : nm.name));
-    hud.bLbl.setAttribute('title', nm.mount ? nm.name + ' ON ' + nm.mount : nm.name);
-    requestAnimationFrame(fitBossLabel);
-  }
-  /** Phones: if "{NAME} ON {MOUNTNAME}" does not fit, the mount drops to a second, smaller line. */
-  function fitBossLabel() {
-    const nm = hud.bossLabel;
-    if (!nm || !hudEl.classList.contains('boss-on')) return;
-    hud.bossrow.classList.remove('two');
-    clear(hud.bLbl);
-    hud.bLbl.appendChild(document.createTextNode(nm.mount ? nm.name + ' ON ' + nm.mount : nm.name));
-    if (layoutMode === 'strips' && nm.mount && hud.bLbl.scrollWidth > hud.bLbl.clientWidth + 1) {
-      clear(hud.bLbl);
-      hud.bLbl.appendChild(document.createTextNode(nm.name));
-      hud.bLbl.appendChild(el('small', '', 'ON ' + nm.mount));
-      hud.bossrow.classList.add('two');
-    }
-  }
   function buildTicks(rid) {
     hud.bBar.querySelectorAll('u').forEach((u) => u.remove());
     const bd = bossOf(rid);
     const ticks = bd && Array.isArray(bd.phaseTicks) ? bd.phaseTicks : [];
     ticks.forEach((f) => { const u = el('u'); u.style.left = (clamp(num(f, 0), 0, 1) * 100).toFixed(1) + '%'; hud.bBar.appendChild(u); });
   }
-  function renderChainMini(box, fallen) {
-    clear(box);
-    const max = num(D().UI && D().UI.chainMax, 6);
-    fallen.slice(0, max).forEach((rid, i) => {
-      if (i) box.appendChild(el('i', 'th'));
-      const c = el('div', 'cm');
-      c.title = runnerName(rid);
-      c.appendChild(portraitCanvas(rid, 18, 18));
-      box.appendChild(c);
+  /** The hearts under the portrait: `full` of `max` are full (the rest `.empty`). */
+  function renderHearts(full, max) {
+    if (!hud.hearts) return;
+    const key = full + '/' + max;
+    if (hud.heartsKey === key) return;
+    hud.heartsKey = key;
+    while (hud.hearts.childNodes.length > max) hud.hearts.removeChild(hud.hearts.lastChild);
+    while (hud.hearts.childNodes.length < max) hud.hearts.appendChild(heartSvg());
+    Array.prototype.forEach.call(hud.hearts.childNodes, (n, i) => {
+      n.classList.toggle('full', i < full);
+      n.classList.toggle('empty', i >= full);
     });
-    if (fallen.length > max) box.appendChild(el('span', 'more', '+' + (fallen.length - max)));
+    hud.hearts.setAttribute('aria-label', full + ' of ' + max + ' hearts');
   }
-  function renderWepSlot(i, w) {
-    const s = hud.wepEls[i];
-    s.node.classList.toggle('empty', !w);
-    const evolved = !!(w && (w.evolved || isEvolvedId(w.id)));
-    if (w) { paintIcon(s.cv, 'weapon', w.id, 36); s.cv.style.visibility = 'visible'; }
-    else s.cv.style.visibility = 'hidden';
-    clear(s.pips);
-    if (w && evolved) s.pips.appendChild(el('span', 'star', '\u2605'));
-    else if (w) for (let k = 0; k < 5; k++) s.pips.appendChild(el('i', k < num(w.level, 1) ? 'on' : ''));
-    const wd = w ? weaponOf(w.id) : null;
-    s.node.title = w ? (wd ? wd.name : w.id) + (evolved ? ' (Apotheosis)' : ' L' + num(w.level, 1)) : 'Slot ' + SLOT_KEYS[i] + ': empty';
+  function heartsOf(h) {
+    const max = Math.max(1, Math.floor(num(h && h.heartsMax, HEARTS_MAX())));
+    const full = hud.heartLock !== null ? hud.heartLock : clamp(Math.floor(num(h && h.hearts, max)), 0, max);
+    return { full, max };
+  }
+  function iconKind(name) { return name === 'ultimate' ? 'ability' : 'weapon'; }
+  function renderButtons(h, rid) {
+    const bs = hudButtons(h) || {};
+    const rr = runnerOf(rid) || {};
+    const map = rr.buttons || {};
+    const ids = {
+      attack: (bs.attack && bs.attack.id) || map.attack || (rr.slots && rr.slots.A),
+      special: (bs.special && bs.special.id) || map.special || (rr.slots && rr.slots.B),
+      ultimate: (bs.ultimate && bs.ultimate.id) || (h.ability && h.ability.id) || (rr.ability && rr.ability.id),
+    };
+    BTN_DEF.forEach(([name, , label]) => {
+      const B = hud.btn[name];
+      const id = ids[name];
+      if (id && B.id !== id) {
+        B.id = id;
+        paintIcon(B.cv, iconKind(name), id, 64);
+        const nm = name === 'ultimate' ? (rr.ability && rr.ability.name) : (weaponOf(id) && weaponOf(id).name);
+        B.name = nm || capWord(String(id).replace(/_/g, ' '));
+      }
+    });
+    // ATTACK: cooldown sweep while it reloads
+    const a = bs.attack || {};
+    setVar(hud.btn.attack.node, '--cd', clamp(num(a.cd01, 0), 0, 1).toFixed(3));
+    // a held J key shows as a pressed ATTACK button too
+    const down = !!held.attack || !!a.held;
+    if (hud.btn.attack.node.classList.contains('down') !== down) hud.btn.attack.node.classList.toggle('down', down);
+    // SPECIAL: cooldown sweep and the seconds left
+    const s = bs.special || {};
+    const scd = clamp(num(s.cd01, 0), 0, 1);
+    setVar(hud.btn.special.node, '--cd', scd.toFixed(3));
+    const sec = num(s.cdSec, 0);
+    const cooling = !s.ready && sec > 0.05 && bs.special !== undefined;
+    if (hud.btn.special.node.classList.contains('cooling') !== cooling) hud.btn.special.node.classList.toggle('cooling', cooling);
+    setText(hud.btn.special.cdn, cooling ? String(Math.ceil(sec)) : '');
+    // ULTIMATE: the charge ring, READY! and the active glow (it mirrors the ability)
+    const u = bs.ultimate || h.ability || {};
+    const p = clamp(num(u.charge, 0), 0, 1);
+    if (Math.abs(hud.ultP - p) > 0.002) { hud.ultP = p; hud.btn.ultimate.node.style.setProperty('--p', p.toFixed(3)); }
+    // core's buttons.ultimate.ready is false while a modal (a heart shatter, cards), a Turning or a death is on, so
+    // READY! never shows when the button cannot fire; the charge alone decides only without that field
+    const ready = (bs.ultimate && typeof bs.ultimate.ready === 'boolean' ? bs.ultimate.ready : p >= 1 && !h.paused) && !u.active;
+    const un = hud.btn.ultimate.node;
+    if (un.classList.contains('ready') !== ready) un.classList.toggle('ready', ready);
+    if (un.classList.contains('active') !== !!u.active) un.classList.toggle('active', !!u.active);
+    const al = (hud.btn.ultimate.name || 'Ultimate') + (u.active ? ', active' : ready ? ', ready' : ', charging ' + Math.round(p * 100) + '%');
+    if (un._al !== al) { un._al = al; un.setAttribute('aria-label', 'Ultimate: ' + al); }
+    ['attack', 'special'].forEach((n) => {
+      const B = hud.btn[n];
+      const l = (n === 'attack' ? 'Attack: ' : 'Special: ') + (B.name || '') + (n === 'special' && cooling ? ', ' + Math.ceil(sec) + ' s' : '');
+      if (B.node._al !== l) { B.node._al = l; B.node.setAttribute('aria-label', l); }
+    });
   }
 
   function renderHud(h) {
@@ -2714,78 +2876,82 @@ window.G = window.G || {};
     const rid = h.runner && h.runner.id;
     if (rid && hud.rid !== rid) {
       hud.rid = rid;
-      paintPortrait(hud.chipCv, rid, 36, 36);
-      hud.chip.style.background = banner(rid);
+      const px = 68;
+      paintPortrait(hud.meCv, rid, px, px);
+      paintPortrait(hud.headCv, rid, 24, 24);
+      hud.me.title = (h.runner && h.runner.name) || runnerName(rid);
     }
-    setText(hud.name, (h.runner && h.runner.name) || runnerName(rid));
+    // the HP ring: green, yellow under 50%, magenta under 30%
     const hp = Math.max(0, num(h.hp, 0)), mx = Math.max(1, num(h.maxHp, 1));
-    setW(hud.hpFill, hp / mx);
-    setText(hud.hpText, Math.ceil(hp) + ' / ' + Math.ceil(mx));
-    hud.hpbox.classList.toggle('low', hp / mx < 0.3);
+    const f = clamp(hp / mx, 0, 1);
+    setVar(hud.me, '--hp', f.toFixed(3));
+    setVar(hud.me, '--hpc', f < 0.3 ? '#FF2E88' : f < 0.5 ? '#FFD23F' : '#6BE36B');
+    if (hud.me.classList.contains('low') !== (f < 0.3)) hud.me.classList.toggle('low', f < 0.3);
+    if (hud.hpLast >= 0 && hp < hud.hpLast - 0.5 && !reducedMotion()) {
+      hud.me.classList.remove('hurt'); void hud.me.offsetWidth; hud.me.classList.add('hurt');
+    }
+    hud.hpLast = hp;
+    const al = ((h.runner && h.runner.name) || runnerName(rid)) + ', ' + Math.ceil(hp) + ' of ' + Math.ceil(mx) + ' HP';
+    if (hud.me._al !== al) { hud.me._al = al; hud.me.setAttribute('aria-label', al); }
+    setText(hud.lvl, String(Math.max(1, Math.floor(num(h.level, 1)))));
+    const hs = heartsOf(h);
+    renderHearts(hs.full, hs.max);
     setText(hud.distM, fmtInt(h.distance) + ' m');
-    setText(hud.legT, 'LEG ' + Math.max(1, Math.floor(num(h.leg, 1))));
     setText(hud.coinsT, fmtInt(h.coins));
     setW(hud.xpFill, num(h.xpNext, 0) > 0 ? num(h.xp, 0) / num(h.xpNext, 1) : 0);
-    setText(hud.xpT, 'Lv ' + Math.max(1, Math.floor(num(h.level, 1))));
+    const runL = typeof h.runLabel === 'string' && h.runLabel ? h.runLabel : 'RUN ' + Math.max(1, Math.floor(num(h.leg, 1)));
     const b = h.boss;
+    let place = h.biomeName || '', placeShort = '';
     if (b) {
       const brid = b.runnerId || b.id;
       if (!hudEl.classList.contains('boss-on')) hudEl.classList.add('boss-on');
       if (hud.bossKey !== brid) {
         hud.bossKey = brid;
         hud.bossT0 = num(h.timeSec, 0);
-        paintPortrait(hud.bpCv, brid, 24, 24, { thrall: true });
-        setBossLabel(brid, b);
         buildTicks(brid);
+        hud.bossLabel = bossNames(brid, b);
       }
+      if (hud.nextKey !== brid) {
+        hud.nextKey = brid;
+        paintPortrait(hud.bossptCv, brid, 28, 28, { thrall: true });
+      }
+      const nm = hud.bossLabel || bossNames(brid, b);
+      place = nm.mount ? nm.name + ' ON ' + nm.mount : nm.name;
+      placeShort = nm.name;
       setW(hud.bFill, num(b.hp, 0) / Math.max(1, num(b.maxHp, 1)));
       const enr = isEnraged(b, h);
       if (hud.bBar.classList.contains('enraged') !== enr) hud.bBar.classList.toggle('enraged', enr);
+      setW(hud.pFill, 1);
+      hud.head.style.left = '100%';
     } else {
       if (hudEl.classList.contains('boss-on')) hudEl.classList.remove('boss-on');
       hud.bossKey = null;
       hud.bossT0 = null;
-      setW(hud.legFill, h.legProgress);
+      const lp = clamp(num(h.legProgress, 0), 0, 1);
+      setW(hud.pFill, lp);
+      const hl = (lp * 100).toFixed(1) + '%';
+      if (hud.head._l !== hl) { hud.head._l = hl; hud.head.style.left = hl; }
       const nb = nextBossId(h) || '?';
       if (hud.nextKey !== nb) {
         hud.nextKey = nb;
-        paintPortrait(hud.bossptCv, nb, 18, 18, { thrall: true });
+        paintPortrait(hud.bossptCv, nb, 28, 28, { thrall: true });
         hud.bosspt.title = nb === '?' ? 'The next thrall' : 'Next: ' + bossTitleOf(nb);
       }
-      setText(hud.bio, h.biomeName || '');
     }
-    const fallen = run.chain.slice(0, -1);
-    const ck = fallen.join(',');
-    if (hud.chainKey !== ck) { hud.chainKey = ck; renderChainMini(hud.chainInline, fallen); renderChainMini(hud.chainRow, fallen); }
-    const slots = [null, null, null, null];
-    (Array.isArray(h.weapons) ? h.weapons : []).forEach((w) => {
-      if (!w || !w.id) return;
-      let i = SLOT_KEYS.indexOf(slotLetter(w.id) || '');
-      if (i < 0 || slots[i]) i = slots.indexOf(null);
-      if (i >= 0) slots[i] = w;
-    });
-    slots.forEach((w, i) => {
-      const key = w ? w.id + ':' + num(w.level, 1) + ':' + (w.evolved ? 1 : 0) : '-';
-      if (hud.wepKeys[i] !== key) { hud.wepKeys[i] = key; renderWepSlot(i, w); }
-    });
-    const a = h.ability;
-    if (a && a.id && hud.abilId !== a.id) { hud.abilId = a.id; paintIcon(hud.abilCv, 'ability', a.id, 48); }
-    const p = a ? clamp(num(a.charge, 0), 0, 1) : 0;
-    if (Math.abs(hud.abilP - p) > 0.002) { hud.abilP = p; hud.abil.style.setProperty('--p', p.toFixed(3)); }
-    const ready = !!(a && (a.ready || p >= 1));
-    if (hud.abil.classList.contains('ready') !== ready) hud.abil.classList.toggle('ready', ready);
-    const al = a ? (a.name || 'Ability') + (ready ? ', ready' : ', charging ' + Math.round(p * 100) + '%') : 'Ability';
-    if (hud.abil._al !== al) { hud.abil._al = al; hud.abil.setAttribute('aria-label', al); }
+    const plFull = place ? runL + ' \u00b7 ' + place : runL;
+    setText(hud.pl, fitLabel(hud.pl, place ? [plFull, placeShort && placeShort !== place ? runL + ' \u00b7 ' + placeShort : null, placeShort || place, runL] : [runL]));
+    // the full label stays readable (tooltip, screen readers) when a narrow phone shows the short one
+    if (hud.pl._full !== plFull) { hud.pl._full = plFull; hud.pl.title = plFull; hud.pl.setAttribute('aria-label', plFull); }
+    renderButtons(h, rid);
     const ap = !!h.autopilot;
     if (hud.auto.classList.contains('on') !== ap) { hud.auto.classList.toggle('on', ap); hud.auto.setAttribute('aria-pressed', String(ap)); }
     const turn = num(h.turnings, run.turnings);
-    [hud.chainBadge, hud.moBadge, hud.chainBadge2, hud.moBadge2].forEach((n) => n.classList.toggle('hidden', turn <= 0));
+    [hud.chainBadge, hud.moBadge].forEach((n) => n.classList.toggle('hidden', turn <= 0));
     if (turn > 0) {
       let cb = 1 + 0.1 * turn, mo = Math.min(0.5, 0.05 * turn);
       try { if (D().chainBounty) cb = D().chainBounty(turn); if (D().momentum) mo = D().momentum(turn); } catch (e) { /* fallback */ }
-      const ct = 'Chain ' + fmtMult(cb), mt = 'Momentum +' + Math.round(mo * 100) + '%';
-      setText(hud.chainBadge, ct); setText(hud.chainBadge2, ct);
-      setText(hud.moBadge, mt); setText(hud.moBadge2, mt);
+      setText(hud.chainBadge, 'Chain ' + fmtMult(cb));
+      setText(hud.moBadge, 'Momentum +' + Math.round(mo * 100) + '%');
     }
   }
 
@@ -2805,6 +2971,395 @@ window.G = window.G || {};
     s.appendChild(el('span', '', line));
     hudEl.appendChild(s);
     setTimeout(() => { if (s.parentNode) s.parentNode.removeChild(s); }, 2700);
+  }
+  /** ULTIMATE: a 0.6 s portrait cut-in sliding in from the right at 0.22 H (RESTYLE §6.5). */
+  function ultCutIn(rid) {
+    if (!hudEl) return;
+    hudEl.querySelectorAll('.ult-cut').forEach((n) => n.remove());
+    rid = rid || hud.rid;
+    const c = el('div', 'ult-cut');
+    c.setAttribute('aria-hidden', 'true');
+    c.appendChild(portraitCanvas(rid, 76, 76));
+    const rr = runnerOf(rid);
+    c.appendChild(el('span', 'ink-txt', (rr && rr.ability && rr.ability.name) || 'ULTIMATE'));
+    hudEl.appendChild(c);
+    setTimeout(() => { if (c.parentNode) c.parentNode.removeChild(c); }, 650);
+  }
+
+  /* ================================================================== */
+  /* Heart shatter (RESTYLE §4.5): overlay canvas #heartfx, 132 frames   */
+  /* ================================================================== */
+  const hfx = { cv: null, ctx: null, raf: 0, playing: false, t0: 0, f: 0, evt: null, cues: null, S: null, W: 0, H: 0, B: 0, dpr: 1, rm: false,
+    shards: null, chips: [], sparks: [], seed: 1, heartPath: null, heartOutline: null };
+  /** A seeded 0..1 generator (mulberry32) so a shatter looks the same every time it is replayed. */
+  function rng(seed) {
+    let a = seed >>> 0;
+    return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  }
+  /** The heart outline sampled from the unit path (absolute M/C/Z only, which is what the shared path uses). */
+  function heartOutline(n) {
+    if (hfx.heartOutline && hfx.heartOutline.length === n) return hfx.heartOutline;
+    const tok = heartPathStr().replace(/([MCZmcz])/g, ' $1 ').trim().split(/[\s,]+/);
+    const segs = [];
+    let i = 0, cur = [0.5, 0.92];
+    while (i < tok.length) {
+      const c = tok[i++];
+      if (c === 'M') { cur = [Number(tok[i++]), Number(tok[i++])]; }
+      else if (c === 'C') {
+        while (i < tok.length && !/^[A-Za-z]$/.test(tok[i])) {
+          const p = [cur, [Number(tok[i]), Number(tok[i + 1])], [Number(tok[i + 2]), Number(tok[i + 3])], [Number(tok[i + 4]), Number(tok[i + 5])]];
+          i += 6; segs.push(p); cur = p[3];
+        }
+      }
+    }
+    const out = [];
+    const per = Math.max(1, Math.round(n / Math.max(1, segs.length)));
+    segs.forEach((s) => {
+      for (let k = 0; k < per; k++) {
+        const t = k / per, u = 1 - t;
+        const x = u * u * u * s[0][0] + 3 * u * u * t * s[1][0] + 3 * u * t * t * s[2][0] + t * t * t * s[3][0];
+        const y = u * u * u * s[0][1] + 3 * u * u * t * s[1][1] + 3 * u * t * t * s[2][1] + t * t * t * s[3][1];
+        out.push([x - 0.5, y - 0.5]);
+      }
+    });
+    hfx.heartOutline = out.length >= 8 ? out : null;
+    return hfx.heartOutline;
+  }
+  function heartP2D() {
+    if (hfx.heartPath) return hfx.heartPath;
+    try { hfx.heartPath = new Path2D(heartPathStr()); } catch (e) { hfx.heartPath = null; }
+    return hfx.heartPath;
+  }
+  /** Local stand-ins for G.ART's heart art (RESTYLE §4.4), used only when art_fx has not provided them. */
+  function localDrawHeart(x, cx, cy, size, o) {
+    const p = heartP2D();
+    if (!p) return;
+    x.save();
+    x.translate(cx - size / 2, cy - size / 2);
+    x.scale(size, size);
+    x.lineJoin = 'round'; x.lineCap = 'round';
+    x.fillStyle = o.empty ? 'rgba(255,255,255,0.25)' : '#FF3B5C';
+    x.fill(p);
+    if (!o.empty) {
+      x.save(); x.beginPath(); x.rect(0.5, 0, 0.6, 1); x.clip(); x.fillStyle = 'rgba(26,16,32,0.22)'; x.fill(p); x.restore();
+      x.fillStyle = 'rgba(255,255,255,0.75)';
+      x.beginPath(); x.ellipse(0.3, 0.3, 0.09, 0.06, -0.5, 0, Math.PI * 2); x.fill();
+    }
+    if (o.white > 0) { x.globalAlpha = clamp(o.white, 0, 1); x.fillStyle = '#FFFFFF'; x.fill(p); x.globalAlpha = 1; }
+    const cr = num(o.crack, 0);
+    if (cr >= 0.01) {
+      const r = rng(num(o.seed, 7));
+      const n = cr >= 0.67 ? 6 : cr >= 0.34 ? 3 : 1;
+      x.strokeStyle = '#1A1020'; x.lineWidth = 0.035;
+      for (let k = 0; k < n; k++) {
+        x.beginPath();
+        let px = 0.5 + (k ? (r() - 0.5) * 0.3 : 0), py = k ? 0.3 + r() * 0.25 : 0.22;
+        x.moveTo(px, py);
+        const steps = 4 + Math.floor(r() * 3);
+        const dir = k % 2 ? -1 : 1;
+        for (let s = 0; s < steps; s++) { px += dir * (0.02 + r() * 0.06) * (s % 2 ? -1 : 1); py += 0.05 + r() * 0.06; x.lineTo(px, py); }
+        x.stroke();
+      }
+    }
+    x.strokeStyle = o.empty ? 'rgba(26,16,32,0.35)' : '#1A1020';
+    x.lineWidth = 0.07;
+    x.stroke(p);
+    x.restore();
+  }
+  function localShards(seed) {
+    const ol = heartOutline(56);
+    if (!ol) return [];
+    const r = rng(seed);
+    const n = 14, per = ol.length / n;
+    const c = [0.0 + (r() - 0.5) * 0.06, 0.02 + (r() - 0.5) * 0.06];
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const pts = [c];
+      const a = Math.round(i * per), b = Math.round((i + 1) * per);
+      for (let k = a; k <= b; k++) pts.push(ol[k % ol.length]);
+      let sx = 0, sy = 0;
+      pts.forEach((p) => { sx += p[0]; sy += p[1]; });
+      out.push({ pts, cx: sx / pts.length, cy: sy / pts.length });
+    }
+    return out;
+  }
+  function localDrawShard(x, sh, px, py, size, rot, alpha) {
+    x.save();
+    x.globalAlpha = clamp(alpha, 0, 1);
+    x.translate(px, py);
+    x.rotate(rot);
+    x.scale(size, size);
+    x.beginPath();
+    sh.pts.forEach((p, i) => { if (i) x.lineTo(p[0] - sh.cx, p[1] - sh.cy); else x.moveTo(p[0] - sh.cx, p[1] - sh.cy); });
+    x.closePath();
+    x.fillStyle = '#FF3B5C'; x.fill();
+    x.lineJoin = 'round'; x.strokeStyle = '#1A1020'; x.lineWidth = 0.05; x.stroke();
+    x.restore();
+  }
+  const ART = () => G.ART || {};
+  function drawHeartArt(x, cx, cy, size, o) {
+    try { if (typeof ART().drawHeart === 'function') { ART().drawHeart(x, cx, cy, size, o); return; } } catch (e) { /* fall back */ }
+    localDrawHeart(x, cx, cy, size, o);
+  }
+  function getShards(seed) {
+    try {
+      if (typeof ART().heartShards === 'function') {
+        const s = ART().heartShards(seed);
+        if (Array.isArray(s) && s.length && s.every((p) => p && Array.isArray(p.pts))) return s;
+      }
+    } catch (e) { /* fall back */ }
+    return localShards(seed);
+  }
+  /** One shard drawn with its centroid at (x, y), rotated about it. */
+  function drawShard(x, sh, px, py, size, rot, alpha) {
+    try { if (typeof ART().drawHeartShard === 'function') { ART().drawHeartShard(x, sh, px, py, size, rot, alpha); return; } } catch (e) { /* fall back */ }
+    localDrawShard(x, sh, px, py, size, rot, alpha);
+  }
+  const easeOut3 = (u) => 1 - Math.pow(1 - clamp(u, 0, 1), 3);
+  const easeInOut = (u) => { u = clamp(u, 0, 1); return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2; };
+  function heartCue(name, opts) { sfx(name, opts); }
+
+  function heartStart(evt) {
+    if (hfx.playing) heartFinish(false);
+    const max = Math.max(1, Math.floor(num(evt.heartsMax, HEARTS_MAX())));
+    const left = clamp(Math.floor(num(evt.hearts, max - 1)), 0, max);
+    hfx.evt = { hearts: left, heartsMax: max, final: evt.final !== undefined ? !!evt.final : left <= 0 };
+    releaseAllButtons();
+    // the HUD keeps the lost heart full (and flashing) until f6
+    hud.heartLock = Math.min(max, left + 1);
+    hud.heartsKey = '';
+    renderHearts(hud.heartLock, max);
+    const lost = hud.hearts && hud.hearts.childNodes[left];
+    hfx.lostEl = lost || null;
+    let S = null;
+    if (lost) {
+      const r = lost.getBoundingClientRect();
+      if (r.width > 0) S = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }
+    hfx.W = window.innerWidth || 400; hfx.H = window.innerHeight || 800;
+    if (!S) S = { x: hfx.W - 40, y: 90 };
+    hfx.S = S;
+    hfx.B = 0.38 * Math.min(hfx.W, hfx.H);
+    hfx.rm = reducedMotion();
+    hfx.seed = 1 + Math.floor(Math.random() * 1e6);
+    hfx.shards = null; hfx.chips = []; hfx.sparks = [];
+    hfx.cues = {};
+    hfx.f = 0;
+    hfx.t0 = performance.now();
+    hfx.playing = true;
+    // the canvas: full viewport at dpr <= 2
+    const cv = hfx.cv;
+    if (cv) {
+      hfx.dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+      cv.width = Math.round(hfx.W * hfx.dpr); cv.height = Math.round(hfx.H * hfx.dpr);
+      cv.style.display = 'block';
+      hfx.ctx = cv.getContext('2d');
+    }
+    if (lost) lost.classList.add('flash', 'pop');
+    heartCue('heart_lose');
+    hfx.raf = requestAnimationFrame(heartFrame);
+  }
+  function heartFrame(ts) {
+    if (!hfx.playing) return;
+    const f = Math.max(0, (ts - hfx.t0) / 1000 * 60);
+    hfx.f = f;
+    heartCues(f);
+    if (f >= 132) { heartFinish(true); return; }
+    try { heartDraw(f); } catch (e) { warn('heart overlay', e); }
+    hfx.raf = requestAnimationFrame(heartFrame);
+  }
+  function once(k) { if (hfx.cues[k]) return false; hfx.cues[k] = true; return true; }
+  function heartCues(f) {
+    const E = hfx.evt;
+    if (f >= 6 && once('f6')) {
+      heartCue('heart_fly');
+      if (hfx.lostEl) hfx.lostEl.classList.remove('flash', 'pop');
+      hud.heartLock = E.hearts;
+      renderHearts(E.hearts, E.heartsMax);
+    }
+    if (f >= 32 && once('t1')) heartCue('heart_thump');
+    if (f >= 38 && once('t2')) heartCue('heart_thump');
+    if (f >= 42 && once('c1')) heartCue('heart_crack', { pitch: 1 });
+    if (f >= 48 && once('c2')) heartCue('heart_crack', { pitch: 1.1 });
+    if (f >= 54 && once('c3')) heartCue('heart_crack', { pitch: 1.2 });
+    if (f >= 64 && once('boom')) {
+      heartCue('heart_shatter');
+      gameCall('shake', 0.5);
+      heartBurst();
+    }
+    if (f >= 110 && once('txt') && E.final) heartCue('game_over_toll');
+  }
+  function heartBurst() {
+    const r = rng(hfx.seed);
+    const all = getShards(hfx.seed);
+    const list = hfx.rm ? all.filter((s, i) => i % Math.max(1, Math.round(all.length / 6)) === 0).slice(0, 6) : all;
+    hfx.shards = list.map((s) => {
+      const d = Math.hypot(s.cx, s.cy) || 1;
+      const sp = 380 + r() * 520;
+      const ox = (r() - 0.5) * 0.6, oy = (r() - 0.5) * 0.6;
+      return { s, vx: (s.cx / d + ox) * sp, vy: (s.cy / d + oy) * sp - 120, w: hfx.rm ? 0 : (r() * 2 - 1) * 4 * Math.PI };
+    });
+    hfx.sparks = [];
+    if (!hfx.rm) {
+      for (let i = 0; i < 24; i++) {
+        const a = r() * Math.PI * 2, sp = 200 + r() * 700;
+        hfx.sparks.push({ vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, sz: 5 + r() * 9, c: i % 2 ? '#FFFFFF' : '#FF8FB0' });
+      }
+    }
+  }
+  function star4(x, cx, cy, s) {
+    x.beginPath();
+    x.moveTo(cx, cy - s); x.quadraticCurveTo(cx, cy, cx + s, cy); x.quadraticCurveTo(cx, cy, cx, cy + s);
+    x.quadraticCurveTo(cx, cy, cx - s, cy); x.quadraticCurveTo(cx, cy, cx, cy - s); x.fill();
+  }
+  function heartDraw(f) {
+    const x = hfx.ctx;
+    if (!x) return;
+    const W = hfx.W, H = hfx.H, B = hfx.B, S = hfx.S, E = hfx.evt;
+    const C = { x: W / 2, y: H / 2 };
+    x.setTransform(hfx.dpr, 0, 0, hfx.dpr, 0, 0);
+    x.clearRect(0, 0, W, H);
+    // the dim (a full-screen layer, not a border)
+    let dim = 0;
+    if (f < 6) dim = 0;
+    else if (f < 30) dim = 0.45 * ((f - 6) / 24);
+    else if (f < 100) dim = 0.45;
+    else dim = 0.45 * Math.max(0, 1 - (f - 100) / 32);
+    if (dim > 0) { x.fillStyle = 'rgba(26,16,32,' + dim.toFixed(3) + ')'; x.fillRect(0, 0, W, H); }
+    // overlay shake (6 px for 4 frames after each crack step)
+    let sx = 0, sy = 0;
+    if (!hfx.rm) [42, 48, 54].forEach((k) => { if (f >= k && f < k + 4) { sx += Math.sin(f * 9.1) * 6; sy += Math.cos(f * 7.3) * 6; } });
+    x.translate(sx, sy);
+    const seed = hfx.seed;
+    if (f >= 6 && f < 64) {
+      let cx = C.x, cy = C.y, size = B, rot = 0, kx = 1, ky = 1, white = 0, alpha = 1, crack = 0;
+      if (f < 30) {
+        const u = (f - 6) / 24;
+        if (hfx.rm) {
+          alpha = clamp((f - 6) / 12, 0, 1);
+        } else {
+          const e = easeOut3(u);
+          const P1 = { x: S.x - 0.25 * W, y: S.y + 0.35 * H };
+          const bz = (t) => ({ x: (1 - t) * (1 - t) * S.x + 2 * (1 - t) * t * P1.x + t * t * C.x, y: (1 - t) * (1 - t) * S.y + 2 * (1 - t) * t * P1.y + t * t * C.y });
+          const p = bz(e);
+          cx = p.x; cy = p.y;
+          size = 16 + (B - 16) * easeInOut(u);
+          rot = (8 * Math.PI / 180) * Math.sin(f * 0.5) * (1 - u);
+          // a trail of 6 ghost hearts
+          for (let g = 6; g >= 1; g--) {
+            const ug = u - g * 0.035;
+            if (ug <= 0) continue;
+            const q = bz(easeOut3(ug));
+            x.save(); x.globalAlpha = 0.2;
+            drawHeartArt(x, q.x, q.y, 16 + (B - 16) * easeInOut(ug), { crack: 0, white: 0, seed });
+            x.restore();
+          }
+        }
+      } else if (f < 42) {
+        const thr = (k) => (f >= k && f < k + 8 ? (f < k + 4 ? (f - k) / 4 : 1 - (f - k - 4) / 4) : 0);
+        const s = 1 + 0.12 * Math.max(thr(32), thr(38));
+        kx = ky = s;
+      } else if (f < 60) {
+        crack = f >= 54 ? 0.67 : f >= 48 ? 0.34 : 0.01;
+        const k0 = f >= 54 ? 54 : f >= 48 ? 48 : 42;
+        const q = clamp((f - k0) / 5, 0, 1);
+        if (!hfx.rm) { kx = 1.06 - 0.06 * q; ky = 0.94 + 0.06 * q; }
+        if (!hfx.cues['chip' + k0]) {
+          hfx.cues['chip' + k0] = true;
+          const r = rng(seed + k0);
+          for (let i = 0; i < 3; i++) hfx.chips.push({ x: C.x + (r() - 0.5) * B * 0.5, y: C.y - B * 0.1 + (r() - 0.5) * B * 0.3, vx: (r() - 0.5) * 160, vy: -60 - r() * 80, f0: f, s: 4 + r() * 5 });
+        }
+      } else {
+        crack = 0.67;
+        const q = clamp((f - 60) / 4, 0, 1);
+        kx = ky = 1 - 0.12 * q;
+        white = 0.6 * q;
+      }
+      if (f >= 42) crack = Math.max(crack, 0.01);
+      x.save();
+      x.globalAlpha = alpha;
+      x.translate(cx, cy);
+      if (rot) x.rotate(rot);
+      x.scale(kx, ky);
+      drawHeartArt(x, 0, 0, size, { crack, white, seed });
+      x.restore();
+    }
+    // chips falling from the cracks
+    if (hfx.chips.length) {
+      x.fillStyle = '#FF3B5C'; x.strokeStyle = '#1A1020'; x.lineWidth = 2;
+      hfx.chips.forEach((c) => {
+        const t = (f - c.f0) / 60;
+        if (t < 0 || t > 1.2) return;
+        const px = c.x + c.vx * t, py = c.y + c.vy * t + 700 * t * t;
+        x.beginPath(); x.moveTo(px, py - c.s); x.lineTo(px + c.s, py + c.s * 0.6); x.lineTo(px - c.s * 0.8, py + c.s * 0.5); x.closePath(); x.fill(); x.stroke();
+      });
+    }
+    // SHATTER
+    if (f >= 64 && hfx.shards) {
+      const t = (f - 64) / 60;
+      if (f < 72) {
+        x.fillStyle = 'rgba(255,255,255,' + (0.8 * (1 - (f - 64) / 8)).toFixed(3) + ')';
+        x.beginPath(); x.arc(C.x, C.y, 0.5 * B, 0, Math.PI * 2); x.fill();
+      }
+      if (f < 82 && !hfx.rm) {
+        const u = (f - 64) / 18, rr = 0.6 * Math.min(W, H) * easeOut3(u);
+        x.globalAlpha = 1 - u;
+        x.lineWidth = 6; x.strokeStyle = '#1A1020';
+        x.beginPath(); x.arc(C.x, C.y, rr, 0, Math.PI * 2); x.stroke();
+        x.lineWidth = 3; x.strokeStyle = '#FF8FB0';
+        x.beginPath(); x.arc(C.x, C.y, rr, 0, Math.PI * 2); x.stroke();
+        x.globalAlpha = 1;
+      }
+      const a = f < 90 ? 1 : Math.max(0, 1 - (f - 90) / 30);
+      if (a > 0) {
+        hfx.shards.forEach((p) => {
+          const px = C.x + p.s.cx * B + p.vx * t, py = C.y + p.s.cy * B + p.vy * t + 0.5 * 1400 * t * t;
+          drawShard(x, p.s, px, py, B, p.w * t, a);
+        });
+      }
+      if (hfx.sparks.length && f < 100) {
+        const sa = Math.max(0, 1 - (f - 64) / 36);
+        hfx.sparks.forEach((s) => {
+          x.globalAlpha = sa;
+          x.fillStyle = s.c;
+          star4(x, C.x + s.vx * t, C.y + s.vy * t + 300 * t * t, s.sz * (1 - 0.5 * t));
+        });
+        x.globalAlpha = 1;
+      }
+    }
+    // the words under C
+    if (f >= 110) {
+      const u = (f - 110) / 12;
+      const sc = u < 0.6 ? 1.2 * (u / 0.6) : u < 1 ? 1.2 - 0.2 * ((u - 0.6) / 0.4) : 1;
+      const text = E.final ? STORYT('runOverTitle', 'THE THREAD IS CUT') : E.hearts === 1 ? 'LAST HEART!' : E.hearts + ' HEARTS LEFT';
+      x.save();
+      x.translate(C.x, C.y + Math.min(B * 0.75, H * 0.22));
+      x.scale(sc, sc);
+      const fs = Math.min(34, (W - 24) / Math.max(8, text.length) * 1.7);
+      x.font = fs + "px 'Lilita One', 'Arial Black', sans-serif";
+      x.textAlign = 'center'; x.textBaseline = 'middle';
+      x.lineJoin = 'round'; x.lineWidth = 6; x.strokeStyle = '#1A1020';
+      x.strokeText(text, 0, 0);
+      x.fillStyle = '#FFFFFF';
+      x.fillText(text, 0, 0);
+      x.restore();
+    }
+  }
+  /** Ends the overlay: clears and hides it, sets the hearts DOM, and (resumeGame) hands back to core. */
+  function heartFinish(resumeGame) {
+    if (!hfx.playing) { if (hfx.cv && hfx.cv.style.display !== 'none') hfx.cv.style.display = 'none'; return; }
+    hfx.playing = false;
+    cancelAnimationFrame(hfx.raf);
+    hfx.raf = 0;
+    if (hfx.ctx) { try { hfx.ctx.setTransform(1, 0, 0, 1, 0, 0); hfx.ctx.clearRect(0, 0, hfx.cv.width, hfx.cv.height); } catch (e) { /* ignore */ } }
+    if (hfx.cv) { hfx.cv.style.display = 'none'; hfx.cv.width = 1; hfx.cv.height = 1; }
+    if (hfx.lostEl) hfx.lostEl.classList.remove('flash', 'pop');
+    const E = hfx.evt;
+    hud.heartLock = null;
+    hud.heartsKey = '';
+    if (E) renderHearts(E.hearts, E.heartsMax);
+    hfx.shards = null; hfx.chips = []; hfx.sparks = [];
+    if (resumeGame && run.active) gameCall('resume');
   }
 
   /* ================================================================== */
@@ -2876,6 +3431,8 @@ window.G = window.G || {};
       toast('The road is not ready yet. Try again in a moment.');
       return false;
     }
+    applyGameSettings();
+    hud.occKey = '';
     applyLayout();
     music('run');
     musicState({ runnerId: cfg.startRunner, leg: 1 });
@@ -2894,7 +3451,7 @@ window.G = window.G || {};
     hudEl.querySelectorAll('.ctl-hint').forEach((n) => n.remove());
     let coarse = false;
     try { coarse = window.matchMedia('(pointer: coarse)').matches; } catch (e) { coarse = false; }
-    const t = el('div', 'ctl-hint', (coarse ? 'Drag anywhere to steer' : 'Arrows / WASD or drag to steer') + ' \u00b7 weapons fire on their own');
+    const t = el('div', 'ctl-hint', coarse ? 'Drag to steer \u00b7 hold ATTACK, tap SPECIAL, ULTIMATE when it glows' : 'Arrows / WASD or drag to steer \u00b7 J attack \u00b7 K special \u00b7 L or Space ultimate');
     t.setAttribute('role', 'status');
     hudEl.appendChild(t);
     setTimeout(() => { if (t.parentNode) t.parentNode.removeChild(t); }, 3500);
@@ -2917,7 +3474,8 @@ window.G = window.G || {};
     if (run.active) show('run');
   }
   function pauseFromUi() {
-    if (!run.active || curScreen !== 'run') return;
+    if (!run.active || curScreen !== 'run' || hfx.playing) return;
+    releaseAllButtons();
     if (!gameCall('isPaused')) gameCall('pause');
     show('pause');
   }
@@ -2930,10 +3488,6 @@ window.G = window.G || {};
     const on = !!gameCall('getAutopilot');
     gameCall('setAutopilot', !on);
     renderHud(pollHud());
-  }
-  function useAbility() {
-    if (!run.active || curScreen !== 'run') return;
-    gameCall('useAbility');
   }
 
   const hooks = {
@@ -2969,7 +3523,7 @@ window.G = window.G || {};
         break;
       }
       case 'pause':
-        if (run.active && curScreen === 'run') show('pause');
+        if (run.active && curScreen === 'run' && !hfx.playing) show('pause');
         break;
       case 'boss_intro':
         ensureRun();
@@ -2995,6 +3549,30 @@ window.G = window.G || {};
       }
       case 'chest':
         toast(chestText(evt.reward));
+        break;
+      // RESTYLE §6.5
+      case 'heart_lost':
+        ensureRun();
+        heartStart(evt);
+        break;
+      case 'retry':
+        releaseAllButtons();
+        hud.hpLast = -1;
+        hudBanner('RUN ' + Math.max(1, Math.floor(num(evt.leg, 1))) + ' \u2014 TRY AGAIN', 'retry');
+        break;
+      case 'special': {
+        const B = hud.btn && hud.btn.special;
+        if (B) { B.node.classList.remove('fired'); void B.node.offsetWidth; B.node.classList.add('fired'); }
+        break;
+      }
+      case 'ultimate':
+        if (run.active && curScreen === 'run') ultCutIn(evt.runnerId);
+        break;
+      case 'boss_hit_big':
+        if (hud.bBar && !reducedMotion()) { hud.bBar.classList.remove('big'); void hud.bBar.offsetWidth; hud.bBar.classList.add('big'); }
+        break;
+      case 'deny':
+        if (run.active && curScreen === 'run') denyButton(evt.button || 'special');
         break;
       default: break;
     }
@@ -3456,7 +4034,7 @@ window.G = window.G || {};
     card.appendChild(el('h2', '', 'Paused'));
     const line = el('p', 'note');
     line.style.fontStyle = 'normal';
-    line.textContent = [((h.runner && h.runner.name) || runnerName(run.chain[run.chain.length - 1])), 'Leg ' + Math.max(1, num(h.leg, 1)), fmtInt(h.distance) + ' m', fmtTime(h.timeSec)].join(' \u00b7 ');
+    line.textContent = [((h.runner && h.runner.name) || runnerName(run.chain[run.chain.length - 1])), 'Run ' + Math.max(1, num(h.leg, 1)), fmtInt(h.distance) + ' m', fmtTime(h.timeSec)].join(' \u00b7 ');
     card.appendChild(line);
     const item = (kind, id, name, lvl) => {
       const it = el('div', 'bitem');
@@ -3465,12 +4043,28 @@ window.G = window.G || {};
       if (lvl) it.appendChild(el('div', 'l', lvl));
       return it;
     };
+    // every owned weapon, grouped ATTACK, SPECIAL, then Passive (RESTYLE §4.6: the HUD has no weapon strip any more)
+    const wl = Array.isArray(h.weapons) ? h.weapons.filter((x) => x && x.id) : [];
+    const rr = runnerOf((h.runner && h.runner.id) || run.chain[run.chain.length - 1]) || {};
+    const map = rr.buttons || {};
+    const bh = hudButtons(h) || {};
+    const groupOf = (id) => {
+      const sl = slotLetter(id) || slotLetter(weaponBase(id));
+      const is = (bid) => bid && (id === bid || weaponBase(id) === bid || (sl && sl === slotLetter(bid)));
+      if (is((bh.attack && bh.attack.id) || map.attack)) return 'ATTACK';
+      if (is((bh.special && bh.special.id) || map.special)) return 'SPECIAL';
+      return 'Passive';
+    };
     card.appendChild(el('div', 'sect', 'Weapons'));
-    const wl = Array.isArray(h.weapons) ? h.weapons : [];
     if (wl.length) {
-      const g = el('div', 'build');
-      wl.forEach((x) => { const wd = weaponOf(x.id); const evo = x.evolved || isEvolvedId(x.id); g.appendChild(item('weapon', x.id, wd ? wd.name : x.id, evo ? '\u2605 Apotheosis' : 'Lv ' + num(x.level, 1))); });
-      card.appendChild(g);
+      ['ATTACK', 'SPECIAL', 'Passive'].forEach((grp) => {
+        const list = wl.filter((x) => groupOf(x.id) === grp);
+        if (!list.length) return;
+        card.appendChild(el('div', 'sub', grp));
+        const g = el('div', 'build');
+        list.forEach((x) => { const wd = weaponOf(x.id); const evo = x.evolved || isEvolvedId(x.id); g.appendChild(item('weapon', x.id, wd ? wd.name : x.id, evo ? '\u2605 Apotheosis' : 'Lv ' + num(x.level, 1))); });
+        card.appendChild(g);
+      });
     } else card.appendChild(el('p', 'empty-note', 'No weapons yet.'));
     card.appendChild(el('div', 'sect', 'Blessings'));
     const bl = Array.isArray(h.blessings) ? h.blessings : [];
@@ -3546,7 +4140,9 @@ window.G = window.G || {};
       spans: Array.isArray(result.chainSpans) ? result.chainSpans : null,
       quit: run.abandoning || result.killedBy === 'quit' || result.reason === 'quit',
       id: run.id,
+      heartsLost: Math.max(0, Math.floor(num(result.heartsLost, 0))),
     };
+    r.runsWon = Math.max(0, r.chain.length - 1, run.turnings);
     if (save) save.pendingRun = null;      // every ending, abandon included, banks the run below
     const summary = applyRunToSave(r);
     resetHud();
@@ -3635,10 +4231,11 @@ window.G = window.G || {};
     };
     stat(fmtInt(r.distance) + ' m', 'Distance', summary.best.distance);
     stat(fmtTime(r.timeSec), 'Time');
-    stat(fmtInt(r.legs), 'Legs', summary.best.legs);
+    stat(fmtInt(r.legs), 'Runs', summary.best.legs);
     stat(fmtInt(r.kills), 'Kills');
     stat(fmtInt(r.level), 'Level');
     card.appendChild(stats);
+    if (!r.quit || r.heartsLost > 0) card.appendChild(el('p', 'hearts-line', 'Runs won: ' + fmtInt(num(r.runsWon, 0)) + ' \u00b7 Hearts lost: ' + fmtInt(num(r.heartsLost, 0))));
     // the chain
     const cb = el('div', 'chainbox' + (appEl.clientWidth >= 600 ? ' row' : ''));
     cb.setAttribute('aria-label', 'The chain of runners');
@@ -3712,24 +4309,38 @@ window.G = window.G || {};
   }
 
   /* ================================================================== */
-  /* Layout: strips under 600 px or taller than wide, else overlaid      */
+  /* Layout (RESTYLE §4.3): always the full-bleed overlay; portrait or    */
+  /* landscape only picks the sizes                                      */
   /* ================================================================== */
-  let layoutMode = '';
+  let layoutMode = 'overlay';
   let layoutRaf = 0;
   function applyLayout() {
     if (!appEl) return;
     const w = appEl.clientWidth || window.innerWidth || 400;
     const h = appEl.clientHeight || window.innerHeight || 800;
-    // a small phone on its side (iPhone SE: 568 x 320) keeps the overlaid HUD: strips there would leave the road 144 px tall
-    const shortLand = h < 480 && w / Math.max(1, h) >= 1.3;
-    const strips = (w < num(D().UI && D().UI.stripsBelowWidth, 600) && !shortLand) || w / Math.max(1, h) < 1;
-    const mode = strips ? 'strips' : 'overlay';
-    appEl.classList.toggle('strips', strips);
-    appEl.classList.toggle('overlay-mode', !strips);
-    if (hudEl) { hudEl.classList.toggle('strips', strips); hudEl.classList.toggle('overlay', !strips); }
-    const changed = mode !== layoutMode;
-    layoutMode = mode;
-    if (changed && hud.bossLabel) requestAnimationFrame(fitBossLabel);
+    const portrait = h > w;
+    const orient = portrait ? 'portrait' : 'landscape';
+    const changed = orient !== applyLayout.orient;
+    applyLayout.orient = orient;
+    appEl.classList.toggle('portrait', portrait);
+    appEl.classList.toggle('landscape', !portrait);
+    appEl.classList.remove('strips', 'overlay-mode');
+    layoutMode = 'overlay';
+    if (hudEl && !hudEl.classList.contains('overlay')) hudEl.classList.add('overlay');
+    // the button sizes have one source, G.DATA.CONTROLS.buttons ([portrait, landscape]); the CSS holds fallbacks only
+    const bs = (D().CONTROLS && D().CONTROLS.buttons) || {};
+    const pick = (k, d) => { const v = bs[k]; const n = Array.isArray(v) ? v[portrait ? 0 : 1] : v; return Math.max(44, Math.round(num(n, d))); };
+    const A = pick('attack', portrait ? 96 : 112), S = pick('special', portrait ? 74 : 86), U = pick('ultimate', portrait ? 82 : 98);
+    const gap = Math.round(num(bs.gap, 14));
+    if (hud.btns) {
+      setVar(hud.btns, '--btn-attack', A + 'px');
+      setVar(hud.btns, '--btn-special', S + 'px');
+      setVar(hud.btns, '--btn-ult', U + 'px');
+      setVar(hud.btns, '--btn-gap', gap + 'px');
+    }
+    setVar(appEl, '--btn-cluster-h', (22 + A + gap + U) + 'px');
+    setVar(appEl, '--btn-pause', Math.max(44, Math.round(num(bs.pause, 44))) + 'px');
+    setVar(appEl, '--btn-auto', Math.max(44, Math.round(num(bs.auto, 44))) + 'px');
     if (curScreen === 'levelup') {
       const c = scr.levelup.querySelector('.cards');
       if (c && c.className !== cardsClass(lu.choices.length)) renderLevelUp(scr.levelup, true);
@@ -3738,9 +4349,29 @@ window.G = window.G || {};
       const c = scr.results.querySelector('.chainbox');
       if (c) c.classList.toggle('row', w >= 600);
     }
-    // core sizes the canvas from its CSS box: tell it only when that box changed (strips on or off, resize)
-    const box = canvasEl ? canvasEl.clientWidth + 'x' + canvasEl.clientHeight + ':' + mode : '';
+    // core sizes the canvas from its CSS box (the whole window): tell it only when that box changed
+    const box = canvasEl ? canvasEl.clientWidth + 'x' + canvasEl.clientHeight : '';
     if (box !== lastCanvasBox) { lastCanvasBox = box; gameCall('resize'); }
+    if (changed) hud.occKey = '';
+    reportOcclusion();
+  }
+  /** Tells core where the button cluster covers the road (RESTYLE §1.6): its bounding rect plus 10 px, CSS px. */
+  function reportOcclusion() {
+    if (!hud.btn || !appEl || !appEl.classList.contains('in-run')) return;
+    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+    BTN_DEF.forEach(([name]) => {
+      const B = hud.btn[name];
+      if (!B) return;
+      const rc = B.node.getBoundingClientRect();
+      if (rc.width <= 0) return;
+      l = Math.min(l, rc.left); t = Math.min(t, rc.top); r = Math.max(r, rc.right); b = Math.max(b, rc.bottom);
+    });
+    if (!isFinite(l)) return;
+    const rect = { x: Math.round(l - 10), y: Math.round(t - 10), w: Math.round(r - l + 20), h: Math.round(b - t + 20) };
+    const key = rect.x + ',' + rect.y + ',' + rect.w + ',' + rect.h;
+    if (key === hud.occKey) return;
+    hud.occKey = key;
+    gameCall('setOcclusion', [rect]);
   }
   let lastCanvasBox = '';
   function onResize() {
@@ -3786,7 +4417,7 @@ window.G = window.G || {};
           setTimeout(() => { if (!!gameCall('getAutopilot') === before) gameCall('setAutopilot', !before); renderHud(pollHud()); }, 0);
         } else if (k === 'p' || k === 'P' || k === 'Escape') {
           if (e.repeat) return;
-          setTimeout(() => { if (curScreen === 'run' && run.active) { if (!gameCall('isPaused')) gameCall('pause'); show('pause'); } }, 0);
+          setTimeout(() => { if (curScreen === 'run' && run.active && !hfx.playing) { releaseAllButtons(); if (!gameCall('isPaused')) gameCall('pause'); show('pause'); } }, 0);
         }
         return;
       case 'settings':
@@ -4041,6 +4672,13 @@ window.G = window.G || {};
   function onVisibility() {
     if (!save) return;
     if (document.visibilityState === 'hidden') {
+      releaseAllButtons();
+      // a heart shatter mid-play: finish it at once and let core retry (core refuses pause() while its modal is
+      // open), then pause right away, so the retry waits paused for the player's return (RESTYLE §4.5)
+      if (hfx.playing) {
+        heartFinish(true);
+        if (run.active && curScreen === 'run' && !gameCall('isPaused')) gameCall('pause');
+      }
       saveOnHide();
       // come back to the pause screen, not to a fight already under way
       if (run.active && curScreen === 'run') pauseFromUi();
@@ -4060,6 +4698,8 @@ window.G = window.G || {};
   }
   function onPageHide() {
     if (!save) return;
+    releaseAllButtons();
+    if (hfx.playing) { heartFinish(true); if (run.active && curScreen === 'run' && !gameCall('isPaused')) gameCall('pause'); }
     saveOnHide();
     // iOS may freeze or kill the page from here: come back paused, never mid-fight
     if (run.active && curScreen === 'run') pauseFromUi();
@@ -4088,12 +4728,13 @@ window.G = window.G || {};
     setupPhone();
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', onResize);
+    window.addEventListener('blur', releaseAllButtons);
     window.addEventListener('orientationchange', onResize);
     try { if (typeof ResizeObserver === 'function') new ResizeObserver(onResize).observe(appEl); } catch (e) { /* resize event covers it */ }
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('storage', onStorage);
-    try { if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { iconCache.clear(); if (curScreen === 'title') titleArt.cw = 0; }); } catch (e) { /* ignore */ }
+    try { if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { iconCache.clear(); try { if (hud && hud.pl) hud.pl._fitKey = null; } catch (e) { /* ignore */ } if (curScreen === 'title') titleArt.cw = 0; }); } catch (e) { /* ignore */ }
     applyLayout();
     show('title');
     // hot reload: snapshot the save, and merge the hot copy in at start
@@ -4172,6 +4813,9 @@ window.G = window.G || {};
       show: debugShow,
       hosted: () => ({ state: hosted.state, readAnswered: hosted.readAnswered, lastWrite: hosted.lastWrite, dirty: hosted.dirty }),
       run: () => ({ active: run.active, chain: run.chain.slice(), turnings: run.turnings, queue: run.queue.length }),
+      heartAnim: () => ({ playing: hfx.playing, frame: hfx.playing ? Math.floor(hfx.f) : 0 }),
+      held: () => Object.assign({}, held),
+      sfxLog: (n) => uiSfxLog.slice(-(n || 20)),
     },
   };
 

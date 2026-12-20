@@ -6,7 +6,8 @@
  * - Formula helpers named after DESIGN's symbols take D in KILOMETRES and the leg number n
  *   counted from 1: H(Dkm), Dm(Dkm), Sp(Dkm), budgetRate(Dkm, n), eliteChance(Dkm), bossHp(n, Dkm, ...).
  * - The CONTRACT-named helpers take CONTRACT's units: difficulty(distanceMetres, leg) and
- *   legLength(leg), where leg is the 1-based leg number shown on the HUD ("LEG 2").
+ *   legLength(leg), where leg is the 1-based leg number shown on the HUD ("RUN 2"; RESTYLE D8: the player-facing
+ *   word is "run", internal names keep "leg").
  * - PIERCE_ALL (999) stands for DESIGN's "infinite pierce" so every level stat stays a finite number.
  * - Weapon levels[] hold the FINAL stats for L1..L5. Damage per level was set from DESIGN's
  *   L1 values and L2-L5 rows so each level lands near f(L) = 1.00/1.30/1.65/2.05/2.50 of L1 (DESIGN §4.0);
@@ -31,7 +32,8 @@ window.G = window.G || {};
   const TAGLINE = 'Run. Free them. Be betrayed. The thread goes on.';
 
   const VIEW = {
-    w: 960, h: 540,                 // default; core recomputes w/h live with computeView()
+    w: 960, h: 540,                 // the sim view, fixed at 960 x 540 on every screen (RESTYLE D2); G.CAM maps it to the screen
+    top: 0,                         // world y of the view's top (always 0 now: no sky added above on tall screens)
     minW: 540, maxW: 960, minH: 540, maxH: 840,
     horizonY: 205,
     skyTop: 70, skyBottom: 270,     // where flyers' bodies are drawn
@@ -57,6 +59,72 @@ window.G = window.G || {};
     steamEvery: 0.6,
     colors: { plate: '#C9862B', plateDark: '#8A5A1E', eyes: '#FFB347', bronze: '#E0A040' },
     edgeChevron: { sec: 0.8, size: 24, color: '#FF3D7F' },
+  };
+
+  /* RESTYLE §1.1: the third-person chase camera (js/cam.js, G.CAM, reads these). World units unless stated. */
+  const CAMERA = {
+    back: 260,            // world units from the camera's depth anchor to the runner (z of the runner when anchored)
+    height: 140,          // camera height above the ground (world units)
+    latMul: 1.15,         // lateral widening (world y -> screen x)
+    aheadStretch: 0.85,   // world x ahead of the anchor -> depth (1 = true depth)
+    rearCompress: 0.55,   // world x behind the anchor -> depth (squashes the pursuer zone)
+    zMinFrac: 0.45,       // nearest drawable depth = back x 0.45 (117); anchor - 260 maps to zMin
+    fadeLen: 40,          // raw z in [zMin - fadeLen, zMin] fades vis to 0; below that, culled -> rear chevron
+    far: 2400,            // z beyond this: vis = 0
+    anchorFollow: 0.85,   // anchorX = lerp(startX, runner.x, 0.85)
+    anchorRate: 4,        // 1/s exponential smoothing of anchorX
+    latFollow: 0.35,      // camY = lerp(405, runner.y, 0.35)
+    latRate: 3,           // 1/s exponential smoothing of camY
+    laneCentre: 405,
+    runnerYFrac: { portrait: 0.60, landscape: 0.64 },   // screen y of the chariot's wheels as a fraction of H
+    roadFillW: { portrait: 0.48, landscape: 0.30 },     // road half-width at the runner's depth as a fraction of W
+    runnerMaxFracH: 0.0025,                             // f <= H x 0.0025 x back
+    horizonClamp: [0.18, 0.50],                         // horizon y as a fraction of H
+    bossBoost: 2.3,       // extra draw scale for the boss so it towers (integration: the boss art is about chariot height, so 1.5 left its lower half hidden behind the chariot from behind; 2.3 makes it stand clear above the horses)
+    bossTopFrac: 0.62,    // the boss's drawn height above its ground point, as a fraction of BOSSES[id].size (world units)
+    bossHudGapPx: 10,     // core lowers the boost so the boss's head stays this far under the top HUD band...
+    bossBoostMin: 1.3,    // ...but never below this (short landscape screens)
+    zoomSpring: { k: 180, d: 27 },   // critically damped zoom punch spring; Z is also clamped >= 1
+    spawnFadeSec: 0.35,   // a new enemy's vis ramps 0 -> 1 over its first 0.35 s
+    shotFadeBand: 100,    // player shots fade out over the last 100 world x before core culls them at vw + 300
+    bossIntroPush: 600,   // boss intro: drawn this many world x farther out, lerped to 0 over 1 s (visual only)
+    overscan: 16,         // CSS px: sky and ground are drawn this far past every edge and never shaken
+    simW: 960,            // the fixed sim width (RESTYLE D2); CHARIOT.startX x simW is the start x
+    lobPeak: 60,          // RESTYLE §1.4: a lob's visual alt = 4 x lobPeak x (p.scale || 1) x u(1 - u)
+    shadowAltMin: 4,      // anything with alt > 4 gets a ground shadow at project(x, lat, 0)
+    shadowAlpha: 0.28, shadowRadiusMul: 1.1,            // contact shadows: ink ellipse groundEllipse(x, y, radius x 1.1)
+    cullMarginPx: 220,    // DRAW items with sx < -220 or sx > W + 220 are culled
+    rearKCap: { portrait: 1.2 },    // portrait: a non-boss enemy behind the runner draws at most 1.2 x the runner's k
+    rearAlpha: 0.55,      // a pursuer overlapping the chariot draws at this alpha (outline at full alpha)
+    chevron: { max: 3, mergePx: 60, hz: 4, yFrac: { portrait: 0.62, landscape: 0.66 }, edgePx: 40 },
+    tgSubdiv: 6,          // G.CAM.tgShape: every world polygon edge is split into 6 segments
+    coneSteps: 12,        // G.CAM.tgShape: cone arc steps
+  };
+
+  /* RESTYLE §2.1: the cartoon look shared by every art file */
+  const CARTOON = {
+    ink: '#1A1020', outline: 2.6, outlineBoss: 3.2, outlineShot: 2.0, shadowDarken: 0.22, highlightAlpha: 0.55,
+    palette: {
+      sky: ['#5EC8FF', '#B8ECFF'], sun: '#FFE45E', road: '#E9B872', roadDark: '#C98F4E', lane: '#FFF4D6',
+      grass: '#7ED957', stone: '#C7C1D9', hostile: '#FF2E88', warn: '#FFD23F', heart: '#FF3B5C', gold: '#FFC83D',
+      thrallEye: '#5CF2D6', thrallAura: '#7B3FF2', safe: '#6BE36B',
+    },
+    farSpriteK: 0.5,      // below this k (CSS px per world unit) draw the simplified far sprite
+    // the shared heart path (RESTYLE §4.4) in a unit box 0..1, for the SVG and the canvas
+    heartPath: 'M0.5 0.92 C0.12 0.66 0 0.42 0.1 0.24 C0.2 0.06 0.42 0.04 0.5 0.22 C0.58 0.04 0.8 0.06 0.9 0.24 C1 0.42 0.88 0.66 0.5 0.92 Z',
+    buttons: { attack: '#FF7A2E', special: '#2EA8FF', ultimate: '#B36BFF' },   // RESTYLE §4.3 button colours
+  };
+
+  /* RESTYLE §4.1: hearts. 3 per game run, never refilled, not saved. */
+  const HEARTS = {
+    max: 3,
+    deathHoldSec: 1.2,    // runner dead this long (killed anim) before the heart is taken
+    shatterSec: 2.2,      // the UI's shatter animation
+    autoResumeSec: 2.4,   // 'heart' modal auto-resume with no onEvent hook
+    watchdogSec: 3.7,     // = shatterSec + 1.5: auto-resume with an onEvent hook that never resumes
+    retryRoadFrac: 0.5,   // retryLeg: setupLeg(R.leg, false, 0.5)
+    retryInvulnSec: 3,
+    keepCoins: true,
   };
 
   /* Runner rig and the rules for the runner taking damage (DESIGN §4.0) */
@@ -131,33 +199,15 @@ window.G = window.G || {};
   }
 
   /**
-   * Live view size from the canvas CSS box (DESIGN §3.3).
-   * Returns {w, h, scale, originY, offsetX, offsetY, letterbox, pillarbox}:
-   * view units -> CSS px is x_css = offsetX + x * scale, y_css = offsetY + y * scale.
-   * originY is the view's top in world y (negative when sky is added above y = 0 on tall screens).
+   * The sim view for a canvas CSS box. RESTYLE D2: the sim is fixed at 960 x 540 on every screen and never changes
+   * shape; only the camera (G.CAM, js/cam.js) adapts to the screen. Returns
+   * {w:960, h:540, scale:1, originY:0, offsetX:0, offsetY:0, letterbox:false, pillarbox:false, aspect, cssW, cssH}.
+   * scale/offsets are kept for old readers only; nothing maps world units to CSS px with them any more.
    */
   function computeView(cssW, cssH) {
     cssW = Math.max(1, num(cssW, 960));
     cssH = Math.max(1, num(cssH, 540));
-    const a = cssW / cssH;
-    let w, h, scale;
-    if (a >= 1) {
-      h = 540;
-      w = clamp(Math.round(540 * a), 540, 960);
-      scale = cssH / 540;
-      if (540 * a >= 960) scale = Math.min(cssW / 960, cssH / 540);
-    } else {
-      w = 540;
-      scale = cssW / 540;
-      h = clamp(cssH / scale, 540, 840);
-    }
-    let pillarbox = false;
-    if (cssH / scale < 540) { scale = cssH / 540; pillarbox = true; }
-    const originY = 540 - h;
-    const offsetX = (cssW - w * scale) / 2;
-    const offsetY = (cssH - h * scale) / 2 - originY * scale;
-    const letterbox = !pillarbox && (w * scale < cssW - 1 || h * scale < cssH - 1);
-    return { w, h, scale, originY, offsetX, offsetY, letterbox, pillarbox, aspect: a };
+    return { w: 960, h: 540, scale: 1, originY: 0, offsetX: 0, offsetY: 0, letterbox: false, pillarbox: false, aspect: cssW / cssH, cssW, cssH };
   }
 
   /** Scale for "holds N u behind/ahead" offsets on narrow views (DESIGN §6). */
@@ -276,8 +326,9 @@ window.G = window.G || {};
   function bossXp(leg) { return 40 * Math.max(1, Math.floor(num(leg, 1))); }
   /** Freeing bonus 25 × n (× Chain Bounty × Hero's Ransom, applied by the caller). */
   function freeingBonus(leg) { return 25 * Math.max(1, Math.floor(num(leg, 1))); }
-  /** Boss draw and hit scale k (DESIGN §7.1). */
-  function bossDrawScale(viewW) { return num(viewW, 960) < BOSS_RULES.narrowWidth ? BOSS_RULES.narrowScale : 1; }
+  /** Boss draw and hit scale k. RESTYLE §6.2: always 1, because the camera (G.CAM, CAMERA.bossBoost) handles size;
+   *  BOSS_RULES.narrowWidth/narrowScale are dead data (the sim is always 960 wide). */
+  function bossDrawScale(viewW) { return 1; }
   /** Boss hit radius at scale k. */
   function bossRadius(bossId, k) {
     const b = BOSSES[bossId];
@@ -902,6 +953,22 @@ window.G = window.G || {};
     },
   };
 
+  /* RESTYLE §3.1: the two mapped weapons of each runner's buttons (both are in the runner's slots). ULTIMATE is always
+   * RUNNERS[id].ability.id. Every other weapon (and labrys_whirl, lament: always-on auras) stays a passive that auto-fires.
+   * A slot holding an evolved form drives the evolved weapon: core resolves by slot, slotOf(buttons.attack). */
+  const BUTTONS = {
+    alkaios:     { attack: 'nemean_club',     special: 'hoplite_javelin' },
+    deianira:    { attack: 'robe_of_nessus',  special: 'centaur_blood' },
+    atalanta:    { attack: 'calydonian_bow',  special: 'boar_tusk_spear' },
+    medea:       { attack: 'hecates_bolt',    special: 'cauldron_splash' },
+    circe:       { attack: 'swine_wand',      special: 'kykeon_goblet' },
+    penthesilea: { attack: 'pelta_rush',      special: 'amazon_riders' },
+    ariadne:     { attack: 'red_thread',      special: 'ghost_bull' },
+    pandora:     { attack: 'jar_of_ills',     special: 'swarm_of_woes' },
+    orpheus:     { attack: 'lyre_pulse',      special: 'skipping_song' },
+  };
+  for (const id in RUNNERS) RUNNERS[id].buttons = Object.assign({}, BUTTONS[id] || { attack: RUNNERS[id].slots.A, special: RUNNERS[id].slots.B });
+
   const HEAD_KEYS = {
     lion_hood: { id: 'lion_hood', runner: 'alkaios', desc: 'Alkaios\u2019 lion hood' },
     braid: { id: 'braid', runner: 'deianira', desc: 'Deianira\u2019s gold-wrapped braid' },
@@ -1421,7 +1488,7 @@ window.G = window.G || {};
     { id: 'tyche_coin', name: "Tyche's Coin", god: 'Tyche', color: '#FFD54A', pairs: 'swine_wand',
       desc: '+10 luck, +6% drachmae', effect: { luck: 10, coinMult: 0.06 } },
     { id: 'hades_helm', name: "Hades' Helm", god: 'Hades', color: '#4B3F5C', pairs: null,
-      desc: '+10% damage to elites and bosses; at L5, once per leg, survive a lethal hit at 1 HP with 0.8 s of invulnerability',
+      desc: '+10% damage to elites and bosses; at L5, once per run, survive a lethal hit at 1 HP with 0.8 s of invulnerability',
       effect: { eliteDamageMult: 0.10 }, at5: { cheatDeath: 1 }, cheatDeath: { perLeg: 1, hp: 1, invulnSec: 0.8 } },
   ];
   const BLESSINGS = {};
@@ -2001,6 +2068,7 @@ window.G = window.G || {};
       coins: 1, level: 'exact', xp: 'exact', blessings: 'all', weapons: 'mirror_slots', apotheosis: 'slotA_L5',
       rerolls: 'keep', revives: 'keep', distance: true, leg: true, kills: true, timer: true, shades: true,
       slotAMinLevel: 1, oathSlotABonus: 1, slotMaxLevel: 5,
+      buttonMinLevel: 1,            // RESTYLE §3.1: takeReins grants both RUNNERS[id].buttons weapons at least at this level
     },
     resets: ['buffs', 'debuffs', 'summons', 'zones', 'strips', 'pigs', 'charms', 'stats', 'trait', 'ability', 'position'],
     granted: { fullHp: true, abilityCharged: true, rerolls: 1, betrayersDue: true },
@@ -2020,7 +2088,7 @@ window.G = window.G || {};
     skyDarken: 0.40,
     fatesAlpha: 0.30,
     threadColor: '#FFD66B',
-    letterboxFrac: 0.12,
+    letterboxFrac: 0,               // RESTYLE §2.5: never letterbox the turning (a 0.5-alpha vignette instead)
     nameCardSec: 0.8,
     startPos: { xFrac: 0.30, y: 405 },
     timeline: [
@@ -2205,15 +2273,30 @@ window.G = window.G || {};
   const CONTROLS = {
     keys: {
       up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'],
-      ability: ['Space', 'KeyE', 'ShiftLeft', 'ShiftRight'],
+      // RESTYLE §3.3: up/down move world x (forward/back), left/right move world y (lanes)
+      attack: ['KeyJ'],                       // ATTACK, held (keydown -> buttonDown('attack'), keyup -> buttonUp('attack'))
+      special: ['KeyK'],                      // SPECIAL, tap
+      ability: ['KeyL', 'Space', 'KeyE'],     // ULTIMATE (the key list keeps the name 'ability'); Shift removed
       pause: ['KeyP', 'Escape'], autopilot: ['KeyT'],
       pick: ['Digit1', 'Digit2', 'Digit3', 'Digit4'], reroll: ['KeyR'], skip: ['KeyX'],
     },
     dragMult: 1.25,
     touchSens: { min: 1.0, max: 1.6, def: 1.25 },
-    twoFingerAbility: true,
-    rightClickAbility: true,
-    buttons: { abilityPhone: 76, abilityDesktop: 64, autopilotPhone: 52, autopilotDesktop: 44, pause: 44, minTarget: 44 },
+    twoFingerAbility: false,                  // RESTYLE §3.3: removed (the ULTIMATE button does it)
+    rightClickAbility: false,
+    // RESTYLE §4.3: the one source of button sizes, CSS px, [portrait, landscape]; ui.js writes them to --btn-* variables
+    buttons: { attack: [96, 112], special: [74, 86], ultimate: [82, 98], gap: 14, pause: 44, auto: 44, minTarget: 44 },
+    // RESTYLE §3.2: manual ATTACK / SPECIAL / ULTIMATE rules
+    actions: {
+      attackCdMult: 0.7,          // manual ATTACK repeats at weaponCooldown x 0.7 while held
+      specialMinCd: 3.5,          // SPECIAL cooldown = max(weaponCooldown, 3.5) s
+      specialDmgMult: 1.6,        // every hit inside a SPECIAL window deals x1.6
+      specialWindowSec: 1.5,      // a successful SPECIAL opens R.special = {weaponId, until: t + 1.5, first: true}
+      specialFirstHitStop: 0.05,  // hit-stop of the first hit in the window (RESTYLE §5)
+      noTarget: 'deny',           // a press with no target in range does not fire; it buffers, then emits {type:'deny'}
+      bufferSec: 0.15,            // a press up to 0.15 s before ready (or before a target appears) fires when possible
+      specialAutoRange: 520,      // autopilot / autoFire: SPECIAL fires when ready and a target is within this range
+    },
     cardInputLockSec: 0.35,
   };
 
@@ -2268,8 +2351,12 @@ window.G = window.G || {};
     'betrayal', 'runner_die', 'run_over', 'ui_click', 'ui_buy', 'ui_deny', 'storm', 'telegraph', 'phase_change', 'surge',
     'shade_rise', 'card_slam', 'pig_pop', 'boss_intro', 'pickup'];
   const DRAGON_SOUNDS = ['dragon_roar', 'dragon_fire', 'dragon_wings', 'dragon_tail', 'dragon_land'];
+  /* RESTYLE §5.1: hit, impact and heart sounds (all synthesised by audio.js) */
+  const RESTYLE_SOUNDS = ['hit_light', 'hit_heavy', 'hit_crit', 'hit_boss', 'hit_boss_big', 'hit_special', 'hit_dot_burn', 'hit_dot_poison',
+    'hit_ally', 'hurt_heavy', 'block', 'dodge', 'knock', 'slam_land', 'puff', 'ult_cast', 'boss_intro_slam', 'finisher',
+    'heart_lose', 'heart_fly', 'heart_thump', 'heart_crack', 'heart_shatter', 'retry_horn', 'game_over_toll'];
   const SOUNDS = (function buildSounds() {
-    const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS);
+    const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS, RESTYLE_SOUNDS);
     for (const id of WEAPON_ORDER) s.push('fire_' + id);
     for (const id of RUNNER_ORDER) s.push('ability_' + id);
     for (const id of RUNNER_ORDER) if (id !== FIRST_RUNNER) s.push('betray_' + id);
@@ -2289,7 +2376,8 @@ window.G = window.G || {};
   const FONTS = {
     title: 'Cinzel', body: 'Alegreya Sans',
     titleStack: "'Cinzel', serif", bodyStack: "'Alegreya Sans', sans-serif",
-    href: 'https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;700;800&family=Cinzel:wght@500;700;900&display=swap',
+    hud: 'Lilita One', hudStack: "'Lilita One', 'Arial Black', sans-serif",   // RESTYLE §4.3: HUD and buttons
+    href: 'https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;700;800&family=Cinzel:wght@500;700;900&family=Lilita+One&display=swap',
   };
 
   const PALETTE = {
@@ -2322,7 +2410,7 @@ window.G = window.G || {};
     hpBar: '#E23B3B', hpBack: '#3A1E1E', xpBar: '#4DA3FF', legBar: '#C9862B',
     bossBar: '#5CF2D6', bossBack: '#12302C',
     stripTop: 56, stripBottom: 120, overlayTop: 48,
-    stripsBelowWidth: 600,
+    stripsBelowWidth: 600,          // DEPRECATED (RESTYLE §4.3): unused, the HUD is always overlaid (full bleed, no strips)
     chainMax: 6,
     cardPhone: { w: 340, h: 96, gap: 12 }, cardDesktop: { w: 220, h: 300 },
     handoffCardW: 400,
@@ -2334,13 +2422,60 @@ window.G = window.G || {};
 
   const SETTINGS_DEFAULTS = {
     sfx: 0.8, music: 0.7, shake: 'on', flashes: 'on', shortTurnings: false, autopilot: false, touchSens: 1.25, damageNumbers: true,
+    autoFire: false,                // RESTYLE §3.2: "Auto-attack" (manual ATTACK/SPECIAL fire by themselves when a target is in range)
   };
   const SETTINGS_OPTIONS = { shake: ['on', 'reduced', 'off'], flashes: ['on', 'reduced'] };
 
   const JUICE = {
-    hitFlashSec: 0.06,
-    shake: { perTrauma: 10, decay: 1.6, hitTaken: 0.35, eliteKill: 0.2, bossSlam: 0.5, phaseChange: 0.5, crashLanding: 0.6, nemeanRoar: 0.4, regularKill: 0.02, killMax: 0.15, reduced: 0.5 },
-    hitstop: { elite: 0.04, phase: 0.12, thrallBreak: 0.12 },
+    hitFlashSec: 0.06,              // sprite flash on a normal hit (RESTYLE §5 "Normal hit", "An enemy hits an ally")
+    bossFlashSec: 0.08,             // boss flash on a hit
+    // RESTYLE §5: shake offset (CSS px) = trauma^2 x perTrauma x shakeFactor(); trauma is clamped to 1 and decays at shake.decay/s
+    perTrauma: 14,
+    shake: { perTrauma: 14, decay: 1.6, hitTaken: 0.35, eliteKill: 0.2, bossSlam: 0.5, phaseChange: 0.5, crashLanding: 0.6, nemeanRoar: 0.4, regularKill: 0.02, killMax: 0.15, reduced: 0.5 },
+    // Flood limits (RESTYLE §5). Trauma from the rows normalHit, heavyHit, crit, kill and bossHit comes out of a budget that
+    // refills at regularTraumaPerSec (at most regularTraumaMax stored); when it is empty those hits add none.
+    regularTraumaPerSec: 0.25, regularTraumaMax: 0.25,
+    // No new hit-stop within hitstopCooldown s of the end of the last one, except the rows in hitstopCooldownExempt.
+    hitstopCooldown: 0.15, hitstopCooldownExempt: ['specialFirst', 'ultCast', 'phase', 'finisher'],
+    hitstopCap: 0.2,                // R.hitstop = min(hitstopCap, max(R.hitstop, v)): hit-stops never add up
+    critHitstopMinDmg: 40, critHitstopMinFrac: 0.10,   // crit hit-stop only if dmg >= 40 or >= 10% of the target's max HP
+    thresholds: {
+      normalTraumaMinDmg: 15,       // a normal hit adds trauma only when dmg >= 15
+      heavyDmg: 25,                 // dmg >= 25 (or any knock) is a heavy hit
+      slamShake: 0.3,               // a foes world.shake(v) with v >= 0.3 counts as a boss attack landing
+      slamCircleR: 60,              // ... as does a telegraph onFire with a circle r >= 60, or any column/lane/band
+    },
+    // Hit-stop in SECONDS per RESTYLE §5 row (0 = none). thrallBreak and elite are kept for old readers.
+    hitstop: {
+      normalHit: 0, heavyHit: 0, crit: 0.025, kill: 0, eliteKill: 0.04, specialFirst: 0.05, bossHit: 0, bossBig: 0.07,
+      ultCast: 0.08, runnerHurt: 0.04, block: 0.03, allyHit: 0, dodge: 0, knock: 0, bossSlam: 0, bossIntro: 0,
+      phase: 0.12, finisher: 0.18, runnerDeath: 0, heart: 0,
+      elite: 0.04, thrallBreak: 0.12,
+    },
+    // Trauma added per row (clamped to 1). bossSlam is the default when foes' world.shake gave no value ("that value, or 0.45").
+    trauma: {
+      normalHit: 0.03, heavyHit: 0.08, crit: 0.08, kill: 0.02, killMax: 0.15, eliteKill: 0.20, specialFirst: 0.25,
+      bossHit: 0.04, bossBig: 0.30, ultCast: 0.40, runnerHurt: 0.35, block: 0.15, allyHit: 0, dodge: 0, knock: 0,
+      bossSlam: 0.45, bossIntro: 0.30, phase: 0.50, finisher: 0.70, runnerDeath: 0.60, heart: 0.50,
+    },
+    // Zoom punch: the PEAK zoom Z per row (1 = none). Core calls zoomPunch(Z - 1, focusSx, focusSy), which does
+    // R.zoomVel += (Z - 1) x punchVel against the CAMERA.zoomSpring (critically damped, Z clamped >= 1).
+    // bossIntro and finisher are held shapes: Z goes to the value and eases back to 1 over introSec / finisherSec.
+    zoom: {
+      punchVel: 14,
+      eliteKill: 1.03, specialFirst: 1.04, bossBig: 1.05, ultCast: 1.08, bossSlam: 1.02, bossIntro: 1.15, phase: 1.06,
+      finisher: 1.12, runnerDeath: 1.06, turning: 1.12,
+      introSec: 1.0, finisherSec: 0.6, turningSec: 1.0,   // turning: RESTYLE §2.5, Z 1 -> 1.12 over 0-1.0 s toward the boss
+    },
+    // Full-screen flash alpha per row (0 = none). runnerHurt is a red edge vignette of that alpha for flashSec.runnerHurt s.
+    flash: { ultCast: 0.35, runnerHurt: 0.3, phase: 0.3, finisher: 1.0, runnerDeath: 0.6 },
+    flashSec: { ultCast: 0.25, runnerHurt: 0.3, phase: 0.25, finisher: 0.4, runnerDeath: 0.4 },
+    flashColor: { ultCast: '#FFFFFF', runnerHurt: '#FF2E88', phase: '#FFFFFF', finisher: '#FFFFFF', runnerDeath: '#FFFFFF' },
+    // Slow-mo: sim time x mult for sec (real time). finisher stacks on top of the turning's own HANDOFF.slowmo 0.3.
+    slow: { ultCast: { mult: 0.45, sec: 0.5 }, finisher: { mult: 0.25, sec: 0.4 }, runnerDeath: { mult: 0.4, sec: 0.8 } },
+    // Squash on hit (RESTYLE §5): e.sq spring toward {1,1}; on a hit imp = clamp(dmg / maxHp x impPerHpFrac, impMin, impMax),
+    // sq.x = 1 + imp, sq.y = 1 - imp. The runner gets `runner` when hurt.
+    squash: { k: 300, d: 18, impPerHpFrac: 3, impMin: 0.08, impMax: 0.25, runner: 0.15 },
     coinBurst: { speedMin: 120, speedMax: 220, angleMin: -150, angleMax: -30, gravity: 600, restitution: 0.4, bounces: 1, magnetAfter: 0.35 },
     soulWisp: { r: 32, sec: 0.2 },
     lowHp: { frac: 0.30, vignetteMax: 0.5, heartbeatSec: 0.8 },
@@ -2356,6 +2491,7 @@ window.G = window.G || {};
 
   const PERF = {
     dprCap: 2, phoneDpr: 1.5, phoneFrameMs: 18, phoneFrameWindowSec: 2,
+    phoneDprSteps: [1.5, 1, 0.75],   // a slow phone steps down this ladder in a run (core perfTrack); [0] = phoneDpr
     fixedStep: 1 / 60, maxSteps: 5,
     glowMax: 40, dustMotes: 20,
     phoneWidth: 600,
@@ -2467,7 +2603,7 @@ window.G = window.G || {};
     VERSION: 1,
     TITLE, SUBTITLE, TAGLINE,
     PIERCE_ALL,
-    VIEW, CHARIOT, SLOTS, ARCHETYPES, AREA_BOSS_MULT, TARGETING, STATUS, RUNNER_RULES,
+    VIEW, CHARIOT, CAMERA, CARTOON, HEARTS, SLOTS, ARCHETYPES, AREA_BOSS_MULT, TARGETING, STATUS, RUNNER_RULES,
     RUNNERS, RUNNER_ORDER, FIRST_RUNNER, FIRST_BOSS_RUNNER, TRAITS, ABILITIES, BETRAY_MOVES, HEAD_KEYS,
     WEAPONS, WEAPON_ORDER, EVOLUTIONS, BORROWED_GIFT,
     BLESSINGS, BLESSING_ORDER, RARITY, LEVELUP, XP,

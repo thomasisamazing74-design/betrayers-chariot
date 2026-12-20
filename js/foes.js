@@ -2701,6 +2701,7 @@ window.G = window.G || {};
           });
           L.axes.push(p);
         }
+        sfx(world, 'atk_whirling_labrys');   // the axes (re)appear: their cue (an always-on attack never "starts")
       }
     }
     const r = runnerOf(world), pad = N(r.radius, 16) * 0.6;
@@ -2713,7 +2714,7 @@ window.G = window.G || {};
         const ar = N(a.axeR, 16);
         if (dist(p.x, p.y, r.x, r.y) <= ar + pad || dist(p.x, p.y, r.x, r.y - 24) <= ar + 12) {
           const res = hurt(world, N(a.damage, 14) * bDm(b, world), 'whirling_labrys', { kind: 'whirling_labrys' });
-          if (landed(res)) L.cd = N(a.tick, 0.5);
+          if (landed(res)) { L.cd = N(a.tick, 0.5); sfx(world, 'atk_whirling_labrys'); }
         }
       }
     }

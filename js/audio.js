@@ -4,6 +4,8 @@
  *
  * Public (CONTRACT): unlock(), play(name, opts), music(trackId|null), setVolumes({master,sfx,music}),
  *                    setMuted(bool), isMuted().
+ * RESTYLE §5.1 adds the hit, impact and heart sounds (table HIT below); `hurt` is redefined there, `hit` stays.
+ * Hit sounds in the 'h' density group are thinned in volume (DENS_REF) and in count (DENS_CAP).
  * Extras (optional): stop(name) ends a looping sound; setMusicState({leg, runnerId, bossId, enemies, airborne});
  *                    isUnlocked(); names(); and test hooks _renderTest / _renderScript / _names / _state.
  */
@@ -28,6 +30,9 @@ window.G = window.G || {};
   const BUS = { master: 0.8, music: 0.35, sfx: 0.6 }; // §13.1
   const VOL = { master: 1, sfx: 1, music: 1 }; // user settings, 0..1
   const DENS_REF = { w: 6, h: 8, p: 10 }; // plays per second above which a group is thinned (constant power)
+  // RESTYLE §5.1: hit sounds are also thinned in count. At most this many 'h' voices start per 0.5 s
+  // (×1.5 for prio ≥ 3 hits such as crits and boss hits), so a horde never becomes a wall of noise.
+  const DENS_CAP = { h: 12 };
   let MUTED = false;
   let live = null; // the live engine, created by unlock()
   let wanted = { id: null, opts: null }; // music asked for before unlock
@@ -128,10 +133,10 @@ window.G = window.G || {};
   function makeEngine(ctx, isLive) {
     const E = {
       ctx, live: isLive, sr: ctx.sampleRate, clock: 0,
-      voices: [], loops: {}, dying: [], last: {}, dens: { w: [], h: [], p: [] }, coin: { t: -9, step: 0 },
+      voices: [], loops: {}, dying: [], last: {}, dens: { w: [], h: [], p: [] }, densOn: { h: [] }, coin: { t: -9, step: 0 },
       ks: new Map(), tracks: [], cur: null, duckUntil: -1, duckLevel: 1,
       ms: { leg: 1, runner: null, boss: null, enemies: undefined, airborne: false, exp: {}, lastBoss: null, lastBossAt: -1e9, betrayAt: -1e9, betrayer: null },
-      stats: { played: 0, merged: 0, dropped: 0, stolen: 0, maxVoices: 0 },
+      stats: { played: 0, merged: 0, dropped: 0, stolen: 0, thinned: 0, maxVoices: 0 },
       log: isLive ? null : [], // offline renders record what played, for tests
     };
     const g = (v, to) => { const n = ctx.createGain(); n.gain.value = v; if (to) n.connect(to); return n; };
@@ -851,10 +856,7 @@ window.G = window.G || {};
     coin: [(b) => b.tone({ f: 1320, d: 0.04, g: 0.36, a: 0.002 }), { vol: 0.7, prio: 1, dens: 'p', gap: 0.03 }],
     xp: [(b) => b.tone({ f: 880, d: 0.03, g: 0.3, a: 0.002 }), { vol: 0.65, prio: 1, dens: 'p', gap: 0.03 }],
     level_up: [(b) => [62, 65, 69, 71, 74].forEach((m, i) => b.pluck({ t: i * 0.07, f: mhz(m), dec: 1.5, g: 0.42 })), { vol: 0.8, prio: 4, gap: 0.25 }],
-    hurt: [(b) => {
-      b.tone({ type: 'sawtooth', f: 160, f1: 80, d: 0.15, g: 0.5, a: 0.003, filt: LP(900) });
-      b.duck(0.45, 0.01, 0.06, 0.12);
-    }, { vol: 0.8, prio: 4, gap: 0.1 }],
+    // hurt: redefined in the RESTYLE table below (§5.1)
     heal: [(b) => [0, 0.06].forEach((t) => b.tone({ t, f: 660, f1: 990, d: 0.12, g: 0.2, a: 0.02, sh: 'lin' })), { vol: 0.6, prio: 3, gap: 0.1 }],
     boss_warn: [(b) => hornPair(b, 0, 1.2, 0.3, 73.42, 110, 700), { vol: 0.9, prio: 4, gap: 1.0 }],
     boss_defeated: [(b) => {
@@ -987,6 +989,128 @@ window.G = window.G || {};
   }, { vol: 0.8, prio: 5, gap: 2.0 }));
 
   Object.keys(GEN).forEach((n) => def(n, GEN[n][0], GEN[n][1]));
+
+  // ------------------------------------------------------------------ RESTYLE §5.1: hit, impact and heart sounds
+  // Shared layers, called directly (not through sub()) so a hit's layers can never be thinned apart.
+  const L5 = {
+    heavy: (b, t, g) => { // sine 130 -> 45 Hz 140 ms, noise 70 ms LP 900 Hz, 2 ms click
+      b.tone({ t, f: 130, f1: 45, d: 0.14, g: 0.8 * g, a: 0.002 });
+      b.noise({ t, d: 0.07, g: 0.55 * g, a: 0.001, filt: LP(900) });
+      b.noise({ t, d: 0.004, g: 0.5 * g, a: 0.0005, filt: HP(2500) });
+    },
+    boss: (b, t, g) => { // sine 95 -> 38 Hz 160 ms plus a metal clank (squares 410/593/817 Hz, BP 1.2 kHz, 180 ms)
+      b.tone({ t, f: 95, f1: 38, d: 0.16, g: 0.85 * g, a: 0.002 });
+      [410, 593, 817].forEach((f, i) => b.tone({ t, type: 'square', f, d: 0.18, g: (0.12 - i * 0.025) * g, a: 0.001, filt: BP(1200, 1.4) }));
+      b.noise({ t, d: 0.012, g: 0.35 * g, a: 0.0005, filt: HP(3000) });
+    },
+    hurt: (b, t, g) => { // sine 150 -> 60 Hz 180 ms, noise crunch BP 800 Hz 90 ms, wood creak (square 90 Hz AM 30 Hz, 120 ms)
+      b.tone({ t, f: 150, f1: 60, d: 0.18, g: 0.75 * g, a: 0.003 });
+      b.noise({ t, d: 0.09, g: 0.9 * g, a: 0.002, filt: BP(800, 1.5) });
+      b.tone({ t: t + 0.02, type: 'square', f: 90, d: 0.12, g: 0.14 * g, a: 0.004, sh: 'lin', am: [30, 0.9], filt: LP(1400) });
+    },
+    stab: (b, t, mul, d, g) => [220, 277, 330].forEach((f) => b.tone({ t, type: 'sawtooth', f: f * mul, d, g: 0.1 * g, a: 0.006, sh: 'hold', r: d * 0.5, filt: LP(2000) })),
+    bell: (b, t, f, parts, d, g) => parts.forEach(([r, gg, dd]) => b.tone({ t, f: f * r, d: d * dd, g: gg * g, a: 0.002 })),
+  };
+  const HIT = {
+    hit_light: [(b) => {
+      b.noise({ d: 0.04, g: 1.3, a: 0.001, filt: BP(2200, 2) });
+      b.tone({ type: 'square', f: 240, f1: 120, d: 0.05, g: 0.24, a: 0.001, filt: LP(2400) });
+    }, { vol: 0.45, prio: 2, gap: 0.03, dens: 'h', jitter: 0.12 }],
+    hit_heavy: [(b) => L5.heavy(b, 0, 1), { vol: 0.6, prio: 3, gap: 0.05, dens: 'h', jitter: 0.05 }],
+    hit_crit: [(b) => {
+      L5.heavy(b, 0, 0.9);
+      b.tone({ type: 'triangle', f: 1760, d: 0.09, g: 0.22, a: 0.001 });
+      b.tone({ type: 'triangle', f: 2640, d: 0.09, g: 0.09, a: 0.001 });
+    }, { vol: 0.6, prio: 3, gap: 0.06, dens: 'h', jitter: 0.03 }],
+    hit_boss: [(b) => L5.boss(b, 0, 1), { vol: 0.6, prio: 3, gap: 0.07, dens: 'h', jitter: 0.04 }],
+    hit_boss_big: [(b) => {
+      L5.boss(b, 0, 0.7);
+      b.tone({ f: 55, d: 0.32, g: 1.0, a: 0.003 });
+      b.noise({ d: 0.25, g: 0.6, a: 0.003, filt: LP(400) });
+      if (!b.rider) b.duck(0.5, 0.01, 0.1, 0.3);
+    }, { vol: 0.85, prio: 4, gap: 0.12 }],
+    hit_special: [(b) => {
+      b.noise({ d: 0.06, g: 0.7, a: 0.001, filt: HP(1500) });
+      b.tone({ type: 'sawtooth', f: 300, f1: 90, d: 0.12, g: 0.22, a: 0.002, filt: LP(2500) });
+      b.tone({ f: 70, d: 0.2, g: 0.8, a: 0.003 });
+    }, { vol: 0.7, prio: 4, gap: 0.08 }],
+    hit_dot_burn: [(b) => b.noise({ d: 0.03, g: 1.2, a: 0.002, sh: 'lin', filt: HP(3000) }), { vol: 0.2, prio: 1, gap: 0.15, dens: 'h', jitter: 0.08 }],
+    hit_dot_poison: [(b) => b.tone({ f: 600, f1: 900, d: 0.035, g: 1.1, a: 0.003, sh: 'lin' }), { vol: 0.2, prio: 1, gap: 0.15, dens: 'h', jitter: 0.08 }],
+    hit_ally: [(b) => {
+      b.noise({ d: 0.035, g: 1.0, a: 0.001, filt: BP(1600, 2) });
+      b.tone({ type: 'triangle', f: 330, f1: 180, d: 0.06, g: 0.55, a: 0.002 });
+    }, { vol: 0.35, prio: 1, gap: 0.05, dens: 'h', jitter: 0.08 }],
+    hurt: [(b) => {
+      L5.hurt(b, 0, 1);
+      if (!b.rider) b.duck(0.6, 0.01, 0.08, 0.15);
+    }, { vol: 0.8, prio: 5, gap: 0.08 }],
+    hurt_heavy: [(b) => {
+      L5.hurt(b, 0, 0.9);
+      b.tone({ f: 45, d: 0.3, g: 0.9, a: 0.004 });
+      if (!b.rider) b.duck(0.5, 0.01, 0.12, 0.25);
+    }, { vol: 0.9, prio: 5, gap: 0.15 }],
+    block: [(b) => L5.bell(b, 0, 1, [[1200, 0.2, 1], [1810, 0.12, 0.8], [2650, 0.07, 0.6]], 0.22, 1), { vol: 0.55, prio: 3, gap: 0.08 }],
+    dodge: [(b) => b.noise({ d: 0.12, g: 0.9, a: 0.03, sh: 'lin', filt: BP(600, 1.6, 3000) }), { vol: 0.4, prio: 2, gap: 0.1 }],
+    knock: [(b) => {
+      b.tone({ f: 110, f1: 60, d: 0.09, g: 0.7, a: 0.002 });
+      b.noise({ d: 0.06, g: 0.4, a: 0.001, filt: LP(600) });
+    }, { vol: 0.4, prio: 2, gap: 0.06, dens: 'h', jitter: 0.06 }],
+    slam_land: [(b) => {
+      b.tone({ f: 50, d: 0.42, g: 1.0, a: 0.003 });
+      b.noise({ d: 0.5, g: 0.55, a: 0.006, filt: LP(300) });
+      b.noise({ d: 0.02, g: 0.35, a: 0.0005, filt: HP(4000) });
+      if (!b.rider) b.duck(0.4, 0.01, 0.2, 0.4);
+    }, { vol: 0.9, prio: 5, gap: 0.2 }],
+    puff: [(b) => b.noise({ d: 0.05, g: 1.5, a: 0.004, sh: 'lin', filt: LP(1200) }), { vol: 0.25, prio: 1, gap: 0.08, dens: 'h', jitter: 0.1 }],
+    ult_cast: [(b) => {
+      b.noise({ d: 0.35, g: 0.6, sh: 'swell', filt: BP(300, 1.4, 4000) });
+      b.tone({ t: 0.35, f: 60, d: 0.4, g: 0.9, a: 0.003 });
+      L5.stab(b, 0.35, 1, 0.25, 1);
+    }, { vol: 0.9, prio: 5, gap: 0.5 }],
+    boss_intro_slam: [(b) => {
+      b.tone({ f: 45, d: 0.6, g: 1.0, a: 0.004 });
+      L5.stab(b, 0, ST(-3), 0.35, 1);
+      b.noise({ d: 0.8, g: 0.35, a: 0.002, filt: HP(6000) });
+      if (!b.rider) b.duck(0.4, 0.01, 0.3, 0.5);
+    }, { vol: 0.9, prio: 5, gap: 1 }],
+    finisher: [(b) => {
+      b.noise({ d: 0.4, g: 0.5, sh: 'swell', filt: HP(2500, 7000, 0.7, 0.4) });
+      b.tone({ t: 0.4, f: 40, d: 0.8, g: 1.0, a: 0.004 });
+      b.noise({ t: 0.4, d: 0.3, g: 0.3, a: 0.002, filt: LP(500) });
+      for (let i = 0; i < 9; i++) b.tone({ t: 0.4 + Math.random() * 0.2, type: 'square', f: rnd(2000, 5000), d: rnd(0.06, 0.1), g: 0.025, a: 0.001 });
+      b.tone({ t: 0.4, type: 'square', f: rnd(2000, 5000), d: 0.3, g: 0.015, a: 0.001 });
+      if (!b.rider) b.duck(0.2, 0.05, 0.9, 0.6);
+    }, { vol: 1.0, prio: 5, gap: 1 }],
+    heart_lose: [(b) => b.tone({ f: 880, f1: 440, d: 0.15, g: 0.35, a: 0.01 }), { vol: 0.5, prio: 4, gap: 0.5 }],
+    heart_fly: [(b) => b.noise({ d: 0.38, g: 0.8, a: 0.08, sh: 'lin', filt: BP(400, 1.6, 2400) }), { vol: 0.5, prio: 4, gap: 0.5 }],
+    heart_thump: [(b) => {
+      b.tone({ f: 70, d: 0.12, g: 0.9, a: 0.004 });
+      b.tone({ t: 0.11, f: 55, d: 0.12, g: 0.7, a: 0.004 });
+    }, { vol: 0.8, prio: 4, gap: 0.1 }],
+    heart_crack: [(b) => {
+      b.noise({ d: 0.025, g: 0.9, a: 0.0005, filt: HP(2500) });
+      b.tone({ type: 'square', f: 1500, d: 0.015, g: 0.14, a: 0.0005 });
+    }, { vol: 0.7, prio: 4, gap: 0.05 }],
+    heart_shatter: [(b) => {
+      for (let i = 0; i < 8; i++) b.tone({ t: rnd(0, 0.06), f: rnd(2000, 6000), d: rnd(0.08, 0.4), g: 0.07, a: 0.001 });
+      b.noise({ d: 0.3, g: 0.5, a: 0.001, filt: HP(3000) });
+      b.tone({ f: 60, d: 0.2, g: 0.8, a: 0.003 });
+    }, { vol: 1.0, prio: 5, gap: 0.5 }],
+    retry_horn: [(b) => [-6, 6].forEach((det) => b.tone({
+      type: 'triangle', f: 392, f1: 523.25, gt: 0.14, d: 0.5, g: 0.3, a: 0.03, sh: 'hold', r: 0.18, det, filt: LP(2500),
+    })), { vol: 0.6, prio: 4, gap: 1 }],
+    game_over_toll: [(b) => L5.bell(b, 0, 196, [[1, 0.4, 1], [2.76, 0.16, 0.7], [5.4, 0.06, 0.45]], 2.5, 1), { vol: 0.8, prio: 5, gap: 2 }],
+  };
+  Object.keys(HIT).forEach((n) => def(n, HIT[n][0], HIT[n][1]));
+  // In G.DATA.SOUNDS since before the restyle but never given a recipe: a boss-intro sting and a pickup chime.
+  def('boss_intro', (b) => {
+    hornPair(b, 0, 0.7, 0.28, 73.42, 110, 900);
+    b.tone({ f: 55, d: 0.5, g: 0.6, a: 0.004 });
+  }, { vol: 0.85, prio: 4, gap: 1.0 });
+  def('pickup', (b) => {
+    b.tone({ type: 'triangle', f: 988, d: 0.06, g: 0.3, a: 0.002 });
+    b.tone({ t: 0.05, type: 'triangle', f: 1480, d: 0.09, g: 0.26, a: 0.002 });
+  }, { vol: 0.6, prio: 2, dens: 'p', gap: 0.04 });
   def('storm', (b) => b.ln({ c: 'w', g: 0.9, filt: LP(600), am: [0.2, 0.7] }), { loop: true, hold: 12.0, vol: 0.4, prio: 3 });
 
   // Names not in the tables: look them up in G.DATA and give them a fitting generic sound.
@@ -1104,6 +1228,12 @@ window.G = window.G || {};
     const ref = DENS_REF[grp] || 8;
     return rate > ref ? Math.sqrt(ref / rate) : 1;
   }
+  // Count thinning: true when the group already started `cap` voices in the last 0.5 s.
+  function densFull(E, grp, t, cap) {
+    const arr = E.densOn[grp];
+    while (arr.length && arr[0] < t - 0.5) arr.shift();
+    return arr.length >= cap;
+  }
   // Same-name calls within the sound's gap merge into the voice already playing (a small boost, no new voice).
   function recent(E, name, t, gap) {
     let arr = E.last[name];
@@ -1164,6 +1294,7 @@ window.G = window.G || {};
     }
     if (MUTED && E.live) return false;
     prune(E);
+    if (d.dens && DENS_CAP[d.dens] && densFull(E, d.dens, t, DENS_CAP[d.dens] * (d.prio >= 3 ? 1.5 : 1))) { E.stats.thinned++; return false; }
     if (E.voices.length >= MAX_VOICES && !steal(E, d.prio)) { E.stats.dropped++; return false; }
     let vol = d.vol * clamp(fin(opts.vol, 1), 0, 2);
     if (d.dens) vol *= densFactor(E, d.dens, t);
@@ -1225,6 +1356,7 @@ window.G = window.G || {};
       voice.end = t;
     }
     E.stats.played++;
+    if (d.dens && E.densOn[d.dens]) E.densOn[d.dens].push(t);
     if (E.voices.length > E.stats.maxVoices) E.stats.maxVoices = E.voices.length;
     if (E.log && E.log.length < 5000) E.log.push([name, Math.round(t * 1000) / 1000]);
     return true;

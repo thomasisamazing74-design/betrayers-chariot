@@ -309,9 +309,10 @@ window.G = window.G || {};
   // =====================================================================================
   const CACHE = new Map();
   let cachePx = 0;
-  const CACHE_BUDGET = 12e6; // pixels (~48 MB)
-  const CACHE_BUDGET_PHONE = 6e6; // phones: iOS caps total canvas memory (a coarse pointer or a page under 600 px)
-  const CACHE_BUDGET_PHONE_1X = 3.5e6; // a 1x phone draws its sprites at about a quarter of the pixels
+  // RESTYLE: recomputed for the third-person views (the working set is about 10.7 M px, see §15)
+  const CACHE_BUDGET = 16e6; // pixels (~64 MB)
+  const CACHE_BUDGET_PHONE = 11e6; // phones: iOS caps total canvas memory (a coarse pointer or a page under 600 px)
+  const CACHE_BUDGET_PHONE_1X = 5.5e6; // a 1x phone draws its sprites at about a quarter of the pixels
   const PHONE = { v: false, t: -1e9, lo: false };
   function nowMs() { return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now(); }
   function cacheBudget() {
@@ -4178,13 +4179,14 @@ window.G = window.G || {};
     const thr = !!(opts && opts.thrall);
     const ps = Math.min(4, pxScale(ctx));
     const pw = Math.max(1, Math.round(w * ps)), ph = Math.max(1, Math.round(h * ps));
-    const key = 'por|' + id + '|' + (thr ? 1 : 0) + '|' + pw + 'x' + ph;
+    const key = 'por|' + id + '|' + (thr ? 1 : 0) + (opts && opts.painted ? 'p' : 't') + '|' + pw + 'x' + ph;
     let e = cacheGet(key);
     if (!e) {
       const cv = makeCanvas(pw, ph);
       const c = cv.getContext('2d');
       c.setTransform(pw / w, 0, 0, ph / h, 0, 0);
-      try { renderPortrait(c, id, w, h, thr); } catch (err) { report(err); }
+      // RESTYLE §2.2: cartoon busts (big eyes, thick outline); the painted bust stays for opts.painted
+      try { if (opts && opts.painted) renderPortrait(c, id, w, h, thr); else renderToonPortrait(c, id, w, h, thr); } catch (err) { report(err); }
       e = { cv, px: pw * ph, extra: null, sil: null };
       cachePut(key, e);
     }
@@ -4852,6 +4854,1690 @@ window.G = window.G || {};
   }
 
   // =====================================================================================
+  // 15. RESTYLE: third-person cartoon views (s.view 'back' | 'front'), RESTYLE §2
+  // =====================================================================================
+  // Core draws every entity at (0, 0) under translate(sx, sy) and scale(k) (RESTYLE D4): all of
+  // this section is in world units with (0, 0) the ground point (feet, wheel contact). With
+  // s.view set, no y-derived depth scale, altitude lift or VIEW edge logic is applied here (the
+  // camera already did it). The side view above stays for s.view undefined or 'side' (the art
+  // sheets, the old shot tests and the title poster).
+  //
+  // Style (§2.1): ink #1A1020 at 2.6 u (3.2 for bosses), a flat base, ONE hard cel shadow (base
+  // darkened 22%) on the lower right, away from the upper-left light, one white highlight blob at
+  // 55%, no gradients on bodies, no filter, no shadowBlur.
+  //
+  // Cache (§2.1): every figure frame is a sprite keyed toon:<kind>:<id>:<view>:<anim>:<frame>:<pxBucket>
+  // (+ paint mode), pxBucket = 2^(round(2·log2(px·4))/2)/4 (half-octave), px = device px per unit
+  // read from the live transform (= k·dpr·Z·sq). Below CARTOON.farSpriteK CSS px per unit the
+  // simplified far sprite is drawn (silhouette, outline and eyes; no cel, no highlight) under its
+  // own key. Budget, from the real counts (see the CACHE_BUDGET constants in §3):
+  //   runner   1 id × 1 view in a run × ~18 frames used (ride 8, attack 4, ability 4, hurt 2) of
+  //            38 × 2 buckets (a zoom punch crosses one) = 36 sprites of 128 × 132 u; at 400 × 800,
+  //            dpr 2 (kR 1.59 → 3.2 px/u → bucket 2.83) ≈ 135 k px each → 4.9 M px
+  //   chariot  8 wheel frames + car rail + 8 gallop frames, × 2 buckets = 34 sprites → 1.4 M px
+  //   boss     2 layers × ~10 poses/frames × 2 buckets = 40 sprites ≈ 70 k px (bucket 1.4) → 2.8 M px,
+  //            rider 2 modes × ~10 frames × 2 buckets ≈ 1.0 M px
+  //   Shades   up to 3 ids × 8 frames × 1 bucket (small) ≈ 0.6 M px
+  //   total working set ≈ 10.7 M px, so the budgets are 16 M (desktop), 11 M (phone), 5.5 M (1x phone).
+  const TINK = '#1A1020';
+  const TOL = 2.6, TOL_BOSS = 3.2;
+  const TDECK = 22;              // the deck of the chariot, seen from behind (runner's feet)
+  const TV = { thrall: false, shade: false, venom: false, ghost: false, white: false, far: false };
+  let TLW = TOL;
+  const TMEMO = new Map();
+  function tc(h) {
+    if (!TV.thrall && !TV.shade && !TV.venom && !TV.ghost && !TV.white) return h;
+    const key = (TV.white ? 'w' : TV.shade ? 's' : TV.venom ? 'v' : TV.ghost ? 'g' : 't') + h;
+    let v = TMEMO.get(key);
+    if (v === undefined) {
+      if (TV.white) v = mix(h, '#FFFFFF', 0.86);
+      else if (TV.shade) v = mix('#6FA8D8', '#F4FCFF', clamp(Math.pow(lum(h), 0.6) * 1.15, 0, 1));
+      else if (TV.venom) v = mix('#2E8A2A', '#D8FFB0', clamp(lum(h) * 1.2, 0, 1));
+      else if (TV.ghost) v = mix('#6A6E7A', '#E9ECF2', clamp(lum(h) * 1.1, 0, 1));
+      else v = mix(h, '#3B2E57', 0.36);
+      if (TMEMO.size > 4000) TMEMO.clear();
+      TMEMO.set(key, v);
+    }
+    return v;
+  }
+  function tink() { return TINK; }   // one ink for every paint mode (Shades included), §2.1
+  const CELM = new Map();
+  function celOf(h) {
+    let v = CELM.get(h);
+    if (v === undefined) { const A = rgbOf(h); v = hex3(A[0] * 0.78, A[1] * 0.78, A[2] * 0.78); CELM.set(h, v); }
+    return v;
+  }
+  const MODE_FLAGS = {
+    n: {}, t: { thrall: true }, s: { shade: true }, v: { venom: true }, g: { ghost: true },
+    f: { far: true }, tf: { thrall: true, far: true }, sf: { shade: true, far: true },
+    w: { white: true }, wf: { white: true, far: true }   // the hit flash: white bodies, the ink kept
+  };
+  function withToon(mode, lw, fn) {
+    const fl = MODE_FLAGS[mode] || MODE_FLAGS.n;
+    const prev = [TV.thrall, TV.shade, TV.venom, TV.ghost, TV.far, TV.white], plw = TLW;
+    TV.thrall = !!fl.thrall; TV.shade = !!fl.shade; TV.venom = !!fl.venom; TV.ghost = !!fl.ghost; TV.far = !!fl.far; TV.white = !!fl.white; TLW = lw;
+    try { return fn(); } finally { TV.thrall = prev[0]; TV.shade = prev[1]; TV.venom = prev[2]; TV.ghost = prev[3]; TV.far = prev[4]; TV.white = prev[5]; TLW = plw; }
+  }
+  // The toon fill: flat base, a hard cel shadow on the lower right (the base, shifted toward the
+  // upper-left light and clipped to the shape, leaves a darker crescent), a highlight blob, ink.
+  // o: {sh: shadow shift (u), hl: [x, y, rx, ry, rot], lw: outline (0 = none), raw: skip paint modes}
+  const T0 = {};
+  function toon(c, path, base, o) {
+    o = o || T0;
+    const col = o.raw ? base : tc(base);
+    c.beginPath(); path(c);
+    const sh = o.sh == null ? 3 : o.sh;
+    if (!TV.far && sh > 0) {
+      c.fillStyle = celOf(col); c.fill();
+      c.save(); c.clip();
+      c.translate(-sh * 0.6, -sh);
+      c.beginPath(); path(c); c.fillStyle = col; c.fill();
+      c.restore();
+    } else { c.fillStyle = col; c.fill(); }
+    if (o.hl && !TV.far) {
+      c.fillStyle = TV.shade || TV.ghost ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.55)';
+      c.beginPath(); ell(c, o.hl[0], o.hl[1], o.hl[2], o.hl[3], o.hl[4] || 0); c.fill();
+    }
+    if (o.lw !== 0) { c.beginPath(); path(c); c.strokeStyle = tink(); c.lineWidth = o.lw || TLW; c.stroke(); }
+  }
+  // Local stand-ins for art_world's ART.util.ink / cel (RESTYLE P4: never rely on P3's new util;
+  // these are always used here so a different util signature can never break this file).
+  function ink(c, w) { c.strokeStyle = tink(); c.lineWidth = w || TLW; c.lineJoin = 'round'; c.lineCap = 'round'; }
+  function cel(c, path, base, o) { toon(c, path, base, o); }
+  // A thick round limb: ink, then the cel tone, then the base shifted toward the light.
+  function tLimb(c, pts, w, col) {
+    const k = tc(col);
+    const path = () => { c.beginPath(); c.moveTo(pts[0], pts[1]); for (let i = 2; i < pts.length; i += 2) c.lineTo(pts[i], pts[i + 1]); };
+    c.lineJoin = 'round'; c.lineCap = 'round';
+    path(); c.strokeStyle = tink(); c.lineWidth = w + TLW * 2; c.stroke();
+    if (TV.far) { c.strokeStyle = k; c.lineWidth = w; c.stroke(); return; }
+    c.strokeStyle = celOf(k); c.lineWidth = w; c.stroke();
+    c.save(); c.translate(-w * 0.13, -w * 0.15); path(); c.strokeStyle = k; c.lineWidth = w * 0.66; c.stroke(); c.restore();
+  }
+  function tLine(c, draw, col, w, raw) {
+    c.beginPath(); draw(c);
+    c.strokeStyle = raw ? col : tc(col); c.lineWidth = w; c.lineCap = 'round'; c.lineJoin = 'round'; c.stroke();
+  }
+  function tInkLine(c, draw, col, w) {
+    c.beginPath(); draw(c); c.lineCap = 'round'; c.lineJoin = 'round';
+    c.strokeStyle = tink(); c.lineWidth = w + TLW * 1.4; c.stroke();
+    c.strokeStyle = tc(col); c.lineWidth = w; c.stroke();
+  }
+  function hob(px) {
+    const v = clamp(num(px, 1), 0.25, 8);
+    return Math.pow(2, Math.round(2 * Math.log2(v * 4)) / 2) / 4;
+  }
+  function farK() { const C0 = G.DATA && G.DATA.CARTOON; return num(C0 && C0.farSpriteK, 0.5); }
+  function isFar(ps) {
+    const dpr = clamp((typeof window !== 'undefined' && +window.devicePixelRatio) || 1, 1, 3);
+    return ps / dpr < farK();
+  }
+
+  // ---- the nine runners: colours, build, head key and prop (RESTYLE §2.2) --------------------
+  const TOON = {
+    alkaios: { skin: '#E3A472', hair: '#3A2414', cloth: '#F0B044', cloth2: '#C8392C', belt: '#7A4A22', boot: '#7A4A22', eye: '#3A2414', build: 1.24, h: 1.04, dress: 0, key: 'lion', prop: 'club', cuirass: 1 },
+    deianira: { skin: '#F6D9C2', hair: '#2E1E34', cloth: '#9A5AE0', cloth2: '#6A34A6', belt: '#FFD23F', boot: '#6A34A6', eye: '#8A5A1A', build: 0.95, h: 1.0, dress: 1, key: 'braid', prop: 'robe', blush: 1 },
+    atalanta: { skin: '#E2A878', hair: '#C8642E', cloth: '#62C24C', cloth2: '#2F7A2E', belt: '#7A4A22', boot: '#7A4A22', eye: '#2F6A2A', build: 0.98, h: 1.0, dress: 0, key: 'ponytail', prop: 'bow' },
+    medea: { skin: '#A86A44', hair: '#1E1218', cloth: '#E0384E', cloth2: '#8E1B2C', belt: '#FFC83D', boot: '#8E1B2C', eye: '#2A140A', build: 0.98, h: 1.03, dress: 1, key: 'diadem', prop: 'flame' },
+    circe: { skin: '#F8DCC4', hair: '#FFD45A', cloth: '#2EC4B0', cloth2: '#1F7A74', belt: '#E8F0F5', boot: '#1F7A74', eye: '#2E8A70', build: 0.95, h: 1.0, dress: 1, key: 'golden', prop: 'wand', blush: 1 },
+    penthesilea: { skin: '#C8946A', hair: '#241814', cloth: '#3E8EE0', cloth2: '#245A9A', belt: '#E0B050', boot: '#E0B050', eye: '#2A1A10', build: 1.08, h: 1.04, dress: 0, key: 'helmet', prop: 'labrys' },
+    ariadne: { skin: '#F0C49A', hair: '#2A1A20', cloth: '#FFC94A', cloth2: '#3E6FC0', belt: '#E0303A', boot: '#C88A2A', eye: '#2A1A14', build: 0.94, h: 0.98, dress: 1, key: 'stars', prop: 'spool', blush: 1 },
+    pandora: { skin: '#F2D2AE', hair: '#8A4A24', cloth: '#FF7AB8', cloth2: '#E05A9B', belt: '#FFE07A', boot: '#E05A9B', eye: '#4A2A1A', build: 0.92, h: 0.95, dress: 1, key: 'flowers', prop: 'jar', blush: 1 },
+    orpheus: { skin: '#E2AE84', hair: '#3A2414', cloth: '#7CC4F4', cloth2: '#3A86C8', belt: '#FFD66B', boot: '#7A4A22', eye: '#2A1A10', build: 1.0, h: 0.99, dress: 0, key: 'laurel', prop: 'lyre' }
+  };
+  const TFIG_BOX = { x0: -66, y0: -126, w: 132, h: 136 };
+
+  // a pose: body offsets and the two arms {side (screen −1/+1), a (from straight down, + outward),
+  // e (elbow bend), len (foreshortening), fwd (reaching the way the figure faces), prop (held)}
+  function toonPose(id, anim, k, view) {
+    const back = view !== 'front';
+    const ws = back ? 1 : -1, os = -ws;   // the weapon hand is the character's right hand
+    const P = { by: 0, sx: 1, sy: 1, tilt: 0, ph: 0, eyes: 'open', mouth: 'smile', legs: 0, look: 0, slung: false, aura: 0, ghost: false };
+    const rein = (side, j) => ({ side, a: 0.34, e: -0.25 + j, len: back ? 1 : 0.78, fwd: true });
+    const vol = (sy) => { P.sy = sy; P.sx = 1 + (1 - sy) * 0.55; };
+    switch (anim) {
+      case 'ride': default: {
+        const ph = k / 8, s = Math.sin(ph * TAU);
+        P.ph = ph; P.by = -Math.abs(s) * 1.4; vol(1 + s * 0.03); P.slung = true;
+        P.arms = [rein(ws, 0.06 * s), rein(os, -0.06 * s)];
+        break;
+      }
+      case 'attack': {
+        const A = [
+          { a: 2.45, e: 0.75, len: 1, sy: 0.92 },                 // wind-up behind the head (anticipation −8%)
+          { a: 2.95, e: 0.35, len: 1, sy: 0.95 },
+          { a: 2.8, e: 0.05, len: 0.6, sy: 1.10 },                // release, thrown away from the camera (+10%)
+          { a: 0.75, e: 0.3, len: 0.72, sy: 1.03, fwd: true }      // follow-through
+        ][k] || { a: 0.75, e: 0.3, len: 0.72, sy: 1, fwd: true };
+        P.ph = k / 4; vol(A.sy); P.mouth = k >= 2 ? 'open' : 'grit';
+        P.arms = [{ side: ws, a: A.a, e: A.e, len: A.len, fwd: !!A.fwd, prop: true }, rein(os, 0)];
+        if (k === 2) P.by = -2;
+        break;
+      }
+      case 'ability': {
+        const sw = Math.sin(k * 1.7) * 0.12;
+        P.ph = k / 4; vol(k === 0 ? 0.92 : 1.06); P.by = k === 0 ? 0 : -2; P.aura = 1; P.mouth = 'open';
+        P.arms = [{ side: ws, a: 2.62 + sw, e: 0.25, len: 1, prop: true }, { side: os, a: 2.62 - sw, e: 0.25, len: 1 }];
+        break;
+      }
+      case 'hurt': {
+        vol(k === 0 ? 0.85 : 0.94); P.tilt = k === 0 ? -0.14 : -0.06; P.eyes = 'shut'; P.mouth = 'o'; P.slung = true;
+        P.arms = [{ side: ws, a: k === 0 ? 1.35 : 0.85, e: 0.6, len: 1 }, { side: os, a: k === 0 ? 1.2 : 0.8, e: 0.5, len: 1 }];
+        break;
+      }
+      case 'killed': {
+        P.tilt = [0.16, 0.5, 0.95][k] || 0.95; P.eyes = 'x'; P.mouth = 'o'; vol(k === 2 ? 0.94 : 1);
+        P.arms = [{ side: ws, a: 2.3, e: 0.4, len: 1 }, { side: os, a: 2.0, e: 0.5, len: 1 }];
+        break;
+      }
+      case 'freed': {
+        const F = [
+          { sy: 0.88, by: 0, aw: 0.55, ao: 0.55 }, { sy: 1.08, by: -7, aw: 2.75, ao: 2.75 }, { sy: 1.05, by: -10, aw: 2.95, ao: 2.95 },
+          { sy: 0.9, by: 0, aw: 2.4, ao: 2.4 }, { sy: 1, by: 0, aw: 2.85, ao: 0.9 }
+        ][k] || { sy: 1, by: 0, aw: 2.85, ao: 0.9 };
+        vol(F.sy); P.by = F.by; P.eyes = 'happy'; P.mouth = 'open';
+        P.arms = [{ side: ws, a: F.aw, e: 0.2, len: 1 }, k === 4 ? { side: os, a: 0.95, e: -1.9, len: 1 } : { side: os, a: F.ao, e: 0.2, len: 1 }];
+        break;
+      }
+      case 'betray': {
+        P.eyes = k === 0 ? 'open' : 'sly'; P.mouth = k === 0 ? 'smile' : 'grin';
+        const reach = { side: -1, a: 1.5, e: 0.05, len: 1 };
+        const wSide = 1;
+        if (k === 0) P.arms = [{ side: -1, a: 0.28, e: 0.1 }, { side: 1, a: 0.28, e: 0.1 }];
+        else if (k === 1) P.arms = [reach, { side: wSide, a: 0.3, e: 0.2 }];
+        else if (k === 2) P.arms = [reach, { side: wSide, a: 2.3, e: 0.3, prop: true }];
+        else P.arms = [{ side: -1, a: 0.95, e: -1.9 }, { side: 1, a: 0.95, e: -1.9 }];
+        break;
+      }
+      case 'shade': {
+        const ph = k / 8, s = Math.sin(ph * TAU);
+        P.ph = ph; P.by = s * 1.5 - 4; P.ghost = true; P.eyes = 'open';
+        P.arms = [{ side: ws, a: 0.5 + s * 0.12, e: 0.25 }, { side: os, a: 0.5 - s * 0.12, e: 0.25 }];
+        break;
+      }
+    }
+    // the kit stays slung on the back unless the hand holds it
+    if (!P.slung && !(P.arms || []).some((A) => A.prop) && anim !== 'shade') P.slung = true;
+    if (id === 'alkaios' && P.slung) P.slungClub = true;
+    return P;
+  }
+  // a point through the figure's own transform (for the eye glows)
+  function tPt(D, P, x, y) {
+    const h = D ? D.h : 1;
+    const x1 = x * h * (P.sx || 1), y1 = y * h * (P.sy || 1), a = P.tilt || 0;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    return [x1 * ca - y1 * sa, x1 * sa + y1 * ca + (P.by || 0)];
+  }
+
+  // ---- figure parts ----------------------------------------------------------------------------
+  function armGeo(A, bw) {
+    const side = A.side, sx = side * 11.2 * bw, sy = -46.5;
+    const L = A.len == null ? 1 : A.len;
+    const l1 = 12 * L, l2 = 11 * L, a1 = A.a, a2 = A.a + (A.e || 0);
+    const ex = sx + side * Math.sin(a1) * l1, ey = sy + Math.cos(a1) * l1;
+    const hx = ex + side * Math.sin(a2) * l2, hy = ey + Math.cos(a2) * l2;
+    return { sx, sy, ex, ey, hx, hy, ang: Math.atan2(hy - ey, hx - ex) };
+  }
+  function toonArm(c, D, A, bw, front, P) {
+    const g = armGeo(A, bw);
+    const w = 5.8 * Math.sqrt(bw);
+    if (A.prop) toonProp(c, D, g, front, P);
+    tLimb(c, [g.sx, g.sy, g.ex, g.ey, g.hx, g.hy], w, D.skin);
+    toon(c, (cc) => circ(cc, g.sx, g.sy + 0.6, w * 0.8), D.cuirass ? D.cloth2 : D.cloth, { sh: 1.4 });
+    toon(c, (cc) => circ(cc, g.hx, g.hy, w * 0.64), D.skin, { sh: 1 });
+  }
+  function toonLegs(c, D, P, bw) {
+    const w = 6.2 * Math.sqrt(bw);
+    for (const side of [-1, 1]) {
+      const hx = side * 4.6 * bw;
+      let pts, fx, fy;
+      if (P.seated) { fx = side * 15 * bw; fy = -8; pts = [hx, -25, side * 13.5 * bw, -21, fx, fy]; }
+      else { fx = side * (5.6 + P.legs * 6) * bw; fy = -2.6; pts = [hx, -25, side * (5.2 + P.legs * 3) * bw, -13, fx, fy]; }
+      tLimb(c, pts, w, D.skin);
+      toon(c, (cc) => ell(cc, fx + side * 0.8, fy + 0.6, w * 0.74, w * 0.46, 0), D.boot, { sh: 1 });
+    }
+  }
+  function torsoPath(bw, hem, hw) {
+    const s = 11.4 * bw, w = 8.4 * bw;
+    return (cc) => {
+      cc.moveTo(-s + 4, -50.6);
+      cc.quadraticCurveTo(-s - 1.6, -50.2, -s - 0.4, -44);
+      cc.lineTo(-w, -33.5);
+      cc.quadraticCurveTo(-w - 1, -30, -hw, hem);
+      cc.quadraticCurveTo(0, hem + 3.6, hw, hem);
+      cc.quadraticCurveTo(w + 1, -30, w, -33.5);
+      cc.lineTo(s + 0.4, -44);
+      cc.quadraticCurveTo(s + 1.6, -50.2, s - 4, -50.6);
+      cc.closePath();
+    };
+  }
+  function toonTorso(c, D, P, bw, front) {
+    const dress = D.dress && !P.seated;
+    const hem = P.ghost ? -24 : dress ? -4 : -15, hw = (dress ? 15.5 : 13) * bw;
+    toon(c, torsoPath(bw, hem, hw), D.cloth, { sh: 3, hl: [-5 * bw, -44, 3.2, 2] });
+    // the skirt below the belt in the second colour
+    const w = 8.4 * bw;
+    toon(c, (cc) => {
+      cc.moveTo(-w - 0.3, -32); cc.quadraticCurveTo(-w - 1, -29.5, -hw, hem);
+      cc.quadraticCurveTo(0, hem + 3.6, hw, hem); cc.quadraticCurveTo(w + 1, -29.5, w + 0.3, -32); cc.closePath();
+    }, D.cloth2, { sh: 2.4 });
+    if (!TV.far) {
+      // skirt pleats
+      tLine(c, (cc) => { for (const x of [-0.45, 0, 0.45]) { cc.moveTo(x * w, -30); cc.lineTo(x * hw * 1.05, hem + 1.5); } }, celOf(tc(D.cloth2)), 1.2, true);
+      if (D.cuirass) {
+        // bronze muscle cuirass: pecs in front, the spine groove behind
+        if (front) tLine(c, (cc) => { cc.moveTo(-8 * bw, -43); cc.quadraticCurveTo(-4, -39.5, 0, -42.5); cc.quadraticCurveTo(4, -39.5, 8 * bw, -43); cc.moveTo(0, -42); cc.lineTo(0, -35); }, TINK, 1.3, true);
+        else tLine(c, (cc) => { cc.moveTo(0, -49); cc.lineTo(0, -35); cc.moveTo(-6 * bw, -46); cc.quadraticCurveTo(-3, -42, -2, -38); cc.moveTo(6 * bw, -46); cc.quadraticCurveTo(3, -42, 2, -38); }, TINK, 1.2, true);
+      }
+    }
+    toon(c, (cc) => { if (cc.roundRect) cc.roundRect(-w - 0.8, -35, 2 * w + 1.6, 4.2, 1.6); else cc.rect(-w - 0.8, -35, 2 * w + 1.6, 4.2); }, D.belt, { sh: 1, lw: 1.6 });
+    if (front && !D.cuirass) toon(c, (cc) => { cc.moveTo(-3.6, -50.4); cc.lineTo(3.6, -50.4); cc.lineTo(0, -45.6); cc.closePath(); }, D.skin, { sh: 0, lw: 1.3 });
+    if (P.ghost) {
+      // a wisp instead of legs
+      const s = Math.sin((P.ph || 0) * TAU) * 4;
+      toon(c, (cc) => { cc.moveTo(-hw + 1, hem); cc.quadraticCurveTo(-8, -10, s - 2, -2); cc.quadraticCurveTo(s + 1, 2, s + 3, -3); cc.quadraticCurveTo(9, -12, hw - 1, hem); cc.closePath(); }, D.cloth2, { sh: 1.6 });
+    }
+  }
+  function toonFace(c, D, P) {
+    const ey = -60.4, ex = 4.3;
+    const em = P.eyes;
+    const thr = TV.thrall;
+    if (thr) {
+      for (const sd of [-1, 1]) toon(c, (cc) => ell(cc, sd * ex, ey, 3.1, 3.4, 0), '#5CF2D6', { sh: 0, lw: 1.3, raw: true });
+    } else if (em === 'shut' || em === 'x' || em === 'happy') {
+      tLine(c, (cc) => {
+        for (const sd of [-1, 1]) {
+          const x = sd * ex;
+          if (em === 'shut') { cc.moveTo(x - sd * 2.6, ey - 2.2); cc.lineTo(x + sd * 1.6, ey); cc.lineTo(x - sd * 2.6, ey + 2.2); }
+          else if (em === 'x') { cc.moveTo(x - 2.2, ey - 2.2); cc.lineTo(x + 2.2, ey + 2.2); cc.moveTo(x + 2.2, ey - 2.2); cc.lineTo(x - 2.2, ey + 2.2); }
+          else { cc.moveTo(x - 2.8, ey + 1); cc.quadraticCurveTo(x, ey - 3.4, x + 2.8, ey + 1); }
+        }
+      }, TINK, 1.6, true);
+    } else {
+      for (const sd of [-1, 1]) {
+        const x = sd * ex;
+        toon(c, (cc) => ell(cc, x, ey, 3.1, 3.9, 0), '#FFFFFF', { sh: 0, lw: 1.3, raw: true });
+        c.fillStyle = tc(D.eye || '#2A1A10');
+        c.beginPath(); ell(c, x + 0.5 + (P.look || 0), ey + 0.7, 1.95, 2.3, 0); c.fill();
+        c.fillStyle = TINK; c.beginPath(); circ(c, x + 0.6 + (P.look || 0), ey + 0.9, 1.05); c.fill();
+        if (!TV.far) { c.fillStyle = '#FFFFFF'; c.beginPath(); circ(c, x - 0.2 + (P.look || 0), ey - 0.4, 0.62); c.fill(); }
+        if (em === 'sly') toon(c, (cc) => { cc.moveTo(x - 3.4, ey - 4.2); cc.lineTo(x + 3.4, ey - 4.2); cc.lineTo(x + 3.4, ey - 0.3); cc.lineTo(x - 3.4, ey - 0.3); cc.closePath(); }, D.skin, { sh: 0, lw: 0 });
+        if (em === 'sly') tLine(c, (cc) => { cc.moveTo(x - 3.2, ey - 0.3); cc.lineTo(x + 3.2, ey - 0.3); }, TINK, 1.3, true);
+      }
+    }
+    // brows, nose
+    tLine(c, (cc) => {
+      const ang = P.mouth === 'grit' || em === 'sly' ? 0.9 : 0;
+      for (const sd of [-1, 1]) { cc.moveTo(sd * 6.6, -65.4 - ang * 0.6); cc.lineTo(sd * 2.4, -65.6 + ang); }
+      cc.moveTo(0.2, -58.6); cc.quadraticCurveTo(1.6, -57, 0.2, -56.4);
+    }, TINK, 1.15, true);
+    if (D.blush && !TV.far && !thr) { c.fillStyle = 'rgba(255,110,130,0.35)'; c.beginPath(); ell(c, -6.8, -56.4, 2, 1.2, 0); ell(c, 6.8, -56.4, 2, 1.2, 0); c.fill(); }
+    const m = P.mouth;
+    if (m === 'open' || m === 'o') {
+      toon(c, (cc) => ell(cc, 0, -53.4, m === 'o' ? 1.7 : 2.8, m === 'o' ? 1.9 : 2.2, 0), '#8A1E2E', { sh: 0, lw: 1.2 });
+    } else if (m === 'grin' || m === 'grit') {
+      toon(c, (cc) => { cc.moveTo(-3.4, -54.6); cc.quadraticCurveTo(0, -53.6, 3.4, -54.6); cc.quadraticCurveTo(0, -50.8, -3.4, -54.6); cc.closePath(); }, '#FFFFFF', { sh: 0, lw: 1.2, raw: true });
+    } else {
+      tLine(c, (cc) => { cc.moveTo(-2.8, -54.4); cc.quadraticCurveTo(0, -52.2, 2.8, -54.4); }, TINK, 1.3, true);
+    }
+  }
+  // hair masses shared by several keys
+  function hairCapFront(c, D, part) {
+    toon(c, (cc) => {
+      cc.moveTo(-11.4, -58.5);
+      cc.quadraticCurveTo(-12.8, -73.8, 0, -73.4);
+      cc.quadraticCurveTo(12.8, -73.8, 11.4, -58.5);
+      if (part) {
+        cc.quadraticCurveTo(9, -66.5, 0.6, -67.8); cc.lineTo(-0.6, -67.8); cc.quadraticCurveTo(-9, -66.5, -11.4, -58.5);
+      } else {
+        cc.quadraticCurveTo(9.4, -65.6, 6, -64.8); cc.quadraticCurveTo(3, -68, -0.4, -65.4);
+        cc.quadraticCurveTo(-4, -68.4, -7, -64.6); cc.quadraticCurveTo(-10, -64.8, -11.4, -58.5);
+      }
+      cc.closePath();
+    }, D.hair, { sh: 1.8, hl: [-4.5, -70, 3, 1.3, -0.3] });
+  }
+  function hairBack(c, D) {
+    toon(c, (cc) => { cc.moveTo(-11.8, -57); cc.quadraticCurveTo(-13.4, -74.4, 0, -74); cc.quadraticCurveTo(13.4, -74.4, 11.8, -57); cc.quadraticCurveTo(10, -51.4, 0, -51); cc.quadraticCurveTo(-10, -51.4, -11.8, -57); cc.closePath(); }, D.hair, { sh: 2.4, hl: [-5, -69, 3.4, 1.8, -0.4] });
+  }
+  function toonStar(c, x, y, r, col) { toon(c, (cc) => star(cc, x, y, r, r * 0.45, 5), col, { sh: 0, lw: 1.1 }); }
+  function flower(c, x, y, r, col) {
+    toon(c, (cc) => { for (let i = 0; i < 5; i++) { const a = i / 5 * TAU - Math.PI / 2; circ(cc, x + Math.cos(a) * r, y + Math.sin(a) * r, r * 0.95); } }, col, { sh: 0, lw: 1 });
+    toon(c, (cc) => circ(cc, x, y, r * 0.65), '#FFD23F', { sh: 0, lw: 0.9 });
+  }
+  // the head key, in three layers: 'back' (front view: behind the body; back view: over the back),
+  // 'over' (on the head) and 'hair' (the hair mass before the head gear)
+  function toonKey(c, D, id, layer, front, P) {
+    const fl = Math.sin((P.ph || 0) * TAU), sw = fl * 2.2;
+    switch (D.key) {
+      case 'lion': {
+        const TAW = '#E2A84A', MANE = '#A8642A';
+        const pelt = (cc) => {
+          cc.moveTo(-12, -52); cc.quadraticCurveTo(-17, -36, -17 + sw * 0.4, -14);
+          cc.lineTo(-11, -18); cc.lineTo(-6 + sw * 0.3, -11); cc.lineTo(0, -17); cc.lineTo(6 + sw * 0.3, -11); cc.lineTo(11, -18); cc.lineTo(17 + sw * 0.4, -14);
+          cc.quadraticCurveTo(17, -36, 12, -52); cc.closePath();
+        };
+        if (layer === 'back') {
+          toon(c, pelt, TAW, { sh: 3, hl: front ? null : [-6, -40, 3, 5, 0.2] });
+          if (!front && !TV.far) {
+            tLine(c, (cc) => { cc.moveTo(-8, -44); cc.lineTo(-9, -30); cc.moveTo(8, -44); cc.lineTo(9, -30); cc.moveTo(0, -48); cc.lineTo(0, -24); }, MANE, 1.3);
+            for (const sd of [-1, 1]) toon(c, (cc) => ell(cc, sd * 14 + sw * 0.4, -12.5, 3.4, 2.6, 0), TAW, { sh: 0.8, lw: 1.6 });
+          }
+          if (P.slungClub && !front) drawToonClub(c, 9, -40, -1.15, 1);
+        } else if (layer === 'over') {
+          if (front) {
+            toon(c, (cc) => {
+              cc.moveTo(-14, -51); cc.quadraticCurveTo(-16.6, -67, -11.2, -75.2); cc.quadraticCurveTo(0, -83.4, 11.2, -75.2);
+              cc.quadraticCurveTo(16.6, -67, 14, -51); cc.lineTo(10.6, -54); cc.quadraticCurveTo(11, -63.6, 8.6, -66.2);
+              cc.quadraticCurveTo(0, -64.4, -8.6, -66.2); cc.quadraticCurveTo(-11, -63.6, -10.6, -54); cc.closePath();
+            }, TAW, { sh: 2.4, hl: [-5, -76, 4, 1.8, -0.2] });
+            for (const sd of [-1, 1]) {
+              toon(c, (cc) => circ(cc, sd * 10.4, -77, 4.2), TAW, { sh: 1 });
+              toon(c, (cc) => circ(cc, sd * 10.4, -77, 2), MANE, { sh: 0, lw: 0 });
+              toon(c, (cc) => { cc.moveTo(sd * 3, -66.1); cc.lineTo(sd * 4.6, -63.4); cc.lineTo(sd * 6.2, -66.1); cc.closePath(); }, '#FFFFFF', { sh: 0, lw: 1, raw: true });
+            }
+            tLine(c, (cc) => { cc.moveTo(-7, -72.4); cc.quadraticCurveTo(-5, -73.6, -2.8, -72.2); cc.moveTo(7, -72.4); cc.quadraticCurveTo(5, -73.6, 2.8, -72.2); }, TINK, 1.4, true);
+            toon(c, (cc) => { cc.moveTo(-2.4, -70.6); cc.lineTo(2.4, -70.6); cc.lineTo(0, -68); cc.closePath(); }, '#5A2E1A', { sh: 0, lw: 1 });
+            // paws knotted at the chest
+            for (const sd of [-1, 1]) toon(c, (cc) => ell(cc, sd * 3.2, -49.4, 3.4, 2.4, sd * 0.4), TAW, { sh: 0.8, lw: 1.5 });
+          } else {
+            toon(c, (cc) => {
+              for (let i = 0; i < 11; i++) { const a = Math.PI * 0.9 + i / 10 * Math.PI * 1.2; circ(cc, Math.cos(a) * 12.6, -62 + Math.sin(a) * 12.6, 3.6); }
+            }, MANE, { sh: 1 });
+            toon(c, (cc) => { cc.moveTo(-12.6, -52); cc.quadraticCurveTo(-15, -76, 0, -76.6); cc.quadraticCurveTo(15, -76, 12.6, -52); cc.quadraticCurveTo(0, -48.6, -12.6, -52); cc.closePath(); }, TAW, { sh: 2.4, hl: [-5, -70, 4, 2, -0.3] });
+            for (const sd of [-1, 1]) toon(c, (cc) => circ(cc, sd * 10, -76, 4), TAW, { sh: 1 });
+          }
+        }
+        return;
+      }
+      case 'braid': {
+        const GOLD = '#FFD23F';
+        if (layer === 'back') {
+          if (front) toon(c, (cc) => { cc.moveTo(-11.6, -66); cc.quadraticCurveTo(-14.6, -54, -13, -45); cc.lineTo(13, -45); cc.quadraticCurveTo(14.6, -54, 11.6, -66); cc.closePath(); }, D.hair, { sh: 1.4 });
+          else {
+            for (let i = 0; i < 7; i++) {
+              const y = -53 + i * 4.4, x = Math.sin(i * 0.8 + (P.ph || 0) * TAU) * 1.2, r = 3.6 - i * 0.22;
+              toon(c, (cc) => ell(cc, x, y, r * 1.15, r * 0.95, 0), D.hair, { sh: 1, lw: 1.5, hl: [x - 1, y - 1, 1, 0.6] });
+              if (i === 2 || i === 5) toon(c, (cc) => ell(cc, x, y + 2.2, r * 0.9, 1, 0), GOLD, { sh: 0, lw: 1.1 });
+            }
+            toon(c, (cc) => { cc.moveTo(-2, -22); cc.lineTo(0, -17); cc.lineTo(2, -22); cc.closePath(); }, D.hair, { sh: 0, lw: 1.3 });
+          }
+        } else if (layer === 'over') {
+          if (front) {
+            hairCapFront(c, D, true);
+            for (let i = 0; i < 5; i++) {
+              const y = -55 + i * 4.2, x = 10.4 + i * 0.5;
+              toon(c, (cc) => ell(cc, x, y, 3.2 - i * 0.2, 2.6, 0.3), D.hair, { sh: 0.8, lw: 1.4 });
+              if (i === 2) toon(c, (cc) => ell(cc, x, y + 2, 2.6, 0.9, 0.3), GOLD, { sh: 0, lw: 1 });
+            }
+          } else hairBack(c, D);
+        }
+        return;
+      }
+      case 'ponytail': {
+        const BAND = '#3FAF3A';
+        if (layer === 'back') {
+          if (front) toon(c, (cc) => { cc.moveTo(4, -72); cc.quadraticCurveTo(16 + sw, -76, 17 + sw * 1.5, -60); cc.quadraticCurveTo(15 + sw, -66, 8, -66); cc.closePath(); }, D.hair, { sh: 1.4 });
+          else {
+            // quiver and bow across the back, then the high ponytail
+            if (P.slung || P.ghost) {
+              toon(c, (cc) => { cc.save(); cc.translate(-1, -38); cc.rotate(0.45); cc.rect(-3.6, -14, 7.2, 24); cc.restore(); }, '#9A5A2A', { sh: 1.4, lw: 1.8 });
+              for (const [x, y, col] of [[4.6, -55, '#E0303A'], [7.4, -53.6, '#FFFFFF'], [2.8, -56.6, '#E0303A']]) toon(c, (cc) => { cc.moveTo(x, y + 3); cc.lineTo(x - 1.6, y - 1.6); cc.lineTo(x + 1.8, y - 1.2); cc.closePath(); }, col, { sh: 0, lw: 1 });
+              tInkLine(c, (cc) => { cc.moveTo(-13, -54); cc.quadraticCurveTo(-2, -48, 12, -22); }, '#B87A3A', 2.4);
+              tLine(c, (cc) => { cc.moveTo(-13, -54); cc.lineTo(12, -22); }, '#F4F1EA', 0.8, true);
+            }
+            toon(c, (cc) => { cc.moveTo(-3.2, -71); cc.quadraticCurveTo(-6 + sw, -60, -1 + sw * 1.4, -45); cc.quadraticCurveTo(3 + sw, -52, 3.2, -71); cc.closePath(); }, D.hair, { sh: 1.6, hl: [-2, -64, 1, 3] });
+          }
+        } else if (layer === 'over') {
+          if (front) { hairCapFront(c, D, false); tInkLine(c, (cc) => { cc.moveTo(-10.6, -64.6); cc.quadraticCurveTo(0, -70.2, 10.6, -64.6); }, BAND, 2.2); }
+          else {
+            hairBack(c, D);
+            tInkLine(c, (cc) => { cc.moveTo(-11.6, -63.6); cc.quadraticCurveTo(0, -68.6, 11.6, -63.6); }, BAND, 2.2);
+            toon(c, (cc) => circ(cc, 0, -71, 2.4), BAND, { sh: 0, lw: 1.3 });
+          }
+        }
+        return;
+      }
+      case 'diadem': {
+        const GOLD = '#FFC83D';
+        const rays = () => {
+          for (let i = 0; i < 7; i++) {
+            const a = -Math.PI + 0.42 + i * ((Math.PI - 0.84) / 6), L = i % 2 ? 17 : 21;
+            const ca = Math.cos(a), sa = Math.sin(a), nx = -sa, ny = ca;
+            toon(c, (cc) => { cc.moveTo(ca * 11 + nx * 2.2, -61 + sa * 11 + ny * 2.2); cc.lineTo(ca * L, -61 + sa * L); cc.lineTo(ca * 11 - nx * 2.2, -61 + sa * 11 - ny * 2.2); cc.closePath(); }, GOLD, { sh: 0, lw: 1.4 });
+          }
+        };
+        if (layer === 'back') {
+          const hp = (cc) => { cc.moveTo(-12.6, -68); cc.quadraticCurveTo(-15.6, -50, -14 + sw * 0.4, -38); cc.quadraticCurveTo(0, -35, 14 + sw * 0.4, -38); cc.quadraticCurveTo(15.6, -50, 12.6, -68); cc.closePath(); };
+          toon(c, hp, D.hair, { sh: 2, hl: front ? null : [-5, -54, 1.5, 5] });
+        } else if (layer === 'over') {
+          rays();
+          if (front) hairCapFront(c, D, true); else hairBack(c, D);
+          tInkLine(c, (cc) => { cc.moveTo(-11, -65.4); cc.quadraticCurveTo(0, front ? -70.8 : -69.4, 11, -65.4); }, GOLD, 2.6);
+          if (front) toon(c, (cc) => circ(cc, 0, -68.6, 1.8), '#E0303A', { sh: 0, lw: 1.1 });
+        }
+        return;
+      }
+      case 'golden': {
+        if (layer === 'back') {
+          const L = front ? -30 : -27;
+          toon(c, (cc) => {
+            cc.moveTo(-12.6, -70); cc.quadraticCurveTo(-17, -50, -16 + sw * 0.5, L);
+            cc.quadraticCurveTo(-11, L + 3, -8, L - 1); cc.quadraticCurveTo(-4, L + 3, 0 + sw * 0.3, L - 1);
+            cc.quadraticCurveTo(4, L + 3, 8, L - 1); cc.quadraticCurveTo(11, L + 3, 16 + sw * 0.5, L);
+            cc.quadraticCurveTo(17, -50, 12.6, -70); cc.closePath();
+          }, D.hair, { sh: 2.6, hl: front ? null : [-6, -50, 1.6, 7] });
+          if (!front && !TV.far) tLine(c, (cc) => { cc.moveTo(-5, -54); cc.quadraticCurveTo(-6, -42, -4, -31); cc.moveTo(5, -54); cc.quadraticCurveTo(6, -42, 4, -31); }, '#D8A830', 1.2);
+        } else if (layer === 'over') {
+          if (front) {
+            toon(c, (cc) => {
+              cc.moveTo(-11.6, -57); cc.quadraticCurveTo(-13.4, -74, 0, -73.8); cc.quadraticCurveTo(13.4, -74, 11.6, -57);
+              cc.quadraticCurveTo(9, -64, 2, -66.4); cc.quadraticCurveTo(-6, -64, -11.6, -57); cc.closePath();
+            }, D.hair, { sh: 1.8, hl: [-4, -70, 3.4, 1.3, -0.3] });
+          } else hairBack(c, D);
+          tInkLine(c, (cc) => { cc.moveTo(-10.8, -66.6); cc.quadraticCurveTo(0, -71.8, 10.8, -66.6); }, '#E8F0F5', 1.6);
+        }
+        return;
+      }
+      case 'helmet': {
+        const BR = '#E0A84A', CREST = '#E0303A';
+        const crest = () => {
+          toon(c, (cc) => { cc.moveTo(-13.6, -78); cc.quadraticCurveTo(-15.4, -94, 0, -95.6); cc.quadraticCurveTo(15.4, -94, 13.6, -78); cc.quadraticCurveTo(0, -81, -13.6, -78); cc.closePath(); }, CREST, { sh: 2, hl: [-5, -90, 3.4, 1.4, -0.2] });
+          if (!TV.far) tLine(c, (cc) => { for (const x of [-8, -4, 0, 4, 8]) { cc.moveTo(x * 1.0, -80); cc.lineTo(x * 1.25, -92); } }, '#A81E28', 1.1);
+          toon(c, (cc) => cc.rect(-3, -80, 6, 5), BR, { sh: 0, lw: 1.4 });
+        };
+        if (layer === 'back') {
+          if (!front && (P.slung || P.ghost)) {
+            c.save(); c.translate(0, -36); c.scale(0.78, 0.78); c.translate(0, 36);
+            toon(c, (cc) => {
+              cc.moveTo(-15, -47); cc.quadraticCurveTo(-17.6, -25, 0, -23.6); cc.quadraticCurveTo(17.6, -25, 15, -47);
+              cc.quadraticCurveTo(8, -40, 4, -45); cc.quadraticCurveTo(0, -37.6, -4, -45); cc.quadraticCurveTo(-8, -40, -15, -47); cc.closePath();
+            }, '#3E8EE0', { sh: 2.4, hl: [-8, -34, 2.6, 4, 0.3] });
+            toon(c, (cc) => circ(cc, 0, -32, 3), BR, { sh: 0.6, lw: 1.4 });
+            c.restore();
+          }
+        } else if (layer === 'over') {
+          crest();
+          if (front) {
+            toon(c, (cc) => {
+              cc.moveTo(-12.2, -53.6); cc.lineTo(-12.8, -64); cc.quadraticCurveTo(-12.4, -76.4, 0, -76.6); cc.quadraticCurveTo(12.4, -76.4, 12.8, -64);
+              cc.lineTo(12.2, -53.6); cc.lineTo(8.6, -54.6); cc.lineTo(8.2, -63.4); cc.quadraticCurveTo(0, -66.4, -8.2, -63.4); cc.lineTo(-8.6, -54.6); cc.closePath();
+            }, BR, { sh: 2.2, hl: [-5, -72, 3.4, 1.6, -0.3] });
+          } else {
+            toon(c, (cc) => {
+              cc.moveTo(-13.6, -51.4); cc.lineTo(-13, -64); cc.quadraticCurveTo(-12.6, -76.8, 0, -77); cc.quadraticCurveTo(12.6, -76.8, 13, -64);
+              cc.lineTo(13.6, -51.4); cc.quadraticCurveTo(0, -49, -13.6, -51.4); cc.closePath();
+            }, BR, { sh: 2.6, hl: [-5, -71, 3.6, 2, -0.3] });
+            if (!TV.far) tLine(c, (cc) => { cc.moveTo(-12.4, -57); cc.quadraticCurveTo(0, -54.4, 12.4, -57); }, '#A8722A', 1.2);
+          }
+        }
+        return;
+      }
+      case 'stars': {
+        const crown = () => {
+          tInkLine(c, (cc) => { cc.moveTo(-10.6, -66.4); cc.quadraticCurveTo(0, front ? -71.4 : -70, 10.6, -66.4); }, '#FFC83D', 1.8);
+          for (let i = 0; i < 5; i++) { const a = -Math.PI + 0.55 + i * ((Math.PI - 1.1) / 4); toonStar(c, Math.cos(a) * 13.2, -61.5 + Math.sin(a) * 13.2, 3.4, '#FFE45E'); }
+        };
+        if (layer === 'over') {
+          if (front) hairCapFront(c, D, true);
+          else { hairBack(c, D); toon(c, (cc) => circ(cc, 0, -63, 5.6), D.hair, { sh: 1.4, hl: [-2, -65, 1.6, 1] }); }
+          crown();
+        }
+        return;
+      }
+      case 'flowers': {
+        const COL = ['#FF8AC8', '#FFFFFF', '#FFD23F', '#FF8AC8', '#FFFFFF'];
+        if (layer === 'back') {
+          for (const sd of [-1, 1]) toon(c, (cc) => circ(cc, sd * 12.8, -57 + (front ? 0 : 0.6), 6.4), D.hair, { sh: 1.6 });
+          if (!front && (P.slung || P.ghost)) drawToonJar(c, -13, -24, 0.62);
+        } else if (layer === 'over') {
+          if (front) hairCapFront(c, D, false); else hairBack(c, D);
+          for (let i = 0; i < 5; i++) { const a = -Math.PI + 0.42 + i * ((Math.PI - 0.84) / 4); flower(c, Math.cos(a) * 11.6, -61.5 + Math.sin(a) * 11.6, 1.9, COL[i]); }
+        }
+        return;
+      }
+      case 'laurel': {
+        const LEAF = '#62C24C';
+        const curls = (cc, full) => {
+          const n = full ? 12 : 8;
+          for (let i = 0; i < n; i++) {
+            const a = full ? Math.PI * 0.8 + i / (n - 1) * Math.PI * 1.4 : Math.PI + 0.15 + i / (n - 1) * (Math.PI - 0.3);
+            circ(cc, Math.cos(a) * 10.6, -61.5 + Math.sin(a) * 10.6, 3.6);
+          }
+        };
+        if (layer === 'back') {
+          if (!front && (P.slung || P.ghost)) drawToonLyre(c, 0, -27, 1.05);
+        } else if (layer === 'over') {
+          if (front) { toon(c, (cc) => curls(cc, false), D.hair, { sh: 1.2 }); toon(c, (cc) => { cc.moveTo(-11, -60); cc.quadraticCurveTo(-12, -72, 0, -72); cc.quadraticCurveTo(12, -72, 11, -60); cc.quadraticCurveTo(0, -66, -11, -60); cc.closePath(); }, D.hair, { sh: 1.2, lw: 0 }); }
+          else { toon(c, (cc) => curls(cc, true), D.hair, { sh: 1.2 }); hairBack(c, D); }
+          tInkLine(c, (cc) => { cc.moveTo(-11, -66); cc.quadraticCurveTo(0, front ? -71.6 : -70, 11, -66); }, '#3E8A2E', 1.3);
+          for (let i = 0; i < 8; i++) {
+            const u = i / 7, x = -11 + u * 22, y = -66 - Math.sin(u * Math.PI) * (front ? 5.2 : 4), a = (u - 0.5) * 1.6 + (i % 2 ? 0.7 : -0.7);
+            toon(c, (cc) => ell(cc, x, y, 2.6, 1.25, a), LEAF, { sh: 0, lw: 1 });
+          }
+          if (!front) tLine(c, (cc) => { cc.moveTo(-1, -66); cc.quadraticCurveTo(-3 + sw, -58, -2 + sw, -52); cc.moveTo(1, -66); cc.quadraticCurveTo(3 + sw, -58, 3 + sw, -53); }, '#FFD66B', 1.3);
+        }
+        return;
+      }
+      default: return;
+    }
+  }
+  function toonHead(c, D, id, P, front) {
+    toon(c, (cc) => cc.rect(-3.6, -55, 7.2, 7), D.skin, { sh: 1.2, lw: 1.6 });
+    for (const sd of [-1, 1]) toon(c, (cc) => circ(cc, sd * 10.4, -60, 2.8), D.skin, { sh: 0.8, lw: 1.6 });
+    toon(c, (cc) => circ(cc, 0, -61, 10.6), D.skin, { sh: 2.4, hl: front ? [-4.4, -66, 3, 2, -0.4] : null });
+    if (front) toonFace(c, D, P);
+    toonKey(c, D, id, 'over', front, P);
+  }
+  function renderToon(c, id, view, P) {
+    const D = TOON[id];
+    if (!D) return renderToonFallback(c, view, P);
+    const front = view === 'front';
+    const bw = D.build;
+    c.save();
+    c.translate(0, P.by || 0);
+    if (P.tilt) c.rotate(P.tilt);
+    c.scale(D.h * (P.sx || 1), D.h * (P.sy || 1));
+    c.lineJoin = 'round'; c.lineCap = 'round';
+    const arms = P.arms || [];
+    const before = (A) => !front && A.fwd;
+    if (front) toonKey(c, D, id, 'back', true, P);
+    for (const A of arms) if (before(A)) toonArm(c, D, A, bw, front, P);
+    if (!P.ghost) toonLegs(c, D, P, bw);
+    toonTorso(c, D, P, bw, front);
+    if (P.slungClub && front) { /* the club is on the far side of the body */ }
+    if (!front && !P.ghost && D.key !== 'lion') {
+      // a short chlamys over the back in the second colour, pinned at the shoulders
+      const fl = Math.sin((P.ph || 0) * TAU) * 1.6;
+      toon(c, (cc) => {
+        cc.moveTo(-12.4 * bw, -49); cc.quadraticCurveTo(0, -52.4, 12.4 * bw, -49); cc.lineTo(13 * bw + fl * 0.3, -29 + fl);
+        cc.quadraticCurveTo(6, -25 - fl * 0.5, 0, -28 + fl * 0.3); cc.quadraticCurveTo(-6, -25 + fl * 0.5, -13 * bw - fl * 0.3, -29 - fl); cc.closePath();
+      }, D.cloth2, { sh: 2.6, hl: [-6, -44, 3, 1.6] });
+      for (const sd of [-1, 1]) toon(c, (cc) => circ(cc, sd * 9.6 * bw, -48, 2), D.belt, { sh: 0, lw: 1.2 });
+    }
+    toonHead(c, D, id, P, front);
+    if (!front) toonKey(c, D, id, 'back', false, P);
+    for (const A of arms) if (!before(A)) toonArm(c, D, A, bw, front, P);
+    c.restore();
+    const e1 = tPt(D, P, -4.3, -60.4), e2 = tPt(D, P, 4.3, -60.4);
+    return { eyes: front ? [e1[0], e1[1], e2[0], e2[1]] : null, head: tPt(D, P, 0, -61) };
+  }
+  // §2.4: an unknown id with a view draws a palette-coloured outlined capsule, 60 u tall, with eyes in front
+  function renderToonFallback(c, view, P) {
+    c.save();
+    c.translate(0, P.by || 0);
+    const col = ((G.DATA && G.DATA.CARTOON && G.DATA.CARTOON.palette) || {}).stone || '#C7C1D9';
+    toon(c, (cc) => { cc.moveTo(-12, -12); cc.lineTo(-12, -48); cc.arc(0, -48, 12, Math.PI, 0); cc.lineTo(12, -12); cc.arc(0, -12, 12, 0, Math.PI); cc.closePath(); }, col, { sh: 3, hl: [-5, -50, 3, 4] });
+    if (view === 'front') for (const sd of [-1, 1]) { toon(c, (cc) => ell(cc, sd * 4.4, -46, 2.8, 3.4, 0), '#FFFFFF', { sh: 0, lw: 1.3, raw: true }); c.fillStyle = TINK; c.beginPath(); circ(c, sd * 4.4 + 0.5, -45.4, 1.3); c.fill(); }
+    c.restore();
+    return { eyes: view === 'front' ? [-4.4, -46, 4.4, -46] : null, head: [0, -46] };
+  }
+
+  // ---- props ------------------------------------------------------------------------------------
+  function drawToonClub(c, x, y, ang, s) {
+    c.save(); c.translate(x, y); c.rotate(ang); c.scale(s, s);
+    toon(c, (cc) => { cc.moveTo(-3, -2.4); cc.quadraticCurveTo(12, -4.6, 24, -6.2); cc.arc(24.6, 0, 6.2, -Math.PI / 2, Math.PI / 2); cc.quadraticCurveTo(12, 4.6, -3, 2.4); cc.closePath(); }, '#A8642E', { sh: 1.8, hl: [13, -2.4, 5, 1.1] });
+    if (!TV.far) toon(c, (cc) => { circ(cc, 18, -4, 1.3); circ(cc, 25, 3.6, 1.3); circ(cc, 11, 2.6, 1.1); }, '#6E3A18', { sh: 0, lw: 0.9 });
+    c.restore();
+  }
+  function drawToonJar(c, x, y, s) {
+    c.save(); c.translate(x, y); c.scale(s, s);
+    toon(c, (cc) => { cc.moveTo(-5, -20); cc.quadraticCurveTo(-12, -17, -11, -9); cc.quadraticCurveTo(-10, 0, 0, 0); cc.quadraticCurveTo(10, 0, 11, -9); cc.quadraticCurveTo(12, -17, 5, -20); cc.closePath(); }, '#D2693A', { sh: 2, hl: [-5, -12, 2, 3] });
+    toon(c, (cc) => ell(cc, 0, -20.4, 6.6, 2.2, 0), '#B0502A', { sh: 0, lw: 1.4 });
+    tLine(c, (cc) => { cc.moveTo(-10.4, -11); cc.quadraticCurveTo(0, -8.4, 10.4, -11); }, '#2A1A20', 1.6);
+    c.restore();
+  }
+  function drawToonLyre(c, x, y, s) {
+    c.save(); c.translate(x, y); c.scale(s, s);
+    const G1 = '#FFD66B';
+    tInkLine(c, (cc) => { cc.moveTo(-4, 0); cc.quadraticCurveTo(-11, -8, -9, -20); cc.quadraticCurveTo(-8, -25, -11, -27); }, G1, 2.6);
+    tInkLine(c, (cc) => { cc.moveTo(4, 0); cc.quadraticCurveTo(11, -8, 9, -20); cc.quadraticCurveTo(8, -25, 11, -27); }, G1, 2.6);
+    tInkLine(c, (cc) => { cc.moveTo(-9.4, -21); cc.lineTo(9.4, -21); }, G1, 1.8);
+    if (!TV.far) tLine(c, (cc) => { for (const sx of [-3, -1, 1, 3]) { cc.moveTo(sx, -1); cc.lineTo(sx * 1.4, -21); } }, '#FFF6D0', 0.6, true);
+    toon(c, (cc) => ell(cc, 0, 0, 6.6, 3.4, 0), '#B87A3A', { sh: 1, lw: 1.6 });
+    c.restore();
+  }
+  function toonProp(c, D, g, front, P) {
+    const x = g.hx, y = g.hy, pa = g.ang;
+    switch (D.prop) {
+      case 'club': drawToonClub(c, x, y, pa, 1); return;
+      case 'bow': {
+        c.save(); c.translate(x, y); c.rotate(pa);
+        tInkLine(c, (cc) => { cc.moveTo(-2, -16); cc.quadraticCurveTo(9, 0, -2, 16); }, '#B87A3A', 2.4);
+        tLine(c, (cc) => { cc.moveTo(-2, -16); cc.lineTo(-2, 16); }, '#F4F1EA', 0.8, true);
+        c.restore(); return;
+      }
+      case 'flame': {
+        toon(c, (cc) => { cc.moveTo(x - 5, y - 2); cc.quadraticCurveTo(x - 6, y - 10, x, y - 17); cc.quadraticCurveTo(x + 1, y - 10, x + 4, y - 12); cc.quadraticCurveTo(x + 7, y - 5, x + 5, y - 2); cc.quadraticCurveTo(x, y + 2, x - 5, y - 2); cc.closePath(); }, '#C86BFF', { sh: 0, lw: 1.6, raw: TV.thrall });
+        toon(c, (cc) => ell(cc, x, y - 5, 2.4, 3.6, 0), '#F4D8FF', { sh: 0, lw: 0, raw: true });
+        return;
+      }
+      case 'wand': {
+        c.save(); c.translate(x, y); c.rotate(pa);
+        tInkLine(c, (cc) => { cc.moveTo(-3, 0); cc.lineTo(17, 0); }, '#E8F0F5', 1.8);
+        toonStar(c, 19, 0, 4.2, '#7CFFE6');
+        c.restore(); return;
+      }
+      case 'labrys': {
+        c.save(); c.translate(x, y); c.rotate(pa);
+        tInkLine(c, (cc) => { cc.moveTo(-4, 0); cc.lineTo(22, 0); }, '#8A5A2A', 2.4);
+        toon(c, (cc) => { cc.moveTo(18, -1); cc.quadraticCurveTo(13, -9, 19, -14); cc.quadraticCurveTo(22, -8, 24, -1); cc.quadraticCurveTo(22, 8, 19, 14); cc.quadraticCurveTo(13, 9, 18, 1); cc.closePath(); }, '#D8DEE8', { sh: 1.4, hl: [17, -7, 1.4, 2] });
+        c.restore(); return;
+      }
+      case 'spool': {
+        toon(c, (cc) => circ(cc, x, y - 1, 5), '#E0303A', { sh: 1.4, hl: [x - 1.8, y - 3, 1.4, 1] });
+        if (!TV.far) tLine(c, (cc) => { cc.moveTo(x - 4, y - 3); cc.lineTo(x + 3, y + 2); cc.moveTo(x - 3, y + 2); cc.lineTo(x + 4, y - 3); }, '#A81E28', 0.9);
+        tLine(c, (cc) => { cc.moveTo(x + 4, y); cc.quadraticCurveTo(x + 12, y + 8, x + 6, y + 18); }, '#E0303A', 1.2);
+        return;
+      }
+      case 'jar': drawToonJar(c, x, y + 8, 0.72); return;
+      case 'lyre': drawToonLyre(c, x, y + 6, 0.8); return;
+      case 'robe': {
+        toon(c, (cc) => { cc.moveTo(x - 6, y - 3); cc.quadraticCurveTo(x, y - 7, x + 7, y - 3); cc.lineTo(x + 8, y + 12); cc.quadraticCurveTo(x + 2, y + 9, x - 1, y + 14); cc.quadraticCurveTo(x - 4, y + 8, x - 7, y + 11); cc.closePath(); }, '#B86BFF', { sh: 1.6 });
+        tLine(c, (cc) => { cc.moveTo(x - 6.6, y + 9); cc.quadraticCurveTo(x - 3, y + 6, x - 1, y + 12); }, '#FFD23F', 1.2);
+        return;
+      }
+      default: return;
+    }
+  }
+
+  // ---- figure sprites and drawRunner with a view --------------------------------------------------
+  function toonFig(id, view, anim, k, b, mode, seated) {
+    const key = 'toon:runner:' + id + ':' + view + ':' + anim + ':' + k + ':' + b + ':' + mode + (seated ? ':S' : '');
+    return sprite(key, TFIG_BOX, b, (c) => {
+      const P = toonPose(id, anim, k, view);
+      if (seated) P.seated = true;
+      return withToon(mode, TOL, () => renderToon(c, id, view, P));
+    });
+  }
+  // the chariot drawn last under this transform (core draws vehicle + runner in one item)
+  let toonVeh = null;
+  function toonVehAt(ctx, x, y) {
+    const v = toonVeh;
+    if (!v || !ctx.getTransform) return null;
+    const m = ctx.getTransform();
+    if (Math.abs(m.e - v.e) > 1.5 || Math.abs(m.f - v.f) > 1.5 || Math.abs(m.a - v.a) > 0.02 * Math.abs(v.a) + 1e-3) return null;
+    if (Math.abs(x - v.x) > 30 || Math.abs(y - v.y) > 4) return null;
+    return v;
+  }
+  function drawToonRunner(ctx, id, x, y, s) {
+    const view = s.view === 'front' ? 'front' : 'back';
+    const t = num(s.t, 0);
+    const anim = ANIM_FRAMES[s.anim] ? s.anim : 'ride';
+    const at = clamp(num(s.animT, 0), 0, 1);
+    const k = animFrame(anim, at, t);
+    const sc = num(s.scale, 1);
+    const onDeck = !s.onFoot;
+    let alpha = num(s.alpha, 1), dx = 0, dy = 0, rot = 0, gs = 1;
+    if (anim === 'shade') {
+      alpha *= 0.55 * (s.animT == null ? 1 : clamp(at * 1.6, 0, 1));
+      dy = Math.sin(t * 2.4 + id.length) * 2;
+      if (s.animT != null && at < 1) dy += (1 - ease(at)) * 22;
+    } else if (anim === 'killed') {
+      // topples backward toward the camera: down the screen, growing, then gone
+      const u = seg(at, 0.15, 1);
+      if (view === 'back') { dy = u * u * 70; gs = 1 + 0.8 * ease(u); rot = -ease(u) * 0.9; }
+      else { dy = u * u * 26 - Math.sin(u * Math.PI) * 10; rot = ease(u) * 1.1; }
+      alpha *= 1 - seg(at, 0.8, 1);
+    } else if (anim === 'freed') {
+      if (s.animT != null && at >= 0.12 && at < 0.42) dy = -Math.sin(Math.PI * (at - 0.12) / 0.3) * 20;
+    }
+    if (alpha <= 0.005) return;
+    const ps = pxScale(ctx) * sc * gs;
+    const far = isFar(ps);
+    const b = hob(ps);
+    const mode = anim === 'shade' ? (far ? 'sf' : 's') : (far ? 'f' : 'n');
+    const e = toonFig(id, view, anim, k, b, mode, !!s.seated);
+    const vh = onDeck && anim !== 'shade' ? toonVehAt(ctx, x, y) : null;
+    const lean = clamp(num(s.lean, 0), -1, 1);
+    ctx.save();
+    ctx.translate(x, y);
+    if (vh && vh.sk) ctx.transform(1, 0, -vh.sk, 1, 0, 0);
+    ctx.translate(dx, (onDeck ? -TDECK * sc : 0) + dy * sc);
+    if (rot) ctx.rotate(rot);
+    if (lean && !vh) ctx.rotate(lean * 0.12);
+    ctx.scale(sc * gs, sc * gs);
+    ctx.globalAlpha *= alpha;
+    if (anim === 'ability') {
+      const p = 0.5 + 0.5 * Math.sin(t * 9);
+      glow(ctx, 0, -48, 52 + p * 8, bannerOf(id), 0.55);
+      glow(ctx, 0, -48, 30, '#FFF6D0', 0.35 + p * 0.2);
+    }
+    blit(ctx, e, 0, 0, 1);
+    const thr = clamp(num(s.thrall, 0), 0, 1);
+    if (thr > 0.01 && anim !== 'shade') {
+      const et = toonFig(id, view, anim, k, b, far ? 'tf' : 't', !!s.seated);
+      const ga = ctx.globalAlpha;
+      ctx.globalAlpha = ga * thr;
+      blit(ctx, et, 0, 0, 1);
+      ctx.globalAlpha = ga;
+      const E = et.extra && et.extra.eyes;
+      if (E) for (let i = 0; i < E.length; i += 2) glow(ctx, E[i], E[i + 1], 6, TEAL, thr);
+    }
+    const fl = clamp(num(s.flash, 0), 0, 1);
+    if (fl > 0.01) {
+      const ew = toonFig(id, view, anim, k, b, far ? 'wf' : 'w', !!s.seated);
+      const ga = ctx.globalAlpha; ctx.globalAlpha = ga * fl; blit(ctx, ew, 0, 0, 1); ctx.globalAlpha = ga;
+    }
+    ctx.restore();
+    if (vh && (anim !== 'killed' || at < 0.3)) drawToonCarRail(ctx, vh);
+  }
+
+  // ---- the chariot from behind: bronze car, two automaton horses ahead ------------------------------
+  const TCAR_BOX = { x0: -42, y0: -56, w: 84, h: 60 };
+  const TRAIL_BOX = { x0: -30, y0: -44, w: 60, h: 30 };
+  const THORSE_BOX = { x0: -26, y0: -90, w: 52, h: 96 };
+  const HB = '#E8A848', HBD = '#8A4A1E';
+  function renderToonCar(c, f, banner) {
+    // wheels edge-on (thin ellipses) with spinning spoke ticks; ticks repeat every quarter turn
+    for (const sd of [-1, 1]) {
+      const wx = sd * 32;
+      toon(c, (cc) => ell(cc, wx, -15, 5.6, 15, 0), '#9A5A22', { sh: 1.6 });
+      toon(c, (cc) => ell(cc, wx - sd * 0.6, -15, 3.2, 12.4, 0), '#F0B850', { sh: 0, lw: 1.4 });
+      if (!TV.far) {
+        tLine(c, (cc) => {
+          for (let i = 0; i < 4; i++) {
+            const th = (f / 8) * (Math.PI / 2) + i * Math.PI / 2;
+            if (Math.cos(th) < 0) continue;
+            const yy = -15 + Math.sin(th) * 13.4;
+            cc.moveTo(wx - 5, yy); cc.lineTo(wx + 5, yy);
+          }
+        }, TINK, 1.6, true);
+      }
+      toon(c, (cc) => circ(cc, wx + sd * 5.6, -15, 2.8), '#F0B850', { sh: 0, lw: 1.4 });
+    }
+    // axle, deck and the curved breastwork ahead of the driver
+    tInkLine(c, (cc) => { cc.moveTo(-31, -15); cc.lineTo(31, -15); }, '#7A4A1E', 3);
+    toon(c, (cc) => { cc.moveTo(-21.4, -27); cc.lineTo(-21.4, -45); cc.quadraticCurveTo(0, -54, 21.4, -45); cc.lineTo(21.4, -27); cc.closePath(); }, HB, { sh: 2.4, hl: [-9, -46, 5, 1.4, -0.1] });
+    tLine(c, (cc) => { cc.moveTo(-19, -42); cc.quadraticCurveTo(0, -50, 19, -42); }, banner, 2.6);
+    toon(c, (cc) => { cc.moveTo(-27, -19); cc.lineTo(27, -19); cc.lineTo(23.6, -27.6); cc.lineTo(-23.6, -27.6); cc.closePath(); }, '#B5773A', { sh: 0 });
+    // side panels
+    for (const sd of [-1, 1]) {
+      toon(c, (cc) => { cc.moveTo(sd * 27, -18.6); cc.lineTo(sd * 29.4, -40); cc.quadraticCurveTo(sd * 29, -47.6, sd * 22.4, -47); cc.lineTo(sd * 21.4, -27); cc.closePath(); }, HB, { sh: 2.2, hl: sd < 0 ? [-26, -40, 1.2, 3.4] : null });
+      tLine(c, (cc) => { cc.moveTo(sd * 27.6, -24); cc.lineTo(sd * 28.6, -40); }, banner, 2.4);
+    }
+    return null;
+  }
+  // the rear panel, nearest the camera: drawn again over the runner's legs
+  function renderToonRail(c, banner) {
+    toon(c, (cc) => {
+      cc.moveTo(-25.6, -19); cc.lineTo(-25.6, -36); cc.quadraticCurveTo(-25.6, -39.4, -22, -39.4);
+      cc.lineTo(22, -39.4); cc.quadraticCurveTo(25.6, -39.4, 25.6, -36); cc.lineTo(25.6, -19); cc.closePath();
+    }, HB, { sh: 2.6, hl: [-15, -36, 5, 1.2] });
+    toon(c, (cc) => { if (cc.roundRect) cc.roundRect(-19, -34, 38, 9.4, 2.4); else cc.rect(-19, -34, 38, 9.4); }, banner, { sh: 1.6, lw: 1.8 });
+    if (!TV.far) {
+      // a meander band and the sun medallion
+      tLine(c, (cc) => { for (let i = 0; i < 6; i++) { const x = -16 + i * 6.4; cc.moveTo(x, -27); cc.lineTo(x, -31.4); cc.lineTo(x + 3.6, -31.4); cc.lineTo(x + 3.6, -29); } }, '#FFF2D2', 1, true);
+    }
+    toon(c, (cc) => circ(cc, 0, -29.4, 4.2), '#FFD23F', { sh: 1, lw: 1.6 });
+    toon(c, (cc) => { if (cc.roundRect) cc.roundRect(-11, -21.6, 22, 4.4, 1.4); else cc.rect(-11, -21.6, 22, 4.4); }, '#7A4A1E', { sh: 0, lw: 1.6 });
+    return null;
+  }
+  // an automaton horse from behind: rump, tail, kicking hind legs, the head and ears beyond
+  function renderToonHorse(c, f) {
+    const ph = f / 8 * TAU;
+    const bob = -Math.abs(Math.sin(ph)) * 2;
+    c.translate(0, bob);
+    // far front legs between the hind legs
+    for (const sd of [-1, 1]) {
+      const lift = Math.max(0, Math.sin(ph + (sd > 0 ? 0 : Math.PI) + 1.3));
+      tLimb(c, [sd * 3.2, -24, sd * 3.4, -12 - lift * 4, sd * 3, -4 - lift * 7], 3.2, celOf(HB));
+    }
+    // neck and the back of the head with ears; the mane down the middle
+    toon(c, (cc) => { cc.moveTo(-7.4, -42); cc.lineTo(-6, -62); cc.lineTo(6, -62); cc.lineTo(7.4, -42); cc.closePath(); }, HB, { sh: 1.6 });
+    toon(c, (cc) => ell(cc, 0, -66, 7.6, 8.4, 0), HB, { sh: 1.6, hl: [-2.8, -70, 1.8, 1.4] });
+    for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 2, -72); cc.lineTo(sd * 6.4, -82); cc.lineTo(sd * 7.2, -70); cc.closePath(); }, HB, { sh: 0.6, lw: 1.8 });
+    toon(c, (cc) => { cc.moveTo(-3, -74); cc.quadraticCurveTo(0, -79, 3, -74); cc.lineTo(2.6, -46); cc.lineTo(-2.6, -46); cc.closePath(); }, HBD, { sh: 0.8, lw: 1.6 });
+    // hind legs kicking: when a hoof is up its shoe shows
+    for (const sd of [-1, 1]) {
+      const lift = Math.max(0, Math.sin(ph + (sd > 0 ? Math.PI : 0)));
+      const hy = -3 - lift * 11;
+      tLimb(c, [sd * 8.6, -30, sd * 9.6, -16 - lift * 5, sd * 8.8, hy], 6.2, HB);
+      toon(c, (cc) => ell(cc, sd * 8.8, hy + 1, 4.2, 2.6 + lift * 0.9, 0), '#4A3020', { sh: 0, lw: 1.6 });
+      if (lift > 0.35) tLine(c, (cc) => { cc.moveTo(sd * 8.8 - 2.8, hy + 1.6); cc.quadraticCurveTo(sd * 8.8, hy - 1 - lift, sd * 8.8 + 2.8, hy + 1.6); }, '#DCD6E6', 1.3, true);
+    }
+    // rump: two lobes; rivets; the tail swishing over it
+    toon(c, (cc) => { cc.moveTo(-16.6, -27); cc.quadraticCurveTo(-19.6, -47, -8, -50); cc.quadraticCurveTo(0, -52, 8, -50); cc.quadraticCurveTo(19.6, -47, 16.6, -27); cc.quadraticCurveTo(0, -19.6, -16.6, -27); cc.closePath(); }, HB, { sh: 3.4, hl: [-9, -43, 3.6, 2.6, -0.3] });
+    if (!TV.far) {
+      tLine(c, (cc) => { cc.moveTo(0, -48); cc.lineTo(0, -33); }, celOf(tc(HB)), 1.4, true);
+      c.fillStyle = TINK; c.beginPath(); circ(c, -11, -39, 1); circ(c, 11, -39, 1); circ(c, -12, -31, 1); circ(c, 12, -31, 1); c.fill();
+    }
+    const tw = Math.sin(ph * 2) * 5;
+    toon(c, (cc) => { cc.moveTo(-3, -44); cc.quadraticCurveTo(-4 + tw * 0.5, -32, -2 + tw, -18); cc.quadraticCurveTo(tw + 1, -16, 3 + tw, -18); cc.quadraticCurveTo(3 + tw * 0.4, -32, 3, -44); cc.closePath(); }, HBD, { sh: 1.2, lw: 2 });
+    return null;
+  }
+  function drawToonVehicle(ctx, x, y, s) {
+    const t = num(s.t, 0);
+    let speed = num(s.speed, 150);
+    if (speed > 0 && speed < 40) speed *= 10;
+    const sc = num(s.scale, 1);
+    const lean = clamp(s.lean != null ? num(s.lean, 0) : num(s.tilt, 0) / 0.2, -1, 1);
+    const ps = pxScale(ctx) * sc;
+    const far = isFar(ps);
+    const b = hob(ps), mode = far ? 'f' : 'n';
+    const banner = s.banner || bannerOf(s.runnerId || s.runner || s.id || 'alkaios');
+    const flash = clamp(num(s.flash, 0), 0, 1), damage = clamp(num(s.damage, 0), 0, 1);
+    const rate = clamp(2.3 * Math.max(30, speed) / 150, 1.4, 3.3);
+    const gp = t * rate;
+    const turn = t * Math.max(30, speed) / 15;            // wheel angle (radius 15)
+    const wf = Math.floor(fract(turn / (Math.PI / 2)) * 8) % 8;
+    const sk = Math.tan(lean * 10 * Math.PI / 180);
+    const hx = lean * 8;
+    const HX = 27, HY = -50;   // the team runs ahead, either side of the driver: higher up the screen and smaller
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(sc, sc);
+    // contact shadows of the horses (core draws the car's own)
+    ctx.fillStyle = 'rgba(26,16,32,0.24)';
+    ctx.beginPath(); ell(ctx, -HX + hx, HY + 1, 10, 3, 0); ell(ctx, HX + hx, HY + 1, 10, 3, 0); ctx.fill();
+    ctx.transform(1, 0, -sk, 1, 0, 0);
+    // horses ahead (farther: higher up and smaller), the near-side one a quarter-beat behind
+    const hs = [];
+    for (const sd of [-1, 1]) {
+      const f = Math.floor(fract(gp + (sd > 0 ? 0.27 : 0)) * 8) % 8;
+      const e = sprite('toon:horse:chariot:back:gallop:' + f + ':' + b + ':' + mode, THORSE_BOX, b, (c) => withToon(mode, TOL, () => renderToonHorse(c, f)));
+      hs.push([sd, f, e]);
+    }
+    // the pole and the reins to the driver's hands
+    tInkLineCtx(ctx, (cc) => { cc.moveTo(0, -40); cc.quadraticCurveTo(hx * 0.5, -50, hx, -58); }, '#8A5A2A', 2.6);
+    tInkLineCtx(ctx, (cc) => { cc.moveTo(-HX + hx + 6, -84); cc.quadraticCurveTo(hx, -80, HX + hx - 6, -84); }, '#C9862B', 2.2);
+    for (const [sd, f, e] of hs) {
+      ctx.save(); ctx.translate(sd * HX + hx, HY); ctx.scale(0.8, 0.8);
+      blit(ctx, e, 0, 0, 1);
+      if (flash > 0) blitSil(ctx, e, 0, 0, 1, flash);
+      const bob = -Math.abs(Math.sin(f / 8 * TAU)) * 2;
+      glow(ctx, -6.6, -66 + bob, 4, '#FFB347', 0.45); glow(ctx, 6.6, -66 + bob, 4, '#FFB347', 0.45);
+      ctx.restore();
+    }
+    ctx.strokeStyle = '#4A2E18'; ctx.lineWidth = 1.1; ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (const sd of [-1, 1]) { ctx.moveTo(sd * HX + hx - sd * 4, HY - 64 * 0.8); ctx.quadraticCurveTo(sd * 12 + hx * 0.5, -70, sd * 6, -TDECK - 34); }
+    ctx.stroke();
+    // the car
+    const car = sprite('toon:car:chariot:back:wheel:' + wf + ':' + b + ':' + mode + ':' + banner, TCAR_BOX, b, (c) => withToon(mode, TOL, () => renderToonCar(c, wf, banner)));
+    blit(ctx, car, 0, 0, 1);
+    if (flash > 0) blitSil(ctx, car, 0, 0, 1, flash);
+    // the pennant on a pole at the right rear corner
+    drawToonPennant(ctx, t, banner, speed);
+    const rail = sprite('toon:car:chariot:back:rail:0:' + b + ':' + mode + ':' + banner, TRAIL_BOX, b, (c) => withToon(mode, TOL, () => renderToonRail(c, banner)));
+    blit(ctx, rail, 0, 0, 1);
+    if (flash > 0) blitSil(ctx, rail, 0, 0, 1, flash);
+    // damage: cracks, then smoke
+    if (damage > 0.25) {
+      ctx.strokeStyle = TINK; ctx.lineWidth = 1.4; ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-24, -37); ctx.lineTo(-20, -32); ctx.lineTo(-22, -28); ctx.lineTo(-17, -24);
+      if (damage > 0.5) { ctx.moveTo(26, -41); ctx.lineTo(22, -36); ctx.lineTo(25, -31); ctx.moveTo(8, -38); ctx.lineTo(11, -33); ctx.lineTo(9, -29); }
+      ctx.stroke();
+    }
+    if (damage > 0.5) {
+      for (let i = 0; i < 3; i++) {
+        const k = fract(t * 1.1 + i / 3);
+        ctx.globalAlpha = (1 - k) * 0.55 * (damage - 0.4);
+        ctx.fillStyle = '#5A5260';
+        ctx.beginPath(); circ(ctx, -14 + i * 14 + Math.sin(t * 3 + i) * 3, -40 - k * 34, 3 + k * 7); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+    // Shades: small ghosts floating beside the car
+    const shades = Array.isArray(s.shades) ? s.shades.slice(-3) : [];
+    const SP = [[-46, -2], [46, -2], [-60, 8]];
+    for (let i = 0; i < shades.length; i++) {
+      const sid = String(shades[shades.length - 1 - i]);
+      const kk = Math.floor(fract(t * 2 + i * 0.37) * 8) % 8;
+      const bs = hob(ps * 0.72);
+      const e = toonFig(sid, 'back', 'shade', kk, bs, isFar(ps * 0.72) ? 'sf' : 's');
+      ctx.save();
+      ctx.translate(SP[i][0], SP[i][1] + Math.sin(t * 2.4 + i) * 2);
+      ctx.scale(0.72, 0.72);
+      ctx.globalAlpha *= 0.55;
+      blit(ctx, e, 0, 0, 1);
+      ctx.restore();
+      glow(ctx, SP[i][0], SP[i][1] - 36, 18, '#CFEFFF', 0.18);
+    }
+    ctx.restore();
+    // dust kicked up behind the wheels (screen space of this item, unskewed)
+    ctx.save();
+    ctx.translate(x, y); ctx.scale(sc, sc);
+    for (let i = 0; i < 4; i++) {
+      const k = fract(t * 2.4 + i / 4), sd = i % 2 ? 1 : -1;
+      ctx.globalAlpha = (1 - k) * 0.26;
+      ctx.fillStyle = '#F4E2C0';
+      ctx.beginPath(); circ(ctx, sd * (32 + k * 10), -2 + k * 6 - hash(i + Math.floor(t * 2.4 + i / 4)) * 3, 2.5 + k * 6); ctx.fill();
+    }
+    ctx.restore();
+    const m = ctx.getTransform ? ctx.getTransform() : null;
+    toonVeh = m ? { a: m.a, e: m.e, f: m.f, x, y, sk, sc, b, mode, banner } : null;
+  }
+  function tInkLineCtx(ctx, draw, col, w) {
+    ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath(); draw(ctx); ctx.strokeStyle = TINK; ctx.lineWidth = w + TOL * 1.4; ctx.stroke();
+    ctx.strokeStyle = col; ctx.lineWidth = w; ctx.stroke(); ctx.restore();
+  }
+  function drawToonPennant(ctx, t, banner, speed) {
+    const px = 24, top = -106;
+    tInkLineCtx(ctx, (cc) => { cc.moveTo(px, -36); cc.lineTo(px, top); }, '#8A5A2A', 1.8);
+    const L = 26 * clamp(speed / 150, 0.7, 1.2);
+    const wv = (i) => Math.sin(t * 9 - i * 1.3) * (1.4 + i * 0.8);
+    ctx.save(); ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(px, top + 1);
+    ctx.quadraticCurveTo(px + L * 0.4, top - 1 + wv(1), px + L * 0.7, top + 1 + wv(2));
+    ctx.lineTo(px + L, top + 1 + wv(3));
+    ctx.lineTo(px + L * 0.8, top + 6.5 + wv(2.6));
+    ctx.lineTo(px + L * 0.98, top + 12 + wv(3));
+    ctx.quadraticCurveTo(px + L * 0.5, top + 12.5 + wv(1.6), px, top + 13);
+    ctx.closePath();
+    ctx.fillStyle = banner; ctx.fill();
+    ctx.strokeStyle = TINK; ctx.lineWidth = 1.8; ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.beginPath(); ell(ctx, px + L * 0.3, top + 4.5 + wv(1) * 0.6, 3.2, 1.4, 0); ctx.fill();
+    ctx.fillStyle = '#FFD23F'; ctx.strokeStyle = TINK; ctx.lineWidth = 1.2;
+    ctx.beginPath(); circ(ctx, px, top - 1.5, 2.6); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+  function drawToonCarRail(ctx, v) {
+    const e = cacheGet('toon:car:chariot:back:rail:0:' + v.b + ':' + v.mode + ':' + v.banner);
+    if (!e) return;
+    ctx.save();
+    ctx.translate(v.x, v.y);
+    ctx.scale(v.sc, v.sc);
+    if (v.sk) ctx.transform(1, 0, -v.sk, 1, 0, 0);
+    blit(ctx, e, 0, 0, 1);
+    ctx.restore();
+  }
+
+  // ---- the eight bosses from the front: mount (back layer), thrall rider, mount (front layer) -------
+  // Every mount renderer takes (c, layer, P) with P = {f (0..5 run frame), pose: 'run'|'atk'|'roar'|'air',
+  // open (jaw 0..1), bite (cerberus head −1..2), rear (warhorse)} and returns {eyes: [x, y, ...]}.
+  function tLeg(c, pts, w, col, hoof, hw) {
+    tLimb(c, pts, w, col);
+    const n = pts.length;
+    if (hoof) toon(c, (cc) => ell(cc, pts[n - 2], pts[n - 1] + 0.8, (hw || w * 0.72), w * 0.42, 0), hoof, { sh: 0, lw: 2 });
+  }
+  function runLift(P, side, off) { return P.pose === 'run' ? Math.max(0, Math.sin(P.f / 6 * TAU + (side > 0 ? 0 : Math.PI) + (off || 0))) : 0; }
+  function mouthOpen(c, x, y, w, h, teeth) {
+    toon(c, (cc) => ell(cc, x, y, w, h, 0), '#5A1424', { sh: 0, lw: 2 });
+    if (teeth && h > 2) toon(c, (cc) => {
+      for (const sd of [-1, 1]) { cc.moveTo(x + sd * w * 0.62, y - h * 0.7); cc.lineTo(x + sd * w * 0.42, y - h * 0.05); cc.lineTo(x + sd * w * 0.22, y - h * 0.82); cc.closePath(); }
+    }, '#FFF6E6', { sh: 0, lw: 1, raw: true });
+  }
+  function angryEye(c, x, y, r, sd) {
+    toon(c, (cc) => { cc.moveTo(x - r, y - r * 0.2 * sd); cc.quadraticCurveTo(x, y - r * 0.9, x + r, y + r * 0.2 * sd); cc.quadraticCurveTo(x, y + r * 0.9, x - r, y - r * 0.2 * sd); cc.closePath(); }, '#1C3A3A', { sh: 0, lw: 1.6, raw: true });
+    c.fillStyle = '#5CF2D6'; c.beginPath(); circ(c, x, y, r * 0.38); c.fill();
+  }
+  const TMOUNT = {};
+  TMOUNT.nessus = {
+    box: { x0: -64, y0: -132, w: 128, h: 140 }, seat: [21, -62], h: 116,
+    draw(c, L, P) {
+      const HORSE = '#B07E52', TORSO = '#9DB48A', BEARD = '#2A2228', REED = '#6E9F4A', RIB = '#E8E2CC';
+      if (L === 'back') {
+        for (const sd of [-1, 1]) { const l = runLift(P, sd, 1.4); tLeg(c, [sd * 19, -46, sd * 22, -24 - l * 5, sd * 21, -3 - l * 8], 7, celOf(HORSE), '#3A2A20'); }
+        toon(c, (cc) => ell(cc, 0, -52, 27, 17, 0), HORSE, { sh: 3.4, hl: [-12, -60, 5, 2] });
+        const tw = Math.sin(P.f / 6 * TAU) * 4;
+        toon(c, (cc) => { cc.moveTo(24, -58); cc.quadraticCurveTo(38, -50 + tw, 34 + tw, -28); cc.quadraticCurveTo(30, -40, 22, -52); cc.closePath(); }, '#3A2A2A', { sh: 1 });
+        return null;
+      }
+      for (const sd of [-1, 1]) { const l = runLift(P, sd); tLeg(c, [sd * 9, -44, sd * 10.4, -24 - l * 8, sd * 10, -3 - l * 13], 7.4, HORSE, '#3A2A20'); }
+      toon(c, (cc) => ell(cc, 0, -50, 17.6, 14, 0), HORSE, { sh: 3, hl: [-7, -56, 4, 2] });
+      // the man's torso, gaunt, ribs showing
+      toon(c, (cc) => { cc.moveTo(-15, -91); cc.quadraticCurveTo(-17.6, -76, -10, -60); cc.quadraticCurveTo(0, -55, 10, -60); cc.quadraticCurveTo(17.6, -76, 15, -91); cc.quadraticCurveTo(0, -95.6, -15, -91); cc.closePath(); }, TORSO, { sh: 3, hl: [-7, -84, 3, 2] });
+      if (!TV.far) tLine(c, (cc) => { for (let i = 0; i < 3; i++) { const y = -80 + i * 6; cc.moveTo(-9, y); cc.quadraticCurveTo(-4, y - 2, -1, y + 1); cc.moveTo(9, y); cc.quadraticCurveTo(4, y - 2, 1, y + 1); } }, RIB, 1.3);
+      // arms: one holds a black-tipped arrow
+      const up = P.pose === 'atk' ? 1 : 0;
+      tLimb(c, [-15, -88, -23, -74 + up * -16, -20, -62 + up * -26], 6, TORSO);
+      tLimb(c, [15, -88, 23, -74, 19, -63], 6, TORSO);
+      tInkLine(c, (cc) => { cc.moveTo(-20, -62 + up * -26); cc.lineTo(-26, -92 + up * -18); }, '#C8B48A', 1.6);
+      toon(c, (cc) => { const x = -26, y = -92 + up * -18; cc.moveTo(x, y - 5); cc.lineTo(x - 2.2, y + 1); cc.lineTo(x + 2.2, y + 1); cc.closePath(); }, '#2A1A2A', { sh: 0, lw: 1.2 });
+      // head, wild hair with reeds, beard
+      toon(c, (cc) => ell(cc, 0, -116, 12, 11, 0), '#2A2228', { sh: 1.6 });
+      toon(c, (cc) => circ(cc, 0, -104, 10), TORSO, { sh: 2, hl: [-4, -109, 2.4, 1.6] });
+      if (!TV.far) tLine(c, (cc) => { cc.moveTo(-8, -118); cc.lineTo(-13, -128); cc.moveTo(6, -119); cc.lineTo(11, -130); cc.moveTo(0, -122); cc.lineTo(1, -131); }, REED, 1.6);
+      toon(c, (cc) => { cc.moveTo(-9.4, -101); cc.quadraticCurveTo(-8, -88, 0, -84); cc.quadraticCurveTo(8, -88, 9.4, -101); cc.quadraticCurveTo(0, -96, -9.4, -101); cc.closePath(); }, BEARD, { sh: 1 });
+      if (P.open > 0) mouthOpen(c, 0, -96, 3.4, 2.6 * P.open, false);
+      angryEye(c, -4.2, -106, 2.6, 1); angryEye(c, 4.2, -106, 2.6, -1);
+      return { eyes: [-4.2, -106, 4.2, -106] };
+    }
+  };
+  TMOUNT.calydonian_boar = {
+    box: { x0: -56, y0: -96, w: 112, h: 102 }, seat: [0, -66], h: 84,
+    draw(c, L, P) {
+      const HIDE = '#86604E', BR = '#4A3430', SN = '#E0A090', TUSK = '#FFF4D6';
+      if (L === 'back') {
+        for (const sd of [-1, 1]) { const l = runLift(P, sd, 1.2); tLeg(c, [sd * 30, -36, sd * 33, -18 - l * 4, sd * 32, -3 - l * 6], 8, celOf(HIDE), '#2A1A1A'); }
+        toon(c, (cc) => ell(cc, 0, -50, 37, 25, 0), HIDE, { sh: 3.6, hl: [-16, -60, 6, 2.4, -0.2] });
+        toon(c, (cc) => { cc.moveTo(-28, -64); for (let i = 0; i <= 8; i++) { const x = -28 + i * 7; cc.lineTo(x - 3.5, -66 - (i % 2 ? 6 : 13)); cc.lineTo(x, -66); } cc.lineTo(28, -64); cc.closePath(); }, BR, { sh: 1.2 });
+        c.fillStyle = '#5CF2D6';
+        for (let i = 0; i <= 8; i++) { c.beginPath(); circ(c, -31.5 + i * 7, -66 - (i % 2 ? 6 : 13), 1.1); c.fill(); }
+        return null;
+      }
+      for (const sd of [-1, 1]) { const l = runLift(P, sd); tLeg(c, [sd * 14, -24, sd * 15.5, -12 - l * 4, sd * 15, -2.6 - l * 7], 9, HIDE, '#2A1A1A', 5); }
+      toon(c, (cc) => { cc.moveTo(-26, -58); cc.quadraticCurveTo(-35, -40, -20, -21); cc.quadraticCurveTo(0, -12, 20, -21); cc.quadraticCurveTo(35, -40, 26, -58); cc.quadraticCurveTo(0, -70, -26, -58); cc.closePath(); }, HIDE, { sh: 3.4, hl: [-12, -56, 5, 2, -0.2] });
+      for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 18, -58); cc.lineTo(sd * 34, -72); cc.lineTo(sd * 28, -52); cc.closePath(); }, HIDE, { sh: 1.2 });
+      if (P.open > 0) mouthOpen(c, 0, -16, 9, 5 * P.open, true);
+      toon(c, (cc) => ell(cc, 0, -28, 12.6, 9.4, 0), SN, { sh: 1.8, hl: [-5, -32, 3, 1.4] });
+      c.fillStyle = '#4A2020'; c.beginPath(); ell(c, -4.4, -27.6, 2, 3, 0); ell(c, 4.4, -27.6, 2, 3, 0); c.fill();
+      for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 8, -22); cc.quadraticCurveTo(sd * 24, -24, sd * 25, -46); cc.quadraticCurveTo(sd * 18, -32, sd * 10, -28); cc.closePath(); }, TUSK, { sh: 1, lw: 2 });
+      tLine(c, (cc) => { cc.moveTo(-19, -52); cc.lineTo(-7, -47); cc.moveTo(19, -52); cc.lineTo(7, -47); }, TINK, 2.4, true);
+      angryEye(c, -12.4, -44, 3.4, 1); angryEye(c, 12.4, -44, 3.4, -1);
+      return { eyes: [-12.4, -44, 12.4, -44] };
+    }
+  };
+  TMOUNT.aiaian_lion = {
+    box: { x0: -50, y0: -96, w: 100, h: 102 }, seat: [0, -72], h: 80,
+    draw(c, L, P) {
+      const COAT = '#C8A06A', MANE = '#7A4E3A', MUZ = '#F4DDB4';
+      if (L === 'back') {
+        toon(c, (cc) => ell(cc, 0, -50, 29, 21, 0), COAT, { sh: 3, hl: [-12, -58, 5, 2] });
+        const tw = Math.sin(P.f / 6 * TAU) * 6;
+        tInkLine(c, (cc) => { cc.moveTo(24, -50); cc.quadraticCurveTo(40, -58, 36 + tw, -78); }, COAT, 3);
+        toon(c, (cc) => circ(cc, 36 + tw, -80, 4.4), MANE, { sh: 1 });
+        for (const sd of [-1, 1]) { const l = runLift(P, sd, 1.3); tLeg(c, [sd * 24, -38, sd * 26, -18 - l * 4, sd * 25, -3 - l * 7], 8.4, celOf(COAT), celOf(COAT)); }
+        return null;
+      }
+      for (const sd of [-1, 1]) {
+        const l = runLift(P, sd);
+        tLeg(c, [sd * 13, -26, sd * 14, -12 - l * 4, sd * 14, -3.5 - l * 8], 10, COAT);
+        toon(c, (cc) => ell(cc, sd * 14.4, -2.6 - l * 8, 7.4, 4.6, 0), COAT, { sh: 1 });
+        if (!TV.far) tLine(c, (cc) => { cc.moveTo(sd * 14.4 - 2.4, -4 - l * 8); cc.lineTo(sd * 14.4 - 2.4, -0.8 - l * 8); cc.moveTo(sd * 14.4 + 2.4, -4 - l * 8); cc.lineTo(sd * 14.4 + 2.4, -0.8 - l * 8); }, TINK, 1.1, true);
+      }
+      toon(c, (cc) => { for (let i = 0; i < 14; i++) { const a = i / 14 * TAU; circ(cc, Math.cos(a) * 25, -46 + Math.sin(a) * 25, 8.6); } }, MANE, { sh: 2.4 });
+      if (!TV.far) { c.strokeStyle = '#5CF2D6'; c.lineWidth = 1.2; c.beginPath(); for (let i = 0; i < 14; i++) { const a = i / 14 * TAU; c.moveTo(Math.cos(a) * 30, -46 + Math.sin(a) * 30); c.lineTo(Math.cos(a) * 33.4, -46 + Math.sin(a) * 33.4); } c.stroke(); }
+      for (const sd of [-1, 1]) toon(c, (cc) => circ(cc, sd * 16, -64, 5), COAT, { sh: 1 });
+      toon(c, (cc) => ell(cc, 0, -42, 17.6, 17, 0), COAT, { sh: 2.6, hl: [-7, -50, 3.6, 2] });
+      if (P.open > 0) mouthOpen(c, 0, -28.6, 7.4, 6.4 * P.open, true);
+      for (const sd of [-1, 1]) toon(c, (cc) => ell(cc, sd * 5.2, -34, 6.6, 5.2, 0), MUZ, { sh: 1 });
+      toon(c, (cc) => { cc.moveTo(-4, -41); cc.lineTo(4, -41); cc.lineTo(0, -36.4); cc.closePath(); }, '#3A2020', { sh: 0, lw: 1.4 });
+      tLine(c, (cc) => { cc.moveTo(-13, -51); cc.lineTo(-3.4, -48); cc.moveTo(13, -51); cc.lineTo(3.4, -48); }, TINK, 2, true);
+      angryEye(c, -8, -46, 3, 1); angryEye(c, 8, -46, 3, -1);
+      return { eyes: [-8, -46, 8, -46] };
+    }
+  };
+  TMOUNT.amazon_warhorse = {
+    box: { x0: -50, y0: -112, w: 100, h: 118 }, seat: [0, -76], h: 96,
+    draw(c, L, P) {
+      const COAT = '#8E8EA8', MANE = '#F2F6FC', CH = '#E0B050', CREST = '#E0303A';
+      const rr = P.rear ? 1 : 0;
+      if (L === 'back') {
+        toon(c, (cc) => ell(cc, 0, -58 - rr * 6, 22, 20, 0), COAT, { sh: 3, hl: [-9, -66, 4, 2] });
+        for (const sd of [-1, 1]) tLeg(c, [sd * 17, -44, sd * 19, -22, sd * 18, -3], 6.4, celOf(COAT), '#2A2A3A');
+        return null;
+      }
+      c.save(); c.translate(0, -rr * 8);
+      for (const sd of [-1, 1]) {
+        const l = rr ? 1 : runLift(P, sd);
+        const kneeY = rr ? -40 : -24 - l * 8, hoofY = rr ? -44 : -3 - l * 13, kx = rr ? sd * 15 : sd * 10.4;
+        tLeg(c, [sd * 9, -46, kx, kneeY, sd * (rr ? 12 : 10), hoofY + (rr ? 8 : 0)], 6.8, COAT, '#2A2A3A');
+        toon(c, (cc) => ell(cc, sd * (rr ? 12 : 10), hoofY + (rr ? 8 : 0) - 3, 4.4, 2.6, 0), MANE, { sh: 0, lw: 1.4 });
+      }
+      toon(c, (cc) => ell(cc, 0, -50, 17, 14, 0), COAT, { sh: 3, hl: [-7, -56, 3.6, 2] });
+      c.save(); c.translate(0, -44); c.scale(1.32, 1.32); c.translate(0, 44);
+      toon(c, (cc) => { cc.moveTo(-8, -70); cc.quadraticCurveTo(-11, -60, -8, -44); cc.quadraticCurveTo(-7, -30, 0, -29); cc.quadraticCurveTo(7, -30, 8, -44); cc.quadraticCurveTo(11, -60, 8, -70); cc.quadraticCurveTo(0, -74, -8, -70); cc.closePath(); }, COAT, { sh: 2.4, hl: [-4, -62, 1.6, 4] });
+      toon(c, (cc) => ell(cc, 0, -33.4, 6.6, 4.6, 0), '#5A5A70', { sh: 1 });
+      c.fillStyle = '#1A1020'; c.beginPath(); ell(c, -2.6, -32.6, 1.2, 1.8, 0); ell(c, 2.6, -32.6, 1.2, 1.8, 0); c.fill();
+      if (P.open > 0) mouthOpen(c, 0, -28.6, 4.2, 2.6 * P.open, true);
+      toon(c, (cc) => { cc.moveTo(-6.4, -68); cc.lineTo(6.4, -68); cc.lineTo(4, -50); cc.lineTo(0, -44); cc.lineTo(-4, -50); cc.closePath(); }, CH, { sh: 1.4, hl: [-2.4, -62, 1, 3] });
+      toon(c, (cc) => circ(cc, 0, -60, 1.8), '#5CF2D6', { sh: 0, lw: 1, raw: true });
+      for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 3, -70); cc.lineTo(sd * 7.6, -80); cc.lineTo(sd * 8.6, -67); cc.closePath(); }, COAT, { sh: 0.6, lw: 2 });
+      toon(c, (cc) => { cc.moveTo(-3, -72); cc.quadraticCurveTo(-8, -90, 0, -92); cc.quadraticCurveTo(8, -90, 3, -72); cc.closePath(); }, CREST, { sh: 1.4 });
+      toon(c, (cc) => { cc.moveTo(-8, -66); cc.lineTo(-11, -56); cc.lineTo(-7, -58); cc.lineTo(-10, -48); cc.lineTo(-6, -54); cc.closePath(); }, MANE, { sh: 0.6, lw: 1.6 });
+      angryEye(c, -8.8, -58, 2.6, 1); angryEye(c, 8.8, -58, 2.6, -1);
+      c.restore();
+      c.restore();
+      const ey = -44 + (-58 + 44) * 1.32 - rr * 8;
+      return { eyes: [-8.8 * 1.32, ey, 8.8 * 1.32, ey] };
+    }
+  };
+  TMOUNT.minotaur = {
+    box: { x0: -56, y0: -156, w: 112, h: 162 }, seat: [-27, -101], h: 150, riderOver: true,
+    draw(c, L, P) {
+      const HIDE = '#8A5A44', MUZ = '#D8A888', HORN = '#F4E8CC', CL = '#3E6FC0';
+      if (L === 'back') return null;
+      const ch = P.pose === 'atk' ? 1 : 0;
+      for (const sd of [-1, 1]) {
+        const l = runLift(P, sd);
+        tLeg(c, [sd * 12, -52, sd * 14, -28 - l * 8, sd * 13, -4 - l * 10], 13, HIDE, '#2A1A1A', 7.6);
+      }
+      toon(c, (cc) => { cc.moveTo(-17, -58); cc.lineTo(17, -58); cc.lineTo(12, -34); cc.lineTo(-12, -34); cc.closePath(); }, CL, { sh: 2 });
+      toon(c, (cc) => { cc.moveTo(-30, -100); cc.quadraticCurveTo(-34, -80, -16, -58); cc.lineTo(16, -58); cc.quadraticCurveTo(34, -80, 30, -100); cc.quadraticCurveTo(0, -108, -30, -100); cc.closePath(); }, HIDE, { sh: 3.6, hl: [-14, -92, 5, 2.4, -0.3] });
+      if (!TV.far) tLine(c, (cc) => { cc.moveTo(-18, -88); cc.quadraticCurveTo(-8, -82, 0, -88); cc.quadraticCurveTo(8, -82, 18, -88); cc.moveTo(0, -86); cc.lineTo(0, -64); cc.moveTo(-7, -76); cc.lineTo(7, -76); cc.moveTo(-6, -68); cc.lineTo(6, -68); }, celOf(HIDE), 1.6, true);
+      toon(c, (cc) => { if (cc.roundRect) cc.roundRect(-17, -61, 34, 5, 2); else cc.rect(-17, -61, 34, 5); }, '#E0B050', { sh: 0, lw: 1.8 });
+      for (const sd of [-1, 1]) {
+        const up = ch ? -22 : 0;
+        tLimb(c, [sd * 28, -96, sd * 37, -74 + up * 0.5, sd * 33, -56 + up], 12, HIDE);
+        toon(c, (cc) => circ(cc, sd * 33, -54 + up, 7.4), HIDE, { sh: 1.4 });
+      }
+      c.save(); c.translate(0, ch * 8);
+      for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 13, -122); cc.quadraticCurveTo(sd * 36, -124, sd * 38, -146); cc.quadraticCurveTo(sd * 30, -132, sd * 14, -130); cc.closePath(); }, HORN, { sh: 1.4 });
+      for (const sd of [-1, 1]) toon(c, (cc) => ell(cc, sd * 20, -114, 7, 3.2, sd * 0.3), HIDE, { sh: 0.8 });
+      toon(c, (cc) => { cc.moveTo(-17, -118); cc.quadraticCurveTo(-18, -131, 0, -131); cc.quadraticCurveTo(18, -131, 17, -118); cc.quadraticCurveTo(14, -100, 8, -94); cc.lineTo(-8, -94); cc.quadraticCurveTo(-14, -100, -17, -118); cc.closePath(); }, HIDE, { sh: 2.6, hl: [-7, -124, 3.4, 1.6] });
+      toon(c, (cc) => ell(cc, 0, -97, 11.4, 8, 0), MUZ, { sh: 1.4 });
+      c.fillStyle = '#3A1A1A'; c.beginPath(); ell(c, -4, -98, 1.8, 2.6, 0); ell(c, 4, -98, 1.8, 2.6, 0); c.fill();
+      if (P.open > 0) mouthOpen(c, 0, -92, 5, 2.4 * P.open, false);
+      tInkLine(c, (cc) => { cc.arc(0, -92.6, 4.4, 0.2, Math.PI - 0.2); }, '#5CF2D6', 1.6);
+      tLine(c, (cc) => { cc.moveTo(-13, -119); cc.lineTo(-4, -114); cc.moveTo(13, -119); cc.lineTo(4, -114); }, TINK, 2.4, true);
+      angryEye(c, -8, -112, 3, 1); angryEye(c, 8, -112, 3, -1);
+      c.restore();
+      return { eyes: [-8, -112 + ch * 8, 8, -112 + ch * 8] };
+    }
+  };
+  TMOUNT.pithos_of_ills = {
+    box: { x0: -56, y0: -116, w: 112, h: 122 }, seat: [0, -104], h: 108, riderOver: true,
+    draw(c, L, P) {
+      const TERRA = '#D2693A', BAND = '#2A1A20', LEGS = '#5A4A70';
+      const ph = P.f / 6 * TAU;
+      if (L === 'back') {
+        for (const sd of [-1, 1]) { const l = Math.max(0, Math.sin(ph + (sd > 0 ? 1.6 : 4.7))); tLimb(c, [sd * 18, -44, sd * 44, -62 - l * 4, sd * 48, -3 - l * 6], 4, celOf(LEGS)); }
+        return null;
+      }
+      for (const sd of [-1, 1]) {
+        const l = Math.max(0, Math.sin(ph + (sd > 0 ? 0 : Math.PI)));
+        tLimb(c, [sd * 24, -34, sd * 40, -46 - l * 4, sd * 41, -3 - l * 8], 4.6, LEGS);
+        const l2 = Math.max(0, Math.sin(ph + (sd > 0 ? Math.PI : 0)));
+        tLimb(c, [sd * 10, -26, sd * 19, -18 - l2 * 3, sd * 21, -3 - l2 * 6], 4.6, LEGS);
+      }
+      toon(c, (cc) => { cc.moveTo(-16, -98); cc.quadraticCurveTo(-35, -92, -35, -64); cc.quadraticCurveTo(-35, -32, -16, -22); cc.quadraticCurveTo(0, -16, 16, -22); cc.quadraticCurveTo(35, -32, 35, -64); cc.quadraticCurveTo(35, -92, 16, -98); cc.closePath(); }, TERRA, { sh: 4, hl: [-16, -78, 4, 9, 0.2] });
+      for (const sd of [-1, 1]) tInkLine(c, (cc) => { cc.moveTo(sd * 30, -86); cc.quadraticCurveTo(sd * 44, -86, sd * 33, -70); }, TERRA, 3);
+      tInkLine(c, (cc) => { cc.moveTo(-31, -80); cc.quadraticCurveTo(0, -75, 31, -80); }, BAND, 3.4);
+      tInkLine(c, (cc) => { cc.moveTo(-32, -38); cc.quadraticCurveTo(0, -33, 32, -38); }, BAND, 3.4);
+      if (!TV.far) tLine(c, (cc) => { for (let i = 0; i < 8; i++) { const x = -26 + i * 7; cc.moveTo(x, -37); cc.lineTo(x, -40); cc.lineTo(x + 3.4, -40); } }, '#FFC89A', 1, true);
+      // the cracks the Ills glow through, and a jagged grin
+      tLine(c, (cc) => { cc.moveTo(-26, -62); cc.lineTo(-20, -58); cc.lineTo(-23, -52); cc.lineTo(-17, -48); cc.moveTo(22, -70); cc.lineTo(17, -64); cc.lineTo(23, -58); }, '#5CF2D6', 1.8, true);
+      toon(c, (cc) => { cc.moveTo(-10, -52); cc.lineTo(-6, -48 - P.open * 4); cc.lineTo(-2, -52); cc.lineTo(2, -48 - P.open * 4); cc.lineTo(6, -52); cc.lineTo(10, -48 - P.open * 4); cc.lineTo(10, -46 + P.open * 3); cc.lineTo(-10, -46 + P.open * 3); cc.closePath(); }, '#1C3A3A', { sh: 0, lw: 1.6, raw: true });
+      angryEye(c, -10, -64, 3.4, 1); angryEye(c, 10, -64, 3.4, -1);
+      toon(c, (cc) => ell(cc, 0, -100, 18, 5, 0), TERRA, { sh: 1 });
+      toon(c, (cc) => ell(cc, 0, -103, 15, 5.4, 0), '#B0502A', { sh: 1.4, hl: [-6, -105, 3, 1] });
+      toon(c, (cc) => circ(cc, 0, -108, 2.6), BAND, { sh: 0, lw: 1.4 });
+      return { eyes: [-10, -64, 10, -64] };
+    }
+  };
+  function dogHead(c, x, y, s, open, BODY, MUZ) {
+    for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(x + sd * 4 * s, y - 9 * s); cc.lineTo(x + sd * 11 * s, y - 22 * s); cc.lineTo(x + sd * 12 * s, y - 6 * s); cc.closePath(); }, BODY, { sh: 1 });
+    toon(c, (cc) => ell(cc, x, y, 12.6 * s, 11.6 * s, 0), BODY, { sh: 2.4, hl: [x - 5 * s, y - 5 * s, 2.6 * s, 1.6 * s] });
+    if (open > 0) mouthOpen(c, x, y + 12 * s, 6.6 * s, 6 * s * open, true);
+    toon(c, (cc) => ell(cc, x, y + 6 * s, 8 * s, 6.2 * s, 0), MUZ, { sh: 1.2 });
+    toon(c, (cc) => ell(cc, x, y + 3 * s, 3.4 * s, 2.4 * s, 0), '#1A1020', { sh: 0, lw: 1 });
+    tLine(c, (cc) => { cc.moveTo(x - 8 * s, y - 7 * s); cc.lineTo(x - 2 * s, y - 4 * s); cc.moveTo(x + 8 * s, y - 7 * s); cc.lineTo(x + 2 * s, y - 4 * s); }, TINK, 1.8 * s, true);
+    angryEye(c, x - 5 * s, y - 2 * s, 2.4 * s, 1); angryEye(c, x + 5 * s, y - 2 * s, 2.4 * s, -1);
+    toon(c, (cc) => {
+      if (cc.roundRect) cc.roundRect(x - 11 * s, y + 13 * s, 22 * s, 4 * s, 2 * s); else cc.rect(x - 11 * s, y + 13 * s, 22 * s, 4 * s);
+      for (let i = 0; i < 4; i++) { const xx = x - 8 * s + i * 5.4 * s; cc.moveTo(xx - 1.4 * s, y + 17 * s); cc.lineTo(xx, y + 20.6 * s); cc.lineTo(xx + 1.4 * s, y + 17 * s); }
+    }, '#E0B050', { sh: 0, lw: 1.4 });
+  }
+  TMOUNT.cerberus = {
+    box: { x0: -64, y0: -104, w: 128, h: 110 }, seat: [0, -80], h: 92,
+    draw(c, L, P) {
+      const BODY = '#5E4E78', MUZ = '#9A8AB4';
+      if (L === 'back') {
+        for (const sd of [-1, 1]) { const l = runLift(P, sd, 1.4); tLeg(c, [sd * 34, -40, sd * 37, -20 - l * 4, sd * 36, -3 - l * 7], 8.6, celOf(BODY), '#2A2238'); }
+        toon(c, (cc) => ell(cc, 0, -58, 41, 24, 0), BODY, { sh: 3.6, hl: [-16, -68, 6, 2.4, -0.2] });
+        toon(c, (cc) => { cc.moveTo(-30, -72); for (let i = 0; i <= 10; i++) { const x = -30 + i * 6; cc.lineTo(x - 3, -78 - (i % 2 ? 5 : 10)); cc.lineTo(x, -76); } cc.lineTo(30, -72); cc.closePath(); }, '#3E7A6A', { sh: 1 });
+        const tw = Math.sin(P.f / 6 * TAU) * 5;
+        tInkLine(c, (cc) => { cc.moveTo(34, -60); cc.quadraticCurveTo(54, -62, 48 + tw, -84); }, '#3E8A4A', 3.4);
+        toon(c, (cc) => ell(cc, 48 + tw, -87, 4.4, 3.4, -0.3), '#3E8A4A', { sh: 0.8 });
+        return null;
+      }
+      for (const sd of [-1, 1]) {
+        const l = runLift(P, sd);
+        tLeg(c, [sd * 12, -40, sd * 13, -20 - l * 4, sd * 13, -3.4 - l * 8], 10, BODY);
+        toon(c, (cc) => ell(cc, sd * 13.4, -2.6 - l * 8, 7, 4.2, 0), BODY, { sh: 1 });
+      }
+      toon(c, (cc) => ell(cc, 0, -46, 20, 16, 0), BODY, { sh: 3 });
+      const HP = [[-31, -55], [31, -55], [0, -60]];
+      const E = [];
+      for (let i = 0; i < 3; i++) {
+        const bi = i === 2 ? 1 : i === 0 ? 0 : 2;
+        const lunge = P.bite === bi ? 1 : 0;
+        const s = 0.95 + lunge * 0.22, x = HP[i][0] * (1 - lunge * 0.15), y = HP[i][1] + lunge * 6;
+        dogHead(c, x, y, s, Math.max(P.open, lunge), BODY, MUZ);
+        E.push(x - 5 * s, y - 2 * s, x + 5 * s, y - 2 * s);
+      }
+      return { eyes: E };
+    }
+  };
+  TMOUNT.generic = {
+    box: { x0: -40, y0: -88, w: 80, h: 94 }, seat: [0, -60], h: 64,
+    draw(c, L, P) {
+      if (L === 'back') return null;
+      const col = '#7A6A9A';
+      toon(c, (cc) => { cc.moveTo(-22, -10); cc.lineTo(-22, -50); cc.arc(0, -50, 22, Math.PI, 0); cc.lineTo(22, -10); cc.arc(0, -10, 22, 0, Math.PI); cc.closePath(); }, col, { sh: 3.4, hl: [-9, -58, 4, 3] });
+      angryEye(c, -8, -48, 3.4, 1); angryEye(c, 8, -48, 3.4, -1);
+      return { eyes: [-8, -48, 8, -48] };
+    }
+  };
+  // the Drakon of Colchis: wings folded on the ground, spread wide in the air (the most epic silhouette)
+  TMOUNT.colchian_drakon = {
+    box: { x0: -170, y0: -176, w: 340, h: 196 }, seat: [25, -80], h: 160,
+    draw(c, L, P) {
+      const SC = '#3F8A72', BELLY = '#C8D89A', MEM = '#8A5AC8', HORN = '#F4E8CC';
+      const air = P.pose === 'air';
+      const ph = P.f / 6 * TAU, flap = air ? Math.sin(ph) * 26 : Math.sin(ph) * 3;
+      if (L === 'back') {
+        for (const sd of [-1, 1]) {
+          const sx = sd * 22, sy = -72;
+          const el = air ? [sd * 74, -118 + flap] : [sd * 46, -116 + flap];
+          const tip = air ? [sd * 158, -94 + flap * 1.6] : [sd * 60, -84 + flap];
+          const sc = air ? [[sd * 132, -58 + flap * 0.8], [sd * 100, -66 + flap * 0.5], [sd * 66, -58 + flap * 0.3], [sd * 34, -54]] : [[sd * 50, -60], [sd * 40, -54], [sd * 30, -52]];
+          toon(c, (cc) => {
+            cc.moveTo(sx, sy); cc.lineTo(el[0], el[1]); cc.lineTo(tip[0], tip[1]);
+            let px = tip[0], py = tip[1];
+            for (const q of sc) { cc.quadraticCurveTo((px + q[0]) / 2, (py + q[1]) / 2 - 7, q[0], q[1]); px = q[0]; py = q[1]; }
+            cc.closePath();
+          }, MEM, { sh: 3, hl: [sd * (air ? 70 : 38), -96 + flap * 0.7, 6, 2, sd * 0.3] });
+          if (!TV.far) tLine(c, (cc) => { for (const q of sc) { cc.moveTo(el[0], el[1]); cc.lineTo(q[0], q[1]); } }, '#5CF2D6', 1.2, true);
+          tInkLine(c, (cc) => { cc.moveTo(sx, sy); cc.lineTo(el[0], el[1]); cc.lineTo(tip[0], tip[1]); }, SC, 4.4);
+          toon(c, (cc) => { cc.moveTo(el[0], el[1]); cc.lineTo(el[0] + sd * 3, el[1] - 9); cc.lineTo(el[0] + sd * 6, el[1] + 1); cc.closePath(); }, HORN, { sh: 0, lw: 1.6 });
+        }
+        const tw = Math.sin(ph) * 6;
+        tInkLine(c, (cc) => { cc.moveTo(-20, -34); cc.quadraticCurveTo(-56, -30 + (air ? 30 : 0), -70 + tw, air ? 8 : -8); }, SC, 9);
+        toon(c, (cc) => { const x = -72 + tw, y = air ? 10 : -8; cc.moveTo(x + 4, y - 4); cc.lineTo(x - 9, y - 9); cc.lineTo(x - 5, y + 2); cc.lineTo(x - 10, y + 9); cc.closePath(); }, SC, { sh: 0.8 });
+        for (const sd of [-1, 1]) {
+          if (air) tLeg(c, [sd * 26, -40, sd * 32, -28, sd * 26, -18], 10, celOf(SC), HORN, 4);
+          else { const l = runLift(P, sd, 1.4); tLeg(c, [sd * 28, -40, sd * 34, -20 - l * 4, sd * 32, -3 - l * 6], 11, celOf(SC), HORN, 5); }
+        }
+        toon(c, (cc) => ell(cc, 0, -52, 34, 28, 0), SC, { sh: 4, hl: [-14, -66, 6, 3, -0.2] });
+        return null;
+      }
+      for (const sd of [-1, 1]) {
+        if (air) tLeg(c, [sd * 15, -46, sd * 20, -36, sd * 15, -26], 8, SC, HORN, 3.4);
+        else { const l = runLift(P, sd); tLeg(c, [sd * 16, -46, sd * 20, -24 - l * 6, sd * 18, -3 - l * 9], 9, SC, HORN, 4.4); }
+      }
+      toon(c, (cc) => ell(cc, 0, -46, 20, 19, 0), BELLY, { sh: 2.4 });
+      if (!TV.far) tLine(c, (cc) => { for (let i = 0; i < 4; i++) { cc.moveTo(-14 + i, -56 + i * 6); cc.quadraticCurveTo(0, -53 + i * 6, 14 - i, -56 + i * 6); } }, celOf(BELLY), 1.3, true);
+      // the neck rising to a head that faces the runner
+      const nx = Math.sin(ph) * 2.4;
+      tLimb(c, [0, -62, nx * 0.5, -86, nx, -110], 17, SC);
+      tLine(c, (cc) => { cc.moveTo(0, -64); cc.lineTo(nx * 0.5, -86); cc.lineTo(nx, -106); }, BELLY, 7);
+      c.save(); c.translate(nx, 0);
+      for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 9, -136); cc.quadraticCurveTo(sd * 26, -142, sd * 28, -164); cc.quadraticCurveTo(sd * 20, -150, sd * 6, -142); cc.closePath(); }, HORN, { sh: 1.2 });
+      toon(c, (cc) => ell(cc, 0, -128, 16, 13.4, 0), SC, { sh: 2.6, hl: [-6, -134, 3.4, 1.8] });
+      if (P.open > 0) { mouthOpen(c, 0, -110, 9, 6.4 * P.open, true); }
+      toon(c, (cc) => { if (cc.roundRect) cc.roundRect(-10, -124, 20, 14, 5); else cc.rect(-10, -124, 20, 14); }, SC, { sh: 1.4 });
+      c.fillStyle = '#1A1020'; c.beginPath(); ell(c, -4, -114.6, 1.6, 1.2, 0); ell(c, 4, -114.6, 1.6, 1.2, 0); c.fill();
+      for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 13, -132); cc.lineTo(sd * 20, -128); cc.lineTo(sd * 15, -124); cc.closePath(); }, HORN, { sh: 0, lw: 1.4 });
+      tLine(c, (cc) => { cc.moveTo(-14, -138); cc.lineTo(-4, -133); cc.moveTo(14, -138); cc.lineTo(4, -133); }, TINK, 2.4, true);
+      angryEye(c, -8.6, -131, 3, 1); angryEye(c, 8.6, -131, 3, -1);
+      c.restore();
+      return { eyes: [nx - 8.6, -131, nx + 8.6, -131], throat: [nx, -110] };
+    }
+  };
+  const BOSS_PH = new WeakMap();
+  function mountSprite(mid, MT, layer, pose, f, extraKey, b, mode, P) {
+    const key = 'toon:boss:' + mid + ':front:' + layer + ':' + pose + extraKey + ':' + f + ':' + b + ':' + mode;
+    return sprite(key, MT.box, b, (c) => withToon(mode, TOL_BOSS, () => MT.draw(c, layer, P)));
+  }
+  function drawToonBoss(ctx, bossId, x, y, s) {
+    const id = String(bossId || 'unknown');
+    const mid = mountIdOf(id);
+    const MT = TMOUNT[mid] || TMOUNT.generic;
+    const t = num(s.t, 0);
+    const thrall = clamp(num(s.thrall, 1), 0, 1);
+    const gone = clamp(num(s.mountGone, 0), 0, 1);
+    const flash = clamp(num(s.flash, 0), 0, 1);
+    const att = s.attack || null, at = clamp(num(s.attackT, 0), 0, 1), tel = clamp(num(s.telegraph, 0), 0, 1);
+    const sc = num(s.scale, 1);
+    // a phase change plays the roar pose for 0.9 s
+    let roar = false;
+    if (s && typeof s === 'object') {
+      let r = BOSS_PH.get(s);
+      if (!r) { r = { ph: s.phase, t: -9 }; BOSS_PH.set(s, r); }
+      if (s.phase !== r.ph) { r.ph = s.phase; r.t = t; }
+      roar = t >= r.t && t - r.t < 0.9;
+    }
+    const air = mid === 'colchian_drakon' && num(s.airborne, 0) > 0.5;
+    const mp = mountPoseFor(mid, att, at, tel);
+    const P = { f: 0, pose: 'run', open: 0, bite: -1, rear: 0 };
+    let rate = 1.4, lunge = 0;
+    if (air) { P.pose = 'air'; rate = 1.6; }
+    if (mp === 'charge') rate = 2.3;
+    if (mp === 'rear') { P.rear = 1; P.pose = 'atk'; P.open = 1; }
+    else if (mp && /^bite/.test(mp)) { P.bite = +mp.slice(4) || 0; P.pose = air ? 'air' : 'atk'; }
+    else if (mp === 'lunge' || mp === 'leap' || mp === 'stomp' || mp === 'shout' || mp === 'howl') { P.pose = air ? 'air' : 'atk'; P.open = 1; lunge = 1; }
+    else if (att && tel <= 0 && at < 0.55) { P.open = mid === 'minotaur' ? 0.6 : 1; if (!air) P.pose = 'atk'; }
+    if (roar) { P.open = 1; if (!air) P.pose = 'atk'; }
+    if (P.pose === 'run' || P.pose === 'air') P.f = Math.floor(fract(t * rate) * 6) % 6;
+    else P.f = Math.floor(fract(t * 8) * 2) % 2;
+    if (P.pose === 'atk' && mid === 'minotaur' && (mp === 'charge' || att === 'horn_charge')) P.open = 0.4;
+    const ps = pxScale(ctx) * sc;
+    const far = isFar(ps);
+    const b = hob(ps);
+    const mmode = far ? 'f' : 'n';
+    const xk = (P.open ? ':o' + P.open : '') + (P.bite >= 0 ? ':b' + P.bite : '') + (P.rear ? ':r' : '') + (P.pose === 'atk' && mid === 'minotaur' ? ':c' : '');
+    // the rider: thrall pose from the boss state
+    let ranim = 'ride', rk = Math.floor(fract(t * 2) * 8) % 8;
+    if (tel > 0) { ranim = 'ability'; rk = 1 + (Math.floor(t * 6) % 2); }
+    else if (att && at < 0.9) { ranim = 'attack'; rk = Math.min(3, Math.floor(at * 4)); }
+    else if (roar) { ranim = 'ability'; rk = 2; }
+    const showRider = s.rider !== false && TOON[id] !== undefined;
+    // the defeat: flee down the road (away, shrinking) or crumble into the ground
+    let fx = 0, fy = 0, fs = 1, fa = 1, sink = 0;
+    const crumble = mid === 'nessus' || mid === 'pithos_of_ills';
+    if (gone > 0) {
+      if (crumble) { sink = ease(gone) * MT.h * 1.05; fa = 1 - seg(gone, 0.85, 1); }
+      else { const u = ease(gone); fy = -u * 110; fs = 1 - 0.74 * u; fa = 1 - seg(gone, 0.75, 1); }
+    }
+    const lean = clamp(s.lean != null ? num(s.lean, 0) : num(s.vx, 0) / 300, -1, 1);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(sc, sc);
+    if (gone >= 1) { ctx.restore(); return; }
+    if (gone > 0) { dustPuffs(ctx, t, gone, MT.h, crumble); }
+    ctx.translate(fx, fy);
+    ctx.scale(fs, fs);
+    // the dark thrall aura behind the pair
+    if (thrall > 0.01) {
+      const p = 0.5 + 0.5 * Math.sin(t * 3);
+      glow(ctx, 0, -MT.h * 0.55, MT.h * (0.85 + p * 0.06), '#7B3FF2', 0.32 * thrall * fa);
+    }
+    ctx.globalAlpha *= fa;
+    if (sink > 0) { ctx.beginPath(); ctx.rect(-400, -400, 800, 400); ctx.clip(); ctx.translate(0, sink); }
+    if (lean) ctx.transform(1, 0, -lean * 0.12, 1, 0, 0);
+    // wind-up: a crouch (−10% height) and the eyes flare; an attack lunges forward a little
+    const tremble = tel > 0 ? Math.sin(t * 60) * 0.6 : 0;
+    ctx.translate(tremble, 0);
+    if (tel > 0) ctx.scale(1 + 0.05 * tel, 1 - 0.1 * tel);
+    else if (lunge || (P.pose === 'atk' && !P.rear)) ctx.scale(1.05, 1.03);
+    const back = mountSprite(mid, MT, 'back', P.pose, P.f, xk, b, mmode, P);
+    const front = mountSprite(mid, MT, 'front', P.pose, P.f, xk, b, mmode, P);
+    const flashOver = (e, layer) => {
+      if (flash <= 0.01) return;
+      const ew = layer ? mountSprite(mid, MT, layer, P.pose, P.f, xk, b, far ? 'wf' : 'w', P) : e;
+      const ga = ctx.globalAlpha; ctx.globalAlpha = ga * flash; blit(ctx, ew, 0, 0, 1); ctx.globalAlpha = ga;
+    };
+    blit(ctx, back, 0, 0, 1);
+    flashOver(back, 'back');
+    const drawRider = () => {
+      if (!showRider) return;
+      const D = TOON[id];
+      ctx.save();
+      ctx.translate(MT.seat[0], MT.seat[1] + 25 * D.h);
+      const rb = hob(ps * fs);
+      const en = toonFig(id, 'front', ranim, rk, rb, far ? 'f' : 'n', true);
+      blit(ctx, en, 0, 0, 1);
+      if (thrall > 0.01) {
+        const et = toonFig(id, 'front', ranim, rk, rb, far ? 'tf' : 't', true);
+        const ga = ctx.globalAlpha;
+        ctx.globalAlpha = ga * thrall;
+        blit(ctx, et, 0, 0, 1);
+        ctx.globalAlpha = ga;
+        const E = et.extra && et.extra.eyes;
+        if (E) for (let i = 0; i < E.length; i += 2) glow(ctx, E[i], E[i + 1], 6 + tel * 4, TEAL, thrall);
+        // the thread to the Underworld, faint
+        if (!far) { ctx.strokeStyle = 'rgba(92,242,214,' + (0.35 * thrall) + ')'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, -96); ctx.lineTo(0, -400); ctx.stroke(); }
+      }
+      if (flash > 0.01) flashOver(toonFig(id, 'front', ranim, rk, rb, far ? 'wf' : 'w', true), null);
+      ctx.restore();
+    };
+    if (!MT.riderOver) drawRider();
+    blit(ctx, front, 0, 0, 1);
+    flashOver(front, 'front');
+    if (MT.riderOver) drawRider();
+    // mount eyes: teal soulfire while in thrall, flaring on the wind-up; the drakon's throat glows when it opens
+    const E = front.extra && front.extra.eyes;
+    if (E) {
+      const ea = Math.max(thrall, 0.25), er = (5 + tel * 6) * (mid === 'colchian_drakon' ? 1.3 : 1);
+      const col = thrall > 0.5 ? TEAL : '#FFD54A';
+      for (let i = 0; i < E.length; i += 2) glow(ctx, E[i], E[i + 1], er, col, ea * (0.7 + 0.3 * tel));
+    }
+    const th = front.extra && front.extra.throat;
+    if (th && P.open > 0) glow(ctx, th[0], th[1], 16, '#5CF2D6', 0.6);
+    if (s.enraged) glow(ctx, 0, -MT.h * 0.5, MT.h * 0.7, '#FF2E88', 0.12 + 0.08 * Math.sin(t * 10));
+    ctx.restore();
+  }
+  function dustPuffs(ctx, t, u, h, crumble) {
+    for (let i = 0; i < 7; i++) {
+      const k = fract(u * 3 + i / 7);
+      ctx.globalAlpha = (1 - k) * 0.6 * (1 - u * 0.6);
+      ctx.fillStyle = crumble ? (i % 2 ? '#C8643A' : '#E8D8B8') : '#F4D8A8';
+      const x = (i - 3) * h * 0.18 + Math.sin(i * 7.1) * 6;
+      ctx.beginPath(); circ(ctx, x, -k * h * 0.4, 5 + k * h * 0.12); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ---- the betrayal, staged from behind (RESTYLE §2.5) ---------------------------------------------
+  // drawBetrayal(ctx, moveId, victimId, 0, 0, t01, {view:'back', k}) at the chariot's projected point.
+  // Core draws the betrayer (drawRunner anim 'betray') at +18 u lateral; here: the victim on the deck,
+  // the props, and the car's rear panel. A victim leaving the car falls TOWARD the camera: down the
+  // screen and scaled up 1 → 1.8 while rotating, then gone off the bottom.
+  const TBETRAY_DX = 18;
+  function toonFigAt(ctx, id, view, anim, k, x, y, o) {
+    o = o || T0;
+    const ps = pxScale(ctx) * num(o.s, 1);
+    const far = isFar(ps);
+    const mode = o.mode ? o.mode + (far && (o.mode === 't' || o.mode === 's') ? 'f' : '') : (far ? 'f' : 'n');
+    const e = toonFig(id, view, anim, k, hob(ps), MODE_FLAGS[mode] ? mode : (far ? 'f' : 'n'));
+    ctx.save();
+    ctx.translate(x, y);
+    if (o.rot) ctx.rotate(o.rot);
+    ctx.scale(num(o.s, 1) * num(o.sx, 1), num(o.s, 1) * num(o.sy, 1));
+    ctx.globalAlpha *= clamp(num(o.a, 1), 0, 1);
+    blit(ctx, e, 0, 0, 1);
+    if (o.flash > 0) blitSil(ctx, e, 0, 0, 1, o.flash);
+    ctx.restore();
+    return e;
+  }
+  function towardCamera(u) {
+    return { dy: u * u * 150, s: 1 + 0.8 * ease(u), rot: u * 2.2, a: 1 - seg(u, 0.75, 1) };
+  }
+  function goldApple(ctx, x, y, s) {
+    ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+    withToon('n', 1.6, () => {
+      toon(ctx, (cc) => circ(cc, 0, 0, 5.2), '#FFC83D', { sh: 1.4, hl: [-1.8, -1.8, 1.4, 1] });
+      toon(ctx, (cc) => ell(cc, 2.6, -5.6, 2.6, 1.2, -0.5), '#62C24C', { sh: 0, lw: 1 });
+    });
+    ctx.restore();
+  }
+  function drawToonBetrayal(ctx, moveId, victimId, x, y, t01, s) {
+    const t = clamp(num(t01, 0), 0, 1);
+    const id = String(victimId || 'alkaios');
+    const sc = num(s && s.scale, 1);
+    const vx = x, deck = y - TDECK * sc, bx = x + TBETRAY_DX * sc;
+    const vh = toonVehAt(ctx, x, y);
+    const rail = () => { if (vh) drawToonCarRail(ctx, vh); };
+    const rideK = Math.floor(fract(t * 8) * 8) % 8;
+    const fall = (u0, anim, k, extra) => {
+      const u = seg(t, u0, 1), F = towardCamera(u);
+      toonFigAt(ctx, id, 'back', anim, k, vx + (extra || 0) * u * sc, deck + F.dy * sc, { s: sc * F.s, rot: F.rot, a: F.a });
+    };
+    switch (moveId) {
+      case 'poisoned_robe': {
+        const u1 = seg(t, 0, 0.3), pop = 0.55;
+        if (t < pop) {
+          const wob = t > 0.3 ? Math.sin(t * 90) * 2 * seg(t, 0.3, 0.5) : 0;
+          toonFigAt(ctx, id, 'back', t > 0.3 ? 'hurt' : 'ride', t > 0.3 ? 0 : rideK, vx + wob * sc, deck, { s: sc, mode: t > 0.33 ? 'v' : 'n' });
+          // the robe settles over the shoulders from above
+          ctx.save(); ctx.translate(vx + wob * sc, deck - (1 - ease(u1)) * 60 * sc); ctx.scale(sc, sc);
+          withToon('n', TOL, () => {
+            toon(ctx, (cc) => { cc.moveTo(-14, -54); cc.quadraticCurveTo(0, -60, 14, -54); cc.lineTo(17, -24); cc.quadraticCurveTo(8, -20, 4, -26); cc.quadraticCurveTo(0, -19, -4, -26); cc.quadraticCurveTo(-8, -20, -17, -24); cc.closePath(); }, '#B86BFF', { sh: 2.4, hl: [-6, -46, 2, 4] });
+            tLine(ctx, (cc) => { cc.moveTo(-16, -27); cc.quadraticCurveTo(-8, -22, -4, -27); cc.quadraticCurveTo(0, -21, 4, -27); cc.quadraticCurveTo(8, -22, 16, -27); }, '#FFD23F', 1.6);
+          });
+          ctx.restore();
+          if (t > 0.3) glow(ctx, vx, deck - 40 * sc, 34 * sc, '#7CFF6B', 0.45 * seg(t, 0.3, 0.5));
+          rail();
+        } else {
+          rail();
+          starPuff(ctx, vx, deck - 40 * sc, seg(t, pop, 0.8), 1.3 * sc, '#C6FFA0');
+          // the head key bounces once on the deck, then tumbles toward the camera
+          const u = seg(t, 0.6, 1);
+          const bounce = u < 0.3 ? -Math.sin(u / 0.3 * Math.PI) * 18 : 0;
+          const F = towardCamera(seg(u, 0.3, 1));
+          ctx.save(); ctx.translate(vx, deck - 10 * sc + bounce * sc + F.dy * sc); ctx.rotate(F.rot * 0.5); ctx.globalAlpha *= F.a;
+          drawHeadKey(ctx, id, 0, 0, sc * 1.3 * F.s);
+          ctx.restore();
+        }
+        return;
+      }
+      case 'golden_apple_trip': {
+        const ua = seg(t, 0, 0.4);
+        const leave = 0.22;
+        if (t < leave) { toonFigAt(ctx, id, 'back', 'ride', rideK, vx, deck, { s: sc }); rail(); }
+        else { rail(); fall(leave, 'freed', 1, -14); }
+        if (ua < 1) {
+          const ax = lerp(bx - 8 * sc, vx - 16 * sc, ua), ay = deck - 34 * sc + (ua * ua * 150 - Math.sin(ua * Math.PI * 3) * 6) * sc;
+          goldApple(ctx, ax, ay, sc * (1 + ua * 1.4));
+          twinkle(ctx, ax + 4 * sc, ay - 6 * sc, 5 * sc, 0.8 * (1 - ua));
+        }
+        if (t > 0.85) twinkle(ctx, vx - 10 * sc, deck - 60 * sc, 9 * sc, 1 - seg(t, 0.85, 1));
+        return;
+      }
+      case 'cauldron_trick': {
+        const app = ease(seg(t, 0, 0.18)) * (1 - seg(t, 0.85, 1));
+        if (t < 0.42) {
+          const u = seg(t, 0.2, 0.42);
+          toonFigAt(ctx, id, 'back', u > 0 ? 'hurt' : 'ride', u > 0 ? 0 : rideK, vx, deck + u * 34 * sc, { s: sc * (1 - u * 0.35), rot: u * 0.5 });
+        }
+        if (app > 0.01) drawCauldron(ctx, vx, deck + 6 * sc, 0.95 * sc * app, t * 3, seg(t, 0.4, 0.5) * (1 - seg(t, 0.5, 0.6)));
+        rail();
+        if (t >= 0.45) starPuff(ctx, vx, deck - 30 * sc, seg(t, 0.45, 0.65), 1.1 * sc, '#8CFF7A');
+        if (t >= 0.5) {
+          const u = seg(t, 0.5, 1), F = towardCamera(seg(u, 0.25, 1));
+          const rise = Math.sin(seg(u, 0, 0.25) * Math.PI * 0.5) * 30;
+          const bx2 = vx, by2 = deck - rise * sc + F.dy * sc;
+          ctx.save(); ctx.globalAlpha *= F.a;
+          drawBaby(ctx, bx2 - 10 * sc * F.s, by2, 1.5 * sc * F.s, id, t * 4);
+          babble(ctx, bx2 + 6 * sc, by2 - 26 * sc * F.s, sc * F.s, t * 2);
+          ctx.restore();
+        }
+        return;
+      }
+      case 'swine_flick': {
+        const pop = 0.32;
+        if (t < pop) {
+          toonFigAt(ctx, id, 'back', 'ride', rideK, vx, deck, { s: sc });
+          rail();
+          const u = seg(t, 0.05, pop);
+          twinkle(ctx, lerp(bx - 10 * sc, vx, u), lerp(deck - 74 * sc, deck - 62 * sc, u) - Math.sin(u * Math.PI) * 14 * sc, 6 * sc, 0.9);
+        } else {
+          rail();
+          starPuff(ctx, vx, deck - 36 * sc, seg(t, pop, 0.55), 1.2 * sc, '#FFC0D0');
+          const u = seg(t, pop, 1), F = towardCamera(seg(u, 0.3, 1));
+          const hop = -Math.abs(Math.sin(u * 14)) * 6 * (1 - seg(u, 0.3, 0.5));
+          ctx.save(); ctx.globalAlpha *= F.a;
+          drawPig(ctx, vx - 8 * sc * F.s, deck + (hop + F.dy) * sc, 1.7 * sc * F.s, id, t * 6);
+          ctx.restore();
+        }
+        return;
+      }
+      case 'labrys_bonk': {
+        const hit = 0.3;
+        if (t < hit) { toonFigAt(ctx, id, 'back', 'ride', rideK, vx, deck, { s: sc }); rail(); }
+        else { rail(); const u = seg(t, hit, 1), F = towardCamera(u); toonFigAt(ctx, id, 'back', 'killed', 1, vx - u * 20 * sc, deck + F.dy * sc - Math.sin(u * Math.PI) * 30 * sc, { s: sc * F.s, rot: u * 14, a: F.a }); }
+        // the flat of the labrys swings in from the betrayer
+        const sw = seg(t, 0, hit) * (1 - seg(t, hit + 0.1, hit + 0.3));
+        if (sw > 0) {
+          ctx.save(); ctx.translate(bx, deck - 50 * sc); ctx.scale(sc, sc); ctx.rotate(lerp(-2.6, -3.5, ease(seg(t, 0, hit))));
+          withToon('n', TOL, () => {
+            tInkLine(ctx, (cc) => { cc.moveTo(0, 0); cc.lineTo(26, 0); }, '#8A5A2A', 2.6);
+            toon(ctx, (cc) => { cc.moveTo(22, -1); cc.quadraticCurveTo(16, -10, 23, -16); cc.quadraticCurveTo(26, -9, 28, -1); cc.quadraticCurveTo(26, 9, 23, 16); cc.quadraticCurveTo(16, 10, 22, 1); cc.closePath(); }, '#D8DEE8', { sh: 1.4 });
+          });
+          ctx.restore();
+        }
+        bonkStar(ctx, vx - 4 * sc, deck - 68 * sc, sc, 1 - seg(t, hit, hit + 0.18) + (t < hit ? -1 : 0));
+        return;
+      }
+      case 'thread_door': {
+        const dX = vx - 86 * sc;
+        labyrinthDoor(ctx, dX, y + 6 * sc, 0.72 * sc, t);
+        const hop = seg(t, 0.18, 0.34), walk = seg(t, 0.34, 0.74);
+        const px = t < 0.34 ? lerp(vx, vx - 40 * sc, hop) : lerp(vx - 40 * sc, dX, walk);
+        const py = t < 0.34 ? lerp(deck, y, hop) - Math.sin(hop * Math.PI) * 26 * sc : y;
+        // the red thread from the betrayer, through the victim's hand, into the door
+        ctx.save(); ctx.strokeStyle = '#E0303A'; ctx.lineWidth = 1.6 * sc; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(bx - 8 * sc, deck - 40 * sc); ctx.quadraticCurveTo((bx + px) / 2, deck - 10 * sc, px + 6 * sc, py - 36 * sc);
+        if (t > 0.3) ctx.quadraticCurveTo((px + dX) / 2, py - 12 * sc + Math.sin(t * 20) * 4 * sc, dX, y - 30 * sc);
+        ctx.stroke(); ctx.restore();
+        const a = 1 - seg(t, 0.68, 0.76);
+        if (t < 0.18) { toonFigAt(ctx, id, 'back', 'ride', rideK, vx, deck, { s: sc }); rail(); }
+        else { rail(); if (a > 0) toonFigAt(ctx, id, 'back', 'ride', rideK, px, py, { s: sc * (1 - walk * 0.15), a }); }
+        if (t > 0.85) twinkle(ctx, dX, y - 50 * sc, 6 * sc, 1 - seg(t, 0.85, 1));
+        return;
+      }
+      case 'jar_fwoop': {
+        const jx = bx - 12 * sc, jy = deck - 24 * sc;
+        const suck = seg(t, 0.15, 0.5);
+        const jarS = ease(seg(t, 0, 0.12)) * (1 - seg(t, 0.9, 1)) * (1 + (t > 0.5 && t < 0.7 ? Math.sin(t * 80) * 0.06 : 0));
+        if (suck < 1) {
+          const px = lerp(vx, jx, suck * suck), py = lerp(deck, jy - 18 * sc, suck * suck);
+          toonFigAt(ctx, id, 'back', suck > 0 ? 'hurt' : 'ride', suck > 0 ? 0 : rideK, px, py, { s: sc * (1 - suck * 0.95), sx: 1 - suck * 0.4, sy: 1 + suck * 0.6, rot: suck * 3 });
+        }
+        rail();
+        if (jarS > 0.01) {
+          ctx.save(); ctx.translate(jx, jy); ctx.scale(sc * jarS * 1.5, sc * jarS * 1.5);
+          withToon('n', 1.8, () => {
+            drawToonJar(ctx, 0, 0, 1);
+            if (t > 0.5) toon(ctx, (cc) => ell(cc, 0, -22 - (t < 0.55 ? (0.55 - t) * 80 : 0), 7.4, 3, 0), '#B0502A', { sh: 0, lw: 1.4 });
+          });
+          ctx.restore();
+          if (suck > 0 && suck < 1) glow(ctx, jx, jy - 30 * sc, 22 * sc, '#B86BFF', 0.5);
+        }
+        if (t > 0.72) {
+          const u = seg(t, 0.72, 0.95);
+          ctx.save(); ctx.globalAlpha *= 1 - u;
+          withToon('n', 1.4, () => toonStar(ctx, jx, jy - (34 + u * 30) * sc, 6 * sc, '#FFE45E'));
+          ctx.restore();
+        }
+        return;
+      }
+      case 'dont_look_back': {
+        // a soft chord, "behind you": the victim turns to look (front view), greys out and sinks
+        for (let i = 0; i < 2; i++) {
+          const u = fract(t * 1.6 + i * 0.5);
+          ctx.save(); ctx.globalAlpha *= Math.sin(u * Math.PI) * (1 - seg(t, 0.7, 0.9));
+          noteGlyph(ctx, bx + (6 + i * 8) * sc, deck - (60 + u * 30) * sc, 3 * sc, '#FFF6D0', i);
+          ctx.restore();
+        }
+        const turned = t > 0.25;
+        const sink = seg(t, 0.45, 1);
+        const a = 1 - seg(t, 0.75, 1);
+        ctx.save();
+        if (sink > 0) { ctx.beginPath(); ctx.rect(x - 200 * sc, deck - 300 * sc, 400 * sc, 300 * sc); ctx.clip(); }
+        toonFigAt(ctx, id, turned ? 'front' : 'back', turned ? 'hurt' : 'ride', turned ? 1 : rideK, vx, deck + sink * 70 * sc, { s: sc, mode: t > 0.4 ? 'g' : 'n', a: t > 0.4 ? a * 0.8 : 1 });
+        ctx.restore();
+        rail();
+        return;
+      }
+      default: {
+        // an unknown move: the victim simply topples out toward the camera
+        if (t < 0.2) { toonFigAt(ctx, id, 'back', 'ride', rideK, vx, deck, { s: sc }); rail(); }
+        else { rail(); fall(0.2, 'killed', 1, 0); }
+      }
+    }
+  }
+
+  // ---- cartoon portrait busts (HUD circle, cards, results) -------------------------------------------
+  function renderToonPortrait(c, id, w, h, thr) {
+    const ban = bannerOf(id);
+    c.save();
+    c.beginPath(); c.rect(0, 0, w, h); c.clip();
+    c.fillStyle = thr ? '#2A2040' : ban; c.fillRect(0, 0, w, h);
+    // sunburst rays (a flat cartoon backdrop, no gradient on the figure)
+    c.save();
+    c.translate(w * 0.5, h * 0.5);
+    c.fillStyle = thr ? 'rgba(123,63,242,0.35)' : 'rgba(255,246,214,0.28)';
+    const R = Math.max(w, h);
+    for (let i = 0; i < 12; i++) {
+      c.rotate(TAU / 12);
+      c.beginPath(); c.moveTo(0, 0); c.lineTo(R, -R * 0.13); c.lineTo(R, R * 0.13); c.closePath(); c.fill();
+    }
+    c.restore();
+    const S = h / 44;
+    c.save();
+    c.translate(w * 0.5, h * 0.5 + 61 * S * 0.98 - 0.02 * h);
+    c.scale(S, S);
+    c.lineJoin = 'round'; c.lineCap = 'round';
+    const P = { by: 0, sx: 1, sy: 1, tilt: 0, ph: 0.25, eyes: 'open', mouth: thr ? 'grit' : 'smile', legs: 0, look: 0, slung: false, aura: 0, ghost: false,
+      arms: [{ side: -1, a: 0.3, e: 0.1 }, { side: 1, a: 0.3, e: 0.1 }] };
+    let A = null;
+    withToon(thr ? 't' : 'n', 2.6, () => { A = renderToon(c, id, 'front', P); });
+    if (thr && A && A.eyes) for (let i = 0; i < A.eyes.length; i += 2) glow(c, A.eyes[i], A.eyes[i + 1], 6, TEAL, 0.9);
+    c.restore();
+    c.restore();
+  }
+
+  // ---- dispatch -----------------------------------------------------------------------------------
+  const hasView = (s) => !!(s && (s.view === 'back' || s.view === 'front'));
+
+  // =====================================================================================
   // 14. Public API
   // =====================================================================================
   function initChars() {
@@ -4888,17 +6574,20 @@ window.G = window.G || {};
   }
   ART.initChars = initChars;
   ART.trimCharsCaches = trimCharsCaches;
-  ART.drawVehicle = guard(drawVehicle);
-  ART.drawRunner = guard(drawRunner);
+  // RESTYLE: s.view 'back' | 'front' selects the third-person cartoon views; no view (or 'side') the old side view
+  ART.drawVehicle = guard(function (ctx, x, y, s) { if (hasView(s)) drawToonVehicle(ctx, num(x, 0), num(y, 0), s); else drawVehicle(ctx, x, y, s); });
+  ART.drawRunner = guard(function (ctx, id, x, y, s) { if (hasView(s)) drawToonRunner(ctx, String(id || 'alkaios'), num(x, 0), num(y, 0), s); else drawRunner(ctx, id, x, y, s); });
   // a boss drawn by the game (not the title art) tells art_world a Turning is near, so it warms the next biome
   ART.drawBoss = guard(function (ctx, bossId, x, y, s) {
     const U = G.ART && G.ART.util;
     if (U && typeof U.noteBoss === 'function') U.noteBoss();
-    drawBoss(ctx, bossId, x, y, s);
+    if (hasView(s)) drawToonBoss(ctx, bossId, num(x, 0), num(y, 0), s); else drawBoss(ctx, bossId, x, y, s);
   });
   ART.drawPortrait = guard(drawPortrait);
   ART.drawHeadKey = guard(drawHeadKey);
-  ART.drawBetrayal = guard(drawBetrayal);
+  ART.drawBetrayal = guard(function (ctx, moveId, victimId, x, y, t01, s) { if (hasView(s)) drawToonBetrayal(ctx, moveId, victimId, num(x, 0), num(y, 0), t01, s); else drawBetrayal(ctx, moveId, victimId, x, y, t01); });
+  ART.BETRAYER_DX = BETRAYER_DX;            // side view: the betrayer's deck offset
+  ART.BETRAYER_DX_BACK = TBETRAY_DX;        // back view: the betrayer's lateral offset (RESTYLE §2.5, +18 u)
   ART.drawTitleArt = guard(drawTitleArt);
   // art_world.js owns init(); this stand-in only exists if that file failed to load.
   if (typeof ART.init !== 'function') {

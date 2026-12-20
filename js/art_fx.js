@@ -17,7 +17,8 @@ window.G = window.G || {};
   const DPR = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
   const OS = Math.max(2, Math.min(3, Math.round(DPR * 1.5)));   // sprite oversample
 
-  const INK = '#120C10';
+  // RESTYLE §2.1: the cartoon ink (G.DATA.CARTOON.ink)
+  const INK = (G.DATA && G.DATA.CARTOON && typeof G.DATA.CARTOON.ink === 'string') ? G.DATA.CARTOON.ink : '#1A1020';
   const MAG = '#FF3D7F';
   const MAG_D = '#A3214F';
   const MAG_L = '#FF9FC2';
@@ -36,6 +37,8 @@ window.G = window.G || {};
   let inkCol = INK;        // spectral hostile sprites use a magenta ink
   let ICON = false;        // true while drawing an icon (no streaks or halos)
   const iw = (w) => w * inkMul;
+  // RESTYLE §2.1 cartoon outline: projectiles and fx sprites get ~1.6x the old ink (about 2.0 world units)
+  const SPRITE_INK = 1.6;
 
   const perfNow = (typeof performance !== 'undefined' && performance && typeof performance.now === 'function')
     ? () => performance.now() : () => Date.now();
@@ -918,6 +921,80 @@ window.G = window.G || {};
     else { g.save(); g.translate(shx, shy); g.scale(0.45, 0.45); E_tooth(g, PL.tooth); g.restore(); }
   }
 
+  // RESTYLE §2.2: the sown warrior / Colchian hoplite seen from the front or the back (third-person camera).
+  // Ground at y = 0; frames 0..3 run (march), 4 strike. Big eyes on the front view (§2.1).
+  function E_warriorFB(g, P, f, back, army) {
+    const strike = f === 4, ph = (f & 3) / 4 * TAU, bob = strike ? 0 : Math.abs(Math.sin(ph)) * 1.2;
+    const hipY = (army ? -16 : -15) - bob;
+    // legs: alternate lift
+    const lift0 = strike ? 0 : Math.max(0, Math.sin(ph)) * 3, lift1 = strike ? 0 : Math.max(0, -Math.sin(ph)) * 3;
+    limb(g, [-2.6, hipY, -3, -1 - lift0], 3.2, P.a, null);
+    limb(g, [2.6, hipY, 3, -1 - lift1], 3.2, P.a, null);
+    g.fillStyle = inkCol; g.beginPath(); pE(g, -3, -0.8 - lift0, 2.4, 1.3, 0); pE(g, 3, -0.8 - lift1, 2.4, 1.3, 0); g.fill();
+    const hy0 = hipY - 18;
+    // spear (right hand from the viewer's side when front, left when back)
+    const sx = back ? -8.5 : 8.5;
+    const spear = () => {
+      const top = strike ? hy0 - 4 : hy0 - 14, bot = strike ? hipY + 2 : -2;
+      g.lineCap = 'round'; g.beginPath(); g.moveTo(sx, bot); g.lineTo(sx, top); g.strokeStyle = inkCol; g.lineWidth = iw(3.2); g.stroke();
+      g.strokeStyle = '#8A5A2E'; g.lineWidth = 1.3; g.stroke();
+      form(g, (q) => { q.moveTo(sx, top - 6); q.quadraticCurveTo(sx + 2.6, top - 1.6, sx, top + 1); q.quadraticCurveTo(sx - 2.6, top - 1.6, sx, top - 6); q.closePath(); }, P.c, P.cD, P.cL, iw(0.9), 1, 0.4);
+    };
+    if (back) spear();
+    // skirt and cuirass
+    for (let k = 0; k < 4; k++) form(g, (q) => pR(q, -5 + k * 2.5, hipY - 1, 2.4, 4.6, 0.8), P.a, P.aD, P.aL, iw(0.7), 0.8, 0.3);
+    const torso = (q) => { q.moveTo(-6, hipY - 13); q.lineTo(6, hipY - 13); q.quadraticCurveTo(7, hipY - 6.5, 5.2, hipY - 0.5); q.lineTo(-5.2, hipY - 0.5); q.quadraticCurveTo(-7, hipY - 6.5, -6, hipY - 13); q.closePath(); };
+    form(g, torso, P.b, P.bD, P.bL, iw(1.3), 3, 1);
+    g.strokeStyle = P.c; g.lineWidth = 0.9; g.beginPath(); g.moveTo(-5, hipY - 1.4); g.lineTo(5, hipY - 1.4); g.stroke();
+    if (!back) { g.strokeStyle = P.bD; g.lineWidth = 0.7; g.beginPath(); g.moveTo(-3, hipY - 10); g.quadraticCurveTo(0, hipY - 7.6, 3, hipY - 10); g.moveTo(0, hipY - 7); g.lineTo(0, hipY - 2.6); g.stroke(); }
+    // spear arm
+    limb(g, [back ? -5.4 : 5.4, hipY - 11, sx, strike ? hy0 + 2 : hipY - 6], 2.4, P.a, P.aL);
+    // head
+    form(g, (q) => pC(q, 0, hy0, 5.6), P.a, P.aD, P.aL, iw(1.2), 2, 0.8);
+    const hc = army ? P.b : P.c, hcD = army ? P.bD : P.cD, hcL = army ? P.bL : P.cL;
+    if (back) {
+      form(g, (q) => { q.moveTo(-5.8, hy0 + 2.6); q.quadraticCurveTo(-6.4, hy0 - 6.6, 0, hy0 - 6.8); q.quadraticCurveTo(6.4, hy0 - 6.6, 5.8, hy0 + 2.6); q.quadraticCurveTo(0, hy0 + 4.2, -5.8, hy0 + 2.6); q.closePath(); }, hc, hcD, hcL, iw(1.2), 2.4, 0.8);
+    } else {
+      // helmet with a T opening; big cartoon eyes inside
+      form(g, (q) => { q.moveTo(-5.8, hy0 + 3.4); q.quadraticCurveTo(-6.6, hy0 - 6.8, 0, hy0 - 6.9); q.quadraticCurveTo(6.6, hy0 - 6.8, 5.8, hy0 + 3.4); q.lineTo(3.4, hy0 + 3.6); q.lineTo(3, hy0 - 0.6); q.lineTo(-3, hy0 - 0.6); q.lineTo(-3.4, hy0 + 3.6); q.closePath(); }, hc, hcD, hcL, iw(1.2), 2.4, 0.8);
+      g.fillStyle = WHITE; g.beginPath(); pE(g, -1.6, hy0 + 0.6, 1.4, 1.6, 0); pE(g, 1.6, hy0 + 0.6, 1.4, 1.6, 0); g.fill();
+      g.fillStyle = inkCol; g.beginPath(); g.arc(-1.4, hy0 + 0.9, 0.75, 0, TAU); g.arc(1.4, hy0 + 0.9, 0.75, 0, TAU); g.fill();
+    }
+    // crest
+    if (army) form(g, (q) => { q.moveTo(-1.6, hy0 - 6); q.quadraticCurveTo(0, hy0 - 15, 1.6, hy0 - 6); q.closePath(); }, '#C8102E', '#7A0A1C', '#F05A6A', iw(1), 1.2, 0.5);
+    else form(g, (q) => { q.moveTo(-1.2, hy0 - 6.2); q.quadraticCurveTo(0, hy0 - 10.5, 1.2, hy0 - 6.2); q.closePath(); }, P.b, P.bD, P.bL, iw(0.9), 0.8, 0.4);
+    // round shield: on the near arm in front view, slung on the back in back view
+    if (back) {
+      form(g, (q) => pC(q, 1.2, hipY - 7, army ? 7.4 : 6.8), P.b, P.bD, P.bL, iw(1.3), 2.6, 0.9);
+      g.strokeStyle = P.c; g.lineWidth = 1.2; g.beginPath(); g.arc(1.2, hipY - 7, army ? 6 : 5.4, 0, TAU); g.stroke();
+    } else {
+      const shx = -6, shy = hipY - 7;
+      form(g, (q) => pC(q, shx, shy, army ? 7.6 : 7), P.b, P.bD, P.bL, iw(1.3), 2.6, 0.9);
+      g.strokeStyle = P.c; g.lineWidth = 1.2; g.beginPath(); g.arc(shx, shy, army ? 6.2 : 5.6, 0, TAU); g.stroke();
+      if (army) form(g, (q) => pC(q, shx, shy, 2), P.c, P.cD, P.cL, iw(0.7), 0.8, 0.4);
+      else { g.save(); g.translate(shx, shy); g.scale(0.45, 0.45); E_tooth(g, PL.tooth); g.restore(); }
+      spear();
+    }
+  }
+  // Circe's pig, front (face, snout, ears) or back (rump, curly tail). Ground at y = 0, 2 trot frames.
+  function E_pigFB(g, P, f, back) {
+    const st = f ? 1.2 : -1.2;
+    limb(g, [-4.6, -4, -4.6, -0.6 + (f ? -1 : 0)], 2.4, P.aD, null); limb(g, [4.6, -4, 4.6, -0.6 + (f ? 0 : -1)], 2.4, P.aD, null);
+    form(g, (q) => pE(q, 0, -9, 8.6, 7.4, 0), P.a, P.aD, P.aL, iw(1.3), 3.2, 1.1);
+    if (back) {
+      g.strokeStyle = inkCol; g.lineWidth = iw(2.4); g.beginPath(); g.moveTo(0, -11); g.bezierCurveTo(3.4, -13.6, 4.4, -9.4, 1.8, -9.6); g.bezierCurveTo(0, -9.8, 0.6, -12.4, 2.6, -12.6); g.stroke();
+      g.strokeStyle = P.aD; g.lineWidth = 1; g.stroke();
+      form(g, (q) => { q.moveTo(-6.6, -15); q.lineTo(-4.2, -19.6); q.lineTo(-2.6, -15.6); q.closePath(); q.moveTo(6.6, -15); q.lineTo(4.2, -19.6); q.lineTo(2.6, -15.6); q.closePath(); }, P.b, P.bD, P.bL, iw(0.9), 0.8, 0.3);
+      return;
+    }
+    form(g, (q) => { q.moveTo(-7.2, -13.6); q.lineTo(-5.2, -19.4); q.lineTo(-2.6, -15); q.closePath(); q.moveTo(7.2, -13.6); q.lineTo(5.2, -19.4); q.lineTo(2.6, -15); q.closePath(); }, P.b, P.bD, P.bL, iw(0.9), 0.8, 0.3);
+    form(g, (q) => pE(q, 0, -7, 3.6, 2.7, 0), P.b, P.bD, P.bL, iw(1), 0.8, 0.4);
+    g.fillStyle = P.bD; g.beginPath(); pE(g, -1.2, -7, 0.6, 0.9, 0); pE(g, 1.2, -7, 0.6, 0.9, 0); g.fill();
+    g.fillStyle = WHITE; g.beginPath(); pE(g, -3, -12, 1.5, 1.7, 0); pE(g, 3, -12, 1.5, 1.7, 0); g.fill();
+    g.fillStyle = inkCol; g.beginPath(); g.arc(-2.8, -11.7, 0.8, 0, TAU); g.arc(2.8, -11.7, 0.8, 0, TAU); g.fill();
+    void st;
+  }
+
   function E_horn(g, P) {
     // the war cry: a bronze salpinx with sound rings
     g.strokeStyle = P.b; g.lineWidth = 1.6; g.lineCap = 'round';
@@ -945,9 +1022,16 @@ window.G = window.G || {};
   function def(name, w, h, ax, ay, frames, fn, P, o) { SDEF[name] = { w: w, h: h, ax: ax, ay: ay, frames: frames || 1, fn: fn, pal: P, o: o || NO }; }
   // Sprites are cached per pixel-scale bucket (§14.7): RES px per world unit, set from the context's
   // transform at each public draw call, so a blit is close to 1:1 and needs no resampling.
-  const RES_B = [1, 1.5, 2, 2.5, 3];
+  // RESTYLE §2.1: the third-person camera draws near things at up to ~8 device px per world unit, so the
+  // buckets run past 3 in half-octave steps (at most ~19% upscale, which keeps the thick outlines crisp).
+  const RES_B = [1, 1.5, 2, 2.5, 3, 4, 5.5, 8];
+  const NB = RES_B.length;
   let RES = OS, RESI = RES_B.indexOf(OS) >= 0 ? RES_B.indexOf(OS) : 2;
-  const resUsed = [0, 0, 0, 0, 0];
+  const resUsed = new Array(NB).fill(0);
+  function bucketOf(sc) {
+    for (let i = 0; i < NB; i++) if (RES_B[i] * 1.19 >= sc) return i;
+    return NB - 1;
+  }
   let resCtx = null, resT = -1e9, purgeT = 0;
   function setRes(ctx) {
     const now = perfNow();
@@ -957,13 +1041,13 @@ window.G = window.G || {};
     if (ctx && typeof ctx.getTransform === 'function') {
       try { const m = ctx.getTransform(); sc = Math.sqrt(m.a * m.a + m.b * m.b) || 1; } catch (e) { sc = 1; }
     }
-    const r = clamp(Math.ceil(sc * 2 - 0.2) / 2, 1, 3);
-    RES = r; RESI = Math.round(r * 2 - 2);
+    RESI = sc <= 3 ? clamp(Math.round(clamp(Math.ceil(sc * 2 - 0.2) / 2, 1, 3) * 2 - 2), 0, 4) : bucketOf(sc);
+    RES = RES_B[RESI];
     resUsed[RESI] = now;
     if (now - purgeT > 1000) {
       // free buckets nobody has drawn with for 5 s (a resize or a one-off preview)
       purgeT = now;
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < NB; i++) {
         if (i === RESI || resUsed[i] === 0 || now - resUsed[i] < 5000) continue;
         resUsed[i] = 0;
         for (const k in SPR) { const e = SPR[k]; if (e && e[i]) { dropRot(e[i]); e[i] = null; } }
@@ -980,20 +1064,21 @@ window.G = window.G || {};
     const g = c.getContext('2d');
     g.scale(os, os); g.translate(d.ax, d.ay); g.lineJoin = 'round'; g.lineCap = 'round';
     const P = hostile ? (d.o.hpal || HOST) : d.pal;
-    const keepInk = inkCol;
+    const keepInk = inkCol, keepMul = inkMul;
     if (P && P.ink) inkCol = P.ink;
+    inkMul = Math.max(inkMul, SPRITE_INK);
     try {
       const hr = d.o.hr || Math.max(d.w, d.h) * 0.4;
       if (hostile && !d.o.noHalo) halo(g, d.o.hx || 0, d.o.hy || 0, hr, d.o.hry || hr, (P && P.glow) || MAG, 0.6);
       else if (!hostile && d.o.halo) halo(g, d.o.hx || 0, d.o.hy || 0, hr, d.o.hry || hr, d.o.halo, d.o.ha || 0.5);
       d.fn(g, P, frame);
     } catch (e) { warnOnce('sprite ' + name, e); }
-    inkCol = keepInk;
+    inkCol = keepInk; inkMul = keepMul;
     return s;
   }
   function spr(name, hostile, frame) {
     let e = SPR[name];
-    if (e === undefined) { if (!SDEF[name]) return null; e = SPR[name] = [null, null, null, null, null]; }
+    if (e === undefined) { if (!SDEF[name]) return null; e = SPR[name] = new Array(NB).fill(null); }
     let b = e[RESI];
     if (b === null) b = e[RESI] = [[], []];
     const arr = b[hostile ? 1 : 0];
@@ -1198,6 +1283,15 @@ window.G = window.G || {};
     def('glob', 26, 18, 15, 9, 1, E_glob, HOST, { hr: 11, hry: 8 });
     def('warrior', 46, 48, 17, 44, 6, (g, P, f) => E_warrior(g, P, f, f < 4 ? 0 : (f === 4 ? 1 : 2), false), PL.sown, { fit: 44 });
     def('army', 46, 52, 17, 48, 6, (g, P, f) => E_warrior(g, P, f, f < 4 ? 0 : (f === 4 ? 1 : 2), true), PL.army, { fit: 46 });
+    // RESTYLE: third-person views of the allies
+    def('warrior_f', 40, 56, 20, 52, 5, (g, P, f) => E_warriorFB(g, P, f, false, false), PL.sown);
+    def('warrior_b', 40, 56, 20, 52, 5, (g, P, f) => E_warriorFB(g, P, f, true, false), PL.sown);
+    def('army_f', 40, 60, 20, 56, 5, (g, P, f) => E_warriorFB(g, P, f, false, true), PL.army);
+    def('army_b', 40, 60, 20, 56, 5, (g, P, f) => E_warriorFB(g, P, f, true, true), PL.army);
+    def('pig_f', 26, 26, 13, 23, 2, (g, P, f) => E_pigFB(g, P, f, false), PL.pig);
+    def('pig_b', 26, 26, 13, 23, 2, (g, P, f) => E_pigFB(g, P, f, true), PL.pig);
+    def('gpig_f', 26, 26, 13, 23, 2, (g, P, f) => E_pigFB(g, P, f, false), PL.gpig, { halo: '#FFE08A', hy: -9, hr: 13, ha: 0.5 });
+    def('gpig_b', 26, 26, 13, 23, 2, (g, P, f) => E_pigFB(g, P, f, true), PL.gpig, { halo: '#FFE08A', hy: -9, hr: 13, ha: 0.5 });
     def('horn', 34, 22, 15, 11, 1, E_horn, PL.horn, { fit: 30 });
     def('lament', 22, 22, 10, 11, 1, E_lament, PL.lament, { fit: 20 });
     def('pyre', 32, 26, 16, 14, 3, E_pyre, PL.club, { fit: 30 });
@@ -2132,6 +2226,18 @@ window.G = window.G || {};
     if (PJR.size < 2000) PJR.set(kind, r);
     return r;
   }
+  // RESTYLE §2.2: a cartoon speed smear behind a flying shot (third-person path only, s.view set). Flat fills,
+  // no gradient: a tapered colour wedge, a white core and two ink speed lines, in the shot's local units.
+  function speedSmear(ctx, x, y, ang, s, H) {
+    const sp = num(s.speed, Math.hypot(num(s.vx, 0), num(s.vy, 0))) || 400;
+    const sc = num(s.scale, 1), L = clamp(sp * 0.045, 10, 40) * sc, w = 7 * sc;
+    const c = Math.cos(ang), sn = Math.sin(ang), px = -sn, py = c;
+    const ga = ctx.globalAlpha;
+    const wedge = (l, ww) => { ctx.beginPath(); ctx.moveTo(x + px * ww / 2, y + py * ww / 2); ctx.lineTo(x - c * l, y - sn * l); ctx.lineTo(x - px * ww / 2, y - py * ww / 2); ctx.closePath(); };
+    ctx.globalAlpha = ga * 0.6; ctx.fillStyle = H ? '#FF2E88' : (typeof s.color === 'string' ? s.color : '#FFC83D'); wedge(L, w); ctx.fill();
+    ctx.globalAlpha = ga * 0.85; ctx.fillStyle = WHITE; wedge(L * 0.6, w * 0.45); ctx.fill();
+    ctx.globalAlpha = ga;
+  }
   function drawProjectile(ctx, kind, x, y, angle, s) {
     if (!ctx) return;
     if (!inited) initFx();
@@ -2139,10 +2245,14 @@ window.G = window.G || {};
     s = s || EMPTY;
     const r = resolve(typeof kind === 'string' ? kind : String(kind));
     ctx.save();
+    CUR_VIEW = typeof s.view === 'string' ? s.view : null;
     try {
       const H = s.hostile === true;
+      if (CUR_VIEW && num(s.alpha, 1) < 1 && s.alpha >= 0) ctx.globalAlpha *= s.alpha;
+      if (CUR_VIEW && s.smear !== false && !zoneSub(r[1]) && !burstSub(r[1]) && !isStill(s) && !ALLY_KINDS.has(kind)) speedSmear(ctx, +x || 0, +y || 0, num(angle, 0), s, H);
       r[0](ctx, +x || 0, +y || 0, num(angle, 0), s, r[1], H);
     } catch (e) { warnOnce('projectile ' + kind, e); }
+    CUR_VIEW = null;
     ctx.restore();
   }
 
@@ -2526,6 +2636,15 @@ window.G = window.G || {};
   FX.hit = function (ctx, x, y, s, p, sd) {
     const R = num(s.r, 12), col = s.color || '#FFF3C0';
     flashDisc(ctx, x, y, R * (0.7 + 0.6 * p), (1 - p) * 0.9, WHITE);
+    if (p < 0.4) {
+      // RESTYLE §2.1: a cartoon hit star with an ink outline, popping then gone
+      const q = p / 0.4, ga = ctx.globalAlpha;
+      ctx.globalAlpha = ga * (1 - q * q);
+      burstStar(ctx, x, y, 5, R * 0.32, R * (0.75 + 0.35 * eOut(q)), num(s.angle, 0) + sd * 0.07, sd);
+      ctx.fillStyle = s.hostile ? '#FF9FC2' : '#FFE45E'; ctx.fill();
+      ctx.lineJoin = 'round'; ctx.lineWidth = 1.8; ctx.strokeStyle = INK; ctx.stroke();
+      ctx.globalAlpha = ga;
+    }
     spikes(ctx, x, y, 6, R * (0.25 + 0.9 * eOut(p)), R * (0.9 + 0.9 * eOut(p)), num(s.angle, 0), sd, col, 2.2 * (1 - p) + 0.6, 1 - p);
     if (s.hostile) spikes(ctx, x, y, 4, R * 0.2, R * 0.8 * (1 + p), 0.4, sd + 1, MAG, 1.4, 1 - p);
   };
@@ -2726,13 +2845,33 @@ window.G = window.G || {};
     for (let i = 0; i < 3; i++) { const yy = y - i * 3; ctx.moveTo(x + R, yy); ctx.ellipse(x, yy, R, R * 0.3, 0, 0, TAU); }
     ctx.stroke(); ctx.globalAlpha = ga;
   };
+  // RESTYLE D4: whole-screen washes. In the third-person path (s.view set) core has translated and scaled the
+  // context to the effect's ground point, so the canvas rect is found through the inverse transform instead of
+  // VIEW; the road band becomes the lower part of the screen. Old path: the 960 x 540 world view.
+  const SF = { x0: 0, y0: 0, W: 960, H: 540, rt: 300, rb: 510, sc: 1 };
+  function scrFrame(ctx, s) {
+    SF.x0 = 0; SF.y0 = 0; SF.W = viewW(); SF.H = viewH(); SF.rt = roadTop(); SF.rb = roadBottom(); SF.sc = 1;
+    if (typeof s.view !== 'string' || !ctx || typeof ctx.getTransform !== 'function' || !ctx.canvas) return SF;
+    try {
+      const m = ctx.getTransform(), det = m.a * m.d - m.b * m.c;
+      if (!det) return SF;
+      const cw = ctx.canvas.width, ch = ctx.canvas.height;
+      const ix = (X, Y) => ((X - m.e) * m.d - (Y - m.f) * m.c) / det, iy = (X, Y) => ((Y - m.f) * m.a - (X - m.e) * m.b) / det;
+      const x0 = Math.min(ix(0, 0), ix(cw, ch)), x1 = Math.max(ix(0, 0), ix(cw, ch));
+      const y0 = Math.min(iy(0, 0), iy(cw, ch)), y1 = Math.max(iy(0, 0), iy(cw, ch));
+      SF.x0 = x0 - 20; SF.y0 = y0 - 20; SF.W = x1 - x0 + 40; SF.H = y1 - y0 + 40;
+      SF.rt = SF.y0 + SF.H * 0.42; SF.rb = SF.y0 + SF.H; SF.sc = SF.W / 960;
+    } catch (e) { /* keep the world view */ }
+    return SF;
+  }
   FX.betray_flash = function (ctx, x, y, s, p, sd) {
     // the betrayal: a hard white-gold flash with a dagger-glint streak
     const full = s.full === true || s.screen === true;
     const ga = ctx.globalAlpha;
     const a = p < 0.12 ? p / 0.12 : clamp01((1 - p) / 0.88);
     if (full && !s.reduced) {
-      ctx.globalAlpha = ga * a * 0.85; ctx.fillStyle = '#FFF6E0'; ctx.fillRect(-20, -20, viewW() + 40, viewH() + 40);
+      const F = scrFrame(ctx, s);
+      ctx.globalAlpha = ga * a * 0.85; ctx.fillStyle = '#FFF6E0'; ctx.fillRect(F.x0 - 20, F.y0 - 20, F.W + 40, F.H + 40);
     }
     const R = num(s.r, 160);
     ctx.globalAlpha = ga * a; blit(ctx, blobS('#FFF0C0'), x, y, R * (0.5 + 0.5 * eOut(p)));
@@ -2879,7 +3018,7 @@ window.G = window.G || {};
   FX.slam = function (ctx, x, y, s, p, sd) {
     // a ground impact: crack ring, dust and rock chips
     const R = num(s.r, 60), col = s.hostile === false ? '#FFD66B' : MAG, e = eOut3(p);
-    ringStroke(ctx, x, y, R * e, 6 * (1 - p) + 1, INK, (1 - p) * 0.4);
+    ringStroke(ctx, x, y, R * e, 7 * (1 - p) + 2, INK, (1 - p) * 0.85);
     ringStroke(ctx, x, y, R * e, 3.6 * (1 - p) + 1, col, 1 - p);
     const ga = ctx.globalAlpha;
     ctx.globalAlpha = ga * (1 - p) * 0.8; ctx.strokeStyle = '#2A2018'; ctx.lineWidth = 2;
@@ -2889,7 +3028,7 @@ window.G = window.G || {};
     puffs(ctx, x, y, p, sd, 5, '#B89060', R * 0.55, 18, 0.7);
     parts(ctx, x, y, p, sd + 3, Q_STONE, R / 60);
   };
-  FX.stomp = FX.slam; FX.impact = FX.slam; FX.crash_landing = FX.slam; FX.scuttle_stomp = FX.slam; FX.quake = FX.slam;
+  FX.stomp = FX.slam; FX.impact = FX.slam;   // RESTYLE: FX.impact is redefined below as the hit-point burst FX.crash_landing = FX.slam; FX.scuttle_stomp = FX.slam; FX.quake = FX.slam;
   FX.charge_dust = function (ctx, x, y, s, p, sd) { puffs(ctx, x, y, p, sd, 4, '#C8945A', num(s.r, 20), 8, 0.8); parts(ctx, x, y, p, sd, Q_CLOD, 0.7); };
   FX.slash = function (ctx, x, y, s, p, sd) {
     // a crescent swoosh (sickle sweep, tail swipe, axes); hostile ones are magenta
@@ -2977,40 +3116,40 @@ window.G = window.G || {};
   FX.pig = FX.pig_pop; FX.swine = FX.pig_pop;
   FX.swinefall = function (ctx, x, y, s, p, sd) {
     // the whole screen: pink poofs drift over the road
-    const W = viewW(), ga = ctx.globalAlpha;
+    const F = scrFrame(ctx, s), W = F.W, k = F.sc, ga = ctx.globalAlpha;
     const a = p < 0.15 ? p / 0.15 : (1 - p) / 0.85;
-    ctx.globalAlpha = ga * a * 0.18; ctx.fillStyle = '#F4A6B8'; ctx.fillRect(0, roadTop() - 30, W, roadBottom() - roadTop() + 40);
+    ctx.globalAlpha = ga * a * 0.18; ctx.fillStyle = '#F4A6B8'; ctx.fillRect(F.x0, F.rt - 30 * k, W, F.rb - F.rt + 40 * k);
     ctx.globalAlpha = ga;
     for (let i = 0; i < 10; i++) {
-      const px = (i + 0.5) * W / 10 + (rnd(sd, i) - 0.5) * 50, py = lerp(roadTop(), roadBottom(), rnd(sd, i + 3));
-      puffs(ctx, px, py, clamp01(p * 1.6 - rnd(sd, i + 5) * 0.5), sd + i, 2, '#F4A6B8', 22, 14, 0.8);
+      const px = F.x0 + (i + 0.5) * W / 10 + (rnd(sd, i) - 0.5) * 50 * k, py = lerp(F.rt, F.rb, rnd(sd, i + 3));
+      puffs(ctx, px, py, clamp01(p * 1.6 - rnd(sd, i + 5) * 0.5), sd + i, 2, '#F4A6B8', 22 * k, 14 * k, 0.8);
     }
     FX_CONFETTI(ctx, num(x, W / 2), num(y, 300), p, sd, 18, 120);
   };
   FX.golden_rain = function (ctx, x, y, s, p, sd) {
     // drachmae glint down from the sky across the screen
-    const W = viewW(), ga = ctx.globalAlpha, a = p < 0.1 ? p / 0.1 : (p > 0.85 ? (1 - p) / 0.15 : 1);
+    const F = scrFrame(ctx, s), W = F.W, k = F.sc, ga = ctx.globalAlpha, a = p < 0.1 ? p / 0.1 : (p > 0.85 ? (1 - p) / 0.15 : 1);
     ctx.globalAlpha = ga * a * 0.85;
     for (let i = 0; i < 14; i++) {
       const ph = (NOW * (0.5 + rnd(sd, i) * 0.3) + rnd(sd, i + 1)) % 1;
-      blit(ctx, spr('coin', false, ((NOW * 10 + i) | 0) & 3), (i + 0.5) * W / 14 + Math.sin(NOW + i) * 10, -10 + ph * (roadBottom() + 20), 0.8);
+      blit(ctx, spr('coin', false, ((NOW * 10 + i) | 0) & 3), F.x0 + (i + 0.5) * W / 14 + Math.sin(NOW + i) * 10 * k, F.y0 - 10 * k + ph * (F.rb - F.y0 + 20 * k), 0.8 * k);
     }
     for (let i = 0; i < 10; i++) {
       const ph = (NOW * 0.9 + rnd(sd, i + 40)) % 1;
       ctx.globalAlpha = ga * a * Math.sin(ph * PI);
-      blit(ctx, spr('spk_gold', false, 0), rnd(sd, i + 60) * W, ph * roadBottom(), 0.9);
+      blit(ctx, spr('spk_gold', false, 0), F.x0 + rnd(sd, i + 60) * W, F.y0 + ph * (F.rb - F.y0), 0.9 * k);
     }
     ctx.globalAlpha = ga;
   };
   FX.plague_storm = function (ctx, x, y, s, p, sd) {
     // purple-green rain and murk over the road (friendly: it harms the horde)
-    const W = viewW(), ga = ctx.globalAlpha, a = p < 0.1 ? p / 0.1 : (p > 0.85 ? (1 - p) / 0.15 : 1);
-    ctx.globalAlpha = ga * a * 0.16; ctx.fillStyle = '#5A3A78'; ctx.fillRect(0, 0, W, viewH());
-    ctx.globalAlpha = ga * a * 0.7; ctx.strokeStyle = '#9CFF8E'; ctx.lineWidth = 1.3;
+    const F = scrFrame(ctx, s), W = F.W, k = F.sc, ga = ctx.globalAlpha, a = p < 0.1 ? p / 0.1 : (p > 0.85 ? (1 - p) / 0.15 : 1);
+    ctx.globalAlpha = ga * a * 0.16; ctx.fillStyle = '#5A3A78'; ctx.fillRect(F.x0, F.y0, W, F.H);
+    ctx.globalAlpha = ga * a * 0.7; ctx.strokeStyle = '#9CFF8E'; ctx.lineWidth = 1.3 * k;
     ctx.beginPath();
     for (let i = 0; i < 36; i++) {
-      const ph = (NOW * 1.8 + rnd(sd, i)) % 1, px = rnd(sd, i + 9) * W, py = ph * (roadBottom() + 30) - 20;
-      ctx.moveTo(px, py); ctx.lineTo(px - 4, py + 12);
+      const ph = (NOW * 1.8 + rnd(sd, i)) % 1, px = F.x0 + rnd(sd, i + 9) * W, py = F.y0 + ph * (F.rb - F.y0 + 30 * k) - 20 * k;
+      ctx.moveTo(px, py); ctx.lineTo(px - 4 * k, py + 12 * k);
     }
     ctx.stroke(); ctx.globalAlpha = ga;
   };
@@ -3033,8 +3172,8 @@ window.G = window.G || {};
   FX.song_of_stillness = function (ctx, x, y, s, p, sd) {
     const R = num(s.r, 330);
     A_ring(ctx, x, y, R * eOut3(p), 1 - p, NOW, 2);
-    const W = viewW(), ga = ctx.globalAlpha;
-    ctx.globalAlpha = ga * (p < 0.2 ? p / 0.2 : (1 - p) / 0.8) * 0.12; ctx.fillStyle = '#9CC8F0'; ctx.fillRect(0, 0, W, viewH());
+    const F = scrFrame(ctx, s), ga = ctx.globalAlpha;
+    ctx.globalAlpha = ga * (p < 0.2 ? p / 0.2 : (1 - p) / 0.8) * 0.12; ctx.fillStyle = '#9CC8F0'; ctx.fillRect(F.x0, F.y0, F.W, F.H);
     ctx.globalAlpha = ga;
   };
   FX.poisoned_gift = FX.nessus_mark;
@@ -3226,6 +3365,7 @@ window.G = window.G || {};
     else { const li = lifeInfo(s); p = li.p >= 0 ? li.p : 0.3; }
     x = +x || 0; y = +y || 0;
     ctx.save();
+    if (typeof s.view === 'string' && num(s.alpha, 1) < 1 && s.alpha >= 0) ctx.globalAlpha *= s.alpha;
     try {
       const sd = seedOf(s, x, y, strHash(kind) & 1023);
       if (r[0]) {
@@ -3461,12 +3601,18 @@ window.G = window.G || {};
     ctx.fillStyle = MAG; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = INK; ctx.stroke();
     ctx.lineWidth = 1; ctx.strokeStyle = WHITE; ctx.beginPath(); ctx.moveTo(ex + side * s * 0.6, ey - 1); ctx.lineTo(ex - side * s * 0.3, ey - s * 0.7); ctx.stroke();
   }
-  function drawTelegraph(ctx, tg) {
+  function drawTelegraph(ctx, tg, scr) {
     if (!ctx || !tg) return;
     if (!inited) initFx();
     setRes(ctx);
     NOW = clock();
     ctx.save();
+    if (scr && typeof scr === 'object' && typeof scr.type === 'string') {
+      // RESTYLE §2.6: a G.CAM.tgShape result, already in screen space (CSS px)
+      try { drawTgScreen(ctx, tg, scr); } catch (e) { warnOnce('telegraph scr', e); }
+      ctx.restore();
+      return;
+    }
     try {
       const shape = typeof tg.shape === 'string' ? tg.shape : 'circle';
       const t = clamp01(num(tg.t, 0));
@@ -3546,10 +3692,12 @@ window.G = window.G || {};
     ctx.globalAlpha = ga;
   }
   const PK = { coin: 0, drachma: 0, coins: 0, gold: 0, coin_big: 1, coin_silver: 1, coin5: 1, merged_coin: 1, big_coin: 1, xp: 2, xp_small: 2, xp_s: 2, xp1: 2, xp_med: 3, xp_medium: 3, xp_mid: 3, xp_m: 3, xp5: 3, xp_big: 4, xp_large: 4, xp_l: 4, xp20: 4, heal: 5, health: 5, honey: 5, honey_cake: 5, hp: 5, chest: 6, urn: 6, burial_urn: 6, treasure: 6 };
-  function drawPickup(ctx, kind, x, y, t) {
+  function drawPickup(ctx, kind, x, y, t, s) {
     if (!ctx) return;
     if (!inited) initFx();
     setRes(ctx);
+    s = s || EMPTY;
+    const VW = typeof s.view === 'string';   // RESTYLE: core draws the contact shadow and scales by the camera
     let k = PK[kind];
     if (k === undefined) k = typeof kind === 'string' && kind.indexOf('xp') === 0 ? 2 : (typeof kind === 'string' && kind.indexOf('coin') >= 0 ? 0 : 0);
     x = +x || 0; y = +y || 0;
@@ -3559,7 +3707,7 @@ window.G = window.G || {};
     try {
       if (k <= 1) {
         const bob = Math.sin(T * 3.4 + ph) * 1.4;
-        shadowEll(ctx, x, y + (k ? 9 : 7), k ? 6.5 : 5, 0.25);
+        if (!VW) shadowEll(ctx, x, y + (k ? 9 : 7), k ? 6.5 : 5, 0.25);
         const f = ((T * 7 + ph * 3) | 0) & 3;
         blit(ctx, spr(k ? 'coin_big' : 'coin', false, f), x, y - 2 + bob, 1);
         // a glint now and then
@@ -3568,20 +3716,20 @@ window.G = window.G || {};
       } else if (k <= 4) {
         const nm = k === 2 ? 'xp_s' : (k === 3 ? 'xp_m' : 'xp_l');
         const bob = Math.sin(T * 3 + ph) * 1.8;
-        shadowEll(ctx, x, y + 7 + (k - 2) * 1.5, 3.5 + (k - 2) * 1.2, 0.2);
+        if (!VW) shadowEll(ctx, x, y + 7 + (k - 2) * 1.5, 3.5 + (k - 2) * 1.2, 0.2);
         blitR(ctx, spr(nm, false, 0), x, y - 2 + bob, Math.sin(T * 2 + ph) * 0.12, 1, 1);
         const gl = (T * 0.8 + ph) % 2.5;
         if (gl < 0.3) { const ga = ctx.globalAlpha; ctx.globalAlpha = ga * Math.sin(gl / 0.3 * PI); blit(ctx, spr('spk_white', false, 0), x + 1, y - 6 - (k - 2) * 1.5 + bob, 0.7 + (k - 2) * 0.15); ctx.globalAlpha = ga; }
       } else if (k === 5) {
         const bob = Math.sin(T * 2.6 + ph) * 1.6;
-        shadowEll(ctx, x, y + 9, 8, 0.25);
+        if (!VW) shadowEll(ctx, x, y + 9, 8, 0.25);
         blit(ctx, spr('heal', false, 0), x, y + bob, 1);
         const q = (T * 0.9 + ph) % 1;
         const ga = ctx.globalAlpha; ctx.globalAlpha = ga * Math.sin(q * PI) * 0.8;
         blit(ctx, spr('plus', false, 0), x + 7, y - 10 - q * 10 + bob, 0.55);
         ctx.globalAlpha = ga;
       } else {
-        shadowEll(ctx, x, y + 1, 12, 0.28);
+        if (!VW) shadowEll(ctx, x, y + 1, 12, 0.28);
         addGlow(ctx, '#FFD54A', x, y - 14, 26 + 3 * Math.sin(T * 3), 0.35);
         const wob = Math.sin(T * 2.2 + ph) * 0.04;
         blitR(ctx, spr('chest', false, 0), x, y, wob, 1, 1);
@@ -3593,7 +3741,10 @@ window.G = window.G || {};
   }
 
   // ---------------------------------------------------------------- allies
+  // RESTYLE D4: with s.view set, core has already scaled by the camera: no y-derived depth scale, no own shadow
+  let CUR_VIEW = null;
   function depthK(y) {
+    if (CUR_VIEW) return 1;
     const u = G.ART && G.ART.util;
     if (u && typeof u.depthScale === 'function') { const v = u.depthScale(y); if (typeof v === 'number' && v === v) return v; }
     if (G.DATA && typeof G.DATA.depthScale === 'function') { try { const v = G.DATA.depthScale(y); if (typeof v === 'number' && v === v) return v; } catch (e) { /* fall through */ } }
@@ -3624,10 +3775,12 @@ window.G = window.G || {};
   function drawWarrior(ctx, name, x, y, s, T) {
     const sd = salt(s) * 7;
     const dk = depthK(y) * num(s.scale, 1);
-    const dir = allyFacing(s);
+    const fb = CUR_VIEW === 'front' ? '_f' : (CUR_VIEW === 'back' ? '_b' : '');
+    const dir = fb ? 1 : allyFacing(s);
     const age = num(s.age, num(s.spawnT, 9));
-    shadowEll(ctx, x, y, 11 * dk, 0.25);
-    const sp = spr(name, false, allyFrame(s, T, sd));
+    if (!CUR_VIEW) shadowEll(ctx, x, y, 11 * dk, 0.25);
+    const fr = allyFrame(s, T, sd);
+    const sp = spr(name + fb, false, fb ? (fr > 3 ? 4 : fr) : fr);
     if (!sp || !sp.c) return;
     const rise = age < 0.4 ? clamp01(age / 0.4) : 1;
     ctx.save();
@@ -3646,7 +3799,7 @@ window.G = window.G || {};
     // a golden serpent: live segment chain behind the head, following its orbit
     const ox = num(s.cx, num(s.ox, num(s.ownerX, NaN))), oy = num(s.cy, num(s.oy, num(s.ownerY, NaN)));
     let heading;
-    if (ox === ox && oy === oy) {
+    if (ox === ox && oy === oy && !CUR_VIEW) {
       const a = Math.atan2(y - oy, x - ox), R = Math.hypot(x - ox, y - oy);
       const spin = num(s.spin, 1) < 0 ? -1 : 1;
       heading = a + spin * PI / 2;
@@ -3739,7 +3892,7 @@ window.G = window.G || {};
       case 1: drawWarrior(ctx, 'army', x, y, s, T); break;
       case 2: {
         const dk = depthK(y), dir = allyFacing(s), bob = Math.sin(T * 3 + salt(s)) * 3;
-        const al = num(s.alpha, 0.55);
+        const al = CUR_VIEW ? 0.55 : num(s.alpha, 0.55);
         const ga = ctx.globalAlpha;
         ctx.globalAlpha = ga * 0.12; ctx.fillStyle = '#000'; ctx.beginPath(); ctx.ellipse(x, y, 9 * dk, 3 * dk, 0, 0, TAU); ctx.fill();
         ctx.globalAlpha = ga * al;
@@ -3764,9 +3917,10 @@ window.G = window.G || {};
       case 6: PJ.fleece_ward(ctx, x, y, 0, s, '', false); break;
       case 7: blitR(ctx, spr('labrys', false, 0), x, y, T * 14, 1, 1); break;
       case 8: case 9: {
-        const dk = depthK(y), dir = s.facing > 0 ? 1 : (s.facing < 0 ? -1 : (num(s.vx, -1) > 0 ? 1 : -1));
-        shadowEll(ctx, x, y, 9 * dk, 0.25);
-        const sp = spr(k === 9 ? 'gpig' : 'pig', false, ((T * 10 + salt(s)) | 0) & 1);
+        const fb = CUR_VIEW === 'front' ? '_f' : (CUR_VIEW === 'back' ? '_b' : '');
+        const dk = depthK(y), dir = fb ? 1 : (s.facing > 0 ? 1 : (s.facing < 0 ? -1 : (num(s.vx, -1) > 0 ? 1 : -1)));
+        if (!CUR_VIEW) shadowEll(ctx, x, y, 9 * dk, 0.25);
+        const sp = spr((k === 9 ? 'gpig' : 'pig') + fb, false, ((T * 10 + salt(s)) | 0) & 1);
         if (sp && sp.c) { ctx.save(); ctx.translate(x, y - Math.abs(Math.sin(T * 10)) * 1.5); ctx.scale(dir * dk, dk); ctx.drawImage(sp.c, -sp.ax, -sp.ay, sp.w, sp.h); ctx.restore(); }
         break;
       }
@@ -3780,7 +3934,12 @@ window.G = window.G || {};
     s = s || EMPTY;
     NOW = clock();
     ctx.save();
-    try { drawAllyImpl(ctx, typeof kind === 'string' ? kind : String(kind), +x || 0, +y || 0, s); } catch (e) { warnOnce('ally ' + kind, e); }
+    CUR_VIEW = typeof s.view === 'string' ? s.view : null;
+    try {
+      if (CUR_VIEW && num(s.alpha, 1) < 1 && s.alpha >= 0) ctx.globalAlpha *= s.alpha;
+      drawAllyImpl(ctx, typeof kind === 'string' ? kind : String(kind), +x || 0, +y || 0, s);
+    } catch (e) { warnOnce('ally ' + kind, e); }
+    CUR_VIEW = null;
     ctx.restore();
   }
 
@@ -4548,6 +4707,465 @@ window.G = window.G || {};
     ctx.restore();
   }
 
+  // ================================================================ RESTYLE (Dec 2026): P5 additions
+  // RESTYLE.md §2.6 (screen-space telegraphs), §4.4 (hearts), §1.6 (rear chevrons), §5 (impact, ult_shock).
+  const CT = () => (G.DATA && G.DATA.CARTOON) || null;
+  function ctCol(key, d) { const c = CT(); return (c && c.palette && typeof c.palette[key] === 'string') ? c.palette[key] : d; }
+  function darken(hex, f) { const c = hexRgb(hex); return 'rgb(' + ((c[0] * (1 - f)) | 0) + ',' + ((c[1] * (1 - f)) | 0) + ',' + ((c[2] * (1 - f)) | 0) + ')'; }
+
+  // ---------------------------------------------------------------- the heart (§4.4)
+  const HEART_DEF = 'M0.5 0.92 C0.12 0.66 0 0.42 0.1 0.24 C0.2 0.06 0.42 0.04 0.5 0.22 C0.58 0.04 0.8 0.06 0.9 0.24 C1 0.42 0.88 0.66 0.5 0.92 Z';
+  let HEART_OPS = null, HEART_SRC = '';
+  function parsePath(str) {
+    const tok = String(str).match(/[MLCZmlcz]|-?\d*\.?\d+(?:e-?\d+)?/g) || [];
+    const ops = [];
+    let i = 0, cmd = '';
+    const nx = () => parseFloat(tok[i++]);
+    while (i < tok.length) {
+      if (/[A-Za-z]/.test(tok[i])) cmd = tok[i++].toUpperCase();
+      if (cmd === 'Z') { ops.push(['Z']); cmd = ''; continue; }
+      if (cmd === 'M' || cmd === 'L') { ops.push([cmd, nx(), nx()]); if (cmd === 'M') cmd = 'L'; continue; }
+      if (cmd === 'C') { ops.push(['C', nx(), nx(), nx(), nx(), nx(), nx()]); continue; }
+      i++;   // unknown token: skip
+    }
+    return ops;
+  }
+  function heartOps() {
+    const c = CT();
+    const src = (c && typeof c.heartPath === 'string') ? c.heartPath : HEART_DEF;
+    if (HEART_OPS && HEART_SRC === src) return HEART_OPS;
+    let ops = parsePath(src);
+    if (ops.length < 3 || ops.some((o) => o.slice(1).some((v) => !(v === v)))) ops = parsePath(HEART_DEF);
+    HEART_OPS = ops; HEART_SRC = src; HEART_POLY = null; SHARDS.clear();
+    return ops;
+  }
+  // the heart path in a box of side `size` centred on (cx, cy)
+  function heartTrace(g, cx, cy, size) {
+    const ops = heartOps(), ox = cx - size / 2, oy = cy - size / 2;
+    for (let i = 0; i < ops.length; i++) {
+      const o = ops[i];
+      if (o[0] === 'M') g.moveTo(ox + o[1] * size, oy + o[2] * size);
+      else if (o[0] === 'L') g.lineTo(ox + o[1] * size, oy + o[2] * size);
+      else if (o[0] === 'C') g.bezierCurveTo(ox + o[1] * size, oy + o[2] * size, ox + o[3] * size, oy + o[4] * size, ox + o[5] * size, oy + o[6] * size);
+      else g.closePath();
+    }
+  }
+  // the heart as a polygon in unit coords centred on (0, 0) (box centre), 32 points per curve
+  let HEART_POLY = null;
+  function heartPoly() {
+    if (HEART_POLY) return HEART_POLY;
+    const ops = heartOps(), out = [];
+    let px = 0, py = 0;
+    for (const o of ops) {
+      if (o[0] === 'M' || o[0] === 'L') { px = o[1]; py = o[2]; out.push([px - 0.5, py - 0.5]); }
+      else if (o[0] === 'C') {
+        for (let j = 1; j <= 32; j++) {
+          const t = j / 32, u = 1 - t;
+          const x = u * u * u * px + 3 * u * u * t * o[1] + 3 * u * t * t * o[3] + t * t * t * o[5];
+          const y = u * u * u * py + 3 * u * u * t * o[2] + 3 * u * t * t * o[4] + t * t * t * o[6];
+          out.push([x - 0.5, y - 0.5]);
+        }
+        px = o[5]; py = o[6];
+      }
+    }
+    // drop a closing point equal to the first
+    if (out.length > 2) { const a = out[0], b = out[out.length - 1]; if (Math.abs(a[0] - b[0]) < 1e-9 && Math.abs(a[1] - b[1]) < 1e-9) out.pop(); }
+    HEART_POLY = out;
+    return out;
+  }
+  function polyArea(P) { let a = 0; for (let i = 0, j = P.length - 1; i < P.length; j = i++) a += (P[j][0] + P[i][0]) * (P[j][1] - P[i][1]); return Math.abs(a) / 2; }
+  function polyCentroid(P) {
+    let a = 0, cx = 0, cy = 0;
+    for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+      const f = P[j][0] * P[i][1] - P[i][0] * P[j][1];
+      a += f; cx += (P[j][0] + P[i][0]) * f; cy += (P[j][1] + P[i][1]) * f;
+    }
+    if (Math.abs(a) < 1e-12) { let sx = 0, sy = 0; for (const p of P) { sx += p[0]; sy += p[1]; } return [sx / P.length, sy / P.length]; }
+    return [cx / (3 * a), cy / (3 * a)];
+  }
+  function inPoly(P, x, y) {
+    let c = false;
+    for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+      if (((P[i][1] > y) !== (P[j][1] > y)) && (x < (P[j][0] - P[i][0]) * (y - P[i][1]) / (P[j][1] - P[i][1]) + P[i][0])) c = !c;
+    }
+    return c;
+  }
+  // keep the side of the line through m with normal n where (p - m)·n <= 0 (Sutherland-Hodgman, one plane)
+  function clipHalf(P, mx, my, nx, ny) {
+    const out = [];
+    for (let i = 0; i < P.length; i++) {
+      const a = P[i], b = P[(i + 1) % P.length];
+      const da = (a[0] - mx) * nx + (a[1] - my) * ny, db = (b[0] - mx) * nx + (b[1] - my) * ny;
+      if (da <= 0) out.push(a);
+      if ((da < 0 && db > 0) || (da > 0 && db < 0)) { const t = da / (da - db); out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); }
+    }
+    return out;
+  }
+  // 14 shards tiling the heart: a Voronoi split of the heart polygon around 14 seeded points (deterministic)
+  const SHARDS = new Map();
+  const N_SHARDS = 14;
+  function heartShards(seed) {
+    seed = num(seed, 1) | 0;
+    const hit = SHARDS.get(seed);
+    if (hit) return hit.map((s) => ({ pts: s.pts.map((p) => [p[0], p[1]]), cx: s.cx, cy: s.cy }));
+    const H = heartPoly();
+    const seeds = [];
+    let minD = 0.2, tries = 0;
+    while (seeds.length < N_SHARDS && tries < 4000) {
+      const x = -0.46 + 0.92 * rnd(seed, tries * 2 + 1), y = -0.46 + 0.88 * rnd(seed, tries * 2 + 2);
+      tries++;
+      if (tries % 300 === 0) minD *= 0.85;
+      if (!inPoly(H, x, y)) continue;
+      let ok = true;
+      for (const s of seeds) if (Math.hypot(s[0] - x, s[1] - y) < minD) { ok = false; break; }
+      if (ok) seeds.push([x, y]);
+    }
+    while (seeds.length < N_SHARDS) seeds.push([(seeds.length - 7) * 0.03, 0.05]);   // never short (unreachable in practice)
+    const out = [];
+    for (let i = 0; i < seeds.length; i++) {
+      let P = H;
+      const a = seeds[i];
+      for (let j = 0; j < seeds.length && P.length; j++) {
+        if (j === i) continue;
+        const b = seeds[j];
+        P = clipHalf(P, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, b[0] - a[0], b[1] - a[1]);
+      }
+      // tidy: drop repeated points
+      const Q = [];
+      for (const p of P) { const l = Q[Q.length - 1]; if (!l || Math.abs(l[0] - p[0]) > 1e-6 || Math.abs(l[1] - p[1]) > 1e-6) Q.push(p); }
+      if (Q.length < 3) { Q.length = 0; Q.push([a[0], a[1]], [a[0] + 1e-4, a[1]], [a[0], a[1] + 1e-4]); }
+      const c = polyCentroid(Q);
+      out.push({ pts: Q, cx: c[0], cy: c[1] });
+    }
+    if (SHARDS.size > 16) SHARDS.clear();
+    SHARDS.set(seed, out);
+    return out.map((s) => ({ pts: s.pts.map((p) => [p[0], p[1]]), cx: s.cx, cy: s.cy }));
+  }
+  // crack polylines from the top notch, in unit box coords (0..1), per stage, seeded
+  function heartCracks(seed) {
+    const r = (i) => rnd(seed + 911, i);
+    const main = [[0.5, 0.2]];
+    let x = 0.5;
+    for (let i = 1; i <= 5; i++) { x = 0.5 + (i & 1 ? 1 : -1) * (0.035 + 0.04 * r(i)); main.push([x, 0.2 + i * 0.105]); }
+    const br = (p, dx, dy, n, s0) => { const o = [[p[0], p[1]]]; let px = p[0], py = p[1]; for (let i = 0; i < n; i++) { px += dx * (0.8 + 0.4 * r(s0 + i)); py += dy * (0.8 + 0.4 * r(s0 + i + 7)) + (i & 1 ? 0.025 : -0.025); o.push([px, py]); } return o; };
+    return [
+      [main],
+      [br(main[2], -0.09, 0.02, 3, 20), br(main[3], 0.09, 0.03, 3, 30)],
+      [br(main[1], 0.08, -0.04, 2, 40), br(main[4], -0.07, 0.05, 2, 50), br(main[3], -0.05, 0.08, 2, 60)],
+    ];
+  }
+  function strokePolys(g, lines, ox, oy, size) {
+    g.beginPath();
+    for (const L of lines) { g.moveTo(ox + L[0][0] * size, oy + L[0][1] * size); for (let i = 1; i < L.length; i++) g.lineTo(ox + L[i][0] * size, oy + L[i][1] * size); }
+    g.stroke();
+  }
+  /** G.ART.drawHeart(ctx, cx, cy, size, o): o = {crack: 0..1, white: 0..1, empty: bool, seed}. size = the unit box side. */
+  function drawHeart(ctx, cx, cy, size, o) {
+    if (!ctx) return;
+    o = o || EMPTY; cx = num(cx, 0); cy = num(cy, 0); size = num(size, 16);
+    if (size <= 0) return;
+    ctx.save();
+    try {
+      const lw = size * 0.07, ink = (CT() && CT().ink) || INK;
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      if (o.empty) {
+        ctx.beginPath(); heartTrace(ctx, cx, cy, size);
+        ctx.globalAlpha *= 0.35; ctx.lineWidth = lw; ctx.strokeStyle = ink; ctx.stroke();
+        ctx.restore(); return;
+      }
+      const base = ctCol('heart', '#FF3B5C');
+      ctx.beginPath(); heartTrace(ctx, cx, cy, size); ctx.fillStyle = base; ctx.fill();
+      ctx.save();
+      ctx.beginPath(); heartTrace(ctx, cx, cy, size); ctx.clip();
+      // cel shadow: the right half, 22% darker, with a soft wavy edge (hard-edged, no gradient)
+      ctx.fillStyle = darken(base, 0.22);
+      ctx.beginPath(); ctx.moveTo(cx + size * 0.04, cy - size); ctx.quadraticCurveTo(cx - size * 0.02, cy, cx + size * 0.06, cy + size);
+      ctx.lineTo(cx + size, cy + size); ctx.lineTo(cx + size, cy - size); ctx.closePath(); ctx.fill();
+      // highlight at (0.30, 0.30), 0.09 x 0.06, white 75%
+      ctx.globalAlpha *= 0.75; ctx.fillStyle = WHITE;
+      ctx.beginPath(); pE(ctx, cx - size * 0.2, cy - size * 0.2, size * 0.09, size * 0.06, -0.55); ctx.fill();
+      ctx.globalAlpha /= 0.75;
+      const crack = clamp01(num(o.crack, 0));
+      if (crack >= 0.01) {
+        const C = heartCracks(num(o.seed, 1) | 0), ox = cx - size / 2, oy = cy - size / 2;
+        const lines = crack >= 0.67 ? C[0].concat(C[1], C[2]) : (crack >= 0.34 ? C[0].concat(C[1]) : C[0]);
+        ctx.strokeStyle = ink; ctx.lineWidth = Math.max(1, size * 0.045); strokePolys(ctx, lines, ox, oy, size);
+        if (crack >= 0.67) { ctx.strokeStyle = '#FFE3EA'; ctx.lineWidth = Math.max(0.6, size * 0.016); strokePolys(ctx, C[0].concat(C[1]), ox, oy, size); }
+      }
+      const wh = clamp01(num(o.white, 0));
+      if (wh > 0) { ctx.globalAlpha *= wh; ctx.fillStyle = WHITE; ctx.fillRect(cx - size, cy - size, size * 2, size * 2); ctx.globalAlpha /= wh; }
+      ctx.restore();
+      ctx.beginPath(); heartTrace(ctx, cx, cy, size); ctx.lineWidth = lw; ctx.strokeStyle = ink; ctx.stroke();
+    } catch (e) { warnOnce('drawHeart', e); }
+    ctx.restore();
+  }
+  /** G.ART.drawHeartShard(ctx, shard, x, y, size, rot, alpha): the shard's centroid at (x, y); size = the heart's box side. */
+  function drawHeartShard(ctx, shard, x, y, size, rot, alpha) {
+    if (!ctx || !shard || !Array.isArray(shard.pts) || shard.pts.length < 3) return;
+    size = num(size, 16); alpha = clamp01(num(alpha, 1));
+    if (size <= 0 || alpha <= 0) return;
+    ctx.save();
+    try {
+      const ink = (CT() && CT().ink) || INK, base = ctCol('heart', '#FF3B5C');
+      const scx = num(shard.cx, 0), scy = num(shard.cy, 0);
+      ctx.globalAlpha *= alpha;
+      ctx.translate(num(x, 0), num(y, 0)); ctx.rotate(num(rot, 0)); ctx.scale(size, size);
+      ctx.lineJoin = 'round';
+      const path = () => { ctx.beginPath(); const P = shard.pts; ctx.moveTo(P[0][0] - scx, P[0][1] - scy); for (let i = 1; i < P.length; i++) ctx.lineTo(P[i][0] - scx, P[i][1] - scy); ctx.closePath(); };
+      path(); ctx.fillStyle = base; ctx.fill();
+      ctx.save(); ctx.clip();
+      // the heart's cel shadow continues across the shard (heart x > 0.04 is the shadow side)
+      ctx.fillStyle = darken(base, 0.22); ctx.fillRect(0.04 - scx, -1, 2, 2);
+      // a white glint on the upper-left edge
+      ctx.globalAlpha *= 0.7; ctx.strokeStyle = WHITE; ctx.lineWidth = 0.035;
+      ctx.translate(0.03, 0.03); path(); ctx.stroke();
+      ctx.restore();
+      path(); ctx.lineWidth = 0.035; ctx.strokeStyle = ink; ctx.stroke();
+    } catch (e) { warnOnce('drawHeartShard', e); }
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- rear chevron (§1.6)
+  /** G.ART.drawRearChevron(ctx, x, y, size, t[, angle]): a red cartoon chevron pointing up (or along angle), pulsing at 4 Hz. */
+  function drawRearChevron(ctx, x, y, size, t, angle) {
+    if (!ctx) return;
+    size = num(size, 28); x = num(x, 0); y = num(y, 0);
+    if (size <= 0) return;
+    ctx.save();
+    try {
+      const T = num(t, clock()), ph = Math.sin(T * TAU * 4);
+      const s = size * (1 + 0.1 * ph);
+      ctx.translate(x, y); ctx.rotate(num(angle, -PI / 2) + PI / 2);
+      ctx.globalAlpha *= 0.82 + 0.18 * ph;
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      const h = s / 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -h); ctx.lineTo(h, h * 0.45); ctx.lineTo(h * 0.55, h * 0.8); ctx.lineTo(0, -h * 0.05);
+      ctx.lineTo(-h * 0.55, h * 0.8); ctx.lineTo(-h, h * 0.45); ctx.closePath();
+      ctx.fillStyle = '#FF3B4E'; ctx.fill();
+      ctx.save(); ctx.clip(); ctx.fillStyle = '#C21A3A'; ctx.fillRect(0, -h, h * 1.2, h * 2); ctx.restore();
+      ctx.lineWidth = Math.max(2, s * 0.1); ctx.strokeStyle = INK; ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = Math.max(1, s * 0.05);
+      ctx.beginPath(); ctx.moveTo(-h * 0.72, h * 0.3); ctx.lineTo(-h * 0.1, -h * 0.62); ctx.stroke();
+    } catch (e) { warnOnce('drawRearChevron', e); }
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- screen-space telegraphs (§2.6)
+  const TG_MAG = '#FF2E88', TG_YEL = '#FFD23F';
+  function scrPath(ctx, scr) {
+    ctx.beginPath();
+    if (scr.type === 'ellipse') {
+      const rx = Math.max(0.5, num(scr.rx, 0)), ry = Math.max(0.5, num(scr.ry, 0)), cx = num(scr.cx, 0), cy = num(scr.cy, 0);
+      const f0 = clamp01(num(scr.r0Frac, 0));
+      if (scr.shape === 'arc' && num(scr.spread, 0) > 0 && scr.spread < TAU - 0.01) {
+        // world angle a -> ellipse parameter a - PI/2 (world +x runs up the screen, world +y to the right)
+        const a0 = num(scr.angle, 0) - scr.spread / 2 - PI / 2, a1 = a0 + scr.spread;
+        ctx.ellipse(cx, cy, rx, ry, 0, a0, a1);
+        if (f0 > 0) ctx.ellipse(cx, cy, rx * f0, ry * f0, 0, a1, a0, true); else ctx.lineTo(cx, cy);
+        ctx.closePath();
+        return;
+      }
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, TAU);
+      if (f0 > 0) { ctx.moveTo(cx + rx * f0, cy); ctx.ellipse(cx, cy, rx * f0, ry * f0, 0, 0, TAU, true); }
+      return;
+    }
+    const P = scr.pts;
+    if (!Array.isArray(P) || !P.length) return;
+    ctx.moveTo(num(P[0][0], 0), num(P[0][1], 0));
+    for (let i = 1; i < P.length; i++) ctx.lineTo(num(P[i][0], 0), num(P[i][1], 0));
+    if (!scr.open) ctx.closePath();
+  }
+  function scrBox(scr) {
+    if (scr.type === 'ellipse') return [scr.cx - scr.rx, scr.cy - scr.ry, scr.cx + scr.rx, scr.cy + scr.ry];
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const p of scr.pts) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+    const pad = scr.open ? num(scr.lw, 20) : 0;
+    return [x0 - pad, y0 - pad, x1 + pad, y1 + pad];
+  }
+  // a chevron (V) at (x, y) pointing along (dx, dy), arm length h
+  function vChevron(ctx, x, y, dx, dy, h) {
+    const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+    const px = -dy, py = dx;
+    ctx.moveTo(x - dx * h * 0.5 + px * h * 0.7, y - dy * h * 0.5 + py * h * 0.7);
+    ctx.lineTo(x + dx * h * 0.5, y + dy * h * 0.5);
+    ctx.lineTo(x - dx * h * 0.5 - px * h * 0.7, y - dy * h * 0.5 - py * h * 0.7);
+  }
+  // the two ends of a road strip poly (corners at 0, q, 2q, 3q): [x0-end centre, x1-end centre, half width]
+  function stripAxis(P) {
+    if (!Array.isArray(P) || P.length < 4 || P.length % 4) return null;
+    const q = P.length / 4, a = P[0], b = P[q], c = P[2 * q], d = P[3 * q];
+    return [[(a[0] + d[0]) / 2, (a[1] + d[1]) / 2], [(b[0] + c[0]) / 2, (b[1] + c[1]) / 2], Math.hypot(a[0] - d[0], a[1] - d[1]) / 2, Math.hypot(b[0] - c[0], b[1] - c[1]) / 2];
+  }
+  function drawTgScreen(ctx, tg, scr) {
+    const T = NOW, t = clamp01(num(scr.t, num(tg.t, 0))), safe = scr.style === 'safe';
+    const ga = ctx.globalAlpha * clamp01(num(scr.vis, 1)) * num(tg.alpha, 1) * (safe ? 1 : clamp01(0.35 + t * 4));
+    if (ga <= 0) return;
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    if (scr.type === 'point') {
+      const sh = scr.shape;
+      if (sh === 'glow' || sh === 'spawn') { ctx.globalAlpha = ga; ctx.save(); ctx.translate(scr.cx, scr.cy); const k = clamp(num(scr.k, 1), 0.3, 4); ctx.scale(k, k); drawSpawnGlow(ctx, 0, 0, 1, T); ctx.restore(); return; }
+      ctx.globalAlpha = 1;
+      const d = num(scr.dir, 0);
+      drawRearChevron(ctx, scr.cx, scr.cy, 26, T, d < 0 ? PI / 2 : (d > 0 ? -PI / 2 : -PI / 2));
+      return;
+    }
+    const main = safe ? SAFE : (typeof tg.color === 'string' && tg.color[0] === '#' ? tg.color : TG_MAG);
+    const box = scrBox(scr);
+    // open paths (path, bracket polylines): a fat ribbon
+    if (scr.open) {
+      const lw = Math.max(4, num(scr.lw, 24));
+      scrPath(ctx, scr);
+      ctx.globalAlpha = ga; ctx.strokeStyle = INK; ctx.lineWidth = lw + 8; ctx.stroke();
+      ctx.strokeStyle = safe ? '#FFFFFF' : TG_YEL; ctx.lineWidth = lw + 4; ctx.stroke();
+      ctx.strokeStyle = main; ctx.lineWidth = lw; ctx.globalAlpha = ga * (safe ? 0.6 : 0.55 + 0.4 * t); ctx.stroke();
+      if (!safe) {
+        ctx.globalAlpha = ga * 0.5; ctx.strokeStyle = TG_YEL; ctx.lineWidth = Math.max(2, lw * 0.18); ctx.setLineDash([lw * 0.5, lw * 0.6]); ctx.lineDashOffset = -T * 60; ctx.stroke(); ctx.setLineDash(NOD);
+        if (t > 0.8 && Math.sin(T * TAU * 12) > 0) { ctx.globalAlpha = ga * 0.6; ctx.strokeStyle = WHITE; ctx.lineWidth = lw; ctx.stroke(); }
+      }
+      ctx.globalAlpha = ga;
+      return;
+    }
+    // fill
+    scrPath(ctx, scr);
+    ctx.globalAlpha = ga * (safe ? 0.22 : 0.18 + 0.22 * t); ctx.fillStyle = main; ctx.fill('evenodd');
+    ctx.save();
+    scrPath(ctx, scr); ctx.clip('evenodd');
+    if (!safe) {
+      // diagonal hazard stripes every 18 px moving at 60 px/s
+      const off = (T * 60) % 18, w = box[2] - box[0], h = box[3] - box[1];
+      ctx.globalAlpha = ga * (0.22 + 0.18 * t); ctx.strokeStyle = TG_YEL; ctx.lineWidth = 6; ctx.lineCap = 'butt';
+      ctx.beginPath();
+      for (let d = -h - 18 + off; d < w + 18; d += 18) { ctx.moveTo(box[0] + d, box[3]); ctx.lineTo(box[0] + d + h, box[1]); }
+      ctx.stroke(); ctx.lineCap = 'round';
+      // the white flash at 12 Hz in the last 20%
+      if (t > 0.8 && Math.sin(T * TAU * 12) > 0) { ctx.globalAlpha = ga * 0.45; ctx.fillStyle = WHITE; ctx.fillRect(box[0] - 2, box[1] - 2, box[2] - box[0] + 4, box[3] - box[1] + 4); }
+    }
+    // inner outline: 2 px ink then 2 px yellow (white when safe) inside the edge
+    scrPath(ctx, scr);
+    ctx.globalAlpha = ga; ctx.strokeStyle = safe ? WHITE : TG_YEL; ctx.lineWidth = 8; ctx.stroke();
+    ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.stroke();
+    ctx.restore();
+    // outer half of the 4 px ink outline
+    scrPath(ctx, scr); ctx.globalAlpha = ga; ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.stroke();
+    // progress
+    if (scr.type === 'ellipse') {
+      const cx = scr.cx, cy = scr.cy;
+      if (!safe) {
+        // a ring that shrinks from twice the size down to the real radius as t runs 0 -> 1
+        const f = 1 + (1 - t);
+        ctx.beginPath(); ctx.ellipse(cx, cy, Math.max(0.5, scr.rx * f), Math.max(0.5, scr.ry * f), 0, 0, TAU);
+        ctx.globalAlpha = ga * (0.35 + 0.6 * t); ctx.strokeStyle = INK; ctx.lineWidth = 5; ctx.stroke();
+        ctx.strokeStyle = TG_YEL; ctx.lineWidth = 2.5; ctx.stroke();
+        if (tg.glyph === 'pig') { ctx.globalAlpha = ga; pigGlyph(ctx, cx, cy, clamp(scr.ry / 30, 0.5, 2), INK); }
+        else if (scr.rx > 18) {
+          // a bullseye dot
+          ctx.globalAlpha = ga * 0.85; ctx.fillStyle = TG_YEL; ctx.beginPath(); ctx.ellipse(cx, cy, Math.max(2, scr.rx * 0.08), Math.max(1.5, scr.ry * 0.08), 0, 0, TAU); ctx.fill();
+          ctx.lineWidth = 2; ctx.strokeStyle = INK; ctx.stroke();
+        }
+      } else {
+        ctx.globalAlpha = ga; ctx.strokeStyle = WHITE; ctx.lineWidth = 3;
+        ctx.beginPath(); const h = Math.min(scr.ry * 0.7, 14);
+        for (let i = -1; i <= 1; i++) vChevron(ctx, cx, cy + i * h * 0.9, 0, -1, h);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = ga;
+      return;
+    }
+    // polys: direction chevrons along the strip axis
+    const ax = stripAxis(scr.pts);
+    let dir = num(scr.dir, 0);
+    if (safe && ax) {
+      // upward (away from the camera) chevrons along the safe lane
+      const n = 3;
+      ctx.globalAlpha = ga; ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const u = (i + 0.5) / n, x = lerp(ax[0][0], ax[1][0], u), y = lerp(ax[0][1], ax[1][1], u), hw = lerp(ax[2], ax[3], u);
+        vChevron(ctx, x, y, 0, -1, clamp(hw * 0.6, 5, 40));
+      }
+      ctx.strokeStyle = INK; ctx.lineWidth = 8; ctx.stroke(); ctx.strokeStyle = WHITE; ctx.lineWidth = 4; ctx.stroke();
+    } else if (ax && dir !== 0) {
+      // dir +1: the danger runs toward +x (up the screen, away); -1: toward the camera
+      const from = dir > 0 ? ax[0] : ax[1], to = dir > 0 ? ax[1] : ax[0];
+      const wf = dir > 0 ? ax[2] : ax[3], wt = dir > 0 ? ax[3] : ax[2];
+      const dx = to[0] - from[0], dy = to[1] - from[1], L = Math.hypot(dx, dy);
+      if (L > 6) {
+        const n = clamp(Math.round(L / 46), 1, 6), sc = (T * 1.2) % 1;
+        ctx.lineWidth = 4;
+        for (let pass = 0; pass < 2; pass++) {
+          ctx.beginPath();
+          for (let i = 0; i < n; i++) {
+            const u = (i + sc) / n, x = from[0] + dx * u, y = from[1] + dy * u, hw = lerp(wf, wt, u);
+            vChevron(ctx, x, y, dx, dy, clamp(hw * 0.75, 5, 30));
+          }
+          ctx.globalAlpha = ga * (pass ? 0.95 : 0.7); ctx.strokeStyle = pass ? WHITE : INK; ctx.lineWidth = pass ? 3 : 6.5; ctx.stroke();
+        }
+      }
+    }
+    ctx.globalAlpha = ga;
+  }
+
+  // ---------------------------------------------------------------- new FX kinds (§5)
+  // impact: a cartoon comic-book burst at a hit point (SPECIAL first hit, a boss's big hit)
+  function burstStar(ctx, x, y, n, r0, r1, rot, sd) {
+    ctx.beginPath();
+    for (let i = 0; i < n * 2; i++) {
+      const a = rot + i * PI / n, r = i & 1 ? r0 : r1 * (0.8 + 0.35 * rnd(sd, i));
+      const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+  FX.impact = function (ctx, x, y, s, p, sd) {
+    const R = num(s.r, 34) * num(s.scale, 1);
+    const ga = ctx.globalAlpha, e = eOut3(clamp01(p / 0.35));
+    const col = s.color || (s.hostile ? TG_MAG : '#FFD23F');
+    ctx.lineJoin = 'round';
+    if (p < 0.55) {
+      const q = 1 - p / 0.55;
+      ctx.globalAlpha = ga * Math.min(1, q * 1.4);
+      burstStar(ctx, x, y, 9, R * 0.45 * (0.6 + 0.4 * e), R * (0.6 + 0.5 * e), sd * 0.1, sd);
+      ctx.fillStyle = col; ctx.fill(); ctx.lineWidth = 2.6; ctx.strokeStyle = INK; ctx.stroke();
+      burstStar(ctx, x, y, 9, R * 0.25 * (0.6 + 0.4 * e), R * (0.36 + 0.3 * e), sd * 0.1 + 0.2, sd + 3);
+      ctx.fillStyle = WHITE; ctx.fill();
+    }
+    // speed lines out from the centre
+    ctx.globalAlpha = ga * (1 - p); ctx.strokeStyle = INK; ctx.lineCap = 'round';
+    ctx.lineWidth = 2.6 * (1 - p) + 0.8;
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = i * TAU / 8 + rnd(sd, i + 40) * 0.5, r0 = R * (0.7 + 0.9 * eOut(p)), r1 = r0 + R * 0.45 * (1 - p);
+      ctx.moveTo(x + Math.cos(a) * r0, y + Math.sin(a) * r0); ctx.lineTo(x + Math.cos(a) * r1, y + Math.sin(a) * r1);
+    }
+    ctx.stroke();
+    ringStroke(ctx, x, y, R * (0.5 + 1.1 * eOut(p)), 4 * (1 - p) + 1, WHITE, (1 - p) * 0.9);
+    ctx.globalAlpha = ga;
+    QB.spr = s.hostile ? 'spk_mag' : 'spk_gold'; QB.host = false; QB.grav = 120; QB.v0 = R * 1.6; QB.v1 = R; QB.n = 8; QB.spin = 10;
+    parts(ctx, x, y, p, sd, QB, 1);
+  };
+  // ult_shock: the ULTIMATE cast ring (flat on the ground when s.ground; core squashes it)
+  FX.ult_shock = function (ctx, x, y, s, p, sd) {
+    const R = num(s.r, 160) * num(s.scale, 1), e = eOut3(p), ga = ctx.globalAlpha;
+    const col = s.color || '#B36BFF';
+    if (p < 0.25) flashDisc(ctx, x, y, R * 0.5 * (0.5 + p * 2), (1 - p / 0.25) * 0.9, WHITE);
+    const r = R * (0.15 + 0.85 * e);
+    // thick ink ring, colour ring, gold inner rim
+    ctx.globalAlpha = ga * (1 - p);
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU);
+    ctx.lineWidth = 14 * (1 - p) + 3; ctx.strokeStyle = INK; ctx.stroke();
+    ctx.lineWidth = 9 * (1 - p) + 2; ctx.strokeStyle = col; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, Math.max(1, r - 5 * (1 - p)), 0, TAU); ctx.lineWidth = 2.4; ctx.strokeStyle = '#FFC83D'; ctx.stroke();
+    // a second, lagging ring
+    const r2 = R * 0.7 * eOut3(clamp01((p - 0.12) / 0.88));
+    if (r2 > 1) { ctx.beginPath(); ctx.arc(x, y, r2, 0, TAU); ctx.lineWidth = 5 * (1 - p) + 1; ctx.strokeStyle = WHITE; ctx.stroke(); }
+    // radial cartoon spikes
+    ctx.globalAlpha = ga;
+    spikes(ctx, x, y, 12, r * 0.85, r * 1.15, sd * 0.01, sd, '#FFC83D', 4 * (1 - p) + 1, 1 - p);
+    QB.spr = 'spk_gold'; QB.host = false; QB.grav = 0; QB.v0 = R * 1.2; QB.v1 = R * 0.4; QB.n = 12; QB.spin = 6;
+    parts(ctx, x, y, p, sd + 5, QB, 1);
+    ctx.globalAlpha = ga;
+  };
+
   // ---------------------------------------------------------------- init + public API
   let inited = false;
   function initFx() {
@@ -4592,6 +5210,10 @@ window.G = window.G || {};
   ART.drawPickup = drawPickup;
   ART.drawAlly = drawAlly;
   ART.drawIcon = drawIcon;
+  ART.drawHeart = drawHeart;
+  ART.heartShards = heartShards;
+  ART.drawHeartShard = drawHeartShard;
+  ART.drawRearChevron = drawRearChevron;
   // ids this module draws with dedicated art (for test sheets and debugging)
   ART.fxInfo = function () {
     return {

@@ -11,13 +11,14 @@
  *  - anything else (other hosts) is left to the network.
  */
 'use strict';
-const VERSION = 'chariot-2026-12-20a';
+const VERSION = 'chariot-2026-12-20-c4ad4f6b';
 const GAME_CACHE = VERSION + '-game';
 const FONT_CACHE = 'chariot-fonts-v1';
 const FILES = [
   './',
   'index.html',
   'js/data.js',
+  'js/cam.js',
   'js/art_world.js',
   'js/art_chars.js',
   'js/art_fx.js',
@@ -87,7 +88,7 @@ async function gameFile(event) {
   } catch (e) {
     const hit = await cached();
     if (hit) return hit;
-    if (nav) return new Response('<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Betrayer\'s Chariot</title><body style="background:#0B0A12;color:#F5ECD9;font:18px system-ui;padding:40px;text-align:center">The chariot needs one online start before it can ride offline.</body>', { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    if (nav) return new Response('<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Betrayer\'s Chariot</title><body style="background:#5EC8FF;color:#1A1020;font:18px system-ui;padding:40px;text-align:center">The chariot needs one online start before it can ride offline.</body>', { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
     return Response.error();
   }
 }

@@ -87,11 +87,94 @@ window.G = window.G || {};
   function fmt(tpl, vars) { return G.DATA && G.DATA.fmt ? G.DATA.fmt(tpl, vars) : String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (vars && vars[k] !== undefined ? String(vars[k]) : m)); }
   function upper(s) { return String(s || '').toUpperCase(); }
 
+  /* ================================================================== the camera (RESTYLE §1, §6.1) */
+  /**
+   * G.CAM (js/cam.js) projects the 960 x 540 sim onto the full-bleed canvas. If cam.js is missing (an old harness),
+   * core uses this internal copy of the same maths (RESTYLE §6.1): layout, update/snap, project, worldPoint,
+   * groundEllipse, flat, a coarse tgShape (corners only) and frame.
+   */
+  const FCAM = (function () {
+    const L = { W: 960, H: 540, f: 1, kR: 1, yR: 345, horizonY: 200, cx: 480, back: 260, height: 140, latMul: 1.15, zMin: 117, portrait: false };
+    const C = { anchorX: 288, camY: 405 };
+    const cv = (k, d) => { const c = dget('CAMERA', null); return c && c[k] !== undefined ? c[k] : d; };
+    const rt = () => num(V().roadTop, 300), rb = () => num(V().roadBottom, 510);
+    const startX = () => num(dget('CHARIOT.startX', 0.3), 0.3) * 960;
+    function layout(Wd, Hd) {
+      Wd = Math.max(1, num(Wd, 960)); Hd = Math.max(1, num(Hd, 540));
+      const portrait = Hd > Wd, key = portrait ? 'portrait' : 'landscape';
+      const back = num(cv('back', 260), 260), height = num(cv('height', 140), 140), latMul = num(cv('latMul', 1.15), 1.15);
+      const yR = Hd * num((cv('runnerYFrac', {}) || {})[key], portrait ? 0.6 : 0.64);
+      const roadHalf = (rb() - rt()) / 2 * latMul;
+      const f = Math.max(1e-3, Math.min(num((cv('roadFillW', {}) || {})[key], portrait ? 0.48 : 0.3) * Wd * back / roadHalf, num(cv('runnerMaxFracH', 0.0025), 0.0025) * Hd * back));
+      const hc = cv('horizonClamp', [0.18, 0.5]) || [0.18, 0.5];
+      Object.assign(L, { W: Wd, H: Hd, portrait, yR, f, kR: f / back, cx: Wd / 2, back, height, latMul, zMin: back * num(cv('zMinFrac', 0.45), 0.45) });
+      L.horizonY = clamp(yR - height * L.kR, Hd * hc[0], Hd * hc[1]);
+      return Object.assign({}, L);
+    }
+    function tgt(r) { return [lerp(startX(), num(r && r.x, startX()), num(cv('anchorFollow', 0.85), 0.85)), lerp(405, num(r && r.y, 405), num(cv('latFollow', 0.35), 0.35))]; }
+    function rr(R0) { return R0 && R0.runner ? R0.runner : R0; }
+    function update(R0, dt) { const r = rr(R0); if (!r) return; const t = tgt(r); C.anchorX += (t[0] - C.anchorX) * (1 - Math.exp(-4 * dt)); C.camY += (t[1] - C.camY) * (1 - Math.exp(-3 * dt)); }
+    function snap(R0) { const t = tgt(rr(R0)); C.anchorX = t[0]; C.camY = t[1]; }
+    function zOf(x) { let d = num(x, C.anchorX) - C.anchorX; d = d >= 0 ? d * num(cv('aheadStretch', 0.85), 0.85) : d * num(cv('rearCompress', 0.55), 0.55); return L.back + d; }
+    function project(x, y, alt, out) {
+      out = out || {};
+      const zr = zOf(x), fl = num(cv('fadeLen', 40), 40);
+      let vis = zr >= L.zMin ? 1 : clamp01(1 - (L.zMin - zr) / fl);
+      const z = Math.max(zr, L.zMin), k = L.f / z;
+      out.sx = L.cx + (num(y, C.camY) - C.camY) * L.latMul * k; out.sy = L.horizonY + (L.height - num(alt, 0)) * k;
+      if (z > num(cv('far', 2400), 2400)) vis = 0;
+      out.k = k; out.z = z; out.zr = zr; out.vis = vis;
+      return out;
+    }
+    function worldPoint(x, y, out, gy) {
+      out = out || {}; out.x = num(x, 0); y = num(y, 405);
+      if (typeof gy === 'number' && gy === gy) { out.lat = gy; out.alt = gy - y; }
+      else if (y >= rt()) { out.lat = y; out.alt = 0; }
+      else { const k = clamp01((y - num(V().skyTop, 70)) / Math.max(1, num(V().skyBottom, 270) - num(V().skyTop, 70))); out.lat = rt() + 20 + k * (rb() - rt() - 40); out.alt = out.lat - y; }
+      return out;
+    }
+    function flat(z) { z = Math.max(L.zMin, num(z, L.back)); return (num(cv('aheadStretch', 0.85), 0.85) * L.height / z) / L.latMul; }
+    const T0 = {};
+    function groundEllipse(x, y, r, out) { const p = project(x, y, 0, T0); out = out || {}; out.cx = p.sx; out.cy = p.sy; out.rx = Math.max(0, num(r, 0)) * L.latMul * p.k; out.ry = out.rx * flat(p.z); out.k = p.k; out.z = p.z; out.vis = p.vis; return out; }
+    function tgShape(tg) {
+      tg = tg || {};
+      const x = num(tg.x, C.anchorX), y = num(tg.y, 405), sh = tg.shape || 'circle';
+      const o = { shape: sh, t: clamp01(num(tg.t, 0)) };
+      if (tg.safe === true || tg.color === 'safe' || sh === 'safe' || sh === 'chevron') o.style = 'safe';
+      if (sh === 'circle' || sh === 'arc' || sh === 'ring' || sh === 'cone' || !(sh === 'lane' || sh === 'stripe' || sh === 'band' || sh === 'column' || sh === 'bracket' || sh === 'line' || sh === 'safe' || sh === 'chevron')) {
+        const e = groundEllipse(x, y, num(tg.r, num(tg.len, 40)), {});
+        return Object.assign(o, { type: 'ellipse', cx: e.cx, cy: e.cy, rx: e.rx, ry: e.ry, z: e.z, vis: e.vis, k: e.k });
+      }
+      let x0, x1, y0, y1;
+      const len = num(tg.len, 0), hw = num(tg.width, sh === 'band' ? 120 : sh === 'lane' ? 70 : 50) / 2;
+      if (sh === 'column') { const w = num(tg.width, num(tg.r, 30) * 2) / 2; x0 = x - w; x1 = x + w; y0 = rt(); y1 = rb(); }
+      else if (sh === 'band' || sh === 'safe' || sh === 'chevron') { const l = len || 960; x0 = x - l / 2; x1 = x + l / 2; y0 = y - hw; y1 = y + hw; }
+      else if (sh === 'line') { const a = angU(tg.angle, 0), l = num(tg.len, 600); x0 = Math.min(x, x + Math.cos(a) * l); x1 = Math.max(x, x + Math.cos(a) * l); y0 = Math.min(y, y + Math.sin(a) * l) - hw; y1 = Math.max(y, y + Math.sin(a) * l) + hw; }
+      else { if (len > 0) { x0 = num(tg.dir, -1) < 0 ? x - len : x; x1 = x0 + len; } else { x0 = C.anchorX - 200; x1 = C.anchorX + 900; } y0 = y - hw; y1 = y + hw; }
+      const pts = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(q => { const p = project(q[0], q[1], 0, T0); return [p.sx, p.sy]; });
+      const c = project((x0 + x1) / 2, (y0 + y1) / 2, 0, T0);
+      return Object.assign(o, { type: 'poly', pts, z: c.z, vis: c.vis, k: c.k, dir: num(tg.dir, 0) });
+    }
+    function unproject(sx, sy, out) {
+      out = out || {};
+      let k = (num(sy, 0) - L.horizonY) / L.height; if (!(k > L.f / 2400)) k = L.f / 2400;
+      const z = Math.max(L.zMin, L.f / k), d = z - L.back;
+      out.x = C.anchorX + (d >= 0 ? d / num(cv('aheadStretch', 0.85), 0.85) : d / num(cv('rearCompress', 0.55), 0.55));
+      out.y = C.camY + (num(sx, L.cx) - L.cx) / (L.latMul * (L.f / z));
+      return out;
+    }
+    function frame() { return Object.assign({}, L, { camY: C.camY, anchorX: C.anchorX, overscan: num(cv('overscan', 16), 16), roadTop: rt(), roadBottom: rb(), project, worldPoint, groundEllipse, flat, zOf }); }
+    function setStub(o) { o = o || {}; if (o.W != null || o.H != null) layout(num(o.W, L.W), num(o.H, L.H)); if (o.anchorX != null) C.anchorX = o.anchorX; if (o.camY != null) C.camY = o.camY; return frame(); }
+    return { layout, update, snap, zOf, project, unproject, worldPoint, flat, groundEllipse, tgShape, frame, setStub, internal: true };
+  })();
+  function CAM() { const c = G.CAM; return c && typeof c.project === 'function' && typeof c.layout === 'function' ? c : FCAM; }
+  function camCfg(k, d) { const v = dget('CAMERA.' + k, d); return v === undefined ? d : v; }
+
   /* ================================================================== core state (lives across runs) */
   const S = {
     canvas: null, ctx: null, hooks: {}, inited: false,
     cssW: 960, cssH: 540, dpr: 1, view: { w: 960, h: 540, scale: 1, originY: 0, offsetX: 0, offsetY: 0 },
-    phone: false, coarse: false, lowDpr: false, reducedMotion: false,
+    phone: false, coarse: false, lowDpr: false, phoneStep: 0, phoneSlowN: 0, reducedMotion: false,
     lastNow: 0, acc: 0, raf: 0, frameDt: 1 / 60,
     perf: { sum: 0, n: 0, t: 0, upT: 0, fpsT: 0, fpsN: 0, dprUpT: 0, sinceDprDown: 1e9 }, fps: 60, enemyCap: 80, enemyCapBase: 80, dprDyn: null, dprChanges: 0,
     debugSpeed: 1, god: false, nextSeed: null,
@@ -99,6 +182,8 @@ window.G = window.G || {};
     keys: {}, drag: null, touches: {}, touchCount: 0, lastTouchDown: 0,
     idleT: 0, idleScroll: 0, idleBiome: 'argos',
     lastHud: null, vignette: null, vignetteKey: '',
+    // RESTYLE
+    lay: null, autoFire: false, occl: [], sfxLog: [], sfxLogI: 0, clock: 0, idleStub: { x: 288, y: 405 }, idleCamT: 0,
   };
   let R = null;            // the current run (null before the first run)
   const W = {};            // the world object, built once (CONTRACT)
@@ -143,16 +228,7 @@ window.G = window.G || {};
   /** Full-screen flashes: off when the setting says so, and while the device asks for reduced motion (a save made earlier keeps 'on'). */
   function flashesOn() { if (S.reducedMotion) return false; const v = setting('flashes', 'on'); return v !== 'reduced' && v !== 'off' && v !== false; }
 
-  /* ================================================================== view sizing (DESIGN §3.3) */
-  function fallbackComputeView(cssW, cssH) {
-    const a = cssW / cssH;
-    let w, h, scale;
-    if (a >= 1) { h = 540; w = clamp(Math.round(540 * a), 540, 960); scale = cssH / 540; if (540 * a >= 960) scale = Math.min(cssW / 960, cssH / 540); }
-    else { w = 540; scale = cssW / 540; h = clamp(cssH / scale, 540, 840); }
-    if (cssH / scale < 540) scale = cssH / 540;
-    const originY = 540 - h;
-    return { w, h, scale, originY, offsetX: (cssW - w * scale) / 2, offsetY: (cssH - h * scale) / 2 - originY * scale };
-  }
+  /* ================================================================== view sizing (RESTYLE D2, D3: fixed 960 x 540 sim, full-bleed screen) */
   function resize() {
     const cv = S.canvas;
     if (!cv) return;
@@ -160,12 +236,14 @@ window.G = window.G || {};
     try { const r = cv.getBoundingClientRect(); cssW = r.width; cssH = r.height; } catch (err) { /* detached canvas */ }
     if (!(cssW > 2) || !(cssH > 2)) { cssW = cv.clientWidth || (HAS_DOM ? window.innerWidth : 960) || 960; cssH = cv.clientHeight || (HAS_DOM ? window.innerHeight : 540) || 540; }
     S.cssW = cssW; S.cssH = cssH;
+    // the sim never changes shape (D2): computeView only reports the fixed view now; the camera adapts to the screen
     let v = null;
     try { v = G.DATA && G.DATA.computeView ? G.DATA.computeView(cssW, cssH) : null; } catch (err) { warn('computeView', err); }
-    if (!v) v = fallbackComputeView(cssW, cssH);
-    S.view = v;
+    S.view = { w: 960, h: 540, scale: 1, originY: 0, offsetX: 0, offsetY: 0, aspect: cssW / cssH, cssW, cssH };
+    void v;
     const VV = G.DATA && G.DATA.VIEW;
-    if (VV) { VV.w = v.w; VV.h = v.h; VV.top = v.originY; }
+    if (VV) { VV.w = 960; VV.h = 540; VV.top = 0; }
+    try { S.lay = CAM().layout(cssW, cssH); } catch (err) { warn('CAM.layout', err); }
     let coarse = false;
     try { coarse = HAS_DOM && window.matchMedia ? window.matchMedia('(pointer:coarse)').matches : false; } catch (err) { coarse = false; }
     S.coarse = coarse;
@@ -178,13 +256,23 @@ window.G = window.G || {};
     S.vignetteKey = '';
     if (R && R.runner) clampRunnerToBox(R.runner, true);
   }
+  /** The phone's DPR ladder (PERF.phoneDprSteps, first step = PERF.phoneDpr): a slow low-end phone (software canvas
+   *  raster scales with the pixel count) steps down one notch per two slow windows while a run plays. */
+  function phoneDprSteps() {
+    const st = dget('PERF.phoneDprSteps', null);
+    return Array.isArray(st) && st.length ? st : [num(dget('PERF.phoneDpr', 1.5), 1.5), 1, 0.75];
+  }
+  function phoneDprCap() {
+    const st = phoneDprSteps();
+    return num(st[Math.max(0, Math.min(st.length - 1, S.phoneStep | 0))], 1.5);
+  }
   function applyDpr() {
     const cv = S.canvas;
     if (!cv) return;
     let dpr = HAS_DOM ? num(window.devicePixelRatio, 1) : 1;
     dpr = Math.min(dpr, num(dget('PERF.dprCap', 2), 2));
     if (S.dprDyn != null) dpr = Math.min(dpr, S.dprDyn);   // desktop step-down under load (perfTrack)
-    if (S.phone && S.lowDpr) dpr = Math.min(dpr, num(dget('PERF.phoneDpr', 1.5), 1.5));
+    if (S.phone && S.lowDpr) dpr = Math.min(dpr, phoneDprCap());
     dpr = Math.max(0.5, dpr);
     S.dpr = dpr;
     const bw = Math.max(1, Math.round(S.cssW * dpr)), bh = Math.max(1, Math.round(S.cssH * dpr));
@@ -214,7 +302,25 @@ window.G = window.G || {};
   /* ================================================================== audio and events */
   function sfx(name, opts) {
     if (!name) return;
+    // S.sfxLog: a ring buffer of the last 64 {name, t} (RESTYLE §5.1, for tests)
+    const L = S.sfxLog;
+    const rec = { name: String(name), t: Math.round(S.clock * 1000) / 1000 };
+    if (L.length < 64) L.push(rec); else { L[S.sfxLogI] = rec; S.sfxLogI = (S.sfxLogI + 1) % 64; }
     try { if (G.SFX && typeof G.SFX.play === 'function') G.SFX.play(name, opts); } catch (err) { warn('sfx', err); }
+  }
+  /** The last n sfx names, oldest first. */
+  function sfxRecent(n) {
+    const L = S.sfxLog, out = [];
+    const len = L.length, start = len < 64 ? 0 : S.sfxLogI;
+    for (let i = 0; i < len; i++) out.push(L[(start + i) % len].name);
+    return out.slice(Math.max(0, out.length - Math.max(1, num(n, 20))));
+  }
+  const PANP = {};
+  /** opts with the stereo pan x of world point (x, y): projected sx * 960 / W (RESTYLE §5.1). */
+  function panOpts(x, y, extra) {
+    const o = extra ? Object.assign({}, extra) : {};
+    try { const wp = CAM().worldPoint(x, y, PANP); const p = CAM().project(wp.x, wp.lat, 0, PANP); o.x = p.sx * 960 / Math.max(1, S.cssW); } catch (err) { o.x = x; }
+    return o;
   }
   function sfxStop(name) { try { if (G.SFX && typeof G.SFX.stop === 'function') G.SFX.stop(name); } catch (err) { warn('sfx.stop', err); } }
   function music(track) {
@@ -230,6 +336,10 @@ window.G = window.G || {};
     } catch (err) { warn('setMusicState', err); }
   }
   function emit(evt) {
+    // a short ring of recent event types for tests (__GAME_DEBUG.events)
+    const L = S.evLog || (S.evLog = []);
+    L.push({ type: evt && evt.type, button: evt && evt.button, t: Math.round(S.clock * 1000) / 1000 });
+    if (L.length > 64) L.shift();
     const h = S.hooks && S.hooks.onEvent;
     if (typeof h === 'function') safe('hooks.onEvent', h, S.hooks, evt);
   }
@@ -376,10 +486,11 @@ window.G = window.G || {};
         const mine = o => o._weapon === w || (o.weapon === w.id && !o.shade && !o.borrowed);
         compact(R.allies, a => !mine(a));
         compact(R.pshots, p => !mine(p));
+        markButtons();
       }
       return null;
     }
-    if (!w) { w = makeWeapon(id, level, evolved); R.weapons.push(w); sortWeapons(); }
+    if (!w) { w = makeWeapon(id, level, evolved); R.weapons.push(w); sortWeapons(); markButtons(); }
     else {
       w.level = clamp(level, 1, num(def.maxLevel, 5));
       if (evolved != null) w.evolved = !!(evolved && w.evoId);
@@ -414,6 +525,12 @@ window.G = window.G || {};
       R.abilityUses++;
       // weapons.js plays ability_<runnerId> itself (its use() wrapper)
       R.runner.anim = 'ability'; R.runner.animT = 0;
+      // RESTYLE §5 "ULTIMATE cast"
+      const r = R.runner;
+      juice('ultCast', { x: r.x, y: r.y, alt: 40 });
+      addEffect('shockwave', r.x, r.y, { life: 0.6, r: 160, ground: true });
+      sfx('ult_cast', panOpts(r.x, r.y));
+      emit({ type: 'ultimate', runnerId: R.runnerId });
       return true;
     }
     return false;
@@ -450,22 +567,74 @@ window.G = window.G || {};
     const B = dget('BIOMES', [{ id: 'argos', name: 'Argos', events: [] }]);
     return B[(n - 1) % B.length];
   }
-  function setupLeg(n, fromTurning) {
+  /** lenMult scales the leg's road before its events are rolled (RESTYLE §4.2); retry keeps the biome and mercy. */
+  function setupLeg(n, fromTurning, lenMult, retry) {
     R.leg = n;
     R.legStart = R.distance;
     R.legRoad = 0;
     R.legLen = G.DATA.legLength ? G.DATA.legLength(n, R.firstRunEver) : Math.min(2600, 1400 + 200 * (n - 1));
+    if (num(lenMult, 1) !== 1) R.legLen = Math.max(1, Math.round(R.legLen * num(lenMult, 1)));
     R.warned = false;
     R.warnT = 0;
     R.stage = 'road';
-    R.mercyUsed = 0;
-    R.cheatDeathUsed = false;
+    if (!retry) { R.mercyUsed = 0; R.cheatDeathUsed = false; R.legArriveDist = null; R.diffCap = null; }
     const prev = R.biome;
     R.biome = biomeFor(n);
     if (fromTurning && prev && prev.id !== R.biome.id) { R.biomeFrom = prev.id; R.biomeBlendT = 0; }
     else { R.biomeFrom = null; R.biomeBlendT = 99; }
     R.events = rollEvents(n);
-    emit({ type: 'biome', biomeId: R.biome.id });
+    if (!retry) emit({ type: 'biome', biomeId: R.biome.id });
+  }
+  /**
+   * RESTYLE §4.2: after a lost heart, the same leg again (the same planned boss at full HP) on a road
+   * HEARTS.retryRoadFrac as long, from where the runner fell. Distance is never rewound. Every array is emptied in
+   * place (W aliases them). Chain, level, XP, weapons, blessings, Shades, coins and the ability charge stay.
+   */
+  function retryLeg() {
+    if (!R || R.ended) return false;
+    cleanupLoops();
+    const arrs = [R.enemies, R.pshots, R.eshots, R.allies, R.zones, R.rings, R.tgs, R.fx, R.pickups, R.delayed, R.incoming, R.nums, R.banners, R.offers, R.tgLog];
+    for (let i = 0; i < arrs.length; i++) arrs[i].length = 0;
+    for (const k in R.props) delete R.props[k];
+    for (const k in R.instances) delete R.instances[k];
+    R.boss = null; W.boss = null;
+    R.offerDelay = 0; R.levelEase = -1; R.choices = null; R.choiceOffer = null;
+    R.storm = 0; R.stormT = 0; R.bridge = 0; R.bridgeT = 0; R.sirens = null; R.amphoraT = 0; R.stampede = null; R.ambushT = 0; R.ambushLead = 0;
+    R.heldEvent = null; R.oasisRegenT = 0; R.special = null; R.turning = null; R.nameCard = null;
+    R.bossIntroT = 99; R.bossIntroB = null;
+    if (R.ability) { R.ability.active = false; R.ability.timeLeft = 0; }
+    const r = R.runner;
+    r.status = {}; r.vulns = null; r.shield = 0; r.shieldT = 0; r.pushX = 0; r.pushY = 0; r.vx = 0; r.vy = 0; r.freeMove = 0; r.zoneSlow = 0;
+    r.dashing = false; r.unclamped = false; r.surging = false;
+    R.buffs.length = 0;
+    R.statsDirty = true;
+    computeStats();
+    R.runnerDead = false; R.deathT = 0; R.forceDeath = false;
+    r.hp = r.maxHp; r.anim = 'ride'; r.animT = 0; r.flashT = 0;
+    r.invuln = num(dget('HEARTS.retryInvulnSec', 3), 3); r.blinkHz = num(dget('HANDOFF.blinkHz', 8), 8);
+    r.x = num(dget('CHARIOT.startX', 0.3), 0.3) * V().w; r.y = num(dget('CHARIOT.startY', 405), 405);
+    r.px = r.x; r.py = r.y;
+    R.dir = { budget: 0, pending: null, pendingCost: 0, pendingT: 0, roadTime: 0, surgeLeft: 0, rampT: 0, pauseT: 0, ambushLead: 0 };
+    // button cooldowns to 0; every weapon (and Shade weapon) forgets what it made, since its allies and shots are gone
+    for (let i = 0; i < R.weapons.length; i++) { const w = R.weapons[i]; resetWeapon(w, W); if (w.manual) w.timer = 0; }
+    for (let i = 0; i < R.shades.length; i++) resetWeapon(R.shades[i].w, R.shades[i].world);
+    clearButtons();
+    // a fair second try: the retried leg (its road and its boss) keeps the difficulty D of the first attempt, i.e. the
+    // distance at which the boss first arrived (or, if the runner fell on the road, where it fell). R.distance itself is
+    // never rewound (results, bestDistance); only the difficulty inputs H(D)/Dm(D) are capped (RESTYLE §4.2, fixer).
+    if (R.diffCap == null) R.diffCap = R.legArriveDist != null ? R.legArriveDist : R.distance;
+    W.difficulty = null;
+    setupLeg(R.leg, false, num(dget('HEARTS.retryRoadFrac', 0.5), 0.5), true);
+    R.retries++;
+    R.trauma = 0; R.zoom = 1; R.zoomVel = 0; R.zoomHold = null; R.hitstop = 0; R.slowT = 0; R.slowMult = 1; R.flash = 0; R.hurtEdge = 0;
+    try { CAM().snap(R); } catch (err) { warn('CAM.snap', err); }
+    music('run');
+    musicState();
+    sfx('retry_horn');
+    addEffect('revive', r.x, r.y, { life: 0.8, r: 70, h: 30 });
+    S.acc = 0;
+    emit({ type: 'retry', leg: R.leg, hearts: R.hearts });
+    return true;
   }
   function eventType(id) { const e = dget('EVENTS.' + id, null); return e ? e.type : null; }
   function rollEvents(n) {
@@ -552,6 +721,11 @@ window.G = window.G || {};
       coinsBy: { enemies: 0, bosses: 0, freeings: 0, milestones: 0, events: 0, chain: 0, other: 0 },
       abilityUses: 0, statsDirty: true, musicTrack: null, bossIntroSeen: !!(cfg.seenBossIntro != null ? cfg.seenBossIntro : sv && sv.seenBossIntro),
       debugAuto: false, lastHurtT: -9, heartbeatT: 0, clewT: 0, prevPhase: null,
+      // RESTYLE §5 juice, §4 hearts, §3 buttons
+      trBudget: num(dget('JUICE.regularTraumaMax', 0.25), 0.25), hsEnd: -9, hsActiveT: 0, zoom: 1, zoomVel: 0, zoomFx: null, zoomFy: null, zoomHold: null,
+      flashCol: '#FFFFFF', flashRate: 3, hurtEdge: 0, slowT: 0, slowMult: 1, bossIntroT: 99, bossIntroB: null,
+      hearts: Math.max(1, Math.floor(num(dget('HEARTS.max', 3), 3))), heartsMax: Math.max(1, Math.floor(num(dget('HEARTS.max', 3), 3))), heartsLost: 0, retries: 0,
+      btn: { attack: { held: false, queued: -1, fired: 0 }, special: { queued: -1, fired: 0 }, ultimate: { queued: -1 } }, special: null, fireLog: {}, shotLog: {},
     };
     W.rng = R.rng;
     W.runner = R.runner;
@@ -574,6 +748,7 @@ window.G = window.G || {};
     const startLevel = Math.max(1, Math.floor(num(cs.startLevel, 1)));
     if (startLevel > 1) { R.level = startLevel; for (let i = 1; i < startLevel; i++) R.offers.push({ type: 'level' }); R.offerDelay = 0.6; }
     R.runner.hp = R.runner.maxHp;
+    try { CAM().snap(R); } catch (err) { warn('CAM.snap', err); }
     music('run');
     musicState();
     S.acc = 0;
@@ -593,9 +768,17 @@ window.G = window.G || {};
     R.weapons.length = 0;
     const slots = def && def.slots ? def.slots : {};
     const oath = oathFx(rid);
+    const BT = def && def.buttons ? def.buttons : null;
     if (!carry) {
       const a = def && (def.startWeapon || slots.A);
-      if (a) R.weapons.push(makeWeapon(a, Math.max(1, num(oath.alkaiosStartLevel, 1)), false));
+      if (BT && (BT.attack || BT.special)) {
+        // RESTYLE §3.1: a run starts with exactly the two mapped weapons (ATTACK and SPECIAL) at level 1; slot A only
+        // when it is one of them (it keeps its oath start level then)
+        [BT.attack, BT.special].forEach(wid => {
+          if (!wid || !weaponDef(wid) || R.weapons.some(w => w.id === wid)) return;
+          R.weapons.push(makeWeapon(wid, wid === a ? Math.max(1, num(oath.alkaiosStartLevel, 1)) : 1, false));
+        });
+      } else if (a) R.weapons.push(makeWeapon(a, Math.max(1, num(oath.alkaiosStartLevel, 1)), false));
     } else {
       const maxL = num(dget('HANDOFF.carry.slotMaxLevel', 5), 5);
       ['A', 'B', 'C', 'D'].forEach(sl => {
@@ -611,8 +794,19 @@ window.G = window.G || {};
         }
         if (lvl > 0) R.weapons.push(makeWeapon(wid, lvl, evo));
       });
+      // RESTYLE §3.1: after the carry, both button weapons are present at least at buttonMinLevel
+      if (BT) {
+        const minL = Math.max(1, num(dget('HANDOFF.carry.buttonMinLevel', 1), 1));
+        [BT.attack, BT.special].forEach(wid => {
+          if (!wid || !weaponDef(wid)) return;
+          const w = R.weapons.find(q => q.id === wid);
+          if (!w) R.weapons.push(makeWeapon(wid, minL, false));
+          else if (w.level < minL) { w.level = minL; refreshWeaponStats(w); }
+        });
+      }
     }
     sortWeapons();
+    markButtons();
     R.statsDirty = true;
     computeStats();
     r.hp = r.maxHp;
@@ -783,6 +977,9 @@ window.G = window.G || {};
       if (p.life === Infinity || p.life < p._outT * 2.6) p.life = Math.max(num(p.life, 0), p._outT * 3 + 0.5);
     }
     if (p.angle == null) p.angle = Math.atan2(p.vy, p.vx) || 0;
+    // RESTYLE §1.4: lobs get a visual arc; core stamps their life and age
+    p._life0 = p.life === Infinity ? 0 : p.life; p._age = 0;
+    if (!p._shade) R.shotLog[p.source] = (R.shotLog[p.source] || 0) + 1;
     R.pshots.push(p);
     return p;
   }
@@ -957,17 +1154,20 @@ window.G = window.G || {};
         R.tempo[k] = (R.tempo[k] || 0) + 1;
         if (R.tempo[k] % Math.max(1, num(R.traitDef && R.traitDef.everyNth, 4)) === 0) crit = true;
       }
+      // RESTYLE §3.2 SPECIAL window: every hit from the SPECIAL weapon inside the window deals x specialDmgMult
+      const spw = R.special;
+      const isSpecial = !!(spw && R.t < spw.until && !wrld.isShade && src && (src === spw.weaponId || sourceOfKind(src) === spw.weaponId));
+      if (isSpecial) mult *= act('specialDmgMult', 1.6);
       dmg = amount * mult * (crit ? num(rs.critMult, 2) : 1);
       if (e.dmgTakenMult != null) dmg *= num(e.dmgTakenMult, 1);
       if (opts.mult) dmg *= num(opts.mult, 1);
       if (dmg > 0) {
         e.hp -= dmg;
-        e.flashT = num(dget('JUICE.hitFlashSec', 0.06), 0.06);
-        e.lastHit = { source: src, dot: dotKind, t: R.t, crit, summon: info.summon || !!opts.ally };
+        e.flashT = num(dget(e.isBoss ? 'JUICE.bossFlashSec' : 'JUICE.hitFlashSec', 0.06), 0.06);
+        e.lastHit = { source: src, dot: dotKind, t: R.t, crit, summon: info.summon || !!opts.ally, btn: isSpecial ? 'special' : null };
         if (e.isBoss) (e.hitLog || (e.hitLog = [])).push(R.t);
-        if (!opts.noNumber && setting('damageNumbers', true) !== false) damageNumber(e.x, e.y - e.radius - 8, dmg, crit ? 'crit' : dotKind || 'hit');
-        if (!dotKind && !opts.noEffect) addEffect('hit', e.x + (R.rng() - 0.5) * e.radius * 0.6, e.y - e.radius * 0.6, { life: 0.18, r: Math.min(18, 6 + dmg * 0.3) });
-        if (!dotKind && !opts.noSfx) sfx('hit', { vol: 0.5 });
+        if (!opts.noNumber && setting('damageNumbers', true) !== false) damageNumber(e.x, e.y, dmg, crit ? 'crit' : dotKind || 'hit', null, num(e.radius, 16) * 1.2);
+        hitFeedback(e, dmg, { dot: dotKind, crit, special: isSpecial, ult: !!info.ability && !info.weapon, knock: !!opts.knock, noSfx: !!opts.noSfx, noEffect: !!opts.noEffect });
       }
     }
     if (opts.knock && !e.isBoss) applyKnock(e, opts.knock, rs, opts);
@@ -977,6 +1177,57 @@ window.G = window.G || {};
       else killEnemy(e, { source: src, dot: dotKind, summon: info.summon || !!opts.ally, wrld, bonusXp: num(opts.bonusXp, 0), bonusCoins: num(opts.bonusCoins, 0), coinBonus: num(opts.coinBonus, 0), pig: !!opts.pig });
     }
     return dmg;
+  }
+  /** RESTYLE §5 rows and §5.1 sounds for a hit on an enemy or the boss. */
+  function hitFeedback(e, dmg, o) {
+    const pan = panOpts(e.x, e.y);
+    const TH = dget('JUICE.thresholds', EMPTY) || EMPTY;
+    const boss = !!e.isBoss;
+    const h = num(e.radius, 16) * 0.8;
+    const ex = e.x + (R.rng() - 0.5) * num(e.radius, 16) * 0.6;
+    const fxr = Math.min(18, 6 + dmg * 0.3);
+    const sp = R.special;
+    // the first damage of a SPECIAL press inside its window (a lob's pool or poison included) gets the big hit
+    if (o.special && sp && sp.first) {
+      squashHit(e, dmg);
+      sp.first = false;
+      juice(boss ? 'bossBig' : 'specialFirst', { x: e.x, y: e.y, alt: h });
+      if (!o.noEffect) addEffect('impact', ex, e.y, { life: 0.35, r: Math.max(26, fxr * 2), h });
+      if (!o.noSfx) sfx(boss ? 'hit_boss_big' : 'hit_special', pan);
+      if (boss) emit({ type: 'boss_hit_big', bossId: e.id });
+      return;
+    }
+    if (o.dot) { if (!o.noSfx) sfx(o.dot === 'poison' ? 'hit_dot_poison' : 'hit_dot_burn', pan); return; }
+    squashHit(e, dmg);
+    if (boss && o.ult) {
+      juice('bossBig', { x: e.x, y: e.y, alt: h });
+      if (!o.noEffect) addEffect('impact', ex, e.y, { life: 0.35, r: Math.max(26, fxr * 2), h });
+      if (!o.noSfx) sfx('hit_boss_big', pan);
+      emit({ type: 'boss_hit_big', bossId: e.id });
+      return;
+    }
+    if (o.crit) {
+      const big = dmg >= num(dget('JUICE.critHitstopMinDmg', 40), 40) || dmg >= num(e.maxHp, 1e9) * num(dget('JUICE.critHitstopMinFrac', 0.1), 0.1);
+      juice('crit', { skipHitstop: !big });
+      if (!o.noEffect) addEffect('crit', ex, e.y, { life: 0.3, r: fxr * 1.4, h });
+      if (!o.noSfx) sfx('hit_crit', pan);
+      return;
+    }
+    if (boss) {
+      juice('bossHit');
+      if (!o.noEffect) addEffect('hit', ex, e.y, { life: 0.18, r: fxr, h });
+      if (!o.noSfx) sfx('hit_boss', pan);
+      return;
+    }
+    if (dmg >= num(TH.heavyDmg, 25) || o.knock) {
+      juice('heavyHit');
+      if (!o.noEffect) addEffect('hit', ex, e.y, { life: 0.2, r: fxr * 1.4, h });
+      if (!o.noSfx) sfx('hit_heavy', pan);
+      return;
+    }
+    juice('normalHit', { trauma: dmg >= num(TH.normalTraumaMinDmg, 15) ? jv('trauma', 'normalHit', 0.03) : 0 });
+    if (!o.noEffect) addEffect('hit', ex, e.y, { life: 0.18, r: fxr, h });
+    if (!o.noSfx) sfx('hit_light', pan);
   }
   function applyKnock(e, k, rs, opts) {
     const mass = clamp(num(e.mass, 0), 0, 1);
@@ -990,6 +1241,8 @@ window.G = window.G || {};
     } else if (k && typeof k === 'object') { kx = num(k.x, 0); ky = num(k.y, 0); }
     const f = (1 - mass) * num(rs && rs.knockMult, 1) * 6;
     e.kx = num(e.kx, 0) + kx * f; e.ky = num(e.ky, 0) + ky * f;
+    // RESTYLE §5 "Knockback applied": dust and the knock sound (its own gap thins a volley)
+    if (R && R.t - num(e._knockT, -9) > 0.12) { e._knockT = R.t; addEffect('dust', e.x, e.y, { life: 0.35, r: 14 }); sfx('knock', panOpts(e.x, e.y)); }
   }
   function applyStatus(e, st, src, rs, wrld) {
     if (!st || typeof st !== 'object') return;
@@ -1103,19 +1356,19 @@ window.G = window.G || {};
       R.kills++;
       if (R.ability) R.ability.charge = Math.min(1, R.ability.charge + num(dget('RUNNER_RULES.abilityKillCharge', 0.004), 0.004));
       if (e.elite) {
-        R.hitstop = Math.max(R.hitstop, num(dget('JUICE.hitstop.elite', 0.04), 0.04));
-        addTrauma(num(dget('JUICE.shake.eliteKill', 0.2), 0.2));
-        sfx('elite_die');
+        juice('eliteKill', { x: e.x, y: e.y, alt: num(e.radius, 16) });
+        addEffect('burst', e.x, e.y, { life: 0.45, r: num(e.radius, 16) * 2.2, h: num(e.radius, 16) * 0.6 });
+        sfx('elite_die', panOpts(e.x, e.y));
       } else {
-        const add = num(dget('JUICE.shake.regularKill', 0.02), 0.02), mx = num(dget('JUICE.shake.killMax', 0.15), 0.15);
-        if (R.killTrauma < mx) { const a = Math.min(add, mx - R.killTrauma); R.killTrauma += a; addTrauma(a); }
-        sfx('enemy_die');
+        const add = jv('trauma', 'kill', 0.02), mx = jv('trauma', 'killMax', 0.15);
+        if (R.killTrauma < mx) { const a = Math.min(add, mx - R.killTrauma); R.killTrauma += a; regularTrauma(a); }
+        sfx('enemy_die', panOpts(e.x, e.y));
       }
     }
     if (!e.noDrops) drops(e, info);
     if (!info.pig) {
-      addEffect(def.deathPop || (e.prop ? 'dust' : 'death'), e.x, e.y - e.radius * 0.5, { life: 0.5, r: e.radius * 1.4 });
-      if (!e.prop) addEffect('soul_wisp', e.x, e.y - e.radius, { life: 0.6, r: num(dget('JUICE.soulWisp.r', 32), 32) });
+      addEffect(def.deathPop || (e.prop ? 'dust' : 'death'), e.x, e.y, { life: 0.5, r: e.radius * 1.4, h: e.radius * 0.5 });
+      if (!e.prop) addEffect('soul_wisp', e.x, e.y, { life: 0.6, r: num(dget('JUICE.soulWisp.r', 32), 32), h: e.radius });
     }
     if (info.bonusXp > 0) spawnShard(e.x, e.y, info.bonusXp);
     if (R.trait === 'venom_bloom' && !traitImpl() && e.status && e.status.poison && !info.pig) {
@@ -1325,6 +1578,8 @@ window.G = window.G || {};
     const impl = foeImpl(e);
     if (impl && impl.spawn) safe('foe.spawn:' + e.behaviour, impl.spawn, impl, e, W);
     if (opts.rise) e.riseT = 0;
+    // RESTYLE §1.5 no pop-in: a small dust puff at a ground enemy's feet as it fades in
+    if (!e.flying && R.fx) addEffect('dust', e.x, e.y, { life: 0.35, r: Math.max(10, num(e.radius, 16)) });
     return e;
   }
   function countEnemies() {
@@ -1454,6 +1709,7 @@ window.G = window.G || {};
     if (p.boss == null) p.boss = !!bossAttackId(p.kind) || !!(p.owner && p.owner.isBoss);
     if (p.boss && p.instance == null && R.boss) p.instance = 'b' + R.boss.uid + ':' + p.kind + ':' + num(R.boss.attackSerial, 0);
     if (p.angle == null) p.angle = Math.atan2(p.vy, p.vx) || 0;
+    p._life0 = p.life === Infinity ? 0 : p.life; p._age = 0;
     R.eshots.push(p);
     return p;
   }
@@ -1482,7 +1738,16 @@ window.G = window.G || {};
       p.x += p.vx * dt; p.y += p.vy * dt;
       if (p.spin) p.angle = num(p.angle, 0) + p.spin * dt; else if (!p.fixedAngle && (p.vx || p.vy)) p.angle = Math.atan2(p.vy, p.vx);
       if (p.scrollWithRoad) p.x -= R.scroll * dt;
-      if (p.life !== Infinity) { p.life -= dt; if (p.life <= 0) { p.dead = true; if (typeof p.onExpire === 'function') safe('eshot.onExpire:' + p.kind, p.onExpire, p, p, W); continue; } }
+      if (p.life !== Infinity) {
+        p.life -= dt;
+        if (p.life <= 0) {
+          p.dead = true;
+          if (typeof p.onExpire === 'function') safe('eshot.onExpire:' + p.kind, p.onExpire, p, p, W);
+          // RESTYLE §5: a shot that ends on the road in view puffs
+          else if (p.x > -20 && p.x < vw + 20 && !p.noPuff) { addEffect('dust', p.x, Math.max(p.y, V().roadTop), { life: 0.3, r: 10 }); sfx('puff', panOpts(p.x, p.y)); }
+          continue;
+        }
+      }
       if (p.x < -200 || p.x > vw + 200 || p.y < V().top - 200 || p.y > 760) { p.dead = true; continue; }
       if (R.turning || p.harmlessT > 0 || p.noHit) continue;
       const rr = p.radius + r.radius;
@@ -1588,6 +1853,10 @@ window.G = window.G || {};
         if (tg.life != null && tg.info) { tg.life -= dt; if (tg.life > 0) continue; }
         tg.done = true;
         if (typeof tg.onFire === 'function') safe('tg.onFire', tg.onFire, tg, tg, W);
+        if ((tg.isBoss || tg.boss || (tg.owner && tg.owner.isBoss)) && !tg.safe && !tg.info) {
+          const sh = tg.shape;
+          if ((sh === 'circle' && num(tg.r, 0) >= 60) || sh === 'column' || sh === 'lane' || sh === 'band' || sh === 'stripe') bossSlam(0.45, tg.x, tg.y);
+        }
       }
     }
     compact(ts, tg => !tg.done);
@@ -1769,8 +2038,9 @@ window.G = window.G || {};
     const tfx = traitFx();
     const dodge = tfx.dodgeChance != null ? num(tfx.dodgeChance, 0) : (R.trait === 'fleetfoot' ? num(R.traitDef && R.traitDef.dodgeChance, 0.1) : 0);
     if (!dot && dodge > 0 && R.rng() < dodge) {
-      damageNumber(r.x, r.y - 70, 0, 'miss', tfx.missText || 'MISS');
+      damageNumber(r.x, r.y, 0, 'miss', tfx.missText || 'MISS', 40);
       r.invuln = Math.max(r.invuln, 0.15);
+      sfx('dodge', panOpts(r.x, r.y));
       return 0;
     }
     let dmg = amount;
@@ -1787,28 +2057,45 @@ window.G = window.G || {};
       rec.sum += dmg;
       if (dmg <= 0) return 0;
     }
-    if (r.shield > 0) { const a = Math.min(r.shield, dmg); r.shield -= a; dmg -= a; }
+    let blocked = false;
+    if (r.shield > 0) { const a = Math.min(r.shield, dmg); r.shield -= a; dmg -= a; blocked = a > 0 && dmg <= 0; }
     if (opts.status) runnerStatus(opts.status);
     if (opts.knock) runnerKnock(opts.knock);
     if (!dot) {
       r.invuln = Math.max(r.invuln, num(dget('RUNNER_RULES.invulnAfterHit', 0.4), 0.4));
       r.blinkHz = num(dget('RUNNER_RULES.blinkHz', 10), 10);
-      r.flashT = 0.12; r.anim = 'hurt'; r.animT = 0;
-      addTrauma(num(dget('JUICE.shake.hitTaken', 0.35), 0.35));
-      sfx('hurt');
+      const pan = panOpts(r.x, r.y);
+      if (blocked) {
+        // RESTYLE §5 "Shield blocks a hit"
+        juice('block', { x: r.x, y: r.y, alt: 40 });
+        addEffect('block', r.x, r.y, { life: 0.35, r: 36, h: 36 });
+        sfx('block', pan);
+      } else {
+        r.flashT = 0.12; r.anim = 'hurt'; r.animT = 0;
+        juice('runnerHurt', { x: r.x, y: r.y, alt: 40 });
+        if (flashesOn()) R.hurtEdge = jv('flashSec', 'runnerHurt', 0.3);
+        r.sqv = Math.max(num(r.sqv, 0), num(dget('JUICE.squash.runner', 0.15), 0.15)); r.sqw = 0;
+        addEffect('hurt', r.x, r.y, { life: 0.35, r: 30, h: 40 });
+        const bossSrc = !!(R.boss && (source === R.boss.id || bossAttackId(source) || (opts.instance != null && String(opts.instance).charAt(0) === 'b')));
+        sfx(bossSrc ? 'hurt_heavy' : 'hurt', pan);
+      }
+    } else if (dmg > 0 && S.clock - num(R.dotSfxAt, -9) >= 0.45) {
+      // damage over time (burn, poison, bleed): a quiet tick at most about twice a second (RESTYLE §5 item 7)
+      R.dotSfxAt = S.clock;
+      sfx('hit_light', panOpts(r.x, r.y, { vol: 0.35 }));
     }
     if (dmg <= 0) return 0;
-    if (S.god) { damageNumber(r.x, r.y - 70, dmg, 'taken'); return dmg; }
+    if (S.god) { damageNumber(r.x, r.y, dmg, 'taken', null, 70); return dmg; }
     r.hp -= dmg;
     R.lastHurtT = R.t;
     R.killedBy = killerOf(source) || R.killedBy;
-    damageNumber(r.x + (R.rng() - 0.5) * 16, r.y - 70, dmg, 'taken');
+    damageNumber(r.x + (R.rng() - 0.5) * 16, r.y, dmg, 'taken', null, 70);
     if (r.hp <= 0) {
       if (R.mercyMinHp) r.hp = num(dget('FIRST_RUN.minHp', 1), 1);
       else if (num(r.stats.cheatDeath, 0) > 0 && !R.cheatDeathUsed) {
         R.cheatDeathUsed = true; r.hp = 1;
         r.invuln = Math.max(r.invuln, num(dget('BLESSINGS.hades_helm.cheatDeath.invulnSec', 0.8), 0.8));
-        addEffect('shield', r.x, r.y - 30, { life: 0.8, r: 40 });
+        addEffect('shield', r.x, r.y, { life: 0.8, r: 40, h: 30 });
         banner('HADES\u2019 HELM', 'whisper', 1.2);
       } else { r.hp = 0; R.runnerDead = true; }
     }
@@ -1847,7 +2134,7 @@ window.G = window.G || {};
     const before = r.hp;
     r.hp = Math.min(r.maxHp, r.hp + amount);
     const got = r.hp - before;
-    if (got >= 1) { damageNumber(r.x, r.y - 78, got, 'heal'); if (got >= 5) sfx('heal'); }
+    if (got >= 1) { damageNumber(r.x, r.y, got, 'heal', null, 78); if (got >= 5) sfx('heal'); }
     return got;
   }
   function shieldRunner(amount, sec) {
@@ -1871,7 +2158,10 @@ window.G = window.G || {};
     if (!R) return null;
     const B = bossDef(id);
     const vw = V().w;
-    const dkm = R.distance / 1000;
+    if (R.legArriveDist == null) R.legArriveDist = R.distance;
+    const dkm = diffDist() / 1000;
+    // a retried leg's boss arrives with the runner topped up to full HP (the road's chip damage is not carried in)
+    if (R.diffCap != null && R.runner && !R.runnerDead) R.runner.hp = Math.max(num(R.runner.hp, 0), num(R.runner.maxHp, 0));
     let k = 1;
     try { k = G.DATA.bossDrawScale ? G.DATA.bossDrawScale(vw) : (vw < 700 ? 0.8 : 1); } catch (err) { k = 1; }
     let hp = 2000;
@@ -1893,7 +2183,7 @@ window.G = window.G || {};
     for (let i = R.shades.length - 1; i >= 0; i--) {
       const sh = R.shades[i];
       if (sh.runnerId === id) {
-        addEffect('thread_yank', sh.runner.x, sh.runner.y - 40, { life: 0.8, r: 30, x2: sh.runner.x, y2: V().top, color: '#5CF2D6' });
+        addEffect('thread_yank', sh.runner.x, sh.runner.y, { life: 0.8, r: 30, x2: sh.runner.x, y2: V().top, color: '#5CF2D6', h: 40 });
         compact(R.allies, a => a._shade !== sh);
         R.shades.splice(i, 1);
       }
@@ -1909,6 +2199,12 @@ window.G = window.G || {};
     if (!impl) b.entering = true;
     music('boss');
     sfx(B && B.mountVoice ? B.mountVoice : 'boss_warn');
+    // RESTYLE §5 "Boss intro": slam, the held zoom toward the boss, and the push-in from far down the road (visual)
+    sfx('boss_intro_slam');
+    addTrauma(jv('trauma', 'bossIntro', 0.3));
+    zoomHold(jv('zoom', 'bossIntro', 1.15), jv('zoom', 'introSec', 1), b);
+    addEffect('phase_change', b.x, b.y, { life: 0.6, r: 90, h: 60 });
+    R.bossIntroT = 0; R.bossIntroB = b;
     // CONTRACT: boss_intro pauses core until UI resumes (auto-resumes after 1.8 s without a UI)
     if (!S.silentBoss) {
       openModal('boss_intro', { bossId: id, runnerId: b.runnerId, mountId: b.mountId });
@@ -1998,11 +2294,13 @@ window.G = window.G || {};
   }
   /** Phase change: hitstop, flash, shake, mount voice; old boss shots turn to coins, old zones, rings and telegraphs clear (§7.1). */
   function onPhaseChange(b, n0) {
-    R.hitstop = Math.max(R.hitstop, num(dget('BOSS_RULES.phaseHitstop', 0.12), 0.12));
+    // RESTYLE §5 "Boss phase change"
+    juice('phase', { x: b.x, y: b.y, alt: 60 });
     b.flashT = 0.25;
-    addTrauma(num(dget('BOSS_RULES.phaseShake', 0.5), 0.5));
+    addEffect('phase_change', b.x, b.y, { life: 0.6, r: 100, h: 60 });
     const B = bossDef(b.id);
     sfx(B && B.mountVoice ? B.mountVoice : 'boss_warn');
+    sfx('slam_land', panOpts(b.x, b.y));
     const oldShots = R.eshots.slice(0, n0.s).filter(p => p.boss || (p.owner && p.owner.isBoss));
     shotsToCoins(oldShots);
     compact(R.eshots, p => !p.dead);
@@ -2029,10 +2327,15 @@ window.G = window.G || {};
     // the runner dying on the frame the boss breaks: the Turning wins (DESIGN §8.5)
     R.runnerDead = false;
     if (R.runner.hp <= 0) R.runner.hp = 1;
-    R.hitstop = Math.max(R.hitstop, num(dget('BOSS_RULES.defeatHitstop', 0.12), 0.12));
-    if (flashesOn()) R.flash = 1;
+    // RESTYLE §5 "Boss defeated (finisher)": hit-stop, trauma, a held zoom on the boss, white flash, extra slow-mo
+    juice('finisher', { x: b.x, y: b.y, alt: 60 });
+    R.zoomVel = 0;
+    zoomHold(jv('zoom', 'finisher', 1.12), jv('zoom', 'finisherSec', 0.6), b);
     b.flashT = 0.3;
+    addEffect('thrall_break', b.x, b.y, { life: 0.8, r: 90, h: 60 });
+    addEffect('confetti', b.x, b.y, { life: 1.2, r: 120, h: 80 });
     emit({ type: 'boss_defeated', bossId: b.id, runnerId: freed });
+    sfx('finisher');
     sfx('boss_defeated');
     const impl = bossImpl(b);
     if (impl && impl.onDefeat) safe('boss.onDefeat:' + b.id, impl.onDefeat, impl, b, W);
@@ -2113,6 +2416,8 @@ window.G = window.G || {};
     if (tr.T >= 1.8 && !tr.drone) { tr.drone = true; music('betrayal'); }
     if (tr.T >= 2.35 && T0 < 2.35 && !tr.snip) { tr.snip = true; sfx('betrayal'); }
     if (tr.T >= 2.6 && T0 < 2.6) { sfx('runner_die'); }
+    // RESTYLE §2.5: the strike lands at t01 0.55 of the betrayal staging
+    if (tr.T >= 2.6 + 0.55 * 1.2 && T0 < 2.6 + 0.55 * 1.2) addTrauma(0.5);
     if (tr.T >= skipTo && !tr.shadeDone) {
       tr.shadeDone = true;
       const sl = slotLevels();
@@ -2260,6 +2565,7 @@ window.G = window.G || {};
     R.modal = { type, t: 0, data: data || null, autoT: null, lockT: num(dget('CONTROLS.cardInputLockSec', 0.35), 0.35) };
     S.acc = 0;
     if (S.drag) S.drag = null;
+    clearButtons();
     if (type === 'boss_intro') {
       const hook = S.hooks && S.hooks.onEvent;
       R.modal.autoT = typeof hook === 'function' ? null : num(dget('BOSS_RULES.introSec', 1.8), 1.8);
@@ -2272,6 +2578,12 @@ window.G = window.G || {};
     if (m.type === 'pause') { closeModal(); refreshSettings(99); return; }
     if (m.type === 'boss_intro') { closeModal(); R.bossIntroSeen = true; return; }
     if (m.type === 'handoff') { closeModal(); confirmHandoff(); return; }
+    if (m.type === 'heart') {
+      const fin = !!(m.data && m.data.final) || R.hearts <= 0;
+      closeModal();
+      if (fin) endRun('death'); else retryLeg();
+      return;
+    }
     // a level-up is resolved by applyChoice, not by resume
   }
   function pause() {
@@ -2308,7 +2620,8 @@ window.G = window.G || {};
     compact(L, e => !e.dead);
   }
   /** style: 'hit' | 'crit' | 'poison' | 'burn' | 'heal' | 'taken' | 'miss' | 'text'. */
-  function damageNumber(x, y, v, style, text) {
+  /** h: extra height (world units) above the point's own altitude; numbers draw at project(x, lat, alt + 46 + h + rise). */
+  function damageNumber(x, y, v, style, text, h) {
     if (!R) return;
     const cap = num(dget('UI.damageNumbers.max', num(dget('CAPS.damageNumbers', 40), 40)), 40);
     if (R.nums.length >= cap) R.nums.shift();
@@ -2322,20 +2635,166 @@ window.G = window.G || {};
         if (style === 'taken') txt = '\u2212' + txt;
       }
     }
-    R.nums.push({ x: num(x, 0) + (R.rng() - 0.5) * 10, y: num(y, 0), t: 0, life: num(dget('UI.damageNumbers.sec', 0.6), 0.6) * (style === 'crit' ? 1.3 : 1), text: String(txt), style: style || 'hit' });
+    R.nums.push({ x: num(x, 0) + (R.rng() - 0.5) * 10, y: num(y, 0), h: num(h, 0), rise: 0, t: 0, life: num(dget('UI.damageNumbers.sec', 0.6), 0.6) * (style === 'crit' ? 1.3 : 1), text: String(txt), style: style || 'hit' });
   }
   function updateNumbers(dt) {
     const rise = num(dget('UI.damageNumbers.rise', 40), 40);
     for (let i = 0; i < R.nums.length; i++) {
       const n = R.nums[i];
       n.t += dt;
-      n.y -= rise / Math.max(0.1, n.life) * dt;
+      n.rise += rise / Math.max(0.1, n.life) * dt;
       if (n.t >= n.life) n.dead = true;
     }
     compact(R.nums, n => !n.dead);
   }
-  function floatText(text, x, y, style) { damageNumber(x, y, 0, style || 'text', String(text)); }
+  function floatText(text, x, y, style, h) { damageNumber(x, y, 0, style || 'text', String(text), h); }
   function addTrauma(a) { if (R) R.trauma = Math.min(1, R.trauma + Math.max(0, num(a, 0))); }
+
+  /* ================================================================== epic fight feel (RESTYLE §5) */
+  const BUDGETED = { normalHit: 1, heavyHit: 1, crit: 1, kill: 1, bossHit: 1 };
+  function jv(tab, row, d) { return num(dget('JUICE.' + tab + '.' + row, d), d); }
+  /** Trauma from the regular-hit rows comes out of a budget that refills at regularTraumaPerSec (flood limit). */
+  function regularTrauma(a) {
+    if (!R || !(a > 0)) return;
+    const take = Math.min(a, Math.max(0, R.trBudget));
+    R.trBudget -= take;
+    addTrauma(take);
+  }
+  /** Hit-stop never adds up (max, capped) and waits hitstopCooldown after the last one unless the row is exempt. */
+  function hitstopAdd(v, row) {
+    if (!R || !(v > 0)) return;
+    const exempt = (dget('JUICE.hitstopCooldownExempt', ['specialFirst', 'ultCast', 'phase', 'finisher']) || []).indexOf(row) >= 0;
+    if (!exempt && R.hitstop <= 0 && S.clock < R.hsEnd + num(dget('JUICE.hitstopCooldown', 0.15), 0.15)) return;
+    const cap = num(dget('JUICE.hitstopCap', 0.2), 0.2);
+    const nv = Math.min(cap, Math.max(R.hitstop, v));
+    if (nv > R.hitstop) { R.hitstop = nv; R.hsEnd = S.clock + nv; }
+  }
+  /** Zoom punch: a kick of the critically damped zoom spring toward 1, scaling about a screen focus (CSS px). */
+  function zoomPunch(amount, fx, fy) {
+    if (!R || !(amount > 0) || S.reducedMotion || setting('shake', 'on') === 'off') return;
+    R.zoomVel += amount * num(dget('JUICE.zoom.punchVel', 14), 14);
+    if (fx != null) { R.zoomFx = fx; R.zoomFy = fy; }
+  }
+  /** A held zoom shape: Z goes to peak and eases back to 1 over sec (boss intro, finisher), focus on a world thing. */
+  function zoomHold(peak, sec, focus) {
+    if (!R || !(peak > 1) || S.reducedMotion || setting('shake', 'on') === 'off') return;
+    R.zoomHold = { peak, sec: Math.max(0.05, num(sec, 1)), t: 0, focus: focus || null };
+  }
+  function flashSet(alpha, sec, color) {
+    if (!R || !(alpha > 0) || !flashesOn()) return;
+    if (alpha >= R.flash) { R.flash = alpha; R.flashCol = color || '#FFFFFF'; R.flashRate = alpha / Math.max(0.05, num(sec, 0.3)); }
+  }
+  function slowSet(mult, sec) {
+    if (!R || !(sec > 0)) return;
+    if (R.slowT <= 0 || mult <= R.slowMult) { R.slowMult = clamp(num(mult, 1), 0.05, 1); }
+    R.slowT = Math.max(R.slowT, sec);
+  }
+  /** Squash on hit: imp = clamp(dmg / maxHp x 3, 0.08, 0.25) -> sq.x = 1 + imp, sq.y = 1 - imp (a spring back to 1). */
+  function squashHit(e, dmg) {
+    if (!e) return;
+    const Q = dget('JUICE.squash', EMPTY) || EMPTY;
+    const imp = clamp(num(dmg, 0) / Math.max(1, num(e.maxHp, 1)) * num(Q.impPerHpFrac, 3), num(Q.impMin, 0.08), num(Q.impMax, 0.25));
+    e.sqv = Math.max(num(e.sqv, 0), imp); e.sqw = 0;
+  }
+  const FOC = {};
+  /** Screen point (CSS px) of a world thing for a zoom focus. */
+  function focusOf(x, y, alt) {
+    const c = CAM();
+    const wp = c.worldPoint(x, y, FOC);
+    const p = c.project(wp.x, wp.lat, wp.alt + num(alt, 0), FOC);
+    return [p.sx, p.sy];
+  }
+  /**
+   * Applies one RESTYLE §5 row: hit-stop, trauma (budgeted for the regular rows), zoom punch, flash and slow-mo.
+   * o: {x, y (world focus for the zoom), alt, trauma (override), skipHitstop}
+   */
+  function juice(row, o) {
+    if (!R) return;
+    o = o || EMPTY;
+    if (!o.skipHitstop) hitstopAdd(jv('hitstop', row, 0), row);
+    const tr = o.trauma != null ? num(o.trauma, 0) : jv('trauma', row, 0);
+    if (tr > 0) { if (BUDGETED[row]) regularTrauma(tr); else addTrauma(tr); }
+    const z = jv('zoom', row, 1);
+    if (z > 1) {
+      let fx = null, fy = null;
+      if (o.x != null) { const f = focusOf(o.x, o.y, o.alt); fx = f[0]; fy = f[1]; }
+      zoomPunch(z - 1, fx, fy);
+    }
+    const fl = jv('flash', row, 0);
+    if (fl > 0 && row !== 'runnerHurt') flashSet(fl, jv('flashSec', row, 0.3), dget('JUICE.flashColor.' + row, '#FFFFFF'));
+    const sl = dget('JUICE.slow.' + row, null);
+    if (sl && num(sl.sec, 0) > 0) slowSet(num(sl.mult, 1), num(sl.sec, 0));
+  }
+  /** RESTYLE §5 "Boss attack lands": trauma (the shake value or 0.45), a small zoom, the slam effect and slam_land; deduped within 0.15 s. */
+  function bossSlam(amount, x, y) {
+    if (!R || R.ended || R.turning) return;
+    if (S.clock - num(R.slamAt, -9) < 0.15) { addTrauma(0); return; }
+    R.slamAt = S.clock;
+    juice('bossSlam', { trauma: Math.max(0.3, num(amount, 0.45)), x: x != null ? x : R.runner.x + 200, y: y != null ? y : 405 });
+    if (x != null) addEffect('slam', x, num(y, 405), { life: 0.5, r: 70 });
+    sfx('slam_land', panOpts(x != null ? x : R.runner.x, y));
+  }
+  /** An enemy hit an ally, a summon or a Shade (RESTYLE §5 row): sprite flash, a small hit effect, hit_ally (throttled). */
+  function allyHit(a, killing) {
+    a._flashUntil = S.clock + 0.06;
+    if (!killing && S.clock - num(a._hitAt, -9) < 0.1) return;
+    a._hitAt = S.clock;
+    addEffect('hit', a.x, a.y, { life: 0.2, r: 8, h: 14 });
+    sfx('hit_ally', panOpts(a.x, a.y));
+  }
+  /** Real-time juice decay, every frame, modal or not (RESTYLE §4.2): trauma, budget, zoom spring, flash, squash springs. */
+  function juiceFrame(rdt) {
+    if (!R || !(rdt > 0)) return;
+    const dec = num(dget('JUICE.shake.decay', 1.6), 1.6) * rdt;
+    R.trauma = Math.max(0, R.trauma - dec);
+    R.killTrauma = Math.max(0, R.killTrauma - dec);
+    R.trBudget = Math.min(num(dget('JUICE.regularTraumaMax', 0.25), 0.25), R.trBudget + num(dget('JUICE.regularTraumaPerSec', 0.25), 0.25) * rdt);
+    if (R.flash > 0) R.flash = Math.max(0, R.flash - rdt * num(R.flashRate, 3));
+    if (R.hurtEdge > 0) R.hurtEdge = Math.max(0, R.hurtEdge - rdt);
+    if (R.slowT > 0) { R.slowT -= rdt; if (R.slowT <= 0) { R.slowT = 0; R.slowMult = 1; } }
+    // zoom spring (critically damped, k 180, d 27), integrated in small sub-steps for stability
+    const ZS = camCfg('zoomSpring', { k: 180, d: 27 }) || { k: 180, d: 27 };
+    const zk = num(ZS.k, 180), zd = num(ZS.d, 27);
+    let left = Math.min(rdt, 0.1);
+    while (left > 1e-6) {
+      const h = Math.min(left, 1 / 240);
+      const a = -zk * (R.zoom - 1) - zd * R.zoomVel;
+      R.zoomVel += a * h; R.zoom += R.zoomVel * h;
+      left -= h;
+    }
+    if (R.zoom < 1) { R.zoom = 1; if (R.zoomVel < 0) R.zoomVel = 0; }
+    if (R.zoomHold) { R.zoomHold.t += rdt; if (R.zoomHold.t >= R.zoomHold.sec) R.zoomHold = null; }
+    // squash springs (k 300, d 18) on the runner, enemies and the boss
+    const Q = dget('JUICE.squash', EMPTY) || EMPTY;
+    const qk = num(Q.k, 300), qd = num(Q.d, 18), h = Math.min(rdt, 0.05);
+    const sq = (e) => { if (!e.sqv && !e.sqw) return; const a = -qk * e.sqv - qd * e.sqw; e.sqw += a * h; e.sqv += e.sqw * h; if (Math.abs(e.sqv) < 1e-3 && Math.abs(e.sqw) < 1e-2) { e.sqv = 0; e.sqw = 0; } };
+    sq(R.runner);
+    for (let i = 0; i < R.enemies.length; i++) sq(R.enemies[i]);
+  }
+  /** The zoom Z this frame (>= 1) and its focus in CSS px. */
+  function zoomNow(out) {
+    let Z = R ? Math.max(1, R.zoom) : 1;
+    let fx = R && R.zoomFx != null ? R.zoomFx : S.cssW / 2, fy = R && R.zoomFy != null ? R.zoomFy : S.cssH / 2;
+    const zh = R && R.zoomHold;
+    if (zh) {
+      const u = clamp01(zh.t / zh.sec);
+      const hz = 1 + (zh.peak - 1) * (1 - u) * (1 - u);
+      if (hz > Z) {
+        Z = hz;
+        const f = zh.focus;
+        if (f && !f.dead) { const p = focusOf(f.x, f.y, 40); fx = p[0]; fy = p[1]; }
+      }
+    }
+    // RESTYLE §2.5: the Turning zooms toward the boss, 1 -> 1.12 over 0 - 1 s, easing back by 1.5 s
+    const tr = R && R.turning;
+    if (tr && tr.T < 1.5 && tr.b && setting('shake', 'on') !== 'off') {
+      const tz = tr.T < 1 ? 1 + 0.12 * smooth(clamp01(tr.T)) : 1 + 0.12 * (1 - smooth(clamp01((tr.T - 1) / 0.5)));
+      if (tz > Z) { Z = tz; const p = focusOf(tr.b.x, tr.b.y, 50); fx = p[0]; fy = p[1]; }
+    }
+    if (S.reducedMotion) Z = 1;
+    out.Z = Math.max(1, Math.min(Z, 1.5)); out.fx = clamp(num(fx, S.cssW / 2), 0, S.cssW); out.fy = clamp(num(fy, S.cssH / 2), 0, S.cssH);
+    return out;
+  }
 
   /* ================================================================== allies and summons */
   function addAlly(a, wrld) {
@@ -2374,7 +2833,10 @@ window.G = window.G || {};
         if (a._fade <= 0) a.dead = true;
         continue;
       }
+      const hp0 = a.hp;
       if (typeof a.update === 'function') safe('ally.update:' + a.kind, a.update, a, a, dt, a._w);
+      // a killing blow is heard too (the ally can die in the same update that hurt it)
+      if (a.hp < hp0) allyHit(a, a.dead || a.hp <= 0);
       if (a.life !== Infinity) a.life -= dt;
       if (a.life <= 0 || a.hp <= 0 || a.dead) { a.dead = true; continue; }
       if (a.x < -300 || a.x > V().w + 300) a.dead = true;
@@ -2407,9 +2869,127 @@ window.G = window.G || {};
     sfx('fire_' + w.id, { vol: wrld.isShade ? 0.45 : 1 });
     return true;
   }
+  /* ---------------------------------------------------------------- the three buttons (RESTYLE §3.1, §3.2) */
+  function act(k, d) { return num(dget('CONTROLS.actions.' + k, d), d); }
+  function buttonsDef() { const d = R ? runnerDef(R.runnerId) : null; return d && d.buttons ? d.buttons : null; }
+  /** The runner's weapon driven by button name ('attack' | 'special'): the weapon in that slot, evolved or not. */
+  function btnWeapon(name) {
+    const B = buttonsDef();
+    if (!B || !B[name]) return null;
+    const wd = weaponDef(B[name]);
+    return findWeapon(wd ? wd.id : B[name]);
+  }
+  /** Marks w.manual on the runner's two mapped weapons (after takeReins, a new weapon, an evolution). */
+  function markButtons() {
+    if (!R) return;
+    const a = btnWeapon('attack'), sp = btnWeapon('special');
+    for (let i = 0; i < R.weapons.length; i++) { const w = R.weapons[i]; w.manual = w === a ? 'attack' : w === sp ? 'special' : false; }
+  }
+  function autoFireOn() { return !!(S.autoFire || (R && (R.autopilot || R.debugAuto))); }
+  function clearButtons() {
+    if (!R || !R.btn) return;
+    R.btn.attack.held = false; R.btn.attack.queued = -1; R.btn.special.queued = -1; R.btn.ultimate.queued = -1;
+  }
+  function deny(button) { emit({ type: 'deny', button }); }
+  /** A target for a SPECIAL under autoFire: the boss when it is within range, else the nearest enemy. */
+  function specialTarget() {
+    const r = R.runner, rng = act('specialAutoRange', 520);
+    const b = R.boss && !R.boss.defeated && targetable(R.boss) ? R.boss : null;
+    if (b && dist(r.x, r.y, b.x, b.y) - b.radius * 0.5 <= rng) return b;
+    return nearest(r.x, r.y, rng);
+  }
+  /** Fires a button weapon now. Returns true when it fired (then the button's cooldown and SPECIAL window start). */
+  function fireNow(w, kind, wrld) {
+    const impl = weaponImpl(w);
+    const key = 'weapon:' + w.id;
+    const n0 = R.pshots.length;
+    w.trigger = true;
+    let ok;
+    if (impl && impl.fire && !BROKEN[key + '.fire']) ok = safe(key + '.fire', impl.fire, impl, w, wrld);
+    else ok = fallbackFire(w, wrld);
+    w.trigger = false;
+    if (ok === false) return false;
+    const rs = wrld.runner.stats;
+    const cd = weaponCooldown(w, rs);
+    R.fireLog[w.id] = (R.fireLog[w.id] || 0) + 1;
+    if (kind === 'special') {
+      w.timer = Math.max(cd, act('specialMinCd', 3.5));
+      w.cd0 = w.timer;
+      R.special = { weaponId: w.id, until: R.t + act('specialWindowSec', 1.5), first: true };
+      for (let i = n0; i < R.pshots.length; i++) { const p = R.pshots[i]; p.scale = num(p.scale, 1) * 1.25; p.btn = 'special'; }
+      R.btn.special.queued = -1;
+      R.btn.special.fired++;
+      emit({ type: 'special', runnerId: R.runnerId, weaponId: w.id });
+    } else {
+      w.timer = cd * act('attackCdMult', 0.7);
+      w.cd0 = w.timer;
+      R.btn.attack.queued = -1;
+      R.btn.attack.fired++;
+    }
+    return true;
+  }
+  /** A button weapon's step: it never fires by itself (pending cleared before and after weapons.js's update). */
+  function tickButtonWeapon(w, dt, wrld, impl, key, kind) {
+    const b = R.btn[kind];
+    const auto = autoFireOn();
+    let want;
+    if (auto) want = kind === 'attack' ? true : !!specialTarget();
+    else want = kind === 'attack' ? (b.held || b.queued >= 0) : b.queued >= 0;
+    if (want && kind === 'special' && b.queued < 0 && !auto) want = false;
+    const ready = !(w.timer > 0);
+    if (!want || !ready) {
+      if (w.mem) w.mem.pending = false;
+      if (w.timer > 0) w.timer = Math.max(0, w.timer - dt);
+      if (impl && impl.update && !BROKEN[key + '.update']) safe(key + '.update', impl.update, impl, w, dt, wrld);
+      if (w.mem) w.mem.pending = false;
+      expireButton(kind);
+      return;
+    }
+    if (w.mem) w.mem.pending = false;
+    if (impl && impl.update && !BROKEN[key + '.update']) safe(key + '.update', impl.update, impl, w, dt, wrld);
+    if (w.mem) w.mem.pending = false;
+    const ok = fireNow(w, kind, wrld);
+    if (!ok) { if (w.mem) w.mem.pending = false; w.timer = 0; expireButton(kind); }
+  }
+  /** A buffered press that could not fire within bufferSec (no target, or not ready) is dropped with a deny. */
+  function expireButton(kind) {
+    const b = R.btn[kind];
+    if (!(b.queued >= 0) || R.t <= num(b.expire, -1)) return;
+    b.queued = -1;
+    if (kind === 'attack' && b.held) return;   // a held ATTACK keeps trying without denying
+    deny(kind);
+  }
+  function buttonDown(name) {
+    if (!R || R.ended) return false;
+    name = name === 'ability' ? 'ultimate' : name;
+    if (name === 'ultimate') {
+      if (R.modal || R.turning || R.runnerDead) return false;
+      const ok = useAbility();
+      if (!ok) deny('ultimate');
+      return ok;
+    }
+    if (name !== 'attack' && name !== 'special') return false;
+    if (R.modal || R.turning || R.runnerDead) return false;
+    const w = btnWeapon(name);
+    const b = R.btn[name];
+    if (name === 'attack') b.held = true;
+    if (!w) { if (name === 'special') deny(name); return false; }
+    const buf = act('bufferSec', 0.15);
+    const wait = Math.max(0, num(w.timer, 0));
+    if (name === 'special' && wait > buf) { deny(name); return false; }
+    b.queued = R.t;
+    b.expire = R.t + wait + buf;
+    return true;
+  }
+  function buttonUp(name) {
+    if (!R) return;
+    name = name === 'ability' ? 'ultimate' : name;
+    if (name === 'attack' && R.btn) R.btn.attack.held = false;
+  }
   function tickWeapon(w, dt, wrld) {
     const impl = weaponImpl(w);
     const key = 'weapon:' + w.id;
+    if (w.manual && !wrld.isShade && R && R.btn && !R.turning) { tickButtonWeapon(w, dt, wrld, impl, key, w.manual); return; }
     if (impl && impl.update && !BROKEN[key + '.update']) safe(key + '.update', impl.update, impl, w, dt, wrld);
     if (isAlwaysOn(w) && impl) return;
     const rs = wrld.runner.stats;
@@ -2426,6 +3006,7 @@ window.G = window.G || {};
     else ok = fallbackFire(w, wrld);
     if (ok === false) { w.timer = 0; if (!impl) w.timer = 0.15; return; }
     if (!(w.timer > 0)) w.timer = weaponCooldown(w, rs);
+    w.cd0 = w.timer;
   }
   function updateWeapons(dt) {
     for (let i = 0; i < R.weapons.length; i++) tickWeapon(R.weapons[i], dt, W);
@@ -2481,7 +3062,7 @@ window.G = window.G || {};
       if (p.dead || p.mag) continue;
       if (dist2(p.x, p.y, num(x, R.runner.x), num(y, R.runner.y)) <= rr * rr) {
         p.mag = true; p.popT = 0; p.phys = false;
-        if (n++ < 10) addEffect('clew', p.x, p.y, { life: 0.4, x2: R.runner.x, y2: R.runner.y - 20, color: '#D3242E' });
+        if (n++ < 10) addEffect('clew', p.x, p.y, { life: 0.4, x2: R.runner.x, y2: R.runner.y, color: '#D3242E' });
       }
     }
     return n;
@@ -2511,7 +3092,9 @@ window.G = window.G || {};
   }
 
   /* ================================================================== spawn director (DESIGN §15) */
-  function dkmNow() { return R.distance / 1000; }
+  /** The distance difficulty is computed from: R.distance, capped on a retried leg at its first attempt (R.diffCap). */
+  function diffDist() { return R && R.diffCap != null ? Math.min(R.distance, R.diffCap) : (R ? R.distance : 0); }
+  function dkmNow() { return diffDist() / 1000; }
   function aliveOf(id) {
     let n = 0;
     for (let i = 0; i < R.enemies.length; i++) { const e = R.enemies[i]; if (e.id === id && !e.dead && !e.fleeing && !e.pig) n++; }
@@ -2710,7 +3293,7 @@ window.G = window.G || {};
       try { c = G.DATA.milestoneCoins(R.milestoneNext / 1000); } catch (err) { c = 10 * coinScale(R.milestoneNext / 1000); }
       c *= num(R.runner.stats.coinMult, 1) * chainMult();
       addCoins(c, 'milestones');
-      floatText('+' + Math.round(c), R.runner.x + 40, R.runner.y - 90, 'coin');
+      floatText('+' + Math.round(c), R.runner.x + 40, R.runner.y, 'coin', 90);
       sfx('coin', { pitch: 1.3 });
       R.milestoneNext += every;
     }
@@ -2869,7 +3452,7 @@ window.G = window.G || {};
             e.used = true;
             healRunner(rr.maxHp * num(E.healFrac, 0.3));
             R.oasisRegenT = num(E.regenSec, 10);
-            addEffect('heal', rr.x, rr.y - 30, { life: 0.8, r: 40 });
+            addEffect('heal', rr.x, rr.y, { life: 0.8, r: 40, h: 30 });
           }
         };
         break;
@@ -2878,7 +3461,7 @@ window.G = window.G || {};
         const p = addProp('oracle_shrine', VV.w + 80, Math.min(VV.roadBottom - 12, num(dget('CHARIOT.boxY1', 500), 500)), { noTarget: true, radius: 26, used: false });
         p.tick = (e) => {
           if (e.used || R.turning) return;
-          if (dist(R.runner.x, R.runner.y, e.x, e.y) <= num(E.radius, 80)) { e.used = true; queueOffer({ type: 'oracle', n: num(E.choices, 2) }); addEffect('shield', e.x, e.y - 30, { life: 0.6, r: 50, color: '#FFD54A' }); }
+          if (dist(R.runner.x, R.runner.y, e.x, e.y) <= num(E.radius, 80)) { e.used = true; queueOffer({ type: 'oracle', n: num(E.choices, 2) }); addEffect('shield', e.x, e.y, { life: 0.6, r: 50, color: '#FFD54A', h: 30 }); }
         };
         break;
       }
@@ -2896,10 +3479,10 @@ window.G = window.G || {};
               e.used = true;
               R.coins -= e.cost;
               R.coinsBy.events -= e.cost;
-              floatText('\u2212' + Math.round(e.cost), e.x, e.y - 40, 'coin');
+              floatText('\u2212' + Math.round(e.cost), e.x, e.y, 'coin', 40);
               queueOffer({ type: 'level', floor: E.floor || 'rare', free: true });
               sfx('coin', { pitch: 0.8 });
-            } else if (!e.toldPoor) { e.toldPoor = true; floatText('NOT ENOUGH DRACHMAE', e.x, e.y - 40, 'text'); }
+            } else if (!e.toldPoor) { e.toldPoor = true; floatText('NOT ENOUGH DRACHMAE', e.x, e.y, 'text', 40); }
           }
         };
         banner('HERMES\u2019 CART: ' + Math.round(cost) + ' DRACHMAE', 'whisper', 2);
@@ -2936,7 +3519,7 @@ window.G = window.G || {};
             e.used = true; e.dead = true;
             R.amphoraT = num(E.durationSec, 60);
             banner('CURSED AMPHORA: +50% DRACHMAE, +30% ENEMY DAMAGE', 'warn', 2.4);
-            addEffect('smoke', e.x, e.y - 10, { life: 0.8, r: 40, color: '#2A1E3A' });
+            addEffect('smoke', e.x, e.y, { life: 0.8, r: 40, color: '#2A1E3A', h: 10 });
           }
         };
         break;
@@ -3031,7 +3614,7 @@ window.G = window.G || {};
     banner('APOTHEOSIS: ' + upper((w.def.evolution && w.def.evolution.name) || w.evoId), 'banner', 2.4);
     sfx('level_up', { pitch: 1.25 });
     if (flashesOn()) R.flash = Math.max(R.flash, 0.5);
-    addEffect('betray_flash', R.runner.x, R.runner.y - 30, { life: 0.5, r: 80, color: '#FFD54A' });
+    addEffect('betray_flash', R.runner.x, R.runner.y, { life: 0.5, r: 80, color: '#FFD54A', h: 30 });
     return true;
   }
   function weaponTitle(id) { const d = weaponDef(id); return d ? d.name || id : id; }
@@ -3228,7 +3811,7 @@ window.G = window.G || {};
           let amt = num(c.amount, 0);
           if (!(amt > 0)) amt = c.skip || c.id === 'take_drachmae' ? takeCoinsAmount() : (G.DATA.pouchCoins ? G.DATA.pouchCoins(R.leg) : 25 * R.leg);
           addCoins(amt, 'other');
-          floatText('+' + Math.round(amt), r.x, r.y - 90, 'coin');
+          floatText('+' + Math.round(amt), r.x, r.y, 'coin', 90);
           break;
         }
         default: break;
@@ -3266,6 +3849,7 @@ window.G = window.G || {};
     if (r.vulns) for (const k in r.vulns) { const v = r.vulns[k]; v.sec -= dt; if (v.sec <= 0) delete r.vulns[k]; }
   }
   function tryRevive() {
+    if (R.skipRevive) { R.skipRevive = false; return false; }
     if (R.revives <= 0 || R.forceDeath) return false;
     R.revives--;
     const rv = dget('UPGRADES.breath_of_asclepius.revive', { hpFrac: 0.5, invulnSec: 2, push: 250 });
@@ -3282,7 +3866,7 @@ window.G = window.G || {};
       if (d < push) { e.kx += dx / d * (push - d) * 6 * (1 - clamp01(num(e.mass, 0))); e.ky += dy / d * (push - d) * 3 * (1 - clamp01(num(e.mass, 0))); }
     }
     compact(R.eshots, p => dist(p.x, p.y, r.x, r.y) > push);
-    addEffect('shield', r.x, r.y - 30, { life: 1, r: 90, color: '#FFD54A' });
+    addEffect('shield', r.x, r.y, { life: 1, r: 90, color: '#FFD54A', h: 30 });
     banner('BREATH OF ASCLEPIUS', 'whisper', 1.6);
     sfx('heal');
     return true;
@@ -3310,6 +3894,7 @@ window.G = window.G || {};
       best: { distance: R.distance > num(st.bestDistance, 0), legs: legs > num(st.bestLegs, 0) },
       breakdown: by, reason: reason || 'death', turnings: R.turnings, chainSpans: R.chainSpans.map(s => ({ id: s.id, from: Math.floor(s.from), to: Math.floor(s.to == null ? R.distance : s.to) })),
       seenBetrayal: Object.assign({}, R.seenBetrayal), met: R.met.slice(), seed: R.seed,
+      heartsLost: R.heartsLost, hearts: R.hearts, heartsMax: R.heartsMax, retries: R.retries,
     };
     R.result = result;
     music(reason === 'quit' ? 'results' : 'results');
@@ -3327,19 +3912,35 @@ window.G = window.G || {};
       if (tryRevive()) return;
       R.deathT = 0.001;
       R.runner.anim = 'killed'; R.runner.animT = 0;
+      clearButtons();
       sfx('runner_die');
-      addTrauma(0.6);
-      if (flashesOn()) R.flash = Math.max(R.flash, 0.6);
+      // RESTYLE §5 "Runner death"
+      const r = R.runner;
+      juice('runnerDeath', { x: r.x, y: r.y, alt: 40 });
+      addEffect('hurt', r.x, r.y, { life: 0.6, r: 70, h: 40 });
       return;
     }
     R.deathT += dtReal;
-    if (R.deathT >= 1.2) endRun('death');
+    if (R.deathT < num(dget('HEARTS.deathHoldSec', 1.2), 1.2)) return;
+    // RESTYLE §4.2: debug killRunner (forceDeath) ends the run at once; a natural death costs a heart, then the shatter
+    if (R.forceDeath) { endRun('death'); return; }
+    loseHeartNow();
+  }
+  /** Takes one heart and opens the 'heart' modal (the UI plays the shatter, then resume() retries or ends). */
+  function loseHeartNow() {
+    R.hearts = Math.max(0, R.hearts - 1);
+    R.heartsLost++;
+    const fin = R.hearts <= 0;
+    openModal('heart', { hearts: R.hearts, final: fin });
+    const hook = S.hooks && S.hooks.onEvent;
+    R.modal.autoT = typeof hook === 'function' ? num(dget('HEARTS.watchdogSec', 3.7), 3.7) : num(dget('HEARTS.autoResumeSec', 2.4), 2.4);
+    emit({ type: 'heart_lost', hearts: R.hearts, heartsMax: R.heartsMax, final: fin, killedBy: R.killedBy, leg: R.leg, runnerId: R.runnerId });
   }
 
   /* ================================================================== input (DESIGN §3.5; core owns it on the canvas and window) */
   const KEYS = {
     up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'],
-    ability: ['Space', 'KeyE', 'ShiftLeft', 'ShiftRight'], pause: ['KeyP', 'Escape'], autopilot: ['KeyT'],
+    attack: ['KeyJ'], special: ['KeyK'], ability: ['KeyL', 'Space', 'KeyE'], pause: ['KeyP', 'Escape'], autopilot: ['KeyT'],
     pick: ['Digit1', 'Digit2', 'Digit3', 'Digit4'], reroll: ['KeyR'], skip: ['KeyX'],
   };
   function keyList(name) { const k = dget('CONTROLS.keys.' + name, null); return Array.isArray(k) ? k : KEYS[name]; }
@@ -3358,13 +3959,16 @@ window.G = window.G || {};
     if (moveKey) { S.keys[code] = true; if (R && !R.ended) { markManual(); if (!(ev.target && ev.target.tagName === 'BUTTON')) ev.preventDefault(); } return; }
     if (!R || R.ended || ev.repeat) return;
     const m = R.modal;
+    // RESTYLE §3.3: J = ATTACK (held: keyup releases it), K = SPECIAL (tap)
+    if (isKey('attack', code)) { if (!m && !R.turning) { ev.preventDefault(); buttonDown('attack'); } return; }
+    if (isKey('special', code)) { if (!m && !R.turning) { ev.preventDefault(); buttonDown('special'); } return; }
     if (isKey('ability', code)) {
       if (ev.target && ev.target.tagName === 'BUTTON' && code === 'Space') return;
       ev.preventDefault();
       if (R.turning) { requestSkip(); return; }
       if (m && m.type === 'handoff' && !hasHook('onHandoff')) { resume(); return; }
       if (m && m.type === 'boss_intro' && !hasHook('onEvent')) { resume(); return; }
-      if (!m) useAbility();
+      if (!m) buttonDown('ultimate');
       return;
     }
     if (isKey('pause', code)) {
@@ -3381,19 +3985,15 @@ window.G = window.G || {};
       if (isKey('skip', code)) { applyChoice({ kind: 'coins', id: 'take_drachmae', skip: true, amount: takeCoinsAmount(), rarity: 'common', level: 0, title: '', desc: '' }); return; }
     }
   }
-  function onKeyUp(ev) { if (ev.code) S.keys[ev.code] = false; }
-  function onBlur() { S.keys = {}; S.drag = null; S.touches = {}; S.touchCount = 0; }
-  function markManual() { if (R) R.manualT = num(dget('AUTOPILOT.manualHoldSec', 1.5), 1.5); }
-  function cssToWorld(cx, cy) {
-    const v = S.view;
-    let rx = 0, ry = 0;
-    try { const b = S.canvas.getBoundingClientRect(); rx = b.left; ry = b.top; } catch (err) { /* detached */ }
-    const sc = num(v.scale, 1) || 1;
-    return { x: (cx - rx - num(v.offsetX, 0)) / sc, y: (cy - ry - num(v.offsetY, 0)) / sc };
+  function onKeyUp(ev) {
+    if (ev.code) S.keys[ev.code] = false;
+    if (ev.code && isKey('attack', ev.code)) buttonUp('attack');
   }
+  function onBlur() { S.keys = {}; S.drag = null; S.touches = {}; S.touchCount = 0; clearButtons(); }
+  function markManual() { if (R) R.manualT = num(dget('AUTOPILOT.manualHoldSec', 1.5), 1.5); }
   // a press that lands on the DOM over or around the canvas (the HUD strips) steers too, unless it is on a control
   // or an open screen; the canvas's own presses bubble here as well, so this is the one pointerdown listener
-  const NO_DRAG_SEL = 'button, input, select, textarea, a, label, [data-action], .wep, .abil, .autobtn, .screen.on';
+  const NO_DRAG_SEL = 'button, input, select, textarea, a, label, [data-action], .wep, .abil, .autobtn, .btn, #hud-btns, .screen.on';
   function pointerTargetOk(ev) {
     const t = ev && ev.target;
     if (!t || t === S.canvas) return true;
@@ -3411,13 +4011,14 @@ window.G = window.G || {};
       else if (m.type === 'boss_intro' && !hasHook('onEvent')) resume();
       return;
     }
-    if (!touch && ev.button === 2) { if (dget('CONTROLS.rightClickAbility', true) !== false) useAbility(); ev.preventDefault(); return; }
+    // RESTYLE §3.3: no right-click or two-finger ability (the ULTIMATE button does it)
+    if (!touch && ev.button === 2) { if (dget('CONTROLS.rightClickAbility', false) === true) buttonDown('ultimate'); ev.preventDefault(); return; }
     if (!touch && ev.button !== 0) return;
     if (touch) {
       S.touches[ev.pointerId] = { t: nowMs(), x: ev.clientX, y: ev.clientY };
       S.touchCount = Object.keys(S.touches).length;
-      if (S.touchCount === 2 && dget('CONTROLS.twoFingerAbility', true) !== false) { useAbility(); S.twoFinger = true; return; }
-      if (S.touchCount > 1) return;
+      if (S.touchCount === 2 && dget('CONTROLS.twoFingerAbility', false) === true) { buttonDown('ultimate'); S.twoFinger = true; return; }
+      if (S.touchCount > 1 && S.drag) return;
     }
     const r = R.runner;
     const sens = touch ? clamp(num(setting('touchSens', num(dget('CONTROLS.touchSens.default', 1.25), 1.25)), 1.25), 0.5, 3) : num(dget('CONTROLS.dragMult', 1.25), 1.25);
@@ -3429,17 +4030,18 @@ window.G = window.G || {};
   function onPointerMove(ev) {
     const d = S.drag;
     if (!d || d.id !== ev.pointerId || !R) return;
-    const sc = num(S.view.scale, 1) || 1;
-    d.tx = d.rx + (ev.clientX - d.cx) / sc * d.sens;
-    d.ty = d.ry + (ev.clientY - d.cy) / sc * d.sens;
+    // RESTYLE §3.3: horizontal finger movement -> world y (lanes), vertical -> world x (finger up = forward)
+    const kR = Math.max(0.05, num(S.lay && S.lay.kR, 1));
+    d.ty = d.ry + (ev.clientX - d.cx) / kR * d.sens;
+    d.tx = d.rx - (ev.clientY - d.cy) / kR * d.sens * 1.6;
     // keep the target inside the bounds the runner uses this frame; past an edge, re-anchor that axis to the finger,
     // so the first movement back steers at once instead of first dragging the target back to the edge
     const r = R.runner;
     const b = r.unclamped || r.surging ? { x0: 12, x1: V().w - 12, y0: V().roadTop + 8, y1: V().roadBottom - 2 } : getBox();
     if (b) {
       const tx = clamp(d.tx, b.x0, b.x1), ty = clamp(d.ty, b.y0, b.y1);
-      if (tx !== d.tx) { d.tx = d.rx = tx; d.cx = ev.clientX; }
-      if (ty !== d.ty) { d.ty = d.ry = ty; d.cy = ev.clientY; }
+      if (tx !== d.tx) { d.tx = d.rx = tx; d.cy = ev.clientY; }
+      if (ty !== d.ty) { d.ty = d.ry = ty; d.cx = ev.clientX; }
     }
     markManual();
     if (ev.cancelable) ev.preventDefault();
@@ -3464,6 +4066,7 @@ window.G = window.G || {};
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
+    try { document.addEventListener('visibilitychange', () => { if (document.hidden) { clearButtons(); S.keys = {}; S.drag = null; } }); } catch (err) { /* ignore */ }
     // listen on the canvas's container (#app), so a drag from the HUD's empty strip background steers as well
     const host = cv.parentElement || cv;
     host.addEventListener('pointerdown', onPointerDown);
@@ -3487,10 +4090,11 @@ window.G = window.G || {};
   function keyDir() {
     const k = S.keys;
     let x = 0, y = 0;
-    if (keyList('left').some(c => k[c])) x -= 1;
-    if (keyList('right').some(c => k[c])) x += 1;
-    if (keyList('up').some(c => k[c])) y -= 1;
-    if (keyList('down').some(c => k[c])) y += 1;
+    // RESTYLE §3.3: left/right move world y (lanes), up/down move world x (forward/back)
+    if (keyList('left').some(c => k[c])) y -= 1;
+    if (keyList('right').some(c => k[c])) y += 1;
+    if (keyList('up').some(c => k[c])) x += 1;
+    if (keyList('down').some(c => k[c])) x -= 1;
     if (x && y) { x *= Math.SQRT1_2; y *= Math.SQRT1_2; }
     return { x, y, any: !!(x || y) };
   }
@@ -3767,7 +4371,7 @@ window.G = window.G || {};
     W.coins = R.coins; W.kills = R.kills; W.stage = R.stage; W.turnings = R.turnings;
     W.view = V();
     if (!W.difficulty || R.stepId % 30 === 0) {
-      try { W.difficulty = G.DATA.difficulty ? G.DATA.difficulty(R.distance, R.leg) : { hp: H(dkmNow()), damage: Dm(dkmNow()), speed: 1, budget: 1 }; } catch (err) { W.difficulty = { hp: 1, damage: 1, speed: 1, budget: 1 }; }
+      try { W.difficulty = G.DATA.difficulty ? G.DATA.difficulty(diffDist(), R.leg) : { hp: H(dkmNow()), damage: Dm(dkmNow()), speed: 1, budget: 1 }; } catch (err) { W.difficulty = { hp: 1, damage: 1, speed: 1, budget: 1 }; }
     }
   }
   /** Runs one subsystem of the step; an error is logged and the rest of the step still runs (never switched off). */
@@ -3784,7 +4388,7 @@ window.G = window.G || {};
         if (m.autoT <= 0) {
           m.autoT = null;
           if (m.type === 'levelup') { const ch = R.choices || []; applyChoice(ch.length ? ch[autoPickIndex(ch)] : null); }
-          else if (m.type === 'handoff' || m.type === 'boss_intro') resume();
+          else if (m.type === 'handoff' || m.type === 'boss_intro' || m.type === 'heart') resume();
         }
       }
       if (m.type === 'handoff' || m.type === 'boss_intro') { sub('effects', updateEffects, dt * 0.5); }
@@ -3795,6 +4399,7 @@ window.G = window.G || {};
     let slow = 1;
     if (tr && tr.T < 1) slow = num(dget('HANDOFF.slowmo', 0.3), 0.3);
     else if (R.levelEase >= 0) slow = 0.3;
+    if (R.slowT > 0) slow *= clamp(num(R.slowMult, 1), 0.05, 1);   // RESTYLE §5 slow-mo rows (ULT cast, death, finisher)
     const sdt = dt * slow;
     R.t += sdt;
     R.timeSec += dt;
@@ -3816,7 +4421,6 @@ window.G = window.G || {};
       sub('pickups', updatePickups, dt);
       sub('effects', updateEffects, dt);
       sub('numbers', updateNumbers, dt);
-      sub('decayJuice', decayJuice, dt);
       return;
     }
     sub('buffs', updateBuffs, sdt);
@@ -3842,7 +4446,6 @@ window.G = window.G || {};
     sub('delayed', updateDelayed, sdt);
     sub('effects', updateEffects, sdt);
     sub('numbers', updateNumbers, dt);
-    sub('decayJuice', decayJuice, dt);
     if (R.nameCard) { R.nameCard.t += dt; if (R.nameCard.t >= R.nameCard.life) R.nameCard = null; }
     // instance records of boss attacks (35% cap) are forgotten after 3 s
     if (R.stepId % 60 === 0) for (const k in R.instances) if (R.t - R.instances[k].t > 3) delete R.instances[k];
@@ -3855,12 +4458,6 @@ window.G = window.G || {};
     if (R.stepId % 60 === 0) musicState();
     sub('checkDeath', checkDeath, dt);
     if (R && !R.ended) sub('offers', updateOffers, dt);
-  }
-  function decayJuice(dt) {
-    const dec = num(dget('JUICE.shake.decay', 1.6), 1.6) * dt;
-    R.trauma = Math.max(0, R.trauma - dec);
-    R.killTrauma = Math.max(0, R.killTrauma - dec);
-    if (R.flash > 0) R.flash = Math.max(0, R.flash - dt * 3);
   }
   function updateBanners(dt) {
     for (let i = 0; i < R.banners.length; i++) { const b = R.banners[i]; b.t += dt; if (b.t >= b.life) b.dead = true; }
@@ -3888,10 +4485,29 @@ window.G = window.G || {};
       chain: R.chain.slice(), chainMult: Math.round(chainMult() * 100) / 100, momentum: Math.round((G.DATA.momentum ? G.DATA.momentum(R.turnings) : 0) * 100),
       plannedBoss: R.plannedBoss, plannedBossName: pb ? pb.name : null, warned: !!R.warned, stage: R.stage, inHandoff: !!R.turning || !!(R.modal && R.modal.type === 'handoff'),
       shades: R.shades.map(s2 => s2.runnerId), lowHp: r.hp < r.maxHp * 0.3, surge: R.dir.surgeLeft > 0, ended: !!R.ended,
+      // RESTYLE §6.6
+      hearts: R.hearts, heartsMax: R.heartsMax, buttons: buttonsHud(), runLabel: 'RUN ' + R.leg, autoFire: !!S.autoFire,
+    };
+  }
+  /** HudState.buttons (RESTYLE §6.6): cd01 0 = ready, 1 = just fired. */
+  function buttonsHud() {
+    const B = buttonsDef() || EMPTY;
+    const one = (name) => {
+      const w = btnWeapon(name);
+      const t = w ? Math.max(0, num(w.timer, 0)) : 0, c0 = w ? Math.max(0.001, num(w.cd0, t || 1)) : 1;
+      const live = !!(R && !R.ended && !R.modal && !R.turning && !R.runnerDead);
+      return { id: w ? (w.evolved && w.evoId ? w.evoId : w.id) : (B[name] || null), ready: !!w && t <= 0 && live, cd01: w ? clamp01(t / c0) : 1, cdSec: Math.round(t * 100) / 100 };
+    };
+    const at = one('attack'), sp = one('special');
+    const a = R.ability;
+    return {
+      attack: { id: at.id, ready: at.ready, cd01: at.cd01, held: !!(R.btn && R.btn.attack.held) },
+      special: { id: sp.id, ready: sp.ready, cd01: sp.cd01, cdSec: sp.cdSec },
+      ultimate: { id: a ? a.id : null, charge: a ? clamp01(a.charge) : 0, ready: !!a && a.charge >= 1 && !R.turning && !R.modal && !R.runnerDead, active: !!(a && a.active) },
     };
   }
 
-  /* ================================================================== rendering (CONTRACT draw order) */
+  /* ================================================================== rendering (RESTYLE §1.5: third person through G.CAM) */
   function art(name) { const A = G.ART; return A && typeof A[name] === 'function' && !BROKEN['art.' + name] ? A[name] : null; }
   function drawCall(name, a, b, c, d, e, f, g) {
     const fn = art(name);
@@ -3902,30 +4518,95 @@ window.G = window.G || {};
     }
   }
   function ip(o, a, k) { const p = o['p' + k]; return p == null ? o[k] : lerp(p, o[k], a); }
-  const ENEMY_DRAW = [], FLYER_DRAW = [];
+  function ccfg(k, d) { return dget('CAMERA.' + k, d); }
+  const INK = '#1A1020';
+  function skyCol() { const p = dget('CARTOON.palette.sky', null); return Array.isArray(p) && typeof p[0] === 'string' ? p[0] : '#5EC8FF'; }
+  /**
+   * The sky mapping (G.CAM.worldPoint) with a continuous blend over the 40 u just above roadTop: worldPoint jumps from
+   * (lat roadTop, alt 0) at y = roadTop to (lat ~490, alt ~190) at y = roadTop - 1, which would teleport a shot that
+   * crosses the road edge. Inside the band lat/alt are blended linearly between the two ends. groundY wins as in cam.js.
+   */
+  const WPT = {};
+  function wpt(x, y, groundY) {
+    const c = CAM();
+    const rt = num(V().roadTop, 300), band = 40;
+    if (groundY == null && y < rt && y > rt - band) {
+      c.worldPoint(x, rt - band, WPT);
+      const u = (rt - y) / band;
+      WPT.x = x; WPT.lat = lerp(rt, WPT.lat, u); WPT.alt = lerp(0, WPT.alt, u);
+      return WPT;
+    }
+    return c.worldPoint(x, y, WPT, groundY == null ? undefined : groundY);
+  }
+  /** The bottom of the top HUD band (progress, boss and XP bars) in CSS px, read from the DOM at most twice a second. */
+  function hudBand() {
+    if (S.clock - num(S.hudBandAt, -9) >= 0.5) {
+      S.hudBandAt = S.clock;
+      let b = 0;
+      try { const el = HAS_DOM && document.getElementById('hud-prog'); if (el) { const r = el.getBoundingClientRect(); if (r.height > 0 && r.width > 0) b = r.bottom; } } catch (err) { b = 0; }
+      S.hudBand = b > 0 ? b : 0;
+    }
+    return num(S.hudBand, 0);
+  }
+  /** The boss's extra draw scale: CAMERA.bossBoost, lowered (to bossBoostMin at most) so the boss's head stays under
+   *  the top HUD band; on a short landscape screen the full boost would put the rider behind the progress bar. */
+  function bossKMul(it, e) {
+    const boost = num(ccfg('bossBoost', 2.3), 2.3);
+    const hb = hudBand();
+    if (!(hb > 0)) return boost;
+    const hpx = num(e.size, 200) * num(ccfg('bossTopFrac', 0.62), 0.62) * it.k;
+    if (!(hpx > 0)) return boost;
+    const maxK = (it.sy - hb - num(ccfg('bossHudGapPx', 10), 10)) / hpx;
+    return clamp(Math.min(boost, maxK), Math.min(boost, num(ccfg('bossBoostMin', 1.3), 1.3)), boost);
+  }
+  /** world point (sim x, y, optional groundY) + extra altitude -> out {sx, sy, k, z, zr, vis, lat, alt} */
+  function projW(x, y, extraAlt, out, groundY, ownAlt) {
+    const wp = wpt(x, y, groundY);
+    let alt = wp.alt;
+    if (ownAlt != null && alt === 0) alt = ownAlt;
+    alt += num(extraAlt, 0);
+    const lat = wp.lat;
+    CAM().project(wp.x, lat, alt, out);
+    out.lat = lat; out.alt = alt; out.wx = wp.x;
+    return out;
+  }
+  /* the render transform: dpr x Z about the zoom focus, plus the shake offset for everything but the backdrop */
+  const XF = { a: 1, e: 0, f: 0, shx: 0, shy: 0, Z: 1, fx: 0, fy: 0 };
+  function setXf(ctx, shaken) {
+    if (shaken) ctx.setTransform(XF.a, 0, 0, XF.a, XF.e + XF.shx * XF.a, XF.f + XF.shy * XF.a);
+    else ctx.setTransform(XF.a, 0, 0, XF.a, XF.e, XF.f);
+  }
+  /** Plain screen space (CSS px x dpr), no zoom, no shake: HUD-like overlays. */
+  function setScreenXf(ctx) { ctx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0); }
+  /** A CSS-px point of the zoomed scene -> plain screen space. */
+  function zx(x) { return XF.fx + (x - XF.fx) * XF.Z; }
+  function zy(y) { return XF.fy + (y - XF.fy) * XF.Z; }
+  const ZN = { Z: 1, fx: 0, fy: 0 };
   function render(alpha) {
     const ctx = S.ctx, cv = S.canvas;
     if (!ctx || !cv) return;
-    const v = S.view, dpr = S.dpr;
+    const dpr = S.dpr;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
-    ctx.fillStyle = '#120C10';
+    // never black (RESTYLE §1.5): the sky top colour behind everything, no VIEW clip, no letterbox
+    ctx.fillStyle = skyCol();
     ctx.fillRect(0, 0, cv.width, cv.height);
-    const sc = num(v.scale, 1) * dpr;
-    let ox = num(v.offsetX, 0) * dpr, oy = num(v.offsetY, 0) * dpr;
-    const VV = V();
-    if (R && !R.ended && R.trauma > 0) {
-      const tr2 = R.trauma * R.trauma * num(dget('JUICE.shake.perTrauma', 10), 10) * shakeFactor();
-      if (tr2 > 0.05) { const a = Math.random() * TAU; ox += Math.cos(a) * tr2 * sc; oy += Math.sin(a) * tr2 * sc; }
+    const W0 = S.cssW || 960, H0 = S.cssH || 540;
+    const lay = S.lay;
+    if (!lay || Math.abs(num(lay.W, 0) - W0) > 0.5 || Math.abs(num(lay.H, 0) - H0) > 0.5) { try { S.lay = CAM().layout(W0, H0); } catch (err) { warn('CAM.layout', err); } }
+    const running = R && !R.ended;
+    if (running) zoomNow(ZN); else { ZN.Z = 1; ZN.fx = W0 / 2; ZN.fy = H0 / 2; }
+    const Z = Math.max(1, ZN.Z);
+    XF.Z = Z; XF.fx = ZN.fx; XF.fy = ZN.fy;
+    XF.a = dpr * Z; XF.e = dpr * (ZN.fx - ZN.fx * Z); XF.f = dpr * (ZN.fy - ZN.fy * Z);
+    XF.shx = 0; XF.shy = 0;
+    if (running && R.trauma > 0) {
+      const tr2 = R.trauma * R.trauma * num(dget('JUICE.shake.perTrauma', num(dget('JUICE.perTrauma', 14), 14)), 14) * shakeFactor();
+      if (tr2 > 0.05) { const an = Math.random() * TAU; XF.shx = Math.cos(an) * tr2; XF.shy = Math.sin(an) * tr2; }
     }
-    ctx.setTransform(sc, 0, 0, sc, ox, oy);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, VV.top || 0, VV.w, VV.h);
-    ctx.clip();
-    if (!R || R.ended) drawIdle(ctx);
+    if (!running) drawIdle(ctx);
     else drawRun(ctx, alpha);
-    ctx.restore();
+    ctx.globalAlpha = 1;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
   function weatherFor(biomeId) {
@@ -3935,27 +4616,99 @@ window.G = window.G || {};
     void biomeId;
     return w;
   }
+  function idleRunnerId() {
+    if (S.idleRunner) return S.idleRunner;
+    const RU = dget('RUNNERS', null);
+    if (RU) { if (RU.heracles) return 'heracles'; const ks = Object.keys(RU); if (ks.length) return ks[0]; }
+    return 'heracles';
+  }
+  /** Title / results backdrop through the camera (RESTYLE §1.5 "Idle and title screens"): stub runner, snap, steps 0-4. */
   function drawIdle(ctx) {
-    const VV = V();
+    const c = CAM();
     const t = S.idleT;
-    const w = { storm: 0, bridge: 0, distance: S.idleScroll / 10, speed: 120, focusX: VV.w * 0.3, focusY: 405 };
-    if (!drawCall('drawBackground', ctx, S.idleScroll, t, S.idleBiome, w)) fallbackBackground(ctx, S.idleScroll);
+    const st = S.idleStub || (S.idleStub = { x: 288, y: 405 });
+    st.x = num(dget('CHARIOT.startX', 0.3), 0.3) * 960; st.y = 405;
+    try { c.snap(st); } catch (err) { /* camera optional */ }
+    const fr = c.frame();
+    const w = { storm: 0, bridge: 0, distance: S.idleScroll / 10, speed: 120, focusX: st.x, focusY: st.y, cam: fr };
+    setXf(ctx, false);
+    if (!drawCall('drawBackground', ctx, S.idleScroll, t, S.idleBiome, w)) fallbackBackground(ctx, S.idleScroll, fr);
+    // the title poster (RESTYLE §2.2): the next thrall boss on its mount, ahead on the road, facing the chariot
+    drawIdleBoss(ctx, c, st, t);
+    // the chariot from behind, riding
+    const p = c.project(st.x, st.y, 0, PJ);
+    if (p.vis > 0) {
+      const ge = c.groundEllipse(st.x, st.y, 34, GE);
+      ctx.globalAlpha = num(ccfg('shadowAlpha', 0.28), 0.28); ctx.fillStyle = INK;
+      ctx.beginPath(); ctx.ellipse(ge.cx, ge.cy, Math.max(0.1, ge.rx), Math.max(0.1, ge.ry), 0, 0, TAU); ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.save();
+      ctx.translate(p.sx, p.sy); ctx.scale(p.k, p.k);
+      const vs = S._ivs || (S._ivs = {});
+      vs.t = t; vs.speed = 120; vs.tilt = 0; vs.flash = 0; vs.damage = 0; vs.runnerId = idleRunnerId(); vs.shades = [];
+      vs.view = 'back'; vs.lean = 0.15 * Math.sin(t * 0.7); vs.depth = 1; vs.alt = 0; vs.px = p.k * S.dpr; vs.alpha = 1;
+      if (!drawCall('drawVehicle', ctx, 0, 0, vs)) fallbackChariot(ctx);
+      const rs = S._irs || (S._irs = {});
+      rs.t = t; rs.flash = 0; rs.facing = 1; rs.onFoot = false; rs.anim = 'ride'; rs.animT = (t * 2) % 1;
+      rs.view = 'back'; rs.lean = vs.lean; rs.depth = 1; rs.alt = 0; rs.px = vs.px; rs.alpha = 1;
+      drawCall('drawRunner', ctx, vs.runnerId, 0, 0, rs);
+      ctx.restore();
+    }
     drawCall('drawForeground', ctx, S.idleScroll, t, S.idleBiome, w);
   }
-  function fallbackBackground(ctx, scrollX) {
-    const VV = V();
-    const top = VV.top || 0;
-    const g = ctx.createLinearGradient(0, top, 0, VV.horizonY);
-    g.addColorStop(0, '#2B1B3D'); g.addColorStop(1, '#F08A4B');
-    ctx.fillStyle = g; ctx.fillRect(0, top, VV.w, VV.horizonY - top);
-    ctx.fillStyle = '#8C5A32'; ctx.fillRect(0, VV.horizonY, VV.w, VV.roadTop - VV.horizonY);
-    ctx.fillStyle = '#D9A066'; ctx.fillRect(0, VV.roadTop, VV.w, VV.roadBottom - VV.roadTop);
-    ctx.fillStyle = '#8C5A32'; ctx.fillRect(0, VV.roadBottom, VV.w, VV.h + top - VV.roadBottom);
-    ctx.strokeStyle = 'rgba(185,122,69,0.8)'; ctx.lineWidth = 2;
-    ctx.beginPath();
-    const off = scrollX % 80;
-    for (let x = -off; x < VV.w; x += 80) { ctx.moveTo(x, VV.lanes[0] + 35); ctx.lineTo(x + 36, VV.lanes[0] + 35); ctx.moveTo(x + 40, VV.lanes[1] + 35); ctx.lineTo(x + 76, VV.lanes[1] + 35); }
-    ctx.stroke();
+  function idleBossId() {
+    if (S.idleBoss) return S.idleBoss;
+    const order = dget('BOSS_ORDER', null) || Object.keys(dget('BOSSES', {}) || {});
+    const me = idleRunnerId();
+    for (let i = 0; i < order.length; i++) if (order[i] !== me) return order[i];
+    return null;
+  }
+  function drawIdleBoss(ctx, c, st, t) {
+    const id = idleBossId();
+    if (!id) return;
+    const bx = st.x + 380, by = 338 + 22 * Math.sin(t * 0.45);   // left of the chariot, so it is never hidden behind it
+    const p = c.project(bx, by, 0, PJ2);
+    if (!(p.vis > 0)) return;
+    const k = p.k * num(ccfg('bossBoost', 1.5), 1.5);
+    const ge = c.groundEllipse(bx, by, 46, GE);
+    ctx.globalAlpha = num(ccfg('shadowAlpha', 0.28), 0.28); ctx.fillStyle = INK;
+    ctx.beginPath(); ctx.ellipse(ge.cx, ge.cy, Math.max(0.1, ge.rx * 1.5), Math.max(0.1, ge.ry * 1.5), 0, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 1;
+    const s = S._ibs || (S._ibs = { uid: -7, seed: 7 });
+    s.t = t; s.flash = 0; s.hp = 1; s.anim = 'run'; s.facing = -1; s.telegraph = 0; s.scale = 1; s.phase = 0; s.attack = null; s.attackT = 0;
+    s.thrall = 1; s.mountGone = 0; s.airborne = 0; s.enraged = false; s.vx = 0; s.state = null; s.status = null;
+    s.view = 'front'; s.lean = 0.2 * Math.cos(t * 0.45); s.depth = 1; s.alt = 0; s.px = k * S.dpr; s.alpha = 1;
+    ctx.save();
+    ctx.translate(p.sx, p.sy); ctx.scale(k, k);
+    drawCall('drawBoss', ctx, id, 0, 0, s);
+    ctx.restore();
+  }
+  /** Sky colour fill of W x H (with overscan), ground, and a projected road trapezoid. */
+  function fallbackBackground(ctx, scrollX, fr) {
+    const c = CAM();
+    fr = fr || c.frame();
+    const os = num(fr.overscan, 16), W0 = num(fr.W, S.cssW || 960), H0 = num(fr.H, S.cssH || 540);
+    const hz = num(fr.horizonY, H0 * 0.4);
+    ctx.fillStyle = skyCol(); ctx.fillRect(-os, -os, W0 + 2 * os, hz + os);
+    ctx.fillStyle = dget('CARTOON.palette.grass', '#7ED957'); ctx.fillRect(-os, hz, W0 + 2 * os, H0 - hz + os);
+    const ax = num(fr.anchorX, 288), rt = num(fr.roadTop, 300), rb = num(fr.roadBottom, 510);
+    const xn = ax - 300, xf = ax + 2400;
+    const a = c.project(xn, rt, 0, {}), b = c.project(xn, rb, 0, {}), d = c.project(xf, rb, 0, {}), e = c.project(xf, rt, 0, {});
+    ctx.fillStyle = dget('CARTOON.palette.road', '#E9B872');
+    ctx.beginPath(); ctx.moveTo(a.sx, Math.max(a.sy, H0 + os)); ctx.lineTo(b.sx, Math.max(b.sy, H0 + os)); ctx.lineTo(d.sx, d.sy); ctx.lineTo(e.sx, e.sy); ctx.closePath(); ctx.fill();
+    // scrolling cross bands (the speed cue)
+    ctx.fillStyle = dget('CARTOON.palette.roadDark', '#C98F4E');
+    const off = num(scrollX, 0) % 160;
+    for (let x = ax - 300 - off; x < ax + 1600; x += 160) {
+      const p0 = c.project(x, rt, 0, PJ2), s0 = p0.sx, y0 = p0.sy; const p1 = c.project(x, rb, 0, PJ2); const s1 = p1.sx;
+      const q0 = c.project(x + 80, rb, 0, PJ2), t1 = q0.sx, y1 = q0.sy; const q1 = c.project(x + 80, rt, 0, PJ2);
+      ctx.beginPath(); ctx.moveTo(s0, y0); ctx.lineTo(s1, y0); ctx.lineTo(t1, y1); ctx.lineTo(q1.sx, y1); ctx.closePath(); ctx.fill();
+    }
+  }
+  function fallbackChariot(ctx) {
+    ctx.fillStyle = '#B8862E'; ctx.strokeStyle = INK; ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.rect(-30, -34, 60, 26); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = INK; ctx.beginPath(); ctx.ellipse(-32, -10, 5, 11, 0, 0, TAU); ctx.ellipse(32, -10, 5, 11, 0, 0, TAU); ctx.fill();
   }
   function enemyS(e) {
     const s = e._s || (e._s = { uid: e.uid, seed: e.uid });
@@ -3965,7 +4718,9 @@ window.G = window.G || {};
     s.touched = !!e.touched; s.elite = !!e.elite; s.pig = !!e.pig; s.status = e.status; s.heads = e.heads; s.frame = e.frame;
     s.dive = !!e.diving; s.state = e.state; s.charmed = !!e.charmed; s.stunned = !!(e.status.stun || e.status.petrify);
     s.petrified = !!e.status.petrify; s.slowed = !!e.status.slow; s.poisoned = !!e.status.poison; s.burning = !!e.status.burn;
-    s.alt = e.alt; s.pitch = e.pitch; s.used = e.used;
+    s.pitch = e.pitch; s.used = e.used;
+    // D4: core has projected and scaled; the art draws at (0, 0) with no own depth scale or altitude lift
+    s.depth = 1; s.alt = 0; s.bodyY = undefined;
     return s;
   }
   function groundYOf(e) {
@@ -3975,262 +4730,567 @@ window.G = window.G || {};
     const k = clamp01((e.y - VV.skyTop) / Math.max(1, VV.skyBottom - VV.skyTop));
     return VV.roadTop + 20 + k * (VV.roadBottom - VV.roadTop - 40);
   }
-  function drawRun(ctx, a) {
-    const VV = V();
-    const biomeId = R.biome ? R.biome.id : 'argos';
-    const wx = weatherFor(biomeId);
-    if (!drawCall('drawBackground', ctx, R.scrollX, R.t, biomeId, wx)) fallbackBackground(ctx, R.scrollX);
+  /* ---- the DRAW list (RESTYLE §1.5 step 3): reused items, sorted by z descending */
+  const K_PICKUP = 1, K_ENEMY = 2, K_BOSS = 3, K_CHARIOT = 4, K_ALLY = 5, K_PSHOT = 6, K_ESHOT = 7, K_FX = 8, K_LEAP = 9;
+  const POOL = [], DRAW = [];
+  let POOL_N = 0;
+  function item(kind, ref) {
+    let it = POOL[POOL_N];
+    if (!it) { it = { z: 0, zr: 0, sx: 0, sy: 0, k: 1, vis: 1, kind: 0, ref: null, lat: 0, alt: 0, wx: 0, kMul: 1, sqx: 1, sqy: 1, alpha: 1, ang: 0, r: 0, ground: false, shadow: 0 }; POOL[POOL_N] = it; }
+    POOL_N++;
+    it.kind = kind; it.ref = ref; it.kMul = 1; it.sqx = 1; it.sqy = 1; it.alpha = 1; it.ang = 0; it.r = 0; it.ground = false; it.shadow = 0;
+    return it;
+  }
+  function byZ(p, q) { return q.z - p.z; }
+  const PJ = {}, PJ2 = {}, GE = {};
+  const REAR = [];          // rear / side threats this frame: [sx, sy, angle] triples
+  let REAR_N = 0;
+  function rearPush(sx, sy, ang) { REAR[REAR_N * 3] = sx; REAR[REAR_N * 3 + 1] = sy; REAR[REAR_N * 3 + 2] = ang; REAR_N++; }
+  let CHAR_IT = null;
+  function cullOut(it, W0) { const m = num(ccfg('cullMarginPx', 220), 220); return it.vis <= 0 || it.sx < -m || it.sx > W0 + m; }
+  /** Builds DRAW from the run's things. */
+  function buildDraw(a) {
+    POOL_N = 0; DRAW.length = 0; REAR_N = 0; CHAR_IT = null;
+    const c = CAM();
+    const W0 = S.cssW || 960, H0 = S.cssH || 540;
+    const vw = V().w;
+    const fadeSec = Math.max(0.01, num(ccfg('spawnFadeSec', 0.35), 0.35));
+    const back = num(S.lay && S.lay.back, 260), zMin = num(S.lay && S.lay.zMin, 117);
     const tr = R.turning;
-    // ground layer: zones, rings and telegraphs on the road
+    // the chariot (vehicle + runner + Shades in one item)
+    {
+      const r = R.runner;
+      const it = item(K_CHARIOT, r);
+      projW(ip(r, a, 'x'), ip(r, a, 'y'), 0, it);
+      it.r = 34;
+      it.sqx = 1 + num(r.sqv, 0); it.sqy = 1 - num(r.sqv, 0);
+      it.shadow = 1;
+      CHAR_IT = it;
+      DRAW.push(it);
+    }
+    // pickups
+    for (let i = 0; i < R.pickups.length; i++) {
+      const p = R.pickups[i];
+      if (p.dead) continue;
+      const it = item(K_PICKUP, p);
+      projW(ip(p, a, 'x'), ip(p, a, 'y'), 0, it);
+      if (cullOut(it, W0)) { POOL_N--; continue; }
+      DRAW.push(it);
+    }
+    // enemies and the boss
+    for (let i = 0; i < R.enemies.length; i++) {
+      const e = R.enemies[i];
+      if (e.dead && e !== R.boss) continue;
+      let x = ip(e, a, 'x');
+      let y = ip(e, a, 'y');
+      // a ground enemy is never given sky altitude: the old side-view sky band (worldPoint) is for flyers only. A knock or
+      // a bounce off the road's top edge can push a ground enemy's sim y above roadTop; clamp it to the road so alt = 0.
+      if (!e.flying && e.groundY == null) y = clamp(y, num(V().roadTop, 300), num(V().roadBottom, 510));
+      if (e.isBoss) {
+        if (R.bossIntroB === e && R.bossIntroT < 1) {
+          const u = clamp01(R.bossIntroT);
+          x += num(ccfg('bossIntroPush', 600), 600) * (1 - (1 - (1 - u) * (1 - u)));
+        }
+        const it = item(K_BOSS, e);
+        projW(x, y, 0, it, e.groundY, typeof e.alt === 'number' && e.alt > 0 ? e.alt : null);
+        it.kMul = bossKMul(it, e);
+        it.r = num(e.radius, 40);
+        it.sqx = 1 + num(e.sqv, 0); it.sqy = 1 - num(e.sqv, 0);
+        it.shadow = it.alt > 4 ? 2 : 1;
+        if (it.vis <= 0) { POOL_N--; continue; }
+        DRAW.push(it);
+        continue;
+      }
+      const it = item(K_ENEMY, e);
+      const own = typeof e.alt === 'number' && e.alt > 0 ? e.alt : null;
+      projW(x, y, 0, it, e.groundY, own);
+      // portrait phones: a pursuer in the rear band is drawn no bigger than rearKCap (1.2) x the runner's scale, so the
+      // nearest ones do not fill the lower third under the buttons (it stays anchored at its ground point)
+      if (!e.prop && S.lay && S.lay.portrait && it.zr < num(S.lay.back, 260)) {
+        const cap = num(ccfg('rearKCap.portrait', 1.2), 1.2) * num(S.lay.kR, it.k);
+        if (cap > 0 && it.k > cap) it.k = cap;
+      }
+      it.r = num(e.radius, 14);
+      it.vis *= clamp01(num(e.age, 1) / fadeSec);
+      it.sqx = 1 + num(e.sqv, 0); it.sqy = 1 - num(e.sqv, 0);
+      it.shadow = it.alt > 4 ? 2 : 1;
+      // a rear threat: faded because it is behind the near plane (not because it is far or newly spawned)
+      if (it.zr < zMin && !e.prop) rearPush(it.sx, it.sy, -Math.PI / 2);
+      else if ((it.sx < 0 || it.sx > W0) && !e.prop && it.z < 1400) rearPush(it.sx, clamp(it.sy, H0 * 0.3, H0 * 0.85), it.sx < 0 ? Math.PI : 0);
+      if (cullOut(it, W0)) { POOL_N--; continue; }
+      // the button cluster hides it: a chevron on the cluster's top edge (counts toward the limit)
+      if (S.occl && S.occl.length) {
+        const cy = it.sy - it.r * it.k;
+        for (let j = 0; j < S.occl.length; j++) {
+          const o = S.occl[j];
+          if (it.sx >= o.x && it.sx <= o.x + o.w && cy >= o.y && cy <= o.y + o.h) { rearPush(clamp(it.sx, o.x + 12, o.x + o.w - 12), o.y, -Math.PI / 2 - 1000); break; }
+        }
+      }
+      DRAW.push(it);
+    }
+    // allies and summons
+    for (let i = 0; i < R.allies.length; i++) {
+      const al = R.allies[i];
+      if (al.dead) continue;
+      const it = item(K_ALLY, al);
+      projW(ip(al, a, 'x'), ip(al, a, 'y'), 0, it, al.groundY, typeof al.alt === 'number' && al.alt > 0 ? al.alt : null);
+      it.r = num(al.radius, 12);
+      it.shadow = al.flying || it.alt > 4 ? 2 : 1;
+      if (al._fade != null) it.vis *= clamp01(al._fade / 0.3);
+      if (cullOut(it, W0)) { POOL_N--; continue; }
+      DRAW.push(it);
+    }
+    // the player's shots (landed area weapons lie in the ground layer)
+    const shotAlt = num(ccfg('shotAlt', 22), 22), lobPeak = num(ccfg('lobPeak', 60), 60), band = Math.max(1, num(ccfg('shotFadeBand', 100), 100));
+    for (let i = 0; i < R.pshots.length; i++) {
+      const p = R.pshots[i];
+      if (p.dead || p.hidden || p.noDraw || p.phase === 'zone') continue;
+      const it = item(K_PSHOT, p);
+      shotItem(it, p, a, shotAlt, lobPeak);
+      it.vis *= clamp01((vw + 300 - p.x) / band);
+      if (p._fade != null) it.vis *= clamp01(p._fade / num(dget('HANDOFF.fadeOutSec', 0.3), 0.3));
+      if (cullOut(it, W0)) { POOL_N--; continue; }
+      DRAW.push(it);
+    }
+    for (let i = 0; i < R.eshots.length; i++) {
+      const p = R.eshots[i];
+      if (p.dead || p.hidden || p.noDraw) continue;
+      const it = item(K_ESHOT, p);
+      shotItem(it, p, a, shotAlt, lobPeak);
+      if (cullOut(it, W0)) { POOL_N--; continue; }
+      DRAW.push(it);
+    }
+    // point effects
+    for (let i = 0; i < R.fx.length; i++) {
+      const e = R.fx[i];
+      const it = item(K_FX, e);
+      projW(e.x, e.y, num(e.s.h, 0), it);
+      if (it.vis <= 0) it.vis = 0.0001;   // an effect behind the near plane still plays (clamped to zMin)
+      DRAW.push(it);
+    }
+    // the freed rider's leap (RESTYLE §2.5, 1.0 - 1.8 s): its own item so depth sorting is right
+    if (tr && tr.T >= RIDER_LEAP && tr.T < RIDER_LAND && tr.b) {
+      const u = clamp01((tr.T - RIDER_LEAP) / (RIDER_LAND - RIDER_LEAP));
+      const r = R.runner, b = tr.b;
+      const bw = wpt(b.x, b.y, b.groundY);
+      const bx = bw.x, by = bw.lat, balt = bw.alt + 70 * num(b.scale, 1);
+      const x = lerp(bx, ip(r, a, 'x'), smooth(u)), lat = lerp(by, ip(r, a, 'y') + 18, u);
+      const alt = lerp(balt, 0, u) + 160 * Math.sin(Math.PI * u);
+      const it = item(K_LEAP, tr);
+      c.project(x, lat, alt, it); it.lat = lat; it.alt = alt; it.wx = x; it.r = 14; it.shadow = 2; it.ang = u;
+      DRAW.push(it);
+    }
+    // rear translucency: a pursuer (z < back) overlapping the chariot draws at rearAlpha with a full outline
+    if (CHAR_IT) {
+      const ck = CHAR_IT.k, cx0 = CHAR_IT.sx - 42 * ck, cx1 = CHAR_IT.sx + 42 * ck, cy0 = CHAR_IT.sy - 95 * ck, cy1 = CHAR_IT.sy;
+      const ra = num(ccfg('rearAlpha', 0.55), 0.55);
+      for (let i = 0; i < DRAW.length; i++) {
+        const it = DRAW[i];
+        if (it.kind !== K_ENEMY || !(it.z < back)) continue;
+        const ek = it.k, ex0 = it.sx - it.r * ek, ex1 = it.sx + it.r * ek, ey0 = it.sy - it.r * 2.2 * ek, ey1 = it.sy;
+        if (ex1 > cx0 && ex0 < cx1 && ey1 > cy0 && ey0 < cy1) it.alpha = ra;
+      }
+    }
+    DRAW.sort(byZ);
+  }
+  function shotItem(it, p, a, shotAlt, lobPeak) {
+    const x = ip(p, a, 'x'), y = ip(p, a, 'y');
+    let extra = shotAlt;
+    const life0 = num(p._life0, 0), age = num(p.t, num(p._age, 0));
+    let u = 0;
+    if (num(p.ay, 0) > 0 && life0 > 0) { u = clamp01(age / life0); extra += 4 * lobPeak * num(p.scale, 1) * u * (1 - u); }
+    projW(x, y, extra, it);
+    // screen angle from two projections a moment apart
+    const dtA = 0.05, vx = num(p.vx, 0), vy = num(p.vy, 0);
+    if (vx * vx + vy * vy > 1) {
+      let extra2 = shotAlt;
+      if (num(p.ay, 0) > 0 && life0 > 0) { const u2 = clamp01((age + dtA) / life0); extra2 += 4 * lobPeak * num(p.scale, 1) * u2 * (1 - u2); }
+      const sx = it.sx, sy = it.sy, k = it.k, z = it.z, zr = it.zr, vis = it.vis, lat = it.lat, alt = it.alt, wx = it.wx;
+      projW(x + vx * dtA, y + vy * dtA, extra2, PJ2);
+      it.sx = sx; it.sy = sy; it.k = k; it.z = z; it.zr = zr; it.vis = vis; it.lat = lat; it.alt = alt; it.wx = wx;
+      const dx = PJ2.sx - sx, dy = PJ2.sy - sy;
+      it.ang = dx * dx + dy * dy > 1e-6 ? Math.atan2(dy, dx) : num(p.angle, 0);
+    } else it.ang = num(p.angle, 0);
+    it.r = Math.max(2, num(p.radius, 4));
+    it.shadow = it.alt > num(ccfg('shadowAltMin', 4), 4) ? 3 : 0;
+  }
+  /** Step 2: the ground layer (zones, landed player zones, rings, telegraphs) and the batched contact shadows. */
+  function drawGround(ctx, a) {
+    const c = CAM();
+    const latMul = num(S.lay && S.lay.latMul, 1.15);
     for (let i = 0; i < R.zones.length; i++) {
       const z = R.zones[i];
       const look = z.look || (z.shape === 'rect' ? 'strip' : z.shape === 'cone' ? 'cone' : 'cloud');
       const s = z._s || (z._s = { seed: R.uid++ });
       const tot = z.life === Infinity ? 0 : z.t + z.life;
       s.t = tot > 0 ? clamp01(z.t / tot) : 0.5; s.r = num(z.r, 40); s.look = look; s.hostile = true; s.w = z.w; s.h = z.h; s.angle = z.angle; s.spread = z.spread; s.len = z.len || z.r;
-      const zx = z.shape === 'rect' && z.x0 != null ? (z.x0 + z.x1) / 2 : z.x, zy = z.shape === 'rect' && z.y0 != null ? (z.y0 + z.y1) / 2 : z.y;
-      drawCall('drawEffect', ctx, z.effect || 'zone', zx, zy, s);
+      s.view = 'back'; s.ground = true; s.depth = 1; s.alt = 0;
+      const gx = z.shape === 'rect' && z.x0 != null ? (z.x0 + z.x1) / 2 : z.x, gy = z.shape === 'rect' && z.y0 != null ? (z.y0 + z.y1) / 2 : z.y;
+      groundCall(ctx, c, latMul, gx, gy, s, 'drawEffect', z.effect || 'zone');
     }
-    // the player's landed area weapons (weapons.js zone(): phase 'zone') lie on the ground too, under bodies and
-    // telegraphs, so enemies, the boss and red warnings stay on top of them
-    for (let i = 0; i < R.pshots.length; i++) { const p = R.pshots[i]; if (p.phase === 'zone' && !p.hidden && !p.noDraw) drawPlayerShot(ctx, p, a); }
+    for (let i = 0; i < R.pshots.length; i++) {
+      const p = R.pshots[i];
+      if (p.phase !== 'zone' || p.hidden || p.noDraw || p.dead) continue;
+      const s = p._ds || (p._ds = Object.create(p));
+      s.view = 'back'; s.ground = true; s.depth = 1; s.alt = 0; s.alpha = p._fade != null ? clamp01(p._fade / 0.3) : 1;
+      groundCall(ctx, c, latMul, ip(p, a, 'x'), ip(p, a, 'y'), s, 'drawProjectile', p.kind, num(p.angle, 0));
+    }
     for (let i = 0; i < R.rings.length; i++) {
       const rg = R.rings[i];
       const s = rg._s || (rg._s = { seed: R.uid++ });
       s.t = clamp01(rg.r / Math.max(1, rg.maxR)); s.r = rg.r; s.gaps = rg.gaps; s.hostile = true;
-      if (!drawCall('drawEffect', ctx, 'enemy_ring', rg.x, rg.y, s)) { ctx.strokeStyle = '#FF3D7F'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(rg.x, rg.y, rg.r, 0, TAU); ctx.stroke(); }
+      s.view = 'back'; s.ground = true; s.depth = 1; s.alt = 0;
+      if (!groundCall(ctx, c, latMul, rg.x, rg.y, s, 'drawEffect', 'enemy_ring')) {
+        const ge = c.groundEllipse(rg.x, rg.y, rg.r, GE);
+        ctx.strokeStyle = '#FF2E88'; ctx.lineWidth = 3; ctx.beginPath(); ctx.ellipse(ge.cx, ge.cy, Math.max(0.1, ge.rx), Math.max(0.1, ge.ry), 0, 0, TAU); ctx.stroke();
+      }
     }
     for (let i = 0; i < R.tgs.length; i++) {
       const tg = R.tgs[i];
       if (tg.wait > 0 || tg.hidden) continue;
-      if (!drawCall('drawTelegraph', ctx, tg)) fallbackTelegraph(ctx, tg);
+      let scr = null;
+      try { scr = typeof c.tgShape === 'function' ? c.tgShape(tg) : null; } catch (err) { warn('CAM.tgShape', err); scr = null; }
+      if (!scr || !drawCall('drawTelegraph', ctx, tg, scr)) fallbackTelegraph(ctx, tg, scr);
     }
-    // pickups
-    for (let i = 0; i < R.pickups.length; i++) {
-      const p = R.pickups[i];
-      let k = p.kind;
-      if (k === 'merged_coin') k = 'coin_big';
-      else if (k === 'urn') k = 'chest';
-      const x = ip(p, a, 'x'), y = ip(p, a, 'y');
-      if (!drawCall('drawPickup', ctx, k, x, y, R.t + (p.t || 0))) { ctx.fillStyle = p.coin ? '#FFD54A' : '#4DA3FF'; ctx.beginPath(); ctx.arc(x, y - 6, p.coin ? 5 : 4, 0, TAU); ctx.fill(); }
+    // contact shadows (ink ellipses at alpha 0.28), batched in one path
+    const ra = num(ccfg('shadowRadiusMul', 1.1), 1.1);
+    ctx.globalAlpha = num(ccfg('shadowAlpha', 0.28), 0.28);
+    ctx.fillStyle = INK;
+    ctx.beginPath();
+    for (let i = 0; i < DRAW.length; i++) {
+      const it = DRAW[i];
+      if (!it.shadow || it.vis <= 0.02) continue;
+      const rr = it.shadow === 3 ? Math.max(3, it.r * 0.8) : it.r * ra * (it.kind === K_BOSS ? it.kMul : 1);
+      const ge = c.groundEllipse(it.wx, it.lat, rr * (it.shadow === 2 ? 0.8 : 1), GE);
+      if (ge.vis <= 0 || ge.rx < 0.3) continue;
+      ctx.moveTo(ge.cx + ge.rx, ge.cy);
+      ctx.ellipse(ge.cx, ge.cy, ge.rx, Math.max(0.2, ge.ry), 0, 0, TAU);
     }
-    // entities: ground sorted by y, then flyers (art_world's draw order)
-    ENEMY_DRAW.length = 0; FLYER_DRAW.length = 0;
-    for (let i = 0; i < R.enemies.length; i++) {
-      const e = R.enemies[i];
-      if (e.dead && e !== R.boss) continue;
-      const air = !e.isBoss && !!e.flying && !e.prop;
-      e._dy = e.sortY != null ? e.sortY : ip(e, a, 'y');
-      (air ? FLYER_DRAW : ENEMY_DRAW).push(e);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  /** Draws a flat ground thing: translate to the projected centre, flat-squash, and turn the art's x (along the road) to screen up. */
+  function groundCall(ctx, c, latMul, x, y, s, fn, kind, ang) {
+    const p = c.project(x, y, 0, PJ);
+    if (p.vis <= 0) return true;
+    const sc = p.k * latMul;
+    ctx.save();
+    ctx.translate(p.sx, p.sy);
+    ctx.scale(sc, sc * c.flat(p.z));
+    ctx.rotate(-Math.PI / 2);
+    s.px = p.k * S.dpr * XF.Z;
+    let ok;
+    if (fn === 'drawProjectile') ok = drawCall(fn, ctx, kind, 0, 0, ang, s);
+    else ok = drawCall(fn, ctx, kind, 0, 0, s);
+    ctx.restore();
+    return ok;
+  }
+  function fallbackTelegraph(ctx, tg, scr) {
+    ctx.save();
+    ctx.globalAlpha = 0.25 + 0.35 * num(tg.t, 0);
+    const safeTg = tg.safe || (scr && scr.style === 'safe');
+    ctx.strokeStyle = safeTg ? '#6BE36B' : '#FF2E88'; ctx.fillStyle = safeTg ? 'rgba(107,227,107,0.25)' : 'rgba(255,46,136,0.25)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    if (scr && scr.type === 'ellipse') ctx.ellipse(scr.cx, scr.cy, Math.max(0.1, num(scr.rx, 1)), Math.max(0.1, num(scr.ry, 1)), 0, 0, TAU);
+    else if (scr && Array.isArray(scr.pts) && scr.pts.length > 1) {
+      ctx.moveTo(scr.pts[0][0], scr.pts[0][1]);
+      for (let i = 1; i < scr.pts.length; i++) ctx.lineTo(scr.pts[i][0], scr.pts[i][1]);
+      if (!scr.open) ctx.closePath();
+    } else { const ge = CAM().groundEllipse(num(tg.x, 0), num(tg.y, 405), num(tg.r, 40), GE); ctx.ellipse(ge.cx, ge.cy, Math.max(0.1, ge.rx), Math.max(0.1, ge.ry), 0, 0, TAU); }
+    if (!(scr && scr.open)) ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+  function drawRun(ctx, a) {
+    const c = CAM();
+    const biomeId = R.biome ? R.biome.id : 'argos';
+    const wx = weatherFor(biomeId);
+    const fr = c.frame();
+    wx.cam = fr;
+    // 0-1: the unshaken, overscanned backdrop
+    setXf(ctx, false);
+    if (!drawCall('drawBackground', ctx, R.scrollX, R.t, biomeId, wx)) fallbackBackground(ctx, R.scrollX, fr);
+    // 2-5 carry the shake
+    setXf(ctx, true);
+    buildDraw(a);
+    drawGround(ctx, a);
+    for (let i = 0; i < DRAW.length; i++) {
+      const it = DRAW[i];
+      try { drawItem(ctx, it, a); } catch (err) { warn('draw.item' + it.kind, err); }
     }
-    const chariot = { isChariot: true, _dy: ip(R.runner, a, 'y') };
-    ENEMY_DRAW.push(chariot);
-    for (let i = 0; i < R.allies.length; i++) { const al = R.allies[i]; if (!al.flying) { al._dy = ip(al, a, 'y'); ENEMY_DRAW.push(al); } }
-    ENEMY_DRAW.sort((p, q) => p._dy - q._dy);
-    for (let i = 0; i < ENEMY_DRAW.length; i++) {
-      const e = ENEMY_DRAW[i];
-      if (e.isChariot) drawChariot(ctx, a);
-      else if (e.isBoss) drawBossEntity(ctx, e, a);
-      else if (e._w !== undefined && !e.uidEnemy && R.allies.indexOf(e) >= 0) drawAllyEntity(ctx, e, a);
-      else drawEnemyEntity(ctx, e, a, false);
-    }
-    FLYER_DRAW.sort((p, q) => p._dy - q._dy);
-    for (let i = 0; i < FLYER_DRAW.length; i++) drawEnemyEntity(ctx, FLYER_DRAW[i], a, true);
-    for (let i = 0; i < R.allies.length; i++) if (R.allies[i].flying) drawAllyEntity(ctx, R.allies[i], a);
-    // projectiles: the player's, then the enemy's on top so threats always read
-    for (let i = 0; i < R.pshots.length; i++) {
-      const p = R.pshots[i];
-      if (p.hidden || p.noDraw || p.phase === 'zone') continue;   // landed zones were drawn in the ground layer
-      drawPlayerShot(ctx, p, a);
-    }
-    for (let i = 0; i < R.eshots.length; i++) {
-      const p = R.eshots[i];
-      if (p.hidden || p.noDraw) continue;
-      const x = ip(p, a, 'x'), y = ip(p, a, 'y');
-      if (!drawCall('drawProjectile', ctx, p.kind, x, y, num(p.angle, 0), p)) { ctx.fillStyle = '#FF3D7F'; ctx.beginPath(); ctx.arc(x, y, Math.max(3, p.radius), 0, TAU); ctx.fill(); }
-    }
-    // effects
-    for (let i = 0; i < R.fx.length; i++) {
-      const e = R.fx[i];
-      e.s.t = clamp01(e.age / e.life);
-      e.s.life = e.life;
-      if (e.kind === 'betray_flash' && !flashesOn()) e.s.reduced = true;
-      drawCall('drawEffect', ctx, e.kind, e.x, e.y, e.s);
-    }
+    ctx.globalAlpha = 1;
     drawCall('drawForeground', ctx, R.scrollX, R.t, biomeId, wx);
-    drawChevrons(ctx);
-    drawNumbers(ctx);
+    drawNumbers(ctx, a);
+    // screen-space overlays: plain CSS px, no zoom, no shake
+    setScreenXf(ctx);
+    drawRearChevrons(ctx);
+    const tr = R.turning;
     if (tr || (R.modal && R.modal.type === 'handoff')) drawTurningOverlay(ctx, a);
     drawVignette(ctx);
     drawBannersAndCaptions(ctx);
-    if (R.flash > 0 && flashesOn()) { ctx.fillStyle = 'rgba(255,255,255,' + (R.flash * 0.55).toFixed(3) + ')'; ctx.fillRect(0, VV.top || 0, VV.w, VV.h); }
-    if (R.boss && R.boss.enrageFlashT > 0) { ctx.fillStyle = 'rgba(226,59,59,' + (R.boss.enrageFlashT * 0.25).toFixed(3) + ')'; ctx.fillRect(0, VV.top || 0, VV.w, VV.h); }
+    const os = num(fr.overscan, 16), W0 = S.cssW || 960, H0 = S.cssH || 540;
+    if (R.hurtEdge > 0 && flashesOn()) {
+      const vc = vignetteCanvas();
+      if (vc) { ctx.globalAlpha = clamp01(R.hurtEdge / 0.3) * 0.6; ctx.drawImage(vc, -os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
+    }
+    if (R.flash > 0 && flashesOn()) { ctx.globalAlpha = clamp01(R.flash * 0.55); ctx.fillStyle = R.flashCol || '#FFFFFF'; ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
+    if (R.boss && R.boss.enrageFlashT > 0) { ctx.fillStyle = 'rgba(226,59,59,' + (R.boss.enrageFlashT * 0.25).toFixed(3) + ')'; ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); }
   }
-  function drawPlayerShot(ctx, p, a) {
-    const x = ip(p, a, 'x'), y = ip(p, a, 'y');
-    if (p._fade != null) ctx.globalAlpha = clamp01(p._fade / num(dget('HANDOFF.fadeOutSec', 0.3), 0.3));
-    if (!drawCall('drawProjectile', ctx, p.kind, x, y, num(p.angle, 0), p)) { ctx.fillStyle = '#FFE9A8'; ctx.beginPath(); ctx.arc(x, y, Math.max(2, p.radius), 0, TAU); ctx.fill(); }
-    ctx.globalAlpha = 1;
-  }
-  function fallbackTelegraph(ctx, tg) {
+  /** One DRAW item: save, alpha, translate to the projected ground point, scale by k (x squash), art at (0, 0), restore. */
+  function drawItem(ctx, it, a) {
+    const vis = clamp01(it.vis);
+    if (vis <= 0) return;
+    const k = it.k * it.kMul;
+    const px = k * S.dpr * XF.Z;
     ctx.save();
-    ctx.globalAlpha = 0.25 + 0.35 * num(tg.t, 0);
-    ctx.strokeStyle = tg.safe ? '#6BE36B' : '#E23B3B'; ctx.fillStyle = tg.safe ? 'rgba(107,227,107,0.25)' : 'rgba(226,59,59,0.25)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    if (tg.shape === 'stripe' || tg.shape === 'lane' || tg.shape === 'band') { const h = num(tg.width, 50); ctx.rect(0, tg.y - h / 2, V().w, h); }
-    else ctx.arc(tg.x, tg.y, num(tg.r, 40), 0, TAU);
-    ctx.fill(); ctx.stroke();
+    ctx.globalAlpha = vis * (it.kind === K_ENEMY ? 1 : it.alpha);
+    ctx.translate(it.sx, it.sy);
+    ctx.scale(k * it.sqx, k * it.sqy);
+    switch (it.kind) {
+      case K_CHARIOT: drawChariotItem(ctx, it, a, px); break;
+      case K_ENEMY: {
+        const e = it.ref, s = enemyS(e);
+        const vx = num(e.vx, 0);
+        s.view = num(e.facing, 1) < 0 || vx < -20 ? 'front' : 'back';
+        s.lean = clamp(num(e.vy, 0) / 300, -1, 1); s.px = px; s.alpha = it.alpha;
+        if (!drawCall('drawEnemy', ctx, e.id, 0, 0, s)) {
+          ctx.globalAlpha *= it.alpha;
+          ctx.fillStyle = e.touched ? '#5CF2D6' : e.prop ? '#9A8A70' : '#C0567A'; ctx.strokeStyle = INK; ctx.lineWidth = 2.6;
+          ctx.beginPath(); ctx.arc(0, -e.radius, e.radius, 0, TAU); ctx.fill(); ctx.stroke();
+        }
+        break;
+      }
+      case K_BOSS: drawBossItem(ctx, it.ref, px); break;
+      case K_ALLY: {
+        const al = it.ref;
+        const s = al._ds || (al._ds = Object.create(al));
+        s.view = 'back'; s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1; s.lean = clamp(num(al.vy, 0) / 300, -1, 1); s.flash = S.clock < num(al._flashUntil, 0) ? 1 : num(al.flash, 0);
+        if (!drawCall('drawAlly', ctx, al.kind, 0, 0, s)) { ctx.fillStyle = '#FFE9A8'; ctx.beginPath(); ctx.arc(0, -10, 8, 0, TAU); ctx.fill(); }
+        break;
+      }
+      case K_PSHOT: case K_ESHOT: {
+        const p = it.ref;
+        const s = p._ds || (p._ds = Object.create(p));
+        s.view = it.kind === K_PSHOT ? 'back' : 'front'; s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1; s.ground = false;
+        if (!drawCall('drawProjectile', ctx, p.kind, 0, 0, it.ang, s)) {
+          ctx.fillStyle = it.kind === K_PSHOT ? '#FFE9A8' : '#FF2E88'; ctx.strokeStyle = INK; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(0, 0, Math.max(2, num(p.radius, 3)), 0, TAU); ctx.fill(); ctx.stroke();
+        }
+        break;
+      }
+      case K_PICKUP: {
+        const p = it.ref;
+        let kd = p.kind;
+        if (kd === 'merged_coin') kd = 'coin_big';
+        else if (kd === 'urn') kd = 'chest';
+        const s = PK_S;
+        s.view = 'front'; s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1; s.uid = p.uid;
+        if (!drawCall('drawPickup', ctx, kd, 0, 0, R.t + (p.t || 0), s)) { ctx.fillStyle = p.coin ? '#FFC83D' : '#4DA3FF'; ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, -6, p.coin ? 5 : 4, 0, TAU); ctx.fill(); ctx.stroke(); }
+        break;
+      }
+      case K_FX: drawFxItem(ctx, it, px); break;
+      case K_LEAP: {
+        const tr = it.ref;
+        const fs = R._ls || (R._ls = {});
+        fs.t = R.t; fs.flash = 0; fs.anim = 'freed'; fs.animT = it.ang < 1 ? 0.25 : 1; fs.facing = 1;
+        fs.view = it.ang < 0.5 ? 'front' : 'back'; fs.depth = 1; fs.alt = 0; fs.px = px; fs.alpha = 1; fs.lean = 0;
+        if (!drawCall('drawRunner', ctx, tr.freed, 0, 0, fs)) { ctx.fillStyle = '#E0A040'; ctx.fillRect(-6, -56, 12, 30); }
+        break;
+      }
+      default: break;
+    }
     ctx.restore();
   }
-  function drawEnemyEntity(ctx, e, a, air) {
-    const x = ip(e, a, 'x'), y = ip(e, a, 'y');
-    const s = enemyS(e);
-    let gy = y;
-    // flyers: art_world draws from the ground point (shadow) and lifts the body by s.alt, so the body lands on core's y
-    if (air) { gy = Math.max(y, groundYOf(e)); s.bodyY = y; s.alt = e.alt != null ? e.alt : gy - y; }
-    if (!drawCall('drawEnemy', ctx, e.id, x, gy, s)) {
-      ctx.fillStyle = e.touched ? '#5CF2D6' : e.prop ? '#9A8A70' : '#6E5238';
-      ctx.beginPath(); ctx.arc(x, y - e.radius, e.radius, 0, TAU); ctx.fill();
+  const PK_S = {};
+  function drawFxItem(ctx, it, px) {
+    const e = it.ref;
+    const s = e.s;
+    s.t = clamp01(e.age / e.life);
+    s.life = e.life;
+    if (e.kind === 'betray_flash' && !flashesOn()) s.reduced = true;
+    s.view = 'back'; s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1;
+    // two-point effects (lightning, clews, the thread): the far end as a local offset in this item's units
+    if (e._x2 == null && s.x2 != null) { e._x2 = num(s.x2, e.x); e._y2 = num(s.y2, e.y); }
+    if (e._x2 != null) {
+      const k = Math.max(1e-4, it.k);
+      if (e.kind === 'thread_yank') {
+        // RESTYLE §1.5: the thread runs from the projected start point to the top of the screen
+        s.x2 = 0; s.y2 = (-XF.shy - 12 - it.sy) / k;
+      } else {
+        projW(e._x2, e._y2, num(s.h, 0), PJ2);
+        s.x2 = (PJ2.sx - it.sx) / k; s.y2 = (PJ2.sy - it.sy) / k;
+      }
     }
+    drawCall('drawEffect', ctx, e.kind, 0, 0, s);
   }
-  function drawAllyEntity(ctx, al, a) {
-    const x = ip(al, a, 'x'), y = ip(al, a, 'y');
-    if (al._fade != null) ctx.globalAlpha = clamp01(al._fade / 0.3);
-    if (!drawCall('drawAlly', ctx, al.kind, x, y, al)) { ctx.fillStyle = '#FFE9A8'; ctx.beginPath(); ctx.arc(x, y - 10, 8, 0, TAU); ctx.fill(); }
-    ctx.globalAlpha = 1;
-  }
-  const RIDER_LEAP = 0.5;
-  function drawBossEntity(ctx, b, a) {
-    const x = ip(b, a, 'x'), y = ip(b, a, 'y');
+  const RIDER_LEAP = 1.0, RIDER_LAND = 1.8, BETRAY_T0 = 2.6, BETRAY_LEN = 1.2;
+  function drawBossItem(ctx, b, px) {
     const s = b._s || (b._s = { uid: b.uid, seed: b.uid });
     // a hit flashes the boss at 55% so a stream of hits never strobes; phase changes and the defeat flash fully
     s.t = R.t; s.flash = b.flashT > 0.1 ? 1 : b.flashT > 0 ? 0.55 * clamp01(b.flashT / num(dget('JUICE.hitFlashSec', 0.06), 0.06)) : 0; s.hp = clamp01(b.hp / b.maxHp); s.anim = b.anim || null; s.facing = b.facing; s.telegraph = num(b.telegraph, 0);
     s.scale = num(b.scale, 1); s.phase = b.phase; s.attack = b.attack; s.attackT = clamp01(num(b.attackT, 0)); s.thrall = clamp01(num(b.thrall, 1));
     s.mountGone = clamp01(num(b.mountGone, 0)); s.airborne = typeof b.airborne === 'number' ? clamp01(b.airborne) : (bossAirborne(b) ? 1 : 0);
-    s.enraged = !!b.enraged; s.vx = b.vx; s.alt = b.alt; s.heads = b.heads; s.state = b.state; s.status = b.status;
-    // the freed rider leaves the mount for the chariot (drawn by drawChariot from then on)
+    s.enraged = !!b.enraged; s.vx = b.vx; s.heads = b.heads; s.state = b.state; s.status = b.status;
+    s.view = 'front'; s.lean = clamp(num(b.mvy, num(b.vy, 0)) / 300, -1, 1); s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1;
+    // the freed rider leaves the mount (drawn as its own leap item from then on)
     s.rider = R.turning && R.turning.b === b && R.turning.T >= RIDER_LEAP ? false : undefined;
-    if (!drawCall('drawBoss', ctx, b.id, x, y, s)) {
-      ctx.fillStyle = '#3A2F45'; ctx.beginPath(); ctx.arc(x, y - b.radius, b.radius, 0, TAU); ctx.fill();
-      ctx.fillStyle = '#5CF2D6'; ctx.beginPath(); ctx.arc(x - b.radius * 0.4, y - b.radius * 1.4, 4, 0, TAU); ctx.fill();
+    if (!drawCall('drawBoss', ctx, b.id, 0, 0, s)) {
+      ctx.fillStyle = '#7B3FF2'; ctx.strokeStyle = INK; ctx.lineWidth = 3.2;
+      ctx.beginPath(); ctx.arc(0, -b.radius, b.radius, 0, TAU); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#5CF2D6'; ctx.beginPath(); ctx.arc(-b.radius * 0.35, -b.radius * 1.3, 5, 0, TAU); ctx.arc(b.radius * 0.35, -b.radius * 1.3, 5, 0, TAU); ctx.fill();
     }
   }
-  function drawChariot(ctx, a) {
+  function drawChariotItem(ctx, it, a, px) {
     const r = R.runner;
-    const x = ip(r, a, 'x'), y = ip(r, a, 'y');
     const tr = R.turning;
+    const latMul = num(S.lay && S.lay.latMul, 1.15);
     // invulnerability blink (8 Hz after a Turning, 10 Hz after a hit)
-    let vis = 1;
-    if (r.invuln > 0 && r.invuln < 50 && !tr) { const hz = num(r.blinkHz, 10); vis = Math.floor(R.t * hz * 2) % 2 ? 0.45 : 1; }
-    ctx.globalAlpha = vis;
+    if (r.invuln > 0 && r.invuln < 50 && !tr) { const hz = num(r.blinkHz, 10); if (Math.floor(R.t * hz * 2) % 2) ctx.globalAlpha *= 0.45; }
     const vs = R._vs || (R._vs = {});
     const hitFl = r.flashT > 0 ? 0.7 * clamp01(r.flashT / 0.12) : 0;
+    const lean = clamp(num(r.vy, 0) / 300, -1, 1);
     vs.t = R.t; vs.speed = R.scroll; vs.tilt = clamp(r.vy / 900, -0.2, 0.2); vs.flash = hitFl; vs.damage = clamp01(1 - r.hp / Math.max(1, r.maxHp));
     vs.runnerId = R.runnerId;
     vs.shades = R.shades.slice().reverse().map(s2 => s2.runnerId);
-    if (!drawCall('drawVehicle', ctx, x, y, vs)) { ctx.fillStyle = '#B8862E'; ctx.fillRect(x - 30, y - 24, 60, 20); ctx.fillStyle = '#120C10'; ctx.beginPath(); ctx.arc(x - 16, y - 4, 9, 0, TAU); ctx.arc(x + 16, y - 4, 9, 0, TAU); ctx.fill(); }
+    vs.view = 'back'; vs.lean = lean; vs.depth = 1; vs.alt = 0; vs.px = px; vs.alpha = 1;
+    if (!drawCall('drawVehicle', ctx, 0, 0, vs)) fallbackChariot(ctx);
     const rs = R._rs || (R._rs = {});
     rs.t = R.t; rs.flash = hitFl; rs.facing = 1; rs.onFoot = false;
+    rs.view = 'back'; rs.lean = lean; rs.depth = 1; rs.alt = 0; rs.px = px; rs.alpha = 1;
     if (tr) {
       const T = tr.T;
+      const fs = R._fs || (R._fs = {});
+      fs.t = R.t; fs.flash = 0; fs.view = 'back'; fs.lean = 0; fs.depth = 1; fs.alt = 0; fs.px = px; fs.alpha = 1;
+      const bdx = 18 * latMul;   // the betrayer stands +18 u lateral on the deck
       if (T >= 3.8) {
         rs.anim = 'ride'; rs.animT = 0;
-        drawCall('drawRunner', ctx, tr.freed, x, y, rs);
+        drawCall('drawRunner', ctx, tr.freed, 0, 0, rs);
+      } else if (T >= BETRAY_T0) {
+        const t01 = clamp01((T - BETRAY_T0) / BETRAY_LEN);
+        const bs = R._bs || (R._bs = {});
+        bs.view = 'back'; bs.k = it.k; bs.px = px; bs.depth = 1; bs.alt = 0;
+        fs.anim = 'betray'; fs.animT = t01; fs.facing = 1;
+        drawCall('drawRunner', ctx, tr.freed, bdx, 0, fs);
+        if (!(tr.moveId && drawCall('drawBetrayal', ctx, tr.moveId, tr.victim, 0, 0, t01, bs))) {
+          rs.anim = 'killed'; rs.animT = t01;
+          drawCall('drawRunner', ctx, tr.victim, 0, 0, rs);
+        }
       } else {
-        const fs = R._fs || (R._fs = {});
-        fs.t = R.t; fs.flash = 0;
-        // art_chars: the betrayer stands at x - 16 on the deck (BETRAYER_DX); drawBetrayal draws the victim and the car front over it
-        const bdx = num(G.ART && G.ART.BETRAYER_DX, -16);
-        if (T >= 2.6) {
-          fs.anim = 'betray'; fs.animT = clamp01((T - 2.6) / 1.2); fs.facing = 1;
-          drawCall('drawRunner', ctx, tr.freed, x + bdx, y, fs);
-        }
-        if (!(T >= 2.6 && tr.moveId && drawCall('drawBetrayal', ctx, tr.moveId, tr.victim, x, y, clamp01((T - 2.6) / 1.2)))) {
-          rs.anim = T >= 2.6 ? 'killed' : 'ride'; rs.animT = T >= 2.6 ? clamp01((T - 2.6) / 1.2) : 0;
-          drawCall('drawRunner', ctx, tr.victim, x, y, rs);
-        }
-        if (T >= RIDER_LEAP && T < 2.6) {
-          // the freed hero leaps off the mount (0.5 - 1.0 s, once the thrall has faded) and stands beside the runner until the betrayal
-          const k = clamp01((T - RIDER_LEAP) / (1.0 - RIDER_LEAP));
-          const sx = tr.fx.x, sy = tr.fx.y - 60 * num(tr.b && tr.b.scale, 1);
-          const lx = lerp(sx, x + bdx, smooth(k)), ly = lerp(sy, y, k) - Math.sin(k * Math.PI) * 70;
-          fs.anim = 'freed'; fs.animT = k < 1 ? 0.25 : clamp01((T - 1.0) / 0.8); fs.facing = k < 1 ? -1 : 1;
-          drawCall('drawRunner', ctx, tr.freed, lx, ly, fs);
+        rs.anim = 'ride'; rs.animT = 0;
+        drawCall('drawRunner', ctx, tr.victim, 0, 0, rs);
+        if (T >= RIDER_LAND) {
+          fs.anim = 'freed'; fs.animT = clamp01((T - RIDER_LAND) / 0.8); fs.facing = 1;
+          drawCall('drawRunner', ctx, tr.freed, bdx, 0, fs);
         }
       }
     } else if (R.modal && R.modal.type === 'handoff' && R.modal.data) {
       rs.anim = 'ride'; rs.animT = 0;
-      drawCall('drawRunner', ctx, R.modal.data.to, x, y, rs);
+      drawCall('drawRunner', ctx, R.modal.data.to, 0, 0, rs);
     } else if (!R.runnerDead || !R.deathT) {
       rs.anim = r.anim || 'ride'; rs.animT = clamp01(r.animT / 0.45);
-      if (!drawCall('drawRunner', ctx, R.runnerId, x, y, rs)) { ctx.fillStyle = '#E0A040'; ctx.fillRect(x - 6, y - 56, 12, 30); }
+      if (!drawCall('drawRunner', ctx, R.runnerId, 0, 0, rs)) { ctx.fillStyle = '#E0A040'; ctx.strokeStyle = INK; ctx.lineWidth = 2.6; ctx.fillRect(-6, -62, 12, 30); ctx.strokeRect(-6, -62, 12, 30); }
     } else {
       rs.anim = 'killed'; rs.animT = clamp01(R.deathT / 1.2);
-      drawCall('drawRunner', ctx, R.runnerId, x, y, rs);
+      drawCall('drawRunner', ctx, R.runnerId, 0, 0, rs);
     }
-    ctx.globalAlpha = 1;
   }
-  function drawChevrons(ctx) {
-    const VV = V();
-    const pulse = 0.55 + 0.45 * Math.sin(R.t * 14);
-    const size = num(dget('CHARIOT.edgeChevron.size', 24), 24);
-    ctx.save();
-    ctx.fillStyle = '#FF3D7F';
-    ctx.strokeStyle = '#120C10';
-    ctx.lineWidth = 2;
+  /** RESTYLE §1.6: at most 3 red chevrons (merged within 60 px) for rear, side and button-covered threats, plus incoming warnings. */
+  const CHV = [];
+  function drawRearChevrons(ctx) {
+    const W0 = S.cssW || 960, H0 = S.cssH || 540;
+    const CH = dget('CAMERA.chevron', EMPTY) || EMPTY;
+    const max = num(CH.max, 3), merge = num(CH.mergePx, 60), edge = num(CH.edgePx, 40);
+    const yf = CH.yFrac || EMPTY;
+    const portrait = H0 > W0;
+    const yRear = H0 * num(portrait ? yf.portrait : yf.landscape, portrait ? 0.62 : 0.66);
+    // incoming spawn warnings from behind become rear chevrons too
     for (let i = 0; i < R.incoming.length; i++) {
       const inc = R.incoming[i];
-      ctx.globalAlpha = pulse;
-      const x = inc.left ? 6 : VV.w - 6, y = inc.y - (inc.flying ? 0 : 16);
-      const d = inc.left ? 1 : -1;
-      ctx.beginPath();
-      ctx.moveTo(x, y - size / 2); ctx.lineTo(x + d * size * 0.6, y); ctx.lineTo(x, y + size / 2); ctx.lineTo(x + d * size * 0.25, y);
-      ctx.closePath();
-      ctx.stroke(); ctx.fill();
+      if (!inc.left) continue;
+      const p = CAM().project(R.runner.x, num(inc.y, 405) >= num(V().roadTop, 300) ? inc.y : 405, 0, PJ);
+      rearPush(p.sx, yRear, -Math.PI / 2);
     }
-    ctx.restore();
+    CHV.length = 0;
+    for (let i = 0; i < REAR_N && CHV.length < max * 3; i++) {
+      let x = REAR[i * 3], y = REAR[i * 3 + 1], ang = REAR[i * 3 + 2];
+      const occl = ang < -100;
+      if (occl) ang += 1000;
+      // the zoomed scene's point in plain screen space
+      x = zx(x); y = zy(y);
+      if (occl) { /* on the button cluster's top edge (already CSS px of the screen) */ x = REAR[i * 3]; y = REAR[i * 3 + 1]; }
+      else if (Math.abs(ang + Math.PI / 2) < 0.01) { x = clamp(x, edge, W0 - edge); y = yRear; }
+      else { x = ang > 1 ? edge : W0 - edge; y = clamp(y, H0 * 0.25, H0 * 0.85); }
+      let merged = false;
+      for (let j = 0; j < CHV.length; j += 3) if (Math.abs(CHV[j] - x) < merge && Math.abs(CHV[j + 1] - y) < merge) { merged = true; break; }
+      if (merged) continue;
+      if (CHV.length >= max * 3) break;
+      CHV.push(x, y, ang);
+    }
+    for (let j = 0; j < CHV.length; j += 3) {
+      const x = CHV[j], y = CHV[j + 1], ang = CHV[j + 2];
+      if (drawCall('drawRearChevron', ctx, x, y, 26, R.t, ang)) continue;
+      const pulse = 0.6 + 0.4 * Math.sin(R.t * TAU * num(CH.hz, 4));
+      ctx.save();
+      ctx.globalAlpha = pulse;
+      ctx.translate(x, y); ctx.rotate(ang + Math.PI / 2);
+      ctx.fillStyle = '#FF2E88'; ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.lineJoin = 'round';
+      ctx.beginPath(); ctx.moveTo(0, -14); ctx.lineTo(13, 8); ctx.lineTo(0, 2); ctx.lineTo(-13, 8); ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
   }
   const NUM_STYLE = {
-    hit: ['#F5ECD9', 14], crit: ['#FFD54A', 19], poison: ['#7CFF6B', 12], burn: ['#FF9A3D', 12], heal: ['#6BE36B', 15],
-    taken: ['#FF4A4A', 16], miss: ['#C8C2B4', 14], text: ['#F5ECD9', 13], coin: ['#FFD54A', 15],
+    hit: ['#FFF4D6', 15], crit: ['#FFD23F', 21], poison: ['#7CFF6B', 13], burn: ['#FF9A3D', 13], heal: ['#6BE36B', 16],
+    taken: ['#FF3B5C', 17], miss: ['#E8E4F0', 15], text: ['#FFF4D6', 14], coin: ['#FFC83D', 16],
   };
-  function drawNumbers(ctx) {
+  /** Damage numbers at worldPoint -> project(x, lat, alt + 46 + h + rise), in screen px (zoomed and shaken with the scene). */
+  function drawNumbers(ctx, a) {
     if (!R.nums.length) return;
+    void a;
     ctx.save();
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
+    const W0 = S.cssW || 960;
+    const big = W0 >= 700 ? 1.15 : 1;
     for (let i = 0; i < R.nums.length; i++) {
       const n = R.nums[i];
       const st = NUM_STYLE[n.style] || NUM_STYLE.hit;
       const k = n.t / n.life;
+      const p = projW(n.x, n.y, 46 + num(n.h, 0) + num(n.rise, 0), PJ);
+      if (p.vis <= 0) continue;
       ctx.globalAlpha = k > 0.7 ? (1 - k) / 0.3 : 1;
       const pop = n.style === 'crit' ? 1 + 0.35 * Math.max(0, 1 - k * 5) : 1;
-      ctx.font = '700 ' + Math.round(st[1] * pop) + 'px Cinzel, "Times New Roman", serif';
-      ctx.lineWidth = 3; ctx.strokeStyle = '#120C10';
-      ctx.strokeText(n.text, n.x, n.y);
+      ctx.font = '800 ' + Math.round(st[1] * pop * big) + 'px "Trebuchet MS", "Arial Rounded MT Bold", Arial, sans-serif';
+      ctx.lineWidth = 4; ctx.strokeStyle = INK;
+      ctx.strokeText(n.text, p.sx, p.sy);
       ctx.fillStyle = st[0];
-      ctx.fillText(n.text, n.x, n.y);
+      ctx.fillText(n.text, p.sx, p.sy);
     }
     ctx.restore();
   }
-  function vignetteCanvas() {
-    const VV = V();
-    const key = VV.w + 'x' + VV.h;
-    if (S.vignette && S.vignetteKey === key) return S.vignette;
+  function radialCanvas(key, inner, rgb) {
+    const W0 = S.cssW || 960, H0 = S.cssH || 540;
+    const ck = key + W0 + 'x' + H0;
+    S.radials = S.radials || {};
+    if (S.radials[key] && S.radials[key].k === ck) return S.radials[key].c;
     if (!HAS_DOM) return null;
     try {
       const c = document.createElement('canvas');
-      c.width = Math.max(2, Math.round(VV.w / 4)); c.height = Math.max(2, Math.round(VV.h / 4));
+      // a square texture stretched to W x H: the vignette is an ellipse fitted to the screen, so on a tall phone it
+      // stays at the edges instead of tinting the whole top and bottom (a circle sized by the short side did)
+      c.width = 128; c.height = 128;
       const g = c.getContext('2d');
       const cx = c.width / 2, cy = c.height / 2;
-      const gr = g.createRadialGradient(cx, cy, Math.min(cx, cy) * 0.55, cx, cy, Math.hypot(cx, cy));
-      gr.addColorStop(0, 'rgba(160,0,0,0)'); gr.addColorStop(1, 'rgba(160,0,0,1)');
+      const gr = g.createRadialGradient(cx, cy, Math.min(cx, cy) * inner, cx, cy, Math.hypot(cx, cy));
+      gr.addColorStop(0, 'rgba(' + rgb + ',0)'); gr.addColorStop(1, 'rgba(' + rgb + ',1)');
       g.fillStyle = gr; g.fillRect(0, 0, c.width, c.height);
-      S.vignette = c; S.vignetteKey = key;
+      S.radials[key] = { k: ck, c };
       return c;
     } catch (err) { return null; }
   }
+  function vignetteCanvas() { return radialCanvas('red', 0.55, '200,0,30'); }
+  /** The low-HP vignette over the full W x H (RESTYLE §1.5 table). */
   function drawVignette(ctx) {
     const r = R.runner;
     const fr = num(dget('JUICE.lowHp.frac', 0.3), 0.3);
@@ -4239,19 +5299,20 @@ window.G = window.G || {};
     const beat = 0.85 + 0.15 * Math.sin(R.t * TAU / num(dget('JUICE.lowHp.heartbeatSec', 0.8), 0.8));
     const c = vignetteCanvas();
     if (!c) return;
-    const VV = V();
+    const os = num(ccfg('overscan', 16), 16), W0 = S.cssW || 960, H0 = S.cssH || 540;
     ctx.globalAlpha = clamp01(k) * num(dget('JUICE.lowHp.vignetteMax', 0.5), 0.5) * beat;
-    ctx.drawImage(c, 0, VV.top || 0, VV.w, VV.h);
+    ctx.drawImage(c, -os, -os, W0 + 2 * os, H0 + 2 * os);
     ctx.globalAlpha = 1;
   }
   function drawBannersAndCaptions(ctx) {
     // the UI's cards (level-up, boss intro, hand-off, pause) cover the middle of the screen: no in-world text under them
     if (R.modal) return;
-    const VV = V();
+    const W0 = S.cssW || 960, H0 = S.cssH || 540;
     const uiHasBanners = hasHook('onEvent');
     let row = 0;
     ctx.save();
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    const top = Math.max(96, H0 * 0.14);
     for (let i = 0; i < R.banners.length; i++) {
       const b = R.banners[i];
       const mine = b.kind === 'caption' || b.kind === 'name';
@@ -4260,73 +5321,80 @@ window.G = window.G || {};
       const al = k < 0.12 ? k / 0.12 : k > 0.8 ? (1 - k) / 0.2 : 1;
       ctx.globalAlpha = clamp01(al);
       const big = b.kind === 'caption' || b.kind === 'thrall' || b.kind === 'warn';
-      const size = b.kind === 'whisper' ? 15 : big ? (VV.w < 700 ? 22 : 28) : 20;
-      ctx.font = (b.kind === 'whisper' ? 'italic 600 ' : '700 ') + size + 'px Cinzel, "Times New Roman", serif';
-      const y = b.kind === 'caption' ? (VV.top || 0) + VV.h * 0.2 : (VV.top || 0) + 70 + row * 34;
+      let size = b.kind === 'whisper' ? 15 : big ? (W0 < 700 ? 22 : 30) : 20;
+      ctx.font = (b.kind === 'whisper' ? 'italic 700 ' : '800 ') + size + 'px "Trebuchet MS", Arial, sans-serif';
+      const tw = ctx.measureText(b.text).width;
+      if (tw > W0 - 24) { size = Math.max(11, Math.floor(size * (W0 - 24) / tw)); ctx.font = (b.kind === 'whisper' ? 'italic 700 ' : '800 ') + size + 'px "Trebuchet MS", Arial, sans-serif'; }
+      const y = b.kind === 'caption' ? H0 * 0.22 : top + row * 34;
       if (b.kind !== 'caption') row++;
-      ctx.lineWidth = 4; ctx.strokeStyle = '#120C10'; ctx.strokeText(b.text, VV.w / 2, y);
-      ctx.fillStyle = b.kind === 'thrall' ? '#5CF2D6' : b.kind === 'warn' ? '#FF6A4A' : b.kind === 'whisper' ? '#E8DCC0' : '#FFD54A';
-      ctx.fillText(b.text, VV.w / 2, y);
+      ctx.lineWidth = 5; ctx.strokeStyle = INK; ctx.strokeText(b.text, W0 / 2, y);
+      ctx.fillStyle = b.kind === 'thrall' ? '#5CF2D6' : b.kind === 'warn' ? '#FF2E88' : b.kind === 'whisper' ? '#FFF4D6' : '#FFD23F';
+      ctx.fillText(b.text, W0 / 2, y);
     }
     if (R.nameCard) {
       const n = R.nameCard;
       const k = n.t / n.life;
       ctx.globalAlpha = clamp01(k < 0.15 ? k / 0.15 : k > 0.75 ? (1 - k) / 0.25 : 1);
-      ctx.font = '700 ' + (VV.w < 700 ? 22 : 30) + 'px Cinzel, "Times New Roman", serif';
-      ctx.lineWidth = 4; ctx.strokeStyle = '#120C10';
-      const y = (VV.top || 0) + VV.h * 0.28;
-      ctx.strokeText(n.text, VV.w / 2, y);
-      ctx.fillStyle = '#FFD54A'; ctx.fillText(n.text, VV.w / 2, y);
+      let size = W0 < 700 ? 24 : 34;
+      ctx.font = '800 ' + size + 'px "Trebuchet MS", Arial, sans-serif';
+      const tw = ctx.measureText(n.text).width;
+      if (tw > W0 - 24) { size = Math.max(12, Math.floor(size * (W0 - 24) / tw)); ctx.font = '800 ' + size + 'px "Trebuchet MS", Arial, sans-serif'; }
+      ctx.lineWidth = 6; ctx.strokeStyle = INK;
+      const y = H0 * 0.28;
+      ctx.strokeText(n.text, W0 / 2, y);
+      ctx.fillStyle = '#FFD23F'; ctx.fillText(n.text, W0 / 2, y);
     }
     ctx.restore();
   }
-  /** The Turning in the world (DESIGN §8.5): darkened sky, the Fates and their thread, the snip, letterbox bars. */
+  /** The runner's head in plain screen px (zoom applied). */
+  function headScreen(a, alt) {
+    const r = R.runner;
+    const p = projW(ip(r, a, 'x'), ip(r, a, 'y'), alt, PJ);
+    return [zx(p.sx), zy(p.sy)];
+  }
+  /** The Turning in screen space (RESTYLE §1.5 table, §2.5): freed line above the head, darken, the Fates, no letterbox. */
   function drawTurningOverlay(ctx, a) {
-    const VV = V();
+    const W0 = S.cssW || 960, H0 = S.cssH || 540;
+    const os = num(ccfg('overscan', 16), 16);
     const tr = R.turning;
-    const top = VV.top || 0;
     const T = tr ? tr.T : 99;
     const Hh = dget('HANDOFF', EMPTY);
-    // the freed line, 1.0 - 1.8 s
+    // the sky darkens (1.8 s on) and the Fates appear
+    const dk = tr ? clamp01((T - 1.8) / 0.4) : 1;
+    if (dk > 0) {
+      ctx.fillStyle = 'rgba(8,6,14,' + (num(Hh.skyDarken, 0.4) * dk).toFixed(3) + ')';
+      ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os);
+      if (tr && T < 3.8) drawFates(ctx, tr, dk * num(Hh.fatesAlpha, 0.3), a);
+      // never letterbox (HANDOFF.letterboxFrac = 0): a soft dark vignette instead
+      const vc = radialCanvas('dark', 0.45, '5,4,10');
+      if (vc) { ctx.globalAlpha = 0.5 * dk; ctx.drawImage(vc, -os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
+    }
+    // the freed line, 1.0 - 2.0 s, above the projected runner head
     if (tr && T >= 1.0 && T < 2.0 && tr.lines.freed) {
       ctx.save();
       ctx.globalAlpha = clamp01((T - 1.0) / 0.15) * clamp01((2.0 - T) / 0.2);
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      let fs = VV.w < 700 ? 15 : 18;
-      const font = () => { ctx.font = 'italic 600 ' + fs + 'px Cinzel, "Times New Roman", serif'; };
+      let fs = W0 < 700 ? 15 : 19;
+      const font = () => { ctx.font = 'italic 700 ' + fs + 'px "Trebuchet MS", Arial, sans-serif'; };
       font();
-      // measured first: a line wider than 80% of the view splits at the space nearest its middle, and the box is
-      // kept whole inside the view with 10 u to spare (DESIGN §8.5)
       const text = '\u201C' + tr.lines.freed + '\u201D';
       let lines = [text];
-      if (ctx.measureText(text).width > 0.8 * VV.w - 28) {
+      if (ctx.measureText(text).width > 0.8 * W0 - 28) {
         const mid = text.length / 2;
         let cut = -1;
         for (let i = 0; i < text.length; i++) if (text[i] === ' ' && (cut < 0 || Math.abs(i - mid) < Math.abs(cut - mid))) cut = i;
         if (cut > 0) lines = [text.slice(0, cut), text.slice(cut + 1)];
       }
       let tw = Math.max.apply(null, lines.map((l) => ctx.measureText(l).width));
-      if (tw > VV.w - 48) { fs = Math.max(10, Math.floor(fs * (VV.w - 48) / tw)); font(); tw = Math.max.apply(null, lines.map((l) => ctx.measureText(l).width)); }
-      const w = tw + 28, lh = fs + 6, h = lines.length > 1 ? Math.max(56, lh * 2 + 16) : 36;
-      const x = clamp(R.runner.x + 40, w / 2 + 10, VV.w - w / 2 - 10), y = R.runner.y - 120;
-      ctx.fillStyle = 'rgba(26,18,32,0.85)'; ctx.fillRect(x - w / 2, y - h / 2, w, h);
-      ctx.fillStyle = '#F5ECD9';
+      if (tw > W0 - 48) { fs = Math.max(10, Math.floor(fs * (W0 - 48) / tw)); font(); tw = Math.max.apply(null, lines.map((l) => ctx.measureText(l).width)); }
+      const w = tw + 28, lh = fs + 6, h = lines.length > 1 ? Math.max(56, lh * 2 + 16) : 38;
+      const hd = headScreen(a, 110);
+      const x = clamp(hd[0], w / 2 + 10, W0 - w / 2 - 10), y = clamp(hd[1] - h / 2, h / 2 + 90, H0 - h / 2 - 140);
+      ctx.fillStyle = 'rgba(26,16,32,0.88)'; ctx.strokeStyle = '#FFF4D6'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.rect(x - w / 2, y - h / 2, w, h); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#FFF4D6';
       for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], x, y + (i - (lines.length - 1) / 2) * lh);
       ctx.restore();
-    }
-    // letterbox bars from 1.8 s and behind the hand-off card
-    const lb = num(Hh.letterboxFrac, 0.12) * VV.h * (tr ? clamp01((T - 1.8) / 0.5) : 1);
-    // the sky darkens 40% and the Fates appear (1.8 s on)
-    const dk = tr ? clamp01((T - 1.8) / 0.4) : 1;
-    if (dk > 0) {
-      ctx.fillStyle = 'rgba(8,6,14,' + (num(Hh.skyDarken, 0.4) * dk).toFixed(3) + ')';
-      ctx.fillRect(0, top, VV.w, VV.h);
-      if (tr && T < 3.8) drawFates(ctx, tr, dk * num(Hh.fatesAlpha, 0.3), a, lb);
-    }
-    if (lb > 0.5) {
-      ctx.fillStyle = '#05040A';
-      ctx.fillRect(0, top, VV.w, lb);
-      ctx.fillRect(0, top + VV.h - lb, VV.w, lb);
     }
   }
   /** Eurynomos' blue-black clawed hand holding Atropos' shears: the pivot sits at (px, py - 6), the blades point left across the thread. */
@@ -4395,20 +5463,18 @@ window.G = window.G || {};
     finger([12, -10, 7, -11.5, 4, -8]);
     ctx.restore();
   }
-  function drawFates(ctx, tr, alpha, a, lb) {
-    const VV = V();
-    const top = (VV.top || 0) + lb;
-    const r = R.runner;
-    const x = ip(r, a, 'x'), y = ip(r, a, 'y');
+  /** The Fates in screen space: three veiled silhouettes in the top third, centred; the thread from the head to y = 0. */
+  function drawFates(ctx, tr, alpha, a) {
+    const W0 = S.cssW || 960, H0 = S.cssH || 540;
+    const top = 0;
     const T = tr.T;
     ctx.save();
-    // three tall veiled silhouettes across the sky, watching (30% alpha)
     ctx.globalAlpha = clamp01(alpha);
     ctx.fillStyle = '#E8E0F4';
-    const skyH = Math.max(80, VV.horizonY - top);
-    const fh = Math.min(170, skyH * 0.8);
+    const fh = Math.min(170, H0 * 0.3);
+    const gap = Math.min(W0 * 0.25, fh * 0.9);
     for (let i = 0; i < 3; i++) {
-      const fx = VV.w * (0.25 + 0.25 * i), fy = top + 12 + (i === 1 ? 0 : 10);
+      const fx = W0 / 2 + (i - 1) * gap, fy = top + Math.max(70, H0 * 0.08) + (i === 1 ? 0 : 10);
       const w = fh * 0.3;
       ctx.beginPath();
       ctx.moveTo(fx, fy);
@@ -4419,13 +5485,13 @@ window.G = window.G || {};
       ctx.quadraticCurveTo(fx - w * 0.55, fy + 2, fx, fy);
       ctx.fill();
     }
-    // the golden thread from the top of the sky to the runner's head; snipped at 2.35 s
+    // the golden thread from the top of the screen to the runner's head; snipped at 2.35 s
     const col = dget('HANDOFF.threadColor', '#FFD66B');
-    const hx = x + 2, hy = y - 62;
+    const hd = headScreen(a, 92);
+    const hx = hd[0], hy = hd[1];
     const tx = hx + 40, ty = top;
     const mx = lerp(tx, hx, 0.42), my = lerp(ty, hy, 0.42);
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = col; ctx.lineWidth = 1.8;
+    ctx.strokeStyle = col; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
     const cut = T >= 2.35;
     const fall = cut ? clamp01((T - 2.35) / 0.6) : 0;
     ctx.globalAlpha = 1 - fall;
@@ -4455,8 +5521,14 @@ window.G = window.G || {};
     realDt = Math.min(realDt, 0.1);
     perfTrack(frameMs, realDt);
     refreshSettings(realDt);
+    S.clock += realDt;
     let alpha = 1;
     if (R && !R.ended) {
+      // RESTYLE §4.2: juice decays in real time every frame, modal or not; the camera follows in real time
+      safe('juiceFrame', juiceFrame, null, realDt);
+      if (R.bossIntroT < 99) R.bossIntroT += realDt;
+      if (R.hitstop > 0 && !R.modal) R.hsActiveT += realDt;
+      R.frameT = num(R.frameT, 0) + realDt;
       S.acc += realDt * S.debugSpeed;
       const maxSteps = 5 * Math.max(1, Math.ceil(S.debugSpeed));
       let n = 0;
@@ -4473,7 +5545,18 @@ window.G = window.G || {};
       S.idleT += realDt;
       S.idleScroll += realDt * 120;
     }
+    if (R && !R.ended) { try { CAM().update(R, realDt); } catch (err) { warn('CAM.update', err); } }
+    // a frozen world under a card or pause modal is drawn once, then not redrawn every frame (on a phone with a
+    // software canvas the full-screen raster is the frame cost); any juice still settling, a resize or a new modal
+    // draws again
+    const m = R && !R.ended ? R.modal : null;
+    const still = !!m && (m.type === 'levelup' || m.type === 'pause') && !(R.trauma > 0.001) && Math.abs(num(R.zoom, 1) - 1) < 1e-3 &&
+      !(R.flash > 0) && !(R.hurtEdge > 0) && !R.zoomHold;
+    const cv = S.canvas;
+    const key = still && cv ? cv.width + 'x' + cv.height : '';
+    if (still && S.stillModal === m && S.stillKey === key) return;
     safe('render', render, null, alpha);
+    S.stillModal = still ? m : null; S.stillKey = key;
   }
   /** Adaptive caps and the phone DPR drop (DESIGN §6.4, CONTRACT perf rules). */
   function perfTrack(ms, dt) {
@@ -4515,7 +5598,22 @@ window.G = window.G || {};
           }
         }
       }
-      if (S.phone && !S.lowDpr && avg > num(dget('PERF.phoneFrameMs', 18), 18) && !hidden) { S.lowDpr = true; applyDpr(); }
+      const slowPhone = avg > num(dget('PERF.phoneFrameMs', 18), 18);
+      if (S.phone && !S.lowDpr && slowPhone && !hidden) { S.lowDpr = true; S.phoneStep = 0; S.phoneSlowN = 0; applyDpr(); P.sinceDprDown = 0; }
+      else if (S.phone && S.lowDpr && !hidden && R && !R.ended && !R.modal) {
+        // further notches (1.5 -> 1 -> 0.75): two slow windows in a row per notch; one notch back up after 15 s of
+        // windows under 12 ms and at least 60 s since the last step down (no oscillation)
+        if (slowPhone) {
+          S.phoneSlowN++; P.dprUpT = 0;
+          if (S.phoneSlowN >= 2 && S.phoneStep < phoneDprSteps().length - 1) { S.phoneStep++; S.phoneSlowN = 0; applyDpr(); S.dprChanges++; P.sinceDprDown = 0; }
+        } else {
+          S.phoneSlowN = 0;
+          if (S.phoneStep > 0) {
+            if (avg < num(dget('PERF.dprUpFrameMs', 12), 12)) P.dprUpT += win; else P.dprUpT = 0;
+            if (P.dprUpT >= num(dget('PERF.dprUpSec', 15), 15) && P.sinceDprDown >= num(dget('PERF.dprHoldSec', 60), 60)) { P.dprUpT = 0; S.phoneStep--; applyDpr(); S.dprChanges++; }
+          }
+        }
+      }
     }
   }
 
@@ -4546,7 +5644,13 @@ window.G = window.G || {};
     W.addEffect = function (kind, x, y, s) { return R ? addEffect(kind, x, y, s) : null; };
     W.addAlly = function (a) { return R ? addAlly(a, W) : a; };
     W.sfx = function (name, opts) { sfx(name, opts); };
-    W.shake = function (amount) { if (R) addTrauma(num(amount, 0.2)); };
+    // foes.js shakes the world when a boss attack lands (a.shake, default 0.6): >= 0.3 plays the bossSlam row
+    W.shake = function (amount) {
+      if (!R) return;
+      const v = num(amount, 0.2);
+      if (v >= 0.3 && R.boss && !R.boss.dead) bossSlam(v);
+      else addTrauma(v);
+    };
     W.applyStatus = function (e, st, o) { if (R && e && !e.dead) applyStatus(e, st, (o && o.source) || 'weapon', R.runner.stats, W); };
     W.push = function (e, kx, ky) { if (R && e && !e.dead && !e.isBoss) applyKnock(e, { x: num(kx, 0), y: num(ky, 0) }, R.runner.stats); };
     W.pig = function (e, o) { return R ? pigify(e, (o && o.source) || 'swine_wand', o) : false; };
@@ -4603,12 +5707,31 @@ window.G = window.G || {};
       projectiles: R ? R.pshots.length : 0, enemyShots: R ? R.eshots.length : 0, pickups: R ? R.pickups.length : 0, allies: R ? R.allies.length : 0, effects: R ? R.fx.length : 0,
       enemyCap: S.enemyCap, ended: !!(R && R.ended), result: R && R.result ? R.result : null, seed: R ? R.seed : null,
       biome: R && R.biome ? R.biome.id : null, offersQueued: R ? R.offers.length : 0, broken: Object.keys(BROKEN),
-      x: R ? Math.round(R.runner.x) : 0, y: R ? Math.round(R.runner.y) : 0, view: { w: V().w, h: V().h, top: V().top || 0, dpr: S.dpr },
+      x: R ? Math.round(R.runner.x) : 0, y: R ? Math.round(R.runner.y) : 0, view: { w: V().w, h: V().h, top: V().top || 0, dpr: S.dpr, phoneStep: S.phoneStep, lowDpr: S.lowDpr, phone: S.phone, avgMs: Math.round(num(S.lastAvgMs, 0)) },
     };
     if (R) {
       for (let i = 0; i < R.weapons.length; i++) { const w = R.weapons[i]; st.weapons[w.evolved && w.evoId ? w.evoId : w.id] = w.level; }
       for (const k in R.blessings) if (R.blessings[k] > 0) st.blessings[k] = R.blessings[k];
     }
+    // RESTYLE §6.7
+    st.hearts = R ? R.hearts : 0; st.heartsMax = R ? R.heartsMax : num(dget('HEARTS.max', 3), 3);
+    st.heartsLost = R ? R.heartsLost : 0; st.retries = R ? R.retries : 0; st.autoFire = !!S.autoFire;
+    st.buttons = R && !R.ended ? buttonsHud() : null;
+    let cam = null;
+    try { const f = CAM().frame(); cam = {}; for (const k in f) if (typeof f[k] !== 'function') cam[k] = f[k]; } catch (err) { cam = null; }
+    st.camera = cam;
+    st.runnerScreen = null; st.bossScreen = null;
+    if (R) {
+      try {
+        const p = projW(R.runner.x, R.runner.y, 0, {});
+        st.runnerScreen = { sx: Math.round(p.sx * 10) / 10, sy: Math.round(p.sy * 10) / 10, k: Math.round(p.k * 1000) / 1000 };
+        if (b) { const q = projW(b.x, b.y, 0, {}, b.groundY); st.bossScreen = { sx: Math.round(q.sx * 10) / 10, sy: Math.round(q.sy * 10) / 10, k: Math.round(q.k * 1000) / 1000 }; }
+      } catch (err) { /* camera optional */ }
+      st.juice = { hitstop: Math.round(Math.max(0, R.hitstop) * 1000) / 1000, trauma: Math.round(R.trauma * 1000) / 1000, zoom: Math.round(Math.max(1, R.zoom) * 1000) / 1000, slow: R.slowT > 0 ? R.slowMult : 1, hitstopActiveSec: Math.round(R.hsActiveT * 1000) / 1000, frameSec: Math.round(num(R.frameT, 0) * 1000) / 1000 };
+      st.fireLog = Object.assign({}, R.fireLog); st.shotLog = Object.assign({}, R.shotLog);
+      st.legPlannedBoss = R.plannedBoss;
+    } else st.juice = { hitstop: 0, trauma: 0, zoom: 1, slow: 1 };
+    st.cssW = S.cssW; st.cssH = S.cssH; st.canvasW = S.canvas ? S.canvas.width : 0; st.canvasH = S.canvas ? S.canvas.height : 0;
     return st;
   }
   function dbgWarn(msg) { try { console.warn('[__GAME_DEBUG] ' + msg); } catch (err) { /* ignore */ } }
@@ -4674,6 +5797,8 @@ window.G = window.G || {};
   }
   const DEBUG = {
     getState,
+    /** Tests only: the live world object (read it, do not keep references across runs). */
+    world() { return W; },
     setDistance(m) {
       if (!runOk('setDistance')) return getState();
       m = Math.max(0, num(m, 0));
@@ -4781,6 +5906,38 @@ window.G = window.G || {};
       return getState();
     },
     setSpeed(mult) { S.debugSpeed = clamp(num(mult, 1), 0.1, 10); S.acc = 0; return getState(); },
+    // RESTYLE §6.7
+    setHearts(n) {
+      if (!runOk('setHearts')) return getState();
+      R.hearts = clamp(Math.floor(num(n, R.heartsMax)), 0, Math.max(R.heartsMax, Math.floor(num(n, 0))));
+      if (R.hearts > R.heartsMax) R.heartsMax = R.hearts;
+      return getState();
+    },
+    /** A natural death (hp -> 0 without forceDeath): the heart path. */
+    loseHeart() {
+      if (!runOk('loseHeart')) return getState();
+      if (R.turning || (R.modal && R.modal.type === 'handoff')) { dbgWarn('loseHeart: a Turning is playing'); return getState(); }
+      if (R.modal) { R.offers.length = 0; R.choices = null; R.choiceOffer = null; closeModal(); }
+      R.forceDeath = false;
+      R.runner.hp = 0;
+      R.skipRevive = true;
+      R.killedBy = R.killedBy || (R.boss ? R.boss.id : 'spartos');
+      R.runnerDead = true;
+      return getState();
+    },
+    press(name, holdSec) {
+      if (!runOk('press')) return getState();
+      buttonDown(name);
+      const h = Math.max(0, num(holdSec, 0));
+      if (h <= 0) buttonUp(name);
+      else if (typeof setTimeout === 'function') setTimeout(() => buttonUp(name), h * 1000 / Math.max(0.1, S.debugSpeed));
+      return getState();
+    },
+    autoFire(on) { setAutoFire(on); return getState(); },
+    project(x, y, alt) { const p = CAM().project(num(x, 0), num(y, 405), num(alt, 0), {}); return { sx: p.sx, sy: p.sy, k: p.k, z: p.z, vis: p.vis }; },
+    sfxLog(n) { return sfxRecent(n == null ? 20 : n); },
+    chargeUltimate() { if (runOk('chargeUltimate') && R.ability) R.ability.charge = 1; return getState(); },
+    events(n) { const L = S.evLog || []; return L.slice(-Math.max(1, Math.floor(num(n, 20)))); },
     giveWeapon(id, level) {
       if (!runOk('giveWeapon')) return getState();
       if (!weaponDef(id)) { dbgWarn('giveWeapon: unknown weapon ' + id); return getState(); }
@@ -4883,7 +6040,25 @@ window.G = window.G || {};
     skipHandoff() { return requestSkip(); },
     skip() { return requestSkip(); },
     getState() { return getState(); },
+    // RESTYLE §6.4
+    buttonDown(name) { return buttonDown(name); },
+    buttonUp(name) { buttonUp(name); },
+    shake(amount) { if (R && !R.ended) addTrauma(num(amount, 0.3)); },
+    setAutoFire(on) { setAutoFire(on); },
+    getAutoFire() { return !!S.autoFire; },
+    setOcclusion(rects) { setOcclusion(rects); },
   };
+  function setAutoFire(on) { S.autoFire = !!on; }
+  function setOcclusion(rects) {
+    S.occl = [];
+    if (!Array.isArray(rects)) return;
+    for (let i = 0; i < rects.length && i < 8; i++) {
+      const r = rects[i];
+      if (!r) continue;
+      const x = num(r.x, NaN), y = num(r.y, NaN), w = num(r.w, num(r.width, NaN)), h = num(r.h, num(r.height, NaN));
+      if (isFinite(x) && isFinite(y) && w > 0 && h > 0) S.occl.push({ x, y, w, h });
+    }
+  }
   G.Game = Game;
   if (HAS_DOM) {
     try { Object.defineProperty(window, '__GAME_DEBUG', { value: DEBUG, writable: true, configurable: true }); } catch (err) { window.__GAME_DEBUG = DEBUG; }

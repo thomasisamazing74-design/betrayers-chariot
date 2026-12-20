@@ -128,7 +128,8 @@ window.G = window.G || {};
   const CACHE = new Map();
   const CC = { px: 0, tick: 0, evictT: -1e9, keepMs: 1500, built: 0, evicted: 0, log: null };
   let cacheWarned = 0;
-  function cacheBudget() { return isPhone() ? 3e6 : 6e6; }
+  // 12 M px desktop / 9 M px phone since the RESTYLE views (the derivation is at the view-sprite runtime below)
+  function cacheBudget() { return isPhone() ? 9e6 : 12e6; }
   function freeEntry(e) {
     CC.px -= e.px || 0;
     if (CC.px < 0) CC.px = 0;
@@ -1511,6 +1512,18 @@ window.G = window.G || {};
     if (!ctx) return;
     CC.tick = now();   // the cache's clock: entries drawn in the last 1.5 s are kept
     scrollX = +scrollX || 0; t = +t || 0;
+    if (weather && weather.cam && +weather.cam.W > 0) {   // RESTYLE: the third-person backdrop in screen space
+      ctx.save();
+      try { drawBackgroundCam(ctx, scrollX, t, biomeId, weather); } catch (err) {
+        if (BGV.warned++ < 3) console.warn('[art_world] drawBackground (cam) failed', err);
+        const cam = weather.cam, ov = +cam.overscan || 16, hz = +cam.horizonY || cam.H * 0.3;
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#5EC8FF'; ctx.fillRect(-ov, -ov, cam.W + 2 * ov, hz + ov + 1);
+        ctx.fillStyle = '#7ED957'; ctx.fillRect(-ov, hz, cam.W + 2 * ov, cam.H - hz + ov);
+      }
+      ctx.restore();
+      return;
+    }
     // the boss window that warms the next biome (below) waits while the game is paused (the hand-off card)
     if (t === BG.lastT && BG.lastWall) BG.bossT += CC.tick - BG.lastWall;
     BG.lastT = t; BG.lastWall = CC.tick;
@@ -1591,6 +1604,14 @@ window.G = window.G || {};
   ART.drawForeground = function (ctx, scrollX, t, biomeId, weather) {
     if (!ctx) return;
     scrollX = +scrollX || 0; t = +t || 0;
+    if (weather && weather.cam && +weather.cam.W > 0) {
+      ctx.save();
+      try { drawForegroundCam(ctx, scrollX, t, biomeId, weather); } catch (err) {
+        if (BGV.warned++ < 3) console.warn('[art_world] drawForeground (cam) failed', err);
+      }
+      ctx.restore();
+      return;
+    }
     const V = view();
     const x0 = -18, x1 = V.w + 18, yTop = V.top - 18;
     ctx.save();
@@ -3434,9 +3455,9 @@ window.G = window.G || {};
       const alt = altitudeOf(o, s, y);
       by = y - alt;
       const k = 1 - Math.min(0.55, alt / 420);
-      shadowEllipse(ctx, x, y, o.shR * sc * k, o.shR * sc * k * 0.32, 0.1 + 0.15 * k);
+      if (!VW.noShadow) shadowEllipse(ctx, x, y, o.shR * sc * k, o.shR * sc * k * 0.32, 0.1 + 0.15 * k);
     } else {
-      if (!o.noShadow) shadowEllipse(ctx, x + (o.shX || 0) * sc * facing, y, (o.shW || o.shR) * sc, o.shR * sc * 0.3, o.hover ? 0.18 : 0.25);
+      if (!o.noShadow && !VW.noShadow) shadowEllipse(ctx, x + (o.shX || 0) * sc * facing, y, (o.shW || o.shR) * sc, o.shR * sc * 0.3, o.hover ? 0.18 : 0.25);
       if (o.hover) by = y - o.hover * sc;
     }
     const fr = pickFrame(o, s, t, ph);
@@ -3460,7 +3481,7 @@ window.G = window.G || {};
       strips = 1 - vis;
       ctx.globalAlpha *= 0.15 + 0.85 * vis;
     }
-    const e = stackFrame(ctx, o, st, f, res, touched, statusTint(s), stormAlpha(x, y), +s.flash || 0, strips, t);
+    const e = stackFrame(ctx, o, st, f, res, touched, statusTint(s), VW.noShadow ? 0 : stormAlpha(x, y), +s.flash || 0, strips, t);
     if (o.live && e) o.live(ctx, e, s, t, ph);
     ctx.restore();
     if (blinkK >= 0) {
@@ -3504,16 +3525,1607 @@ window.G = window.G || {};
     });
   }
 
+  function drawEnemyViewed(ctx, id, x, y, s) {
+    let key = typeof id === 'string' ? id : (id && id.id) ? String(id.id) : String(id);
+    const stt = s.status || NO;
+    if (s.pig || s.pigged || active(stt.pig)) key = 'pig';
+    key = ALIAS[key] || key;
+    const view = s.view === 'back' ? 'back' : s.view === 'front' ? 'front' : 'side';
+    if (view !== 'side' && VD[key] && key.indexOf('__') !== 0) {
+      const touched = !!(s.touched || s.graveTouched || s.grave) && !VD[key].o.prop;
+      ctx.save(); ctx.translate(x, y);
+      drawEnemyView(ctx, key, s, view, touched);
+      ctx.restore();
+      return;
+    }
+    if (EN[key]) {   // props and events (roadblock, sirens, urns...) and the 'side' view: the side sprite at depth 1
+      const s2 = Object.assign({}, s, { depth: 1, alt: 0 });
+      if (view !== 'side' && !EN[key].prop && !EN[key].face) s2.facing = view === 'back' ? 1 : -1;
+      VW.noShadow = true;
+      try { drawEnemyImpl(ctx, key, x, y, s2); } finally { VW.noShadow = false; }
+      return;
+    }
+    ctx.save(); ctx.translate(x, y); fallbackView(ctx, key, s, view); ctx.restore();
+  }
+
   ART.drawEnemy = function (ctx, id, x, y, s) {
     if (!ctx) return;
     s = s || NO;
     x = +x || 0; y = +y || 0;
+    if (s.view) {   // RESTYLE D4: drawn at the ground point under core's projection; no y-derived depth, lift or shadow
+      try { drawEnemyViewed(ctx, id, x, y, s); } catch (err) {
+        VW.noShadow = false;
+        if (ENC.warned++ < 3) console.warn('[art_world] drawEnemy (view) failed for ' + id, err);
+        try { ctx.save(); ctx.translate(x, y); fallbackView(ctx, String(id), s, s.view); ctx.restore(); } catch (e2) { /* nothing more to try */ }
+      }
+      return;
+    }
     try { drawEnemyImpl(ctx, id, x, y, s); } catch (err) {
       if (ENC.warned++ < 3) console.warn('[art_world] drawEnemy failed for ' + id, err);
       ctx.fillStyle = '#5A5468'; ctx.beginPath(); circ(ctx, x, y - 12, 10); ctx.fill();
       ctx.fillStyle = TEAL; ctx.beginPath(); circ(ctx, x + 3, y - 14, 1.6); ctx.fill();
     }
   };
+
+  // ================================================================== RESTYLE P3: cartoon kit (RESTYLE §2.1)
+  // Flat base fill, one hard cel shadow (base darkened 22%, on the side away from the upper-left light), one white
+  // highlight blob at 55% alpha, and a thick round ink outline (#1A1020, 2.6 world units; bosses 3.2). No gradients
+  // on bodies. CK.far is the simplified far-sprite pass: silhouette, outline and eyes only.
+  const CT = { ink: '#1A1020', ow: 2.6, owBoss: 3.2, sd: 0.22, hi: 0.55, farK: 0.5, read: false };
+  function ct() {
+    if (!CT.read) {
+      const C = G.DATA && G.DATA.CARTOON;
+      if (C) {
+        if (typeof C.ink === 'string') CT.ink = C.ink;
+        if (+C.outline > 0) CT.ow = +C.outline;
+        if (+C.outlineBoss > 0) CT.owBoss = +C.outlineBoss;
+        if (C.shadowDarken != null) CT.sd = clamp(+C.shadowDarken || 0, 0, 1);
+        if (C.highlightAlpha != null) CT.hi = clamp(+C.highlightAlpha || 0, 0, 1);
+        if (+C.farSpriteK > 0) CT.farK = +C.farSpriteK;
+      }
+      CT.read = !!C;
+    }
+    return CT;
+  }
+  const CK = { far: false, ow: 2.6 };
+  function cdark(col, k) { return mix(col, '#000000', k == null ? ct().sd : k); }
+  // stroke the current path in cartoon ink (width w, default the sprite's outline width)
+  function cink(c, w) {
+    c.lineWidth = w == null ? CK.ow : w;
+    c.strokeStyle = ct().ink;
+    c.lineJoin = 'round'; c.lineCap = 'round';
+    c.stroke();
+  }
+  // one cel-shaded part: path(c) builds the path; o: {sd: shadow shift (0 = none), sx: its x share, shadow: colour,
+  // hi: [x, y, rx, ry, rot] highlight blob, ink: outline width (0 = none)}
+  function cel(c, path, base, o) {
+    o = o || NO;
+    c.beginPath(); path(c);
+    c.fillStyle = base; c.fill();
+    if (!CK.far && o.sd !== 0) {
+      const s = o.sd == null ? 2.2 : o.sd;
+      c.save(); c.clip();
+      c.fillStyle = o.shadow || cdark(base);
+      c.fillRect(-1e4, -1e4, 2e4, 2e4);
+      c.translate(-s * (o.sx == null ? 0.7 : o.sx), -s);
+      c.beginPath(); path(c);
+      c.fillStyle = base; c.fill();
+      c.restore();
+    }
+    if (!CK.far && o.hi) {
+      c.save(); c.beginPath(); path(c); c.clip();
+      c.fillStyle = 'rgba(255,255,255,' + ct().hi + ')';
+      c.beginPath(); ell(c, o.hi[0], o.hi[1], o.hi[2], o.hi[3] || o.hi[2], o.hi[4] || 0); c.fill();
+      c.restore();
+    }
+    if (o.ink !== 0) { c.beginPath(); path(c); cink(c, o.ink == null ? CK.ow : o.ink); }
+  }
+  // thin parts get a thinner outline (at most ~0.85 of their radius) so a bone or limb never drowns in ink
+  function thin(o, r) {
+    const w = Math.max(CK.ow * 0.4, Math.min(CK.ow, r * 0.85));
+    if (o && o.ink != null) return o;
+    if (w >= CK.ow) return o;
+    return Object.assign({}, o || NO, { ink: w });
+  }
+  const kC = (c, x, y, r, col, o) => cel(c, (q) => circ(q, x, y, r), col, thin(o, r));
+  const kE = (c, x, y, rx, ry, col, o, rot) => cel(c, (q) => ell(q, x, y, rx, ry, rot), col, thin(o, Math.min(rx, ry) * 1.3));
+  const kP = (c, pts, col, o) => cel(c, (q) => poly(q, pts), col, o);
+  const kB = (c, pts, col, o) => cel(c, (q) => spline(q, pts, true), col, o);
+  const kL = (c, x1, y1, x2, y2, r1, r2, col, o) => cel(c, (q) => capsule(q, x1, y1, x2, y2, r1, r2), col, thin(o, Math.min(r1, r2) * 1.2));
+  const kT = (c, pts, w, col, o) => cel(c, (q) => tube(q, pts, w), col, thin(o, Math.min.apply(null, w) * 1.2));
+  // a thin ink line (detail strokes: ribs, seams, mouths); skipped in the far pass unless keep
+  function kLine(c, pts, w, keep) {
+    if (CK.far && !keep) return;
+    c.beginPath(); c.moveTo(pts[0], pts[1]);
+    for (let i = 2; i < pts.length; i += 2) c.lineTo(pts[i], pts[i + 1]);
+    cink(c, w == null ? CK.ow * 0.5 : w);
+  }
+  // a big cartoon eye: white sclera, coloured iris, ink pupil and a glint. lx, ly: look direction (-1..1)
+  function kEye(c, x, y, r, iris, lx, ly, sq) {
+    const ry = r * (sq || 1.15);
+    c.beginPath(); ell(c, x, y, r, ry); c.fillStyle = '#FFFFFF'; c.fill(); cink(c, Math.max(0.7, CK.ow * 0.5));
+    const ir = r * 0.66, ix = x + (lx || 0) * r * 0.28, iy = y + (ly || 0) * ry * 0.28;
+    if (iris) { c.fillStyle = iris; c.beginPath(); circ(c, ix, iy, ir); c.fill(); }
+    c.fillStyle = ct().ink; c.beginPath(); circ(c, ix, iy, ir * (iris ? 0.48 : 0.7)); c.fill();
+    if (!CK.far) { c.fillStyle = '#FFFFFF'; c.beginPath(); circ(c, ix - ir * 0.32, iy - ir * 0.38, ir * 0.3); c.fill(); }
+  }
+  // an angry brow line over an eye
+  function kBrow(c, x1, y1, x2, y2, w) { c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); cink(c, w == null ? CK.ow * 0.9 : w); }
+  // a cartoon highlight blob only (for parts drawn without cel)
+  function kHi(c, x, y, rx, ry) { if (CK.far) return; c.fillStyle = 'rgba(255,255,255,' + ct().hi + ')'; c.beginPath(); ell(c, x, y, rx, ry); c.fill(); }
+  // gait for front and back views: per-side foot lift (0..1), a body bob and a swing (-1..1)
+  function gait(st, f, n) {
+    const mv = st === 'mv';
+    const p = mv ? f / Math.max(1, n) * TAU : 0;
+    return { p, a: mv ? Math.max(0, Math.sin(p)) : 0, b: mv ? Math.max(0, -Math.sin(p)) : 0, bob: mv ? Math.abs(Math.cos(p)) : 1, sw: mv ? Math.sin(p) : 0 };
+  }
+  // cartoon wings seen from the front or back: shoulder at (sx, sy) on side `side`, tip spread `span`, flap -1 (up)..1 (down)
+  function kWing(c, side, sx, sy, span, flap, col, tip, o) {
+    o = o || NO;
+    const ty = sy - span * 0.55 * (-flap) - span * 0.1;
+    const tx = sx + side * span * (1 - Math.abs(flap) * 0.18);
+    const n = o.feathers || 4;
+    const pts = [sx, sy - 3];
+    pts.push(lerp(sx, tx, 0.45), lerp(sy, ty, 0.6) - span * 0.12 * (o.arch == null ? 1 : o.arch));
+    pts.push(tx, ty);
+    // scalloped trailing edge back to the body
+    for (let i = 1; i <= n; i++) {
+      const u = i / n;
+      const bx = lerp(tx, sx + side * 2, u), by = lerp(ty, sy + 4, u) + span * 0.22 * Math.sin(u * Math.PI) + (i % 2 ? span * 0.08 : 0);
+      pts.push(bx, by);
+    }
+    cel(c, (q) => poly(q, pts), col, { sd: o.sd == null ? 2 : o.sd, sx: 0.4 * side });
+    if (tip && !CK.far) {
+      c.save(); c.beginPath(); poly(c, pts); c.clip();
+      c.fillStyle = tip; c.beginPath(); circ(c, tx, ty, span * 0.32); c.fill();
+      c.restore();
+      c.beginPath(); poly(c, pts); cink(c);
+    }
+    if (!CK.far) for (let i = 1; i < n; i++) {
+      const u = i / n;
+      kLine(c, [lerp(sx, tx, 0.25 + u * 0.15), lerp(sy, ty, 0.3) + 2, lerp(tx, sx + side * 2, u), lerp(ty, sy + 4, u) + span * 0.18 * Math.sin(u * Math.PI)], CK.ow * 0.4);
+    }
+  }
+  // a gallop for a quadruped seen from the front or back: lift per leg pair
+  function qGait(st, f, n) {
+    const mv = st === 'mv' || st === 'atk';
+    const p = mv ? f / Math.max(1, n) * TAU : 0;
+    return { l: mv ? Math.max(0, Math.sin(p)) : 0, r: mv ? Math.max(0, Math.sin(p + 2.2)) : 0, bob: mv ? Math.sin(p * 2) : 0, p };
+  }
+  // one leg seen from the front/back: hip (x, y) to the ground, lifted by `lift` (0..1); hoof or paw at the end
+  function qLeg(c, x, y, len, w, lift, col, foot, footCol, kink) {
+    const fy = -lift * len * 0.45, kx = x + (kink || 0) * w * 0.6;
+    const ky = lerp(y, fy, 0.5) - lift * len * 0.1;
+    kT(c, [x, y, kx, ky, x, fy], [w, w * 0.8, w * 0.7], col, { sd: w * 0.6, sx: 1 });
+    if (foot === 'hoof') kP(c, [x - w * 0.85, fy - w * 0.9, x + w * 0.85, fy - w * 0.9, x + w * 0.95, fy + w * 0.2, x - w * 0.95, fy + w * 0.2], footCol || '#2A2030', { sd: 0 });
+    else if (foot === 'paw') kE(c, x, fy - w * 0.2, w * 1.05, w * 0.6, footCol || col, { sd: 0 });
+  }
+
+  // ================================================================== RESTYLE P3: enemies in front and back views (RESTYLE §2.2)
+  // Each drawing is in world units with (0, 0) the ground point (flyers: the body centre), seen from in front (facing
+  // the camera, eyes always visible) or from behind (headgear and silhouette keys). Frames: mv (run / fly / walk cycle),
+  // tele (wind-up), atk (attack, 2 frames) and hurt.
+  const VD = Object.create(null);
+  function defView(id, o) {
+    o.states = o.states || { mv: 4, tele: 1, atk: 2, hurt: 1 };
+    o.base = 'mv';
+    o.fps = o.fps || { mv: 8 };
+    o.alias = o.alias || {};
+    const mk = (view) => {
+      const d = Object.assign({}, o);
+      d.id = id + ':' + view; d.view = view; d.vid = id;
+      d.bw = o.box[2] - o.box[0] + 12; d.bh = o.box[3] - o.box[1] + 12;
+      d.ax = -(o.box[0] - 6); d.ay = -(o.box[1] - 6);
+      d.top = o.top || -o.box[1];
+      d.draw = (c, st, f, n) => o.draw(c, view, st, f, n);
+      return d;
+    };
+    VD[id] = { o, front: mk('front'), back: mk('back') };
+    return o;
+  }
+  const BONEC = '#EFE6CC', BRONZE = '#E0A63A', TEALC = '#5CF2D6', MAGC = '#FF2E88';
+
+  // ------------------------------------------------------------------ spartos: a skeleton hoplite
+  defView('spartos', {
+    box: [-20, -48, 20, 3], head: [0, -40], shR: 11, fps: { mv: 12 },
+    draw(c, view, st, f, n) {
+      const g = gait(st, f, n), fr = view === 'front';
+      const by = -1.2 * g.bob + (st === 'hurt' ? 2 : 0);
+      // legs: bone shins with knee knobs and flat feet
+      for (const s of [-1, 1]) {
+        const lift = s < 0 ? g.a : g.b;
+        const hx = s * 3.4, fy = -lift * 6;
+        kL(c, hx, -13 + by, s * 4.2, fy - 1.2, 1.7, 1.4, BONEC, { sd: 0.9 });
+        kC(c, s * 3.9, -7 + by - lift * 2, 1.9, BONEC, { sd: 0.6 });
+        kE(c, s * 4.4, fy - 0.6, 2.8, 1.5, BONEC, { sd: 0 });
+      }
+      kE(c, 0, -13.5 + by, 5.4, 2.8, BONEC, { sd: 1 });
+      // shield and spear: their left arm carries the shield (screen right from the front, left from behind)
+      const sh = fr ? 1 : -1;
+      const atk = st === 'atk', tele = st === 'tele';
+      const spearUp = atk ? (f ? -4 : -18) : tele ? -16 : -10;
+      const spx = -sh * 9;
+      if (!fr) { // from behind the spear is beside the body, drawn first
+        kL(c, spx, -6 + by + spearUp * 0.2, spx, -44 + by + spearUp * 0.2, 0.9, 0.9, '#8A5A2E', { sd: 0 });
+        kP(c, [spx - 2.4, -44 + by + spearUp * 0.2, spx, -51 + by + spearUp * 0.2, spx + 2.4, -44 + by + spearUp * 0.2, spx, -41 + by + spearUp * 0.2], BRONZE, { sd: 0 });
+      }
+      // ribcage and spine
+      if (fr) {
+        kB(c, [-6, -25 + by, 0, -27 + by, 6, -25 + by, 5, -17 + by, 0, -15 + by, -5, -17 + by], BONEC, { sd: 1.4, hi: [-2.5, -24 + by, 2, 1.4] });
+        c.fillStyle = 'rgba(26,16,32,0.75)';
+        c.beginPath(); ell(c, -2.3, -20.5 + by, 1.4, 3.4); ell(c, 2.3, -20.5 + by, 1.4, 3.4); c.fill();
+        kLine(c, [0, -26 + by, 0, -15.5 + by], CK.ow * 0.45);
+      } else {
+        kB(c, [-6, -25 + by, 0, -26.5 + by, 6, -25 + by, 5, -17 + by, 0, -15.5 + by, -5, -17 + by], BONEC, { sd: 1.2 });
+        for (let i = 0; i < 4; i++) kLine(c, [-4.6 + i * 0.4, -23.5 + i * 2.2 + by, 4.6 - i * 0.4, -23.5 + i * 2.2 + by], CK.ow * 0.4);
+        kL(c, 0, -26 + by, 0, -14 + by, 1.3, 1.3, BONEC, { sd: 0 });
+      }
+      // arms
+      const sw = g.sw * 2.5;
+      const handS = [sh * 8.6, -15 + by - sw];
+      const handW = [-sh * 8.4, -16 + by + sw + spearUp * 0.35];
+      kL(c, sh * 5.6, -24 + by, handS[0], handS[1], 1.3, 1.1, BONEC, { sd: 0 });
+      kL(c, -sh * 5.6, -24 + by, handW[0], handW[1], 1.3, 1.1, BONEC, { sd: 0 });
+      // spear in front (from the front view), tip up; on the attack it is thrust down at the camera
+      if (fr) {
+        const tx = spx, ty0 = handW[1] + 8, ty1 = handW[1] - 24;
+        if (atk && f) {
+          kL(c, tx, ty0 - 6, tx + 3, ty0 - 2, 1.1, 1.1, '#8A5A2E', { sd: 0 });
+          kP(c, [tx + 0.5, ty0 - 1, tx + 6, ty0 + 1, tx + 2.6, ty0 + 6.5], BRONZE, { sd: 0 });
+        } else {
+          kL(c, tx, ty0, tx, ty1, 0.95, 0.95, '#8A5A2E', { sd: 0 });
+          kP(c, [tx - 2.5, ty1, tx, ty1 - 7.5, tx + 2.5, ty1, tx, ty1 + 2.5], BRONZE, { sd: 0, hi: [tx - 0.8, ty1 - 2.6, 0.7, 2] });
+        }
+        kC(c, handW[0], handW[1], 1.6, BONEC, { sd: 0 });
+      }
+      // the shield (hoplon): bronze face with a lambda from the front, the wooden inside and strap from behind
+      const sx = sh * 9.5, sy = -18 + by - sw * 0.5 + (st === 'hurt' ? -3 : 0);
+      if (fr) {
+        kC(c, sx, sy, 8.6, BRONZE, { sd: 2, hi: [sx - 3, sy - 3.4, 2.6, 1.8] });
+        c.beginPath(); circ(c, sx, sy, 6.4); cink(c, CK.ow * 0.4);
+        if (!CK.far) { c.beginPath(); c.moveTo(sx - 3.4, sy + 3.4); c.lineTo(sx, sy - 3.8); c.lineTo(sx + 3.4, sy + 3.4); cink(c, CK.ow * 0.85); c.strokeStyle = MAGC; c.lineWidth = CK.ow * 0.45; c.stroke(); }
+      } else {
+        kC(c, sx, sy, 8.6, '#A86A34', { sd: 2 });
+        kL(c, sx - 4, sy, sx + 4, sy, 1.1, 1.1, '#5A3A22', { sd: 0 });
+        kC(c, handS[0] * 0.98, handS[1] + 1, 1.5, BONEC, { sd: 0 });
+      }
+      // skull and Corinthian helmet; a tall red crest runs front to back
+      const hy = -33 + by;
+      kE(c, 0, hy - 6.5, 1.9, 6, '#E8453C', { sd: 0.8, sx: 1 });
+      if (fr) {
+        kE(c, 0, hy + 4.8, 4.2, 2.6, BONEC, { sd: 0.8 });                 // jaw
+        kB(c, [-7, hy - 2, -6.4, hy - 7.6, 0, hy - 9.4, 6.4, hy - 7.6, 7, hy - 2, 6.2, hy + 4.4, 3, hy + 4.8, 2.4, hy + 0.6, -2.4, hy + 0.6, -3, hy + 4.8, -6.2, hy + 4.4], BRONZE, { sd: 1.6, hi: [-3.4, hy - 6, 2.2, 1.2] });
+        // the T-shaped face opening shows the skull: bone with big teal-lit eyes
+        c.fillStyle = BONEC; c.beginPath(); poly(c, [-5, hy - 2.6, 5, hy - 2.6, 5, hy + 0.4, 2.2, hy + 0.4, 2.2, hy + 4.6, -2.2, hy + 4.6, -2.2, hy + 0.4, -5, hy + 0.4]); c.fill(); cink(c, CK.ow * 0.5);
+        kEye(c, -2.5, hy - 1.1, 1.9, TEALC, 0, 0.2, 0.9); kEye(c, 2.5, hy - 1.1, 1.9, TEALC, 0, 0.2, 0.9);
+        if (!CK.far) { c.fillStyle = ct().ink; c.fillRect(-1.8, hy + 3, 3.6, 0.8); }
+      } else {
+        kB(c, [-7, hy, -6.6, hy - 7.6, 0, hy - 9.4, 6.6, hy - 7.6, 7, hy, 7.6, hy + 4.4, 0, hy + 3.4, -7.6, hy + 4.4], BRONZE, { sd: 1.8, hi: [-3.4, hy - 6, 2.2, 1.2] });
+        kLine(c, [-6, hy + 1.6, 6, hy + 1.6], CK.ow * 0.4);
+      }
+      kE(c, 0, hy - 10.4, 1.4, 1.2, '#B8302A', { sd: 0, ink: CK.ow * 0.4 });
+    },
+  });
+
+  // ------------------------------------------------------------------ vrykolakas: the Restless Dead (shambling)
+  defView('vrykolakas', {
+    box: [-16, -40, 16, 3], head: [0, -33], shR: 10, fps: { mv: 6 },
+    draw(c, view, st, f, n) {
+      const g = gait(st, f, n), fr = view === 'front';
+      const skin = '#8FB878', cloth = '#C9BFA2';
+      const sway = g.sw * 0.09 + (st === 'hurt' ? -0.2 : 0);
+      for (const s of [-1, 1]) {
+        const lift = s < 0 ? g.a : g.b;
+        kL(c, s * 3, -12, s * 3.6, -lift * 4 - 1, 1.9, 1.7, skin, { sd: 0.8 });
+        kE(c, s * 3.8, -lift * 4 - 0.6, 2.6, 1.5, '#5E7A50', { sd: 0 });
+      }
+      c.save(); c.translate(0, -12); c.rotate(sway); c.translate(0, 12);
+      // ragged tunic
+      const tun = [-6, -24, 0, -25.5, 6, -24, 7, -15, 5.4, -11, 3.6, -13, 2, -10.4, 0, -12.6, -2, -10.2, -4, -12.8, -6, -10.6, -7, -15];
+      kP(c, tun, cloth, { sd: 1.8, hi: [-3, -21, 1.8, 2.6] });
+      if (!fr) kLine(c, [-1, -22, 1, -18, -0.6, -15], CK.ow * 0.45);
+      // arms: reaching toward the camera from the front, hanging and swinging from behind
+      if (fr) {
+        const r = st === 'atk' ? 3 : 0;
+        for (const s of [-1, 1]) {
+          const hx = s * (6.5 - r * 0.6), hy = -15 + s * g.sw * 1.5 + r;
+          kL(c, s * 5.4, -22.5, hx, hy, 1.9, 1.7, skin, { sd: 0.8 });
+          kB(c, [hx - 2.6, hy - 1, hx, hy - 2.4, hx + 2.6, hy - 1, hx + 2, hy + 2.6, hx - 2, hy + 2.6], skin, { sd: 0.9 });
+          kLine(c, [hx - 1, hy + 1.8, hx - 1, hy + 3.2], CK.ow * 0.4); kLine(c, [hx + 1, hy + 1.8, hx + 1, hy + 3.2], CK.ow * 0.4);
+        }
+      } else {
+        for (const s of [-1, 1]) kL(c, s * 5.6, -22.5, s * 7.4, -13 + s * g.sw * 1.5, 1.8, 1.6, skin, { sd: 0.8 });
+      }
+      // head: lolling, with lank hair; from the front a coin for the ferryman in the mouth and one teal eye
+      const hy = -30;
+      kC(c, 0.6, hy, 6.4, skin, { sd: 1.6, hi: [-2, hy - 3, 1.8, 1.3] });
+      if (fr) {
+        kEye(c, -2.4, hy - 0.6, 2.1, TEALC, 0.2, 0.3);
+        kEye(c, 2.8, hy - 0.2, 1.6, TEALC, -0.2, 0.3);
+        kBrow(c, 1.2, hy - 3.6, 4.6, hy - 2.6, CK.ow * 0.6);
+        kE(c, 0.4, hy + 3.4, 1.6, 1.2, '#FFD54A', { sd: 0, ink: CK.ow * 0.4 });
+        kP(c, [-6, hy - 1, -5, hy - 6.4, 0, hy - 7.6, 5.4, hy - 6, 6.6, hy - 2, 4, hy - 4.6, 1, hy - 4.4, -3, hy - 4.6], '#4A4038', { sd: 0 });
+      } else {
+        kP(c, [-6.6, hy + 2, -6, hy - 5.6, 0, hy - 7.6, 6, hy - 5.6, 7, hy + 2, 4, hy + 4.4, 2, hy + 2.4, -1, hy + 4.6, -4, hy + 2.6], '#4A4038', { sd: 1.2 });
+      }
+      c.restore();
+    },
+  });
+
+  // ------------------------------------------------------------------ harpy (flyer: origin at the body centre)
+  defView('harpy', {
+    box: [-34, -30, 34, 22], head: [0, -14], shR: 11, flyer: true, fps: { mv: 9 },
+    draw(c, view, st, f, n) {
+      const fr = view === 'front';
+      const flaps = [-1, -0.2, 0.8, 0.1];
+      let flap = st === 'mv' ? flaps[f % 4] : st === 'tele' ? -1 : st === 'atk' ? -0.6 : 0.4;
+      const wing = fr ? '#6A5A8C' : '#4E406E', tip = '#2E2448';
+      for (const s of [-1, 1]) kWing(c, s, s * 3.5, -6, 28, flap, wing, tip, { feathers: 5 });
+      // talons: dangling, or thrust at the camera in the dive
+      const big = st === 'atk' ? 1.5 : 1;
+      for (const s of [-1, 1]) {
+        kL(c, s * 2.6, 2, s * 3.6, 9 * big, 1.1, 0.9, '#D9B44A', { sd: 0 });
+        for (const d of [-1, 0, 1]) kLine(c, [s * 3.6, 9 * big, s * 3.6 + d * 1.6, 11.4 * big], CK.ow * 0.55, true);
+      }
+      // feathered body
+      kB(c, [-5.4, -8, 0, -11, 5.4, -8, 5, 2, 0, 6.6, -5, 2], fr ? '#B6AFC4' : '#8C8794', { sd: 1.6, hi: [-2, -5, 1.5, 2.4] });
+      if (!fr) kP(c, [-4, 3, 0, 12, 4, 3], '#4E406E', { sd: 0 });
+      const hy = -14;
+      // wild hair around the head
+      kB(c, [-8.6, hy + 3, -9, hy - 4, -4, hy - 9.6, 3, hy - 10, 8.8, hy - 5, 8.4, hy + 4, 5, hy + 1, 0, hy + 6.4, -5, hy + 1], '#2A2236', { sd: 1.2 });
+      if (fr) {
+        kC(c, 0, hy, 5.4, '#E8B9A0', { sd: 1.2, hi: [-2, hy - 2.4, 1.4, 1] });
+        kEye(c, -2.1, hy - 0.4, 1.9, TEALC, 0, 0.3);
+        kEye(c, 2.1, hy - 0.4, 1.9, TEALC, 0, 0.3);
+        kBrow(c, -4, hy - 3.6, -0.8, hy - 2.4); kBrow(c, 4, hy - 3.6, 0.8, hy - 2.4);
+        if (!CK.far) { c.beginPath(); c.moveTo(-1.8, hy + 3); c.quadraticCurveTo(0, hy + (st === 'atk' ? 5.4 : 2.2), 1.8, hy + 3); cink(c, CK.ow * 0.45); }
+      }
+    },
+  });
+
+  // ------------------------------------------------------------------ monokeros: the unicorn charger
+  defView('monokeros', {
+    box: [-20, -74, 20, 3], head: [0, -60], shR: 22, fps: { mv: 10 },
+    alias: { charge: 'atk', paw: 'tele', aim: 'tele', idle: 'tele' },
+    draw(c, view, st, f, n) {
+      const g = qGait(st, f, n), fr = view === 'front';
+      const coat = '#EDE6FA', mane = '#9A7ADB', hoofC = '#3A2E48';
+      const dip = st === 'atk' ? 6 : st === 'tele' ? 3 : 0, bob = g.bob * 1.4;
+      const bodyY = -30 + bob;
+      if (fr) {
+        // hind legs behind the chest, then the chest, the forelegs and the head with its horn
+        for (const s of [-1, 1]) qLeg(c, s * 6, bodyY + 4, 25 + bob, 2.3, s < 0 ? g.r : g.l, cdark(coat, 0.12), 'hoof', hoofC);
+        kE(c, 0, bodyY, 11.5, 12, coat, { sd: 2.6, hi: [-4, bodyY - 5, 3, 2.4] });
+        for (const s of [-1, 1]) qLeg(c, s * 7, bodyY + 6, 25 + bob, 2.8, st === 'tele' ? (s < 0 ? 0.9 : 0) : (s < 0 ? g.l : g.r), coat, 'hoof', hoofC);
+        const hy = bodyY - 17 + dip;
+        kB(c, [-5.5, hy - 6, 0, hy - 9, 5.5, hy - 6, 6, hy + 6, 0, hy + 14, -6, hy + 6], coat, { sd: 2, hi: [-2.6, hy - 3, 1.6, 2.6] });
+        kE(c, 0, hy + 10, 4.6, 3.6, '#F7CFE4', { sd: 0.8 });
+        if (!CK.far) { c.fillStyle = ct().ink; c.beginPath(); circ(c, -1.6, hy + 10.4, 0.8); circ(c, 1.6, hy + 10.4, 0.8); c.fill(); }
+        for (const s of [-1, 1]) kP(c, [s * 3.4, hy - 6.4, s * 6.4, hy - 13, s * 6.6, hy - 5.4], coat, { sd: 0 });
+        kEye(c, -3.2, hy + 0.6, 2.2, TEALC, 0.3, 0.2); kEye(c, 3.2, hy + 0.6, 2.2, TEALC, -0.3, 0.2);
+        kBrow(c, -5.2, hy - 2.6, -1.2, hy - 1.2); kBrow(c, 5.2, hy - 2.6, 1.2, hy - 1.2);
+        kB(c, [-3, hy - 7, 0, hy - 12, 3, hy - 7, 1.2, hy - 4, -1.2, hy - 4], mane, { sd: 1 });
+        // the horn: long, spiralled, aimed at the camera when charging
+        const hl = st === 'atk' ? 9 : 15;
+        kP(c, [-1.9, hy - 7.5, 0, hy - 7.5 - hl, 1.9, hy - 7.5], TEALC, { sd: 0.8, hi: [-0.4, hy - 10, 0.5, 2] });
+        if (!CK.far) for (let i = 1; i < 4; i++) kLine(c, [-1.9 * (1 - i / 4), hy - 7.5 - hl * i / 4 + 1, 1.9 * (1 - i / 4), hy - 7.5 - hl * i / 4 - 0.6], CK.ow * 0.35);
+      } else {
+        // from behind: ears and mane peek over the rump; the tail streams back
+        const hy = bodyY - 18 + dip * 0.5;
+        kE(c, 0, hy, 5, 5.6, coat, { sd: 1.2 });
+        for (const s of [-1, 1]) kP(c, [s * 1.8, hy - 4, s * 4.6, hy - 10, s * 5.2, hy - 2.6], coat, { sd: 0 });
+        kP(c, [-1.4, hy - 6, 0, hy - 18, 1.4, hy - 6], TEALC, { sd: 0 });
+        kB(c, [-3.6, hy - 4, 3.6, hy - 4, 4.4, hy + 9, -4.4, hy + 9], mane, { sd: 1 });
+        for (const s of [-1, 1]) qLeg(c, s * 5.5, bodyY + 3, 24 + bob, 2.2, s < 0 ? g.l : g.r, cdark(coat, 0.12), 'hoof', hoofC);
+        kB(c, [-12, bodyY - 1, -8, bodyY - 11, 0, bodyY - 9, 8, bodyY - 11, 12, bodyY - 1, 9, bodyY + 10, 0, bodyY + 8, -9, bodyY + 10], coat, { sd: 2.6, hi: [-6, bodyY - 6, 2.6, 2] });
+        kLine(c, [0, bodyY - 6, 0, bodyY + 7], CK.ow * 0.5);
+        for (const s of [-1, 1]) qLeg(c, s * 7.4, bodyY + 6, 25 + bob, 3, s < 0 ? g.r : g.l, coat, 'hoof', hoofC);
+        const tw = Math.sin(g.p * 2) * 3;
+        kT(c, [0, bodyY - 8, tw, bodyY - 2, -tw * 0.6, bodyY + 8, tw * 0.5, bodyY + 14], [2.6, 3.4, 3, 1.6], mane, { sd: 1, sx: 1 });
+      }
+    },
+  });
+
+  // ------------------------------------------------------------------ centaur raider: an undead centaur archer
+  defView('centaur', {
+    box: [-22, -70, 22, 3], head: [0, -60], shR: 19, fps: { mv: 10 },
+    alias: { aim: 'tele', shoot: 'atk', dodge: 'hurt' },
+    draw(c, view, st, f, n) {
+      const g = qGait(st === 'atk' ? 'tele' : st, f, n), fr = view === 'front';
+      const horse = '#B0805A', skin = '#A6C48C', cuir = '#8A6A44', hoofC = '#3A2A20';
+      const bob = g.bob * 1.2, bodyY = -24 + bob;
+      // horse body
+      if (fr) {
+        for (const s of [-1, 1]) qLeg(c, s * 5.5, bodyY + 4, 20 + bob, 2.2, s < 0 ? g.r : g.l, cdark(horse, 0.12), 'hoof', hoofC);
+        kE(c, 0, bodyY, 10.5, 10, horse, { sd: 2.4, hi: [-4, bodyY - 4, 2.6, 2] });
+        for (const s of [-1, 1]) qLeg(c, s * 6.5, bodyY + 5, 20 + bob, 2.6, s < 0 ? g.l : g.r, horse, 'hoof', hoofC);
+      } else {
+        for (const s of [-1, 1]) qLeg(c, s * 5, bodyY + 3, 19 + bob, 2.1, s < 0 ? g.l : g.r, cdark(horse, 0.12), 'hoof', hoofC);
+        kB(c, [-11, bodyY, -8, bodyY - 9, 0, bodyY - 8, 8, bodyY - 9, 11, bodyY, 8, bodyY + 9, 0, bodyY + 7, -8, bodyY + 9], horse, { sd: 2.4, hi: [-5.5, bodyY - 5, 2.4, 1.8] });
+        kLine(c, [0, bodyY - 4, 0, bodyY + 6], CK.ow * 0.5);
+        for (const s of [-1, 1]) qLeg(c, s * 7, bodyY + 5, 20 + bob, 2.7, s < 0 ? g.r : g.l, horse, 'hoof', hoofC);
+        const tw = Math.sin(g.p * 2) * 2.5;
+        kT(c, [0, bodyY - 7, tw, bodyY - 1, -tw, bodyY + 7, tw * 0.4, bodyY + 12], [2.2, 3, 2.6, 1.4], '#3A2A20', { sd: 0.8 });
+      }
+      // human torso rising from the withers
+      const ty = bodyY - 9, lean = st === 'hurt' ? -0.15 : 0;
+      c.save(); c.translate(0, ty); c.rotate(lean);
+      const aim = st === 'tele' || st === 'atk';
+      if (!fr) { // quiver on the back
+        kP(c, [3.4, -21, 7.4, -19, 4.6, -4, 0.8, -6], '#7A4A2A', { sd: 1 });
+        for (let i = 0; i < 3; i++) kL(c, 4 + i * 1.3, -20.6 + i * 0.6, 5.4 + i * 1.6, -25 + i * 0.3, 0.5, 0.5, '#E8453C', { sd: 0, ink: CK.ow * 0.4 });
+      }
+      kB(c, [-6.4, -16, 0, -18, 6.4, -16, 5.2, -2, 0, 0, -5.2, -2], fr ? cuir : skin, { sd: 1.6, hi: [-2.6, -14, 1.6, 2.2] });
+      if (fr) { kLine(c, [-4.6, -9, 4.6, -9], CK.ow * 0.4); kLine(c, [0, -16, 0, -2], CK.ow * 0.4); }
+      else kL(c, -4, -15, 5, -3, 0.9, 0.9, '#7A4A2A', { sd: 0, ink: CK.ow * 0.4 });
+      // bow arm: held out to the side, drawn on the wind-up
+      const bx = fr ? -11 : 11, pull = aim ? (st === 'atk' && f ? 0 : 1) : 0;
+      kL(c, fr ? -5 : 5, -15, bx, -14 - pull * 2, 1.5, 1.3, skin, { sd: 0 });
+      kL(c, fr ? 5 : -5, -15, fr ? 6.5 - pull * 7 : -6.5 + pull * 7, -12 - pull * 2, 1.5, 1.3, skin, { sd: 0 });
+      c.beginPath(); c.moveTo(bx, -26 - pull * 2); c.quadraticCurveTo(bx + (fr ? -4 : 4), -14 - pull * 2, bx, -2 - pull * 2); cink(c, CK.ow * 0.9);
+      c.strokeStyle = '#8A5A2E'; c.lineWidth = CK.ow * 0.45; c.stroke();
+      c.beginPath(); c.moveTo(bx, -26 - pull * 2); c.lineTo(fr ? 6.5 - pull * 7 : -6.5 + pull * 7, -12 - pull * 2); c.lineTo(bx, -2 - pull * 2);
+      c.lineWidth = 0.5; c.strokeStyle = ct().ink; c.stroke();
+      // head
+      const hy = -23;
+      kC(c, 0, hy, 5.4, skin, { sd: 1.4, hi: [-2, hy - 2.4, 1.4, 1] });
+      if (fr) {
+        kB(c, [-4.6, hy + 1.6, 4.6, hy + 1.6, 3, hy + 7.4, 0, hy + 9, -3, hy + 7.4], '#2A2026', { sd: 0 });
+        kEye(c, -2, hy - 1, 1.8, TEALC, 0, 0.2); kEye(c, 2, hy - 1, 1.8, TEALC, 0, 0.2);
+        kBrow(c, -3.8, hy - 3.6, -0.6, hy - 2.6); kBrow(c, 3.8, hy - 3.6, 0.6, hy - 2.6);
+        kP(c, [-5.6, hy - 2, -4, hy - 6.6, 0, hy - 5.4, 4, hy - 6.6, 5.6, hy - 2, 0, hy - 4], '#2A2026', { sd: 0 });
+      } else {
+        kB(c, [-5.6, hy + 2, -5, hy - 5, 0, hy - 6.4, 5, hy - 5, 5.6, hy + 2, 0, hy + 4], '#2A2026', { sd: 1 });
+      }
+      // a laurel of bronze leaves
+      if (!CK.far) for (let i = -2; i <= 2; i++) kE(c, i * 2.3, hy - 4.6 - (2 - Math.abs(i)) * 0.5, 1.1, 0.7, BRONZE, { sd: 0, ink: CK.ow * 0.35 }, i * 0.4);
+      c.restore();
+    },
+  });
+
+  // ------------------------------------------------------------------ hellhound
+  defView('hellhound', {
+    box: [-16, -40, 16, 3], head: [0, -28], shR: 14, fps: { mv: 12 },
+    alias: { crouch: 'tele', lunge: 'atk', pounce: 'atk', leap: 'atk' },
+    draw(c, view, st, f, n) {
+      const g = qGait(st, f, n), fr = view === 'front';
+      const fur = '#4A3A66', dark = '#2E2444';
+      const crouch = st === 'tele' ? 4 : 0, leap = st === 'atk' ? (f ? 3 : 6) : 0;
+      const bodyY = -15 + g.bob * 1.2 + crouch - leap;
+      if (fr) {
+        for (const s of [-1, 1]) qLeg(c, s * 4.6, bodyY + 3, 12 + crouch * -1, 2, s < 0 ? g.r : g.l, dark, 'paw', dark);
+        kE(c, 0, bodyY, 8.4, 7, fur, { sd: 2, hi: [-3, bodyY - 3, 2, 1.4] });
+        const fl = st === 'atk' ? 0.8 : 0;
+        for (const s of [-1, 1]) qLeg(c, s * 6, bodyY + 3, 12 - crouch + leap * 0.5, 2.4, fl || (s < 0 ? g.l : g.r), fur, 'paw', fur, s);
+        // the big head with a gaping jaw, teal eyes and a gold collar
+        const hy = bodyY - 8 + crouch * 0.5;
+        kE(c, 0, hy + 4.4, 7.6, 1.8, BRONZE, { sd: 0 });
+        for (const s of [-1, 1]) kP(c, [s * 3, hy - 5, s * 7.4, hy - 12, s * 7, hy - 2.4], dark, { sd: 0 });
+        kB(c, [-7.4, hy - 2, -4.6, hy - 6.6, 0, hy - 7.4, 4.6, hy - 6.6, 7.4, hy - 2, 5, hy + 4, 0, hy + 5.4, -5, hy + 4], fur, { sd: 1.6, hi: [-3, hy - 4, 1.6, 1] });
+        const open = st === 'atk' ? 4.6 : st === 'tele' ? 1.6 : 2.2;
+        kB(c, [-4, hy + 1.4, 4, hy + 1.4, 3, hy + 2.6 + open, 0, hy + 3.4 + open, -3, hy + 2.6 + open], MAGC, { sd: 0 });
+        if (!CK.far) { c.fillStyle = '#FFFFFF'; c.beginPath(); for (const s of [-1, 1]) poly(c, [s * 3.6, hy + 1.4, s * 2.4, hy + 1.4, s * 3, hy + 3.4]); c.fill(); }
+        kE(c, 0, hy - 0.6, 2.4, 1.6, dark, { sd: 0 });
+        kEye(c, -3.4, hy - 3, 1.8, TEALC, 0.2, 0.2); kEye(c, 3.4, hy - 3, 1.8, TEALC, -0.2, 0.2);
+        kBrow(c, -5.4, hy - 5.4, -1.8, hy - 4); kBrow(c, 5.4, hy - 5.4, 1.8, hy - 4);
+      } else {
+        const hy = bodyY - 7;
+        kE(c, 0, hy, 5.4, 4.6, fur, { sd: 1 });
+        for (const s of [-1, 1]) kP(c, [s * 2.4, hy - 3, s * 6, hy - 9, s * 5.6, hy - 0.6], dark, { sd: 0 });
+        kE(c, 0, hy + 3.4, 5.8, 1.6, BRONZE, { sd: 0 });
+        for (const s of [-1, 1]) qLeg(c, s * 4.4, bodyY + 2, 12 - crouch, 2, s < 0 ? g.l : g.r, dark, 'paw', dark);
+        kB(c, [-8.6, bodyY, -6, bodyY - 6.6, 0, bodyY - 5.6, 6, bodyY - 6.6, 8.6, bodyY, 6, bodyY + 6, -6, bodyY + 6], fur, { sd: 2, hi: [-4, bodyY - 3.6, 1.8, 1.2] });
+        for (const s of [-1, 1]) qLeg(c, s * 5.6, bodyY + 3, 12 - crouch, 2.5, s < 0 ? g.r : g.l, fur, 'paw', fur);
+        // the tail ends in a teal flame
+        const tw = Math.sin(g.p * 2) * 2.4;
+        kT(c, [0, bodyY - 4, tw, bodyY - 9, -tw * 0.5, bodyY - 14], [1.6, 1.4, 1.2], fur, { sd: 0 });
+        kB(c, [-tw * 0.5 - 2.4, bodyY - 13, -tw * 0.5, bodyY - 20 - Math.abs(tw), -tw * 0.5 + 2.4, bodyY - 13, -tw * 0.5, bodyY - 11], TEALC, { sd: 0 });
+      }
+    },
+  });
+
+  // ------------------------------------------------------------------ gorgon sister (flyer): golden wings, serpent hair
+  defView('gorgon', {
+    box: [-34, -34, 34, 28], head: [0, -20], shR: 15, flyer: true, fps: { mv: 7 },
+    alias: { gaze: 'atk', fire: 'atk', stare: 'atk', hover: 'mv', aim: 'tele', open: 'tele', cone: 'tele' },
+    draw(c, view, st, f, n) {
+      const fr = view === 'front';
+      const flaps = [-0.8, 0, 0.7, 0];
+      const flap = st === 'mv' ? flaps[f % 4] : st === 'tele' ? -0.9 : st === 'atk' ? -0.5 : 0.3;
+      for (const s of [-1, 1]) kWing(c, s, s * 4, -10, 28, flap, '#F2B83A', '#C98A1E', { feathers: 4 });
+      const body = '#6FAE5A', scale = '#4E8A44';
+      // serpent tail coiling below
+      const sw = st === 'mv' ? Math.sin(f / n * TAU) * 3 : 0;
+      kT(c, [0, 0, -4 + sw, 8, 4 - sw, 15, -1 + sw, 22, 3, 26], [5, 4.4, 3.4, 2.2, 1], body, { sd: 1.6, sx: 1 });
+      if (!CK.far) for (let i = 0; i < 4; i++) kLine(c, [-2 + (i % 2 ? sw : -sw) * 0.5, 4 + i * 5.4, 2 + (i % 2 ? sw : -sw) * 0.5, 4 + i * 5.4], CK.ow * 0.35);
+      kB(c, [-6, -12, 0, -14, 6, -12, 6.4, -2, 4, 3, -4, 3, -6.4, -2], fr ? body : scale, { sd: 1.6, hi: [-2.6, -9, 1.6, 2.2] });
+      if (fr) kB(c, [-4, -11, 4, -11, 3, -4, -3, -4], BRONZE, { sd: 0.8 });
+      const hy = -20;
+      // writhing snakes for hair, each with a tiny head
+      const sn = 7;
+      for (let i = 0; i < sn; i++) {
+        const a = -Math.PI / 2 + (i - (sn - 1) / 2) * 0.42;
+        const w = Math.sin((st === 'mv' ? f / n * TAU : 0) + i * 1.3) * 0.25;
+        const L = 9 + (i % 2) * 2;
+        const x0 = Math.cos(a) * 4, y0 = hy + Math.sin(a) * 4;
+        const x1 = Math.cos(a + w) * L, y1 = hy + Math.sin(a + w) * L;
+        kT(c, [x0, y0, (x0 + x1) / 2 + Math.cos(a + 1.6) * 1.6, (y0 + y1) / 2 + Math.sin(a + 1.6) * 1.6, x1, y1], [1.5, 1.3, 1.1], '#3E7A3A', { sd: 0, ink: CK.ow * 0.55 });
+        kE(c, x1, y1, 1.8, 1.4, '#3E7A3A', { sd: 0, ink: CK.ow * 0.5 }, a);
+      }
+      if (fr) {
+        kC(c, 0, hy, 5.6, body, { sd: 1.4, hi: [-2.2, hy - 2.4, 1.4, 1] });
+        const glow = st === 'atk' ? '#FFE45E' : TEALC;
+        kEye(c, -2.3, hy - 0.6, st === 'atk' ? 2.4 : 2, glow, 0, 0.2);
+        kEye(c, 2.3, hy - 0.6, st === 'atk' ? 2.4 : 2, glow, 0, 0.2);
+        kBrow(c, -4.4, hy - 3.8, -1, hy - 2.8); kBrow(c, 4.4, hy - 3.8, 1, hy - 2.8);
+        // boar tusks
+        for (const s of [-1, 1]) kP(c, [s * 1.4, hy + 2.6, s * 2.8, hy + 2.6, s * 2.6, hy + 5.4], '#FFFFFF', { sd: 0, ink: CK.ow * 0.4 });
+        if (st === 'atk' && !CK.far) { // the petrifying gaze: rays at the camera
+          c.strokeStyle = 'rgba(255,228,94,0.85)'; c.lineWidth = 0.9;
+          c.beginPath(); for (let i = 0; i < 6; i++) { const a = i * TAU / 6 + f; c.moveTo(Math.cos(a) * 3, hy + Math.sin(a) * 3); c.lineTo(Math.cos(a) * 8, hy + Math.sin(a) * 8); } c.stroke();
+        }
+      } else {
+        kC(c, 0, hy, 5.6, '#3E7A3A', { sd: 1.4 });
+      }
+    },
+  });
+
+  // ------------------------------------------------------------------ pegasos: a dark winged horse with a bone rider
+  defView('pegasos', {
+    box: [-40, -56, 40, 24], head: [0, -44], shR: 19, flyer: true, fps: { mv: 8 },
+    alias: { aim: 'tele', path: 'tele', windup: 'tele', swoop: 'atk', dive: 'atk', charge: 'atk', throw: 'atk', lance: 'atk' },
+    draw(c, view, st, f, n) {
+      const fr = view === 'front';
+      const coat = '#4A3E66', wing = '#5A4E80', tips = '#F2ECD8', mane = '#F2ECD8';
+      const flaps = [-1, -0.2, 0.8, 0.1];
+      const flap = st === 'mv' ? flaps[f % 4] : st === 'tele' ? -0.8 : st === 'atk' ? -0.4 : 0.5;
+      for (const s of [-1, 1]) kWing(c, s, s * 6, -8, 34, flap, wing, tips, { feathers: 5 });
+      const bodyY = -2;
+      if (fr) {
+        // forelegs tucked under the chest
+        for (const s of [-1, 1]) { kT(c, [s * 5, bodyY + 5, s * 6.4, bodyY + 11, s * 4.4, bodyY + 15], [2.4, 2, 1.8], coat, { sd: 0.8 }); kE(c, s * 4.4, bodyY + 15.5, 2.2, 1.4, '#2A2030', { sd: 0 }); }
+        kE(c, 0, bodyY, 10, 9, coat, { sd: 2.2, hi: [-4, bodyY - 3.6, 2.4, 1.8] });
+        // rider behind the head: a bone torso and skull with the lance
+        const ry = bodyY - 17;
+        kB(c, [-5, ry - 2, 5, ry - 2, 4, ry + 8, -4, ry + 8], BONEC, { sd: 1 });
+        const ly = st === 'tele' ? -6 : st === 'atk' ? 4 : 0;
+        kL(c, 4, ry, 9, ry + ly - 14, 0.9, 0.9, '#8A5A2E', { sd: 0 });
+        kP(c, [8, ry + ly - 14, 10, ry + ly - 21, 12, ry + ly - 14], BRONZE, { sd: 0 });
+        kC(c, 0, ry - 5, 4.4, BONEC, { sd: 1 });
+        kEye(c, -1.6, ry - 5.4, 1.4, TEALC); kEye(c, 1.6, ry - 5.4, 1.4, TEALC);
+        // the horse head toward the camera, with a pale mane
+        const hy = bodyY - 9;
+        kB(c, [-4.6, hy - 5, 0, hy - 7.6, 4.6, hy - 5, 5, hy + 5, 0, hy + 11, -5, hy + 5], coat, { sd: 1.6, hi: [-2, hy - 3, 1.3, 2] });
+        kE(c, 0, hy + 8, 3.8, 3, '#6A5A88', { sd: 0 });
+        for (const s of [-1, 1]) kP(c, [s * 2.4, hy - 5.4, s * 5, hy - 11, s * 5.4, hy - 4], coat, { sd: 0 });
+        kB(c, [-2.6, hy - 6, 0, hy - 10, 2.6, hy - 6, 0, hy - 3], mane, { sd: 0 });
+        kEye(c, -2.6, hy, 1.8, TEALC, 0.3, 0.2); kEye(c, 2.6, hy, 1.8, TEALC, -0.3, 0.2);
+      } else {
+        const hy = bodyY - 12;
+        kE(c, 0, hy, 4.4, 5, coat, { sd: 1 });
+        for (const s of [-1, 1]) kP(c, [s * 1.6, hy - 3.6, s * 4, hy - 9, s * 4.4, hy - 2], coat, { sd: 0 });
+        kB(c, [-10, bodyY, -7, bodyY - 8, 0, bodyY - 7, 7, bodyY - 8, 10, bodyY, 7, bodyY + 8, -7, bodyY + 8], coat, { sd: 2.2, hi: [-5, bodyY - 4.4, 2, 1.6] });
+        kLine(c, [0, bodyY - 4, 0, bodyY + 6], CK.ow * 0.5);
+        // hind legs trailing, the tail streaming
+        for (const s of [-1, 1]) { kT(c, [s * 6, bodyY + 4, s * 7.6, bodyY + 12, s * 6.4, bodyY + 19], [2.6, 2.2, 1.8], coat, { sd: 0.8 }); kE(c, s * 6.4, bodyY + 19.5, 2.2, 1.4, '#2A2030', { sd: 0 }); }
+        kT(c, [0, bodyY - 5, 2, bodyY + 4, -2, bodyY + 12, 1, bodyY + 18], [2, 2.8, 2.4, 1.2], mane, { sd: 0.8 });
+        // rider's back: a bone spine, skull and lance
+        const ry = bodyY - 14;
+        kB(c, [-5, ry - 2, 5, ry - 2, 4, ry + 7, -4, ry + 7], BONEC, { sd: 1 });
+        for (let i = 0; i < 3; i++) kLine(c, [-3.4, ry + i * 2.4, 3.4, ry + i * 2.4], CK.ow * 0.4);
+        kL(c, -4, ry, -8, ry - 16, 0.9, 0.9, '#8A5A2E', { sd: 0 });
+        kP(c, [-9.6, ry - 16, -8, ry - 22, -6.4, ry - 16], BRONZE, { sd: 0 });
+        kC(c, 0, ry - 6, 4.4, BONEC, { sd: 1 });
+      }
+    },
+  });
+
+  // ------------------------------------------------------------------ stymphalian bird (flyer): bronze feathers, a spear of a beak
+  defView('stymphalian', {
+    box: [-24, -18, 24, 16], head: [0, -6], shR: 8, flyer: true, fps: { mv: 12 },
+    states: { mv: 4, atk: 1, tele: 1, hurt: 1 },
+    alias: { drop: 'atk', feather: 'atk', shoot: 'atk' },
+    draw(c, view, st, f, n) {
+      const fr = view === 'front';
+      const flaps = [-1, -0.2, 0.9, 0.1];
+      const flap = st === 'mv' ? flaps[f % 4] : st === 'atk' ? -1 : 0.2;
+      for (const s of [-1, 1]) kWing(c, s, s * 3, -2, 20, flap, BRONZE, '#A8701E', { feathers: 4, arch: 0.6 });
+      kE(c, 0, 0, 5.4, 6.4, fr ? '#F2C25A' : BRONZE, { sd: 1.4, hi: [-2, -2.4, 1.2, 1.8] });
+      if (fr) {
+        kC(c, 0, -6, 4.2, BRONZE, { sd: 1, hi: [-1.6, -7.6, 1, 0.8] });
+        kEye(c, -2, -7, 1.6, '#FF2E88'); kEye(c, 2, -7, 1.6, '#FF2E88');
+        kBrow(c, -3.6, -9.6, -0.6, -8.4); kBrow(c, 3.6, -9.6, 0.6, -8.4);
+        kP(c, [-1.6, -5, 1.6, -5, 0, 1.6], '#9AA0A6', { sd: 0 });
+        for (const s of [-1, 1]) kL(c, s * 2, 5, s * 2.4, 9, 0.8, 0.7, '#9AA0A6', { sd: 0 });
+      } else {
+        kC(c, 0, -6.4, 3.8, BRONZE, { sd: 1 });
+        kP(c, [-4.4, 4, 0, 13, 4.4, 4], '#A8701E', { sd: 0 });
+        kLine(c, [-1.4, 5, 0, 11, 1.4, 5], CK.ow * 0.35);
+      }
+    },
+  });
+
+  // ------------------------------------------------------------------ cyclops: the boulder hurler with one great eye
+  defView('cyclops', {
+    box: [-34, -122, 34, 4], head: [0, -98], shR: 30, bar: true, fps: { mv: 5 },
+    states: { mv: 4, tele: 2, atk: 2, hurt: 1 },
+    alias: { raise: 'tele', lift: 'tele', bowl: 'atk', throw: 'atk', hurl: 'atk', idle: 'tele', stop: 'tele', stand: 'tele', hold: 'tele' },
+    draw(c, view, st, f, n) {
+      const g = gait(st, f, n), fr = view === 'front';
+      const skin = '#8FA6C8', fur = '#8A5A34', rock = '#A89F92';
+      const by = -2.4 * g.bob;
+      for (const s of [-1, 1]) {
+        const lift = s < 0 ? g.a : g.b;
+        kL(c, s * 9, -38 + by, s * 11, -lift * 9 - 4, 7, 6, skin, { sd: 2.2 });
+        kE(c, s * 11.5, -lift * 9 - 2.2, 8, 3.6, cdark(skin, 0.15), { sd: 0 });
+      }
+      // belly, chest and the fur loincloth
+      kB(c, [-19, -70 + by, 0, -76 + by, 19, -70 + by, 21, -48 + by, 13, -34 + by, -13, -34 + by, -21, -48 + by], skin, { sd: 4, hi: [-8, -64 + by, 4, 5] });
+      if (fr) { c.beginPath(); c.arc(0, -50 + by, 6, 0.2, Math.PI - 0.2); cink(c, CK.ow * 0.5); }
+      kP(c, [-18, -42 + by, 18, -42 + by, 17, -30 + by, 11, -26 + by, 6, -31 + by, 0, -25 + by, -6, -31 + by, -11, -26 + by, -17, -30 + by], fur, { sd: 2, hi: [-9, -39 + by, 3, 1.4] });
+      if (!fr) kL(c, -18, -67 + by, 14, -44 + by, 1.6, 1.6, fur, { sd: 0 });
+      // arms and the boulder: raised overhead on the wind-up, hurled on the attack
+      const tele = st === 'tele', atk = st === 'atk';
+      const raise = tele ? (f ? 1 : 0.6) : atk ? (f ? -0.4 : 0.3) : 0;
+      const hy = -72 + by - raise * 40, sw = g.sw * 5;
+      for (const s of [-1, 1]) {
+        const hx = raise > 0.2 ? s * 12 : s * 26, hY = raise > 0.2 ? hy - 6 : -46 + by + s * sw - (atk ? 18 : 0);
+        kL(c, s * 18, -68 + by, hx, hY, 6.2, 5.4, skin, { sd: 2 });
+        kC(c, hx, hY, 6, cdark(skin, 0.08), { sd: 1.4 });
+      }
+      if (raise > 0.2) {
+        kB(c, [-15, hy - 10, -9, hy - 26, 4, hy - 29, 15, hy - 20, 16, hy - 6, 6, hy, -8, hy], rock, { sd: 4, hi: [-6, hy - 21, 3.6, 2.4] });
+        if (!CK.far) { kLine(c, [-4, hy - 14, 1, hy - 18, 4, hy - 12]); kLine(c, [8, hy - 22, 10, hy - 16]); }
+      }
+      // head with its one great eye
+      const Hy = -88 + by - (raise > 0.2 && !fr ? 2 : 0);
+      kB(c, [-12, Hy, -11, Hy - 12, 0, Hy - 17, 11, Hy - 12, 12, Hy, 9, Hy + 9, 0, Hy + 11, -9, Hy + 9], skin, { sd: 3, hi: [-5, Hy - 11, 3, 2] });
+      for (const s of [-1, 1]) kE(c, s * 12, Hy - 1, 2.4, 3.6, skin, { sd: 0 });
+      if (fr) {
+        kEye(c, 0, Hy - 4, 6.4, TEALC, 0, tele ? -0.4 : 0.3, 1);
+        kBrow(c, -8, Hy - 12, 0, Hy - 9.6, CK.ow * 1.2); kBrow(c, 8, Hy - 12, 0, Hy - 9.6, CK.ow * 1.2);
+        kB(c, [-6, Hy + 4.4, 6, Hy + 4.4, 4, Hy + 8, -4, Hy + 8], '#5A2030', { sd: 0 });
+        if (!CK.far) { c.fillStyle = '#FFFFFF'; c.beginPath(); poly(c, [-4, Hy + 4.4, -2.4, Hy + 4.4, -3.2, Hy + 6.4]); poly(c, [4, Hy + 4.4, 2.4, Hy + 4.4, 3.2, Hy + 6.4]); c.fill(); }
+      } else {
+        kB(c, [-5, Hy - 14, 0, Hy - 19, 5, Hy - 14, 0, Hy - 11], fur, { sd: 0 });
+        kLine(c, [-5, Hy + 6, 5, Hy + 6], CK.ow * 0.4);
+      }
+    },
+  });
+
+  // ------------------------------------------------------------------ khalkeos: the bronze sentinel (Talos), with its one vein at the ankle
+  defView('khalkeos', {
+    box: [-44, -150, 44, 4], head: [0, -132], shR: 34, bar: true, fps: { mv: 4 },
+    states: { mv: 4, tele: 2, atk: 2, hurt: 1 },
+    alias: { punch: 'atk', windup: 'tele', aim: 'tele', block: 'mv', recoil: 'hurt' },
+    draw(c, view, st, f, n) {
+      const g = gait(st, f, n), fr = view === 'front';
+      const verd = '#5FB89E', brz = '#E0A63A', dk = '#3A7A6A';
+      const by = -2.2 * g.bob;
+      for (const s of [-1, 1]) {
+        const lift = s < 0 ? g.a : g.b;
+        const fy = -lift * 10;
+        kL(c, s * 12, -60 + by, s * 13, fy - 18, 9, 8, verd, { sd: 3 });
+        kL(c, s * 13, fy - 20, s * 14, fy - 4, 7.4, 7, brz, { sd: 2 });
+        kE(c, s * 14.6, fy - 2.4, 10, 4, dk, { sd: 0 });
+        // the vein of ichor at the ankle, sealed by a bronze nail
+        if (s > 0 || !fr) { kC(c, s * (fr ? 8.6 : 18.6), fy - 9, 2.4, TEALC, { sd: 0 }); kLine(c, [s * (fr ? 8.6 : 18.6), fy - 11.4, s * (fr ? 8.6 : 18.6), fy - 17], CK.ow * 0.6, true); }
+      }
+      // torso: a bronze cuirass of muscles
+      kB(c, [-26, -112 + by, 0, -118 + by, 26, -112 + by, 22, -76 + by, 14, -56 + by, -14, -56 + by, -22, -76 + by], verd, { sd: 5, hi: [-11, -106 + by, 5, 6] });
+      if (fr) {
+        kLine(c, [0, -112 + by, 0, -60 + by]);
+        c.beginPath(); c.arc(-8, -98 + by, 8, 0.4, Math.PI - 0.4); c.moveTo(16, -98 + by); c.arc(8, -98 + by, 8, 0.4, Math.PI - 0.4); cink(c, CK.ow * 0.6);
+        for (let i = 0; i < 3; i++) kLine(c, [-9, -84 + i * 8 + by, 9, -84 + i * 8 + by], CK.ow * 0.45);
+      } else {
+        kLine(c, [0, -114 + by, 0, -60 + by]);
+        kLine(c, [-16, -102 + by, -4, -90 + by]); kLine(c, [16, -102 + by, 4, -90 + by]);
+      }
+      kP(c, [-18, -62 + by, 18, -62 + by, 16, -44 + by, -16, -44 + by], brz, { sd: 2, hi: [-9, -59 + by, 4, 1.4] });
+      for (let i = -2; i <= 2; i++) kLine(c, [i * 6.4, -60 + by, i * 6, -45 + by], CK.ow * 0.4);
+      // arms: a punch winds back, then drives a huge fist at the camera
+      const tele = st === 'tele', atk = st === 'atk';
+      const sw = g.sw * 6;
+      for (const s of [-1, 1]) {
+        const punching = s > 0 && (tele || atk);
+        let ex = s * 34, ey = -84 + by, hx = s * 36, hy = -60 + by + s * sw, fist = 8;
+        if (punching && tele) { ex = s * 38; ey = -100 + by; hx = s * 30; hy = -118 + by - f * 4; }
+        if (punching && atk) { ex = s * 26; ey = -86 + by; hx = s * 10; hy = -72 + by; fist = fr ? 15 + f * 3 : 8; }
+        kL(c, s * 26, -106 + by, ex, ey, 9, 8, verd, { sd: 3 });
+        kL(c, ex, ey, hx, hy, 8, 7, brz, { sd: 2.4 });
+        kC(c, hx, hy, fist, verd, { sd: 3, hi: [hx - fist * 0.35, hy - fist * 0.4, fist * 0.3, fist * 0.2] });
+        if (!CK.far && fist > 10) for (let i = -1; i <= 1; i++) kLine(c, [hx + i * fist * 0.32, hy - fist * 0.2, hx + i * fist * 0.32, hy + fist * 0.5], CK.ow * 0.5);
+      }
+      for (const s of [-1, 1]) kE(c, s * 27, -108 + by, 11, 8, brz, { sd: 2.6, hi: [s * 27 - 4, -112 + by, 3, 1.6] });
+      // helmet head with a glowing teal visor slit
+      const Hy = -128 + by;
+      kB(c, [-12, Hy + 6, -13, Hy - 8, 0, Hy - 16, 13, Hy - 8, 12, Hy + 6, 0, Hy + 10], brz, { sd: 3, hi: [-6, Hy - 10, 3, 2] });
+      kP(c, [-2, Hy - 16, 0, Hy - 28, 2, Hy - 16], MAGC, { sd: 0 });
+      if (fr) {
+        kB(c, [-9, Hy - 4, 9, Hy - 4, 8, Hy, -8, Hy], '#1A1020', { sd: 0, ink: CK.ow * 0.5 });
+        c.fillStyle = TEALC; c.beginPath(); ell(c, -4.4, Hy - 2, 2.6, 1.2); ell(c, 4.4, Hy - 2, 2.6, 1.2); c.fill();
+        if (!CK.far) { c.fillStyle = '#FFFFFF'; c.beginPath(); circ(c, -5, Hy - 2.4, 0.7); circ(c, 3.8, Hy - 2.4, 0.7); c.fill(); }
+        kLine(c, [0, Hy, 0, Hy + 8], CK.ow * 0.5);
+      } else {
+        kLine(c, [-11, Hy + 2, 11, Hy + 2], CK.ow * 0.5);
+      }
+    },
+  });
+
+  // ------------------------------------------------------------------ bone chariot: two skeletal horses and a bone driver with scythed wheels
+  function boneHorseFront(c, x, bodyY, lift, lift2) {
+    for (const s of [-1, 1]) qLeg(c, x + s * 3.6, bodyY + 3, 22, 1.5, s < 0 ? lift : lift2, BONEC, 'hoof', '#6A6458');
+    kB(c, [x - 7, bodyY - 2, x, bodyY - 7, x + 7, bodyY - 2, x + 5, bodyY + 6, x - 5, bodyY + 6], BONEC, { sd: 1.6 });
+    c.fillStyle = 'rgba(26,16,32,0.7)'; c.beginPath(); ell(c, x - 2.4, bodyY, 1.6, 3.4); ell(c, x + 2.4, bodyY, 1.6, 3.4); c.fill();
+    const hy = bodyY - 12;
+    kB(c, [x - 4, hy - 4, x, hy - 6, x + 4, hy - 4, x + 3.6, hy + 6, x, hy + 10, x - 3.6, hy + 6], BONEC, { sd: 1.2, hi: [x - 1.6, hy - 2, 1, 1.6] });
+    kEye(c, x - 2, hy, 1.6, TEALC); kEye(c, x + 2, hy, 1.6, TEALC);
+    if (!CK.far) { c.fillStyle = ct().ink; c.beginPath(); circ(c, x - 1.2, hy + 7.4, 0.6); circ(c, x + 1.2, hy + 7.4, 0.6); c.fill(); }
+    kB(c, [x - 1.6, hy - 5, x, hy - 11, x + 1.6, hy - 5, x, hy - 2], TEALC, { sd: 0 });
+  }
+  defView('bone_chariot', {
+    box: [-40, -64, 40, 4], head: [0, -54], shR: 40, bar: true, fps: { mv: 10 },
+    alias: { ram: 'atk', swerve: 'atk', side_ram: 'atk', bracket: 'tele', spear: 'atk', throw_spear: 'atk', shoot: 'atk', aim: 'tele', throw: 'atk' },
+    draw(c, view, st, f, n) {
+      const g = qGait(st, f, n), fr = view === 'front';
+      const wood = '#7A5A8A', bone = BONEC;
+      const bob = g.bob * 1.2;
+      const spin = (st === 'mv' || st === 'atk' ? f / n : 0) * TAU;
+      // wheels with scythe blades on the hubs
+      const wheel = (x, y, r) => {
+        kE(c, x, y, r * 0.42, r, '#5A4068', { sd: 0 });
+        c.beginPath(); ell(c, x, y, r * 0.42 - 1.4, r - 1.6); cink(c, CK.ow * 0.4);
+        if (!CK.far) for (let i = 0; i < 4; i++) { const a = spin + i * Math.PI / 4; kLine(c, [x - Math.cos(a) * r * 0.3, y - Math.sin(a) * (r - 2), x + Math.cos(a) * r * 0.3, y + Math.sin(a) * (r - 2)], CK.ow * 0.4); }
+        const s = Math.sign(x);
+        kP(c, [x + s * 1, y - 1.4, x + s * 15, y - 4 + Math.sin(spin) * 2, x + s * 13, y + 1.4, x + s * 1, y + 1.4], '#C9CED6', { sd: 0 });
+      };
+      if (fr) {
+        // behind the horses: the car with its driver raising a spear
+        kP(c, [-19, -40 + bob, 19, -40 + bob, 17, -22 + bob, -17, -22 + bob], wood, { sd: 2, hi: [-12, -37 + bob, 3, 1.2] });
+        const ry = -50 + bob;
+        const arm = st === 'tele' ? -12 : st === 'atk' ? (f ? 2 : -8) : -4;
+        kL(c, 7, ry + 2, 10, ry + arm, 1.2, 1.1, bone, { sd: 0 });
+        kL(c, 10, ry + arm + 6, 10, ry + arm - 16, 0.9, 0.9, '#8A6A3A', { sd: 0 });
+        kP(c, [8, ry + arm - 16, 10, ry + arm - 22, 12, ry + arm - 16], '#C9CED6', { sd: 0 });
+        kB(c, [-5, ry - 1, 5, ry - 1, 4, ry + 11, -4, ry + 11], bone, { sd: 1 });
+        kC(c, 0, ry - 5, 4.6, bone, { sd: 1.2, hi: [-1.6, ry - 7, 1, 0.8] });
+        kEye(c, -1.7, ry - 5.4, 1.5, TEALC); kEye(c, 1.7, ry - 5.4, 1.5, TEALC);
+        for (const s of [-1, 1]) wheel(s * 21, -12 + bob, 11);
+        boneHorseFront(c, -9, -28 + bob, g.l, g.r);
+        boneHorseFront(c, 9, -28 + bob, g.r, g.l);
+      } else {
+        // from behind: the horses' bony rumps beyond the car, then the open back of the car and the driver
+        for (const x of [-9, 9]) {
+          for (const s of [-1, 1]) qLeg(c, x + s * 3.4, -26 + bob, 20, 1.4, s < 0 ? g.l : g.r, bone, 'hoof', '#6A6458');
+          kB(c, [x - 6, -28 + bob, x, -33 + bob, x + 6, -28 + bob, x + 4, -21 + bob, x - 4, -21 + bob], bone, { sd: 1.2 });
+          kB(c, [x - 1, -33 + bob, x + 1, -33 + bob, x + 2 * Math.sin(spin + x), -21 + bob, x - 2, -23 + bob], TEALC, { sd: 0 });
+        }
+        const ry = -50 + bob;
+        kB(c, [-5, ry - 1, 5, ry - 1, 4.4, ry + 12, -4.4, ry + 12], bone, { sd: 1 });
+        for (let i = 0; i < 3; i++) kLine(c, [-3.4, ry + 2 + i * 2.6, 3.4, ry + 2 + i * 2.6], CK.ow * 0.4);
+        kL(c, -6, ry + 3, -10, ry - 14, 0.9, 0.9, '#8A6A3A', { sd: 0 });
+        kP(c, [-12, ry - 14, -10, ry - 20, -8, ry - 14], '#C9CED6', { sd: 0 });
+        kC(c, 0, ry - 5, 4.6, bone, { sd: 1.2 });
+        kP(c, [-19, -40 + bob, -15, -40 + bob, -15, -22 + bob, -19, -22 + bob], wood, { sd: 1 });
+        kP(c, [19, -40 + bob, 15, -40 + bob, 15, -22 + bob, 19, -22 + bob], wood, { sd: 1 });
+        kP(c, [-19, -26 + bob, 19, -26 + bob, 18, -20 + bob, -18, -20 + bob], wood, { sd: 1.4, hi: [-10, -25 + bob, 3, 0.8] });
+        for (const s of [-1, 1]) wheel(s * 21, -12 + bob, 11);
+      }
+    },
+  });
+
+  // ------------------------------------------------------------------ ker reaper: a hooded spirit of violent death with a golden harpe
+  defView('ker_reaper', {
+    box: [-34, -84, 34, 4], head: [0, -66], shR: 20, bar: true, hover: 8, bob: [2.4, 1.6], fps: { mv: 6 },
+    alias: { sweep: 'atk', sickle: 'atk', attack: 'atk', swing: 'atk', windup: 'tele', aim: 'tele', arc: 'tele', float: 'mv' },
+    blink: { blink: 1, teleport: 1, vanish: 1, appear: 1, shimmer: 1 },
+    draw(c, view, st, f, n) {
+      const fr = view === 'front';
+      const robe = '#4A3A6E', rim = '#2E2448', wing = '#3A2E58';
+      const p = st === 'mv' ? f / n * TAU : 0;
+      // ragged bat wings
+      const wf = st === 'tele' ? -0.9 : st === 'atk' ? 0.3 : Math.sin(p) * 0.4 - 0.2;
+      for (const s of [-1, 1]) {
+        const tx = s * 32, ty = -60 + wf * 14;
+        const pts = [s * 6, -56, s * 16, -66 + wf * 6, tx, ty, s * 28, ty + 10, s * 22, ty + 6, s * 18, ty + 18, s * 13, ty + 12, s * 8, -40];
+        kP(c, pts, wing, { sd: 2, sx: 0.4 * s });
+        kLine(c, [s * 8, -54, s * 16, -66 + wf * 6, tx, ty], CK.ow * 0.6);
+      }
+      // the floating robe with a tattered hem
+      const fl = (i) => Math.sin(p + i * 1.3) * 1.6;
+      kP(c, [-9, -58, 0, -62, 9, -58, 13, -28, 16 + fl(0), -10, 11, -13 + fl(1), 7, -8, 3, -12 + fl(2), -1, -7, -5, -12 + fl(3), -9, -8, -12, -13 + fl(4), -16 + fl(5), -10, -13, -28], robe, { sd: 3.4, hi: [-5, -50, 2.4, 6] });
+      // the harpe: raised on the wind-up, swept across on the attack
+      const atk = st === 'atk', tele = st === 'tele';
+      const ang = tele ? -2.2 : atk ? (f ? 0.9 : -0.2) : -0.9;
+      const hx = fr ? 12 : -12, hy = -42;
+      const sx = hx + Math.cos(ang) * 6, sy = hy + Math.sin(ang) * 6;
+      kL(c, fr ? 7 : -7, -52, hx, hy, 2.6, 2.2, robe, { sd: 0 });
+      kL(c, hx, hy, sx, sy, 0.9, 0.9, '#5A3A22', { sd: 0 });
+      c.save(); c.translate(sx, sy); c.rotate(ang + (fr ? 0 : Math.PI)); if (!fr) c.scale(1, -1);
+      kP(c, [0, -1, 14, -2, 20, -9, 18, -16, 16, -8, 12, 1.6, 0, 1.4], '#FFC83D', { sd: 1, hi: [10, -2, 2, 0.8] });
+      c.restore();
+      kL(c, fr ? -7 : 7, -52, fr ? -10 : 10, -38, 2.6, 2.2, robe, { sd: 0 });
+      // hood: a skull with teal eyes in the dark from the front
+      const Hy = -64;
+      kB(c, [-9, Hy + 6, -9, Hy - 6, 0, Hy - 14, 9, Hy - 6, 9, Hy + 6, 0, Hy + 8], robe, { sd: 2.4, hi: [-4, Hy - 8, 1.8, 2.4] });
+      if (fr) {
+        kE(c, 0, Hy, 6, 6.6, rim, { sd: 0, ink: CK.ow * 0.5 });
+        kE(c, 0, Hy + 0.6, 4.4, 5, BONEC, { sd: 1 });
+        kEye(c, -1.8, Hy - 0.4, 1.7, TEALC, 0, 0.2); kEye(c, 1.8, Hy - 0.4, 1.7, TEALC, 0, 0.2);
+        if (!CK.far) { c.fillStyle = ct().ink; c.fillRect(-1.6, Hy + 3.2, 3.2, 0.7); }
+      } else {
+        kLine(c, [0, Hy - 12, 0, Hy + 6], CK.ow * 0.45);
+      }
+    },
+  });
+
+  // ------------------------------------------------------------------ pig (Circe's curse): a small pink pig
+  defView('pig', {
+    box: [-12, -22, 12, 3], head: [0, -16], shR: 9, prop: true, noCrown: true, fps: { mv: 14 },
+    states: { mv: 4 },
+    draw(c, view, st, f, n) {
+      const g = qGait(st, f, n), fr = view === 'front';
+      const pink = '#FFA3C4';
+      const bodyY = -9 + g.bob * 0.6;
+      for (const s of [-1, 1]) qLeg(c, s * 3.6, bodyY + 3, 6, 1.4, s < 0 ? g.l : g.r, pink, 'hoof', '#C25A86');
+      kE(c, 0, bodyY, 7.6, 6.4, pink, { sd: 1.6, hi: [-3, bodyY - 3, 1.6, 1.2] });
+      if (fr) {
+        const hy = bodyY - 3;
+        for (const s of [-1, 1]) kP(c, [s * 2, hy - 4.4, s * 6, hy - 7.4, s * 5, hy - 2], pink, { sd: 0 });
+        kC(c, 0, hy, 5, pink, { sd: 1 });
+        kE(c, 0, hy + 2, 2.6, 1.8, '#FF7AA8', { sd: 0 });
+        if (!CK.far) { c.fillStyle = ct().ink; c.beginPath(); circ(c, -0.9, hy + 2, 0.5); circ(c, 0.9, hy + 2, 0.5); c.fill(); }
+        kEye(c, -2, hy - 1.6, 1.2, '#5A3A22'); kEye(c, 2, hy - 1.6, 1.2, '#5A3A22');
+      } else {
+        for (const s of [-1, 1]) kP(c, [s * 2, bodyY - 5, s * 5, bodyY - 9, s * 4.6, bodyY - 4], pink, { sd: 0 });
+        c.beginPath(); c.moveTo(0, bodyY - 2); c.bezierCurveTo(3, bodyY - 5, 3, bodyY + 1, 0.4, bodyY - 0.4); cink(c, CK.ow * 0.6);
+      }
+    },
+  });
+
+  // ------------------------------------------------------------------ hydra spawn: coiled body cached; necks and heads drawn live
+  const HYC = { body: '#4E9A4A', belly: '#C9D27A', frill: TEALC, mouth: MAGC };
+  defView('__hydra_body', {
+    box: [-34, -30, 34, 3], head: [0, -26], shR: 40, fps: { mv: 6 }, states: { mv: 4 },
+    draw(c, view, st, f, n) {
+      const fr = view === 'front';
+      const p = f / n * TAU;
+      // coils seen end-on: a fat mound with a tail curling out
+      const tw = Math.sin(p) * 4;
+      if (!fr) kT(c, [0, -6, 10 + tw, -2, 20, -1, 28 - tw, -4], [8, 6, 4, 1.6], HYC.body, { sd: 2, sx: 1 });
+      kB(c, [-30, 0, -28, -14, -14, -24, 0, -26, 14, -24, 28, -14, 30, 0], HYC.body, { sd: 4, hi: [-12, -18, 5, 2.4] });
+      kB(c, [-18, -2, -16, -12, 0, -16, 16, -12, 18, -2], fr ? HYC.belly : cdark(HYC.body, 0.12), { sd: 2 });
+      if (!CK.far) for (let i = -2; i <= 2; i++) kLine(c, [i * 6, -13 + Math.abs(i) * 1, i * 6.8, -2], CK.ow * 0.4);
+      if (fr) kT(c, [24, -4, 30 + tw, -12, 26, -20 + tw], [3.6, 2.6, 1.2], HYC.body, { sd: 1 });
+    },
+  });
+  defView('__hydra_head', {
+    box: [-11, -11, 11, 11], head: [0, 0], shR: 6, states: { alive: 2, small: 2, stump: 1, sealed: 1 },
+    draw(c, view, st, f, n) {
+      const fr = view === 'front';
+      if (st === 'stump' || st === 'sealed') {
+        kE(c, 0, 0, 5, 4, HYC.body, { sd: 1 });
+        if (st === 'sealed') { kE(c, 0, -1, 4.4, 3, '#FF7A2A', { sd: 0 }); kE(c, 0, -1.4, 2.4, 1.6, '#FFE45E', { sd: 0, ink: 0 }); }
+        else kE(c, 0, -1, 3.6, 2.4, MAGC, { sd: 0 });
+        return;
+      }
+      const sm = st === 'small' ? 0.72 : 1;
+      c.save(); c.scale(sm, sm);
+      // frill fan behind the head
+      kP(c, [-9, 2, -10, -6, -5, -10, 0, -12, 5, -10, 10, -6, 9, 2, 0, -2], HYC.frill, { sd: 0 });
+      if (fr) {
+        kB(c, [-6, -2, -4.6, -7, 0, -8, 4.6, -7, 6, -2, 4.6, 5, 0, 7, -4.6, 5], HYC.body, { sd: 1.6, hi: [-2.4, -5, 1.2, 1] });
+        const open = f ? 4.4 : 1.6;
+        kB(c, [-4, 2, 4, 2, 2.6, 3 + open, 0, 3.6 + open, -2.6, 3 + open], MAGC, { sd: 0 });
+        if (!CK.far) { c.fillStyle = '#FFFFFF'; c.beginPath(); for (const s of [-1, 1]) poly(c, [s * 3.4, 2, s * 2, 2, s * 2.8, 4]); c.fill(); }
+        kEye(c, -2.6, -2.4, 1.8, '#FFE45E', 0, 0.3); kEye(c, 2.6, -2.4, 1.8, '#FFE45E', 0, 0.3);
+        kBrow(c, -4.6, -5, -1.2, -4); kBrow(c, 4.6, -5, 1.2, -4);
+      } else {
+        kB(c, [-6, -1, -4.6, -7, 0, -8.4, 4.6, -7, 6, -1, 0, 4], HYC.body, { sd: 1.6 });
+        kLine(c, [-3, -4, 0, -6, 3, -4], CK.ow * 0.4);
+      }
+      c.restore();
+    },
+  });
+  defView('hydra_spawn', {
+    box: [-40, -76, 40, 4], head: [0, -60], shR: 44, bar: true, fps: { mv: 6 },
+    draw(c, view, st, f, n) { VD.__hydra_body.o.draw(c, view, 'mv', f % 4, 4); },
+    custom: true,
+  });
+
+  // ================================================================== RESTYLE P3: view-sprite runtime (RESTYLE §2.1 caching, D4)
+  // Cache key: 'ev:<id>:<view>:<anim>:<frame>:<variant>@<pxBucket>' ('ef:' for the simplified far sprites, drawn when
+  // k < CARTOON.farSpriteK CSS px per unit). pxBucket is the half-octave bucket of the device px per world unit
+  // (s.px = k·dpr·Z, else read from the transform): 2^(round(2·log2(px·4))/2)/4, so a sprite is never upscaled by more
+  // than ≈19%. Buckets are capped so no sprite canvas exceeds VW.maxSide px (above it the sprite is upscaled).
+  //
+  // Budget (recomputed for the views, RESTYLE §2.1). Working set while fighting, per device class:
+  //   ids on screen ≈ 6 × views 2 × frames ≈ 5 live (4 cycle + 1 transient) × variants ≈ 1.5 (normal + hit flash /
+  //   rear outline) × buckets in use at once ≈ 3 (of the ≈6 half-octaves between the horizon and the rear band)
+  //   = 270 sprites. Mean sprite area ≈ 4500 u² (small foes 2500, big ones 12000) × bucket² (desktop dpr 1–2: mean
+  //   px ≈ 1.6 → 2.6 px²/u²; phone dpr 2: mean px ≈ 2.2 → 4.8) → ≈ 12 k px desktop, ≈ 22 k px phone per sprite
+  //   → ≈ 3.2 M px desktop, ≈ 5.9 M px phone, plus the backdrop (ridge tile 2·W·ridgeH, clouds, props: ≈ 2 M px) and
+  //   art_world's older side-view sprites still used by props. So the shared LRU budget is 12 M px (48 MB) on desktop
+  //   and 9 M px (36 MB) on phones (it was 6 M / 3 M for the side view). Entries drawn in the last 1.5 s are never
+  //   evicted, so a larger working set only grows past it softly.
+  const VW = { maxSide: 640, hist: Object.create(null), seen: Object.create(null), warm: [], warmKey: '', warned: 0, frameT: -1 };
+  function pxBucket(px) {
+    px = Math.max(0.05, +px || 1);
+    return Math.round(Math.pow(2, Math.round(2 * Math.log2(px * 4)) / 2) / 4 * 1e4) / 1e4;
+  }
+  function viewRes(o, px) {
+    const S = Math.max(o.bw, o.bh);
+    let b = pxBucket(px);
+    while (b > 0.25 && b * S > VW.maxSide) b /= Math.SQRT2;
+    return Math.max(0.25, Math.round(b * 1e4) / 1e4);
+  }
+  const VTINT = Object.assign({ ink: { col: CT.ink, a: 1, mode: 'source-in' } }, TINTS);
+  function viewFrame(o, st, f, variant, res, far) {
+    const base = (far ? 'ef:' : 'ev:') + o.vid + ':' + o.view + ':' + st + ':' + f + ':';
+    const opts = { res, ax: o.ax, ay: o.ay, rk: 'ev' };
+    if (variant === 'n') {
+      return cache(base + 'n', o.bw, o.bh, (c) => {
+        CK.far = !!far; CK.ow = o.ow || ct().ow;
+        try { o.draw(c, st, f, o.states[st] || 1); } finally { CK.far = false; CK.ow = ct().ow; }
+      }, opts);
+    }
+    const n = viewFrame(o, st, f, 'n', res, far);
+    if (variant === 't' || variant === 'k') {
+      // 't': the Grave-touched teal outline (1.3 × the outline width) behind the sprite; 'k': an ink ring just outside
+      // the sprite, drawn at full alpha over a translucent body (rear occlusion, s.alpha)
+      const ring = variant === 't';
+      const sil = viewFrame(o, st, f, ring ? 'teal' : 'ink', res, far);
+      return cache(base + variant, o.bw, o.bh, (c) => {
+        if (!n.canvas || !sil.canvas) return;
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        const d = Math.max(1, (ring ? ct().ow * 1.3 : ct().ow * 0.55) * res);
+        for (let i = 0; i < 12; i++) { const a = i / 12 * TAU; c.drawImage(sil.canvas, Math.cos(a) * d, Math.sin(a) * d); }
+        if (ring) c.drawImage(n.canvas, 0, 0);
+        else { c.globalCompositeOperation = 'destination-out'; c.drawImage(n.canvas, 0, 0); }
+      }, opts);
+    }
+    const T = VTINT[variant] || TINTS.w;
+    if (variant === 'ink') T.col = ct().ink;
+    return cache(base + variant, o.bw, o.bh, (c) => {
+      if (!n.canvas) return;
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      c.drawImage(n.canvas, 0, 0);
+      c.globalCompositeOperation = T.mode; c.globalAlpha = T.a; c.fillStyle = T.col;
+      c.fillRect(0, 0, n.canvas.width, n.canvas.height);
+    }, opts);
+  }
+  // draw a cached view frame scaled into place (no exact-size copies: depth changes the size every frame)
+  function putV(ctx, e, strips, t) {
+    if (!e || !e.canvas) return;
+    if (!strips) { ctx.drawImage(e.canvas, -e.ax, -e.ay, e.w, e.h); return; }
+    const N = 9, cw = e.canvas.width, ch = e.canvas.height;
+    for (let i = 0; i < N; i++) {
+      const off = Math.sin(i * 2.3 + t * 47) * strips * 7;
+      ctx.drawImage(e.canvas, 0, ch * i / N, cw, ch / N, -e.ax + off, -e.ay + e.h * i / N, e.w, e.h / N + 0.05);
+    }
+  }
+  // normal frame (or Grave-touched), status tint and hit flash; alpha < 1: translucent body under a full ink ring
+  function stackView(ctx, o, st, f, res, far, touched, tint, fl, alpha, strips, t) {
+    const ga = ctx.globalAlpha;
+    if (alpha < 0.999) ctx.globalAlpha = ga * alpha;
+    putV(ctx, viewFrame(o, st, f, touched ? 't' : 'n', res, far), strips, t);
+    if (tint) putV(ctx, viewFrame(o, st, f, tint, res, far), strips, t);
+    if (fl > 0.01) { ctx.globalAlpha = ga * (alpha < 0.999 ? alpha : 1) * clamp(fl, 0, 1); putV(ctx, viewFrame(o, st, f, 'w', res, far), strips, t); }
+    ctx.globalAlpha = ga;
+    if (alpha < 0.999) putV(ctx, viewFrame(o, st, f, 'k', res, far), strips, t);
+  }
+  // squash and stretch (RESTYLE §2.1): wind-up −8% height over the first 30% of an attack, +10% on release,
+  // a ±3% bob on the move cycle, 0.85 on hurt; returns [sx, sy]
+  function squashOf(o, st, s, t, ph) {
+    const aT = s.animT != null ? clamp(+s.animT, 0, 1) : -1;
+    if (st === 'atk' && aT >= 0) {
+      if (aT < 0.3) { const k = Math.sin(aT / 0.3 * Math.PI * 0.5); return [1 + 0.05 * k, 1 - 0.08 * k]; }
+      const k = Math.max(0, 1 - (aT - 0.3) / 0.5);
+      return [1 - 0.05 * k, 1 + 0.1 * k];
+    }
+    if (st === 'tele') { const k = clamp(+s.telegraph || 0.5, 0, 1); return [1 + 0.04 * k, 1 - 0.06 * k]; }
+    if (st === 'hurt') return [1.1, 0.85];
+    const fl = clamp(+s.flash || 0, 0, 1);
+    if (fl > 0) return [1 + 0.06 * fl, 1 - 0.1 * fl];
+    const r = (o.fps && o.fps.mv) || 8;
+    const b = 0.03 * Math.sin((t * r + ph * 4) * Math.PI);
+    return [1 - b * 0.5, 1 + b];
+  }
+  function noteBucket(id, b) {
+    VW.hist[b] = (VW.hist[b] || 0) + 1;
+    VW.seen[id] = CC.tick;
+  }
+
+  function drawEnemyView(ctx, key, s, view, touched) {
+    const V = VD[key];
+    const o = view === 'back' ? V.back : V.front;
+    const t = +s.t || 0;
+    const ph = phaseOf(s, 0, 0);
+    const scl = s.scale > 0 ? +s.scale : 1;
+    const sc = scl * (touched ? 1.3 : 1);
+    const px = (s.px > 0 ? +s.px : pxScale(ctx)) * sc;
+    const kcss = (s.px > 0 ? +s.px : pxScale(ctx)) / Math.max(1, devDpr()) * scl;
+    const far = kcss < ct().farK;
+    const res = viewRes(o, px);
+    noteBucket(key, res);
+    const fr = pickFrame(o, s, t, ph);
+    const st = fr[0], f = fr[1];
+    const tint = statusTint(s);
+    const fl = +s.flash || 0;
+    const alpha = s.alpha != null && s.alpha === s.alpha ? clamp(+s.alpha, 0, 1) : 1;
+    const rise = (key === 'vrykolakas') && (s.anim === 'rise' || s.anim === 'claw' || s.anim === 'emerge') ? clamp(s.animT != null ? +s.animT : 1, 0, 1) : -1;
+    const blinkK = V.o.blink && V.o.blink[s.anim] ? clamp(s.animT != null ? +s.animT : 0.5, 0, 1) : -1;
+    const sq = squashOf(V.o, st, s, t, ph);
+    ctx.save();
+    if (rise >= 0) {
+      ctx.beginPath(); ctx.rect(-300, -600, 600, 600.5); ctx.clip();
+      ctx.translate(0, (1 - smooth01(rise)) * o.top * sc * 0.95);
+    }
+    if (V.o.hover) ctx.translate(0, -V.o.hover * sc);
+    if (V.o.bob) ctx.translate(0, Math.sin(t * V.o.bob[0] + ph * TAU) * V.o.bob[1] * sc);
+    const lean = clamp(+s.lean || 0, -1, 1);
+    if (lean) ctx.rotate(lean * 0.12);
+    ctx.scale(sc * sq[0], sc * sq[1]);
+    let strips = 0;
+    if (blinkK >= 0) { const vis = Math.abs(1 - 2 * blinkK); strips = 1 - vis; ctx.globalAlpha *= 0.15 + 0.85 * vis; }
+    if (key === 'hydra_spawn') hydraView(ctx, view, s, t, ph, res, far, touched, tint, fl, alpha, st);
+    else stackView(ctx, o, st, f, res, far, touched, tint, fl, alpha, strips, t);
+    ctx.restore();
+    // overlays: the Grave-touched flame crown, status marks and the HP bar, above the head
+    const lift = (V.o.hover || 0) * sc;
+    const hx = V.o.head[0] * sc, hy = V.o.head[1] * sc * sq[1] - lift;
+    if (touched && !V.o.noCrown) flameCrown(ctx, hx, hy - 6 * sc, sc * 1.1, t, ph);
+    if (s.status || s.charmed || s.marked) statusMarks(ctx, s, hx, hy - (touched ? 12 : 4) * sc, 0, hy * 0.5, V.o.shR * sc, t);
+    const hp = s.hp;
+    if (hp != null && hp < 0.995 && hp > 0 && (V.o.bar || touched)) hpBar(ctx, 0, -o.top * sc * sq[1] - lift - (touched ? 16 : 8), clamp(V.o.shR * 2 * sc, 18, 64), hp);
+  }
+
+  // the hydra from in front or behind: the cached coiled body, live necks, cached heads (s.heads as foes.js sets it)
+  function hydraView(ctx, view, s, t, ph, res, far, touched, tint, fl, alpha, st) {
+    const fr = view === 'front';
+    const body = fr ? VD.__hydra_body.front : VD.__hydra_body.back;
+    const hd = fr ? VD.__hydra_head.front : VD.__hydra_head.back;
+    const heads = Array.isArray(s.heads) && s.heads.length ? s.heads : (typeof s.heads === 'number' ? new Array(Math.max(0, Math.min(5, s.heads | 0))).fill('alive') : ['alive', 'alive', 'alive']);
+    const bf = Math.floor(t * 6 + ph * 4) % 4;
+    const tg = clamp(+s.telegraph || 0, 0, 1) || (/tele|aim|spit/.test(s.anim || '') ? 0.7 : 0);
+    const fire = st === 'atk' || /atk|burst|fire|shoot|spit_fire/.test(s.anim || '');
+    const n = heads.length;
+    const necks = [];
+    for (let i = 0; i < n; i++) {
+      const H = headState(heads[i]);
+      const u = n > 1 ? i / (n - 1) : 0.5;
+      const stump = H.st === 'stump' || H.st === 'sealed' || H.st === 'regrow';
+      const aim = clamp(H.aim || tg, 0, 1);
+      // fanned across: splayed out toward the camera from the front, rising away from behind
+      const spread = lerp(-1, 1, u) * (n > 3 ? 1.15 : 1);
+      const sway = Math.sin(t * 2.2 + i * 1.7 + ph * 6) * 2.4;
+      const L = (stump ? 0.4 : H.small ? 0.75 : 1) * (1 - aim * 0.1 + (fire ? 0.08 : 0));
+      const bx = spread * 10, by = -20;
+      const hx = bx + spread * 22 * L + sway, hy = by - (fr ? 34 : 40) * L + Math.abs(spread) * 8 * L - aim * (fr ? -4 : 0);
+      const mx = (bx + hx) / 2 + spread * 4 - sway * 0.5, my = (by + hy) / 2 + (fr ? 2 : -2);
+      necks.push({ H, pts: [bx, by, mx, my, hx, hy], w: H.small ? [4.6, 3.6, 3] : [6, 4.8, 4], hx, hy, stump, aim, fl: Math.max(fl, H.flash) });
+    }
+    const ga = ctx.globalAlpha;
+    const drawNecks = () => {
+      for (const k of necks) {
+        let col = HYC.body;
+        if (tint && TINTS[tint]) col = mix(col, TINTS[tint].col, TINTS[tint].a);
+        if (k.fl > 0.01) col = mix(col, '#FFFFFF', clamp(k.fl, 0, 1));
+        ctx.beginPath(); tube(ctx, k.pts, k.w);
+        ctx.fillStyle = col; ctx.fill();
+        ctx.lineWidth = ct().ow; ctx.strokeStyle = ct().ink; ctx.lineJoin = 'round'; ctx.stroke();
+      }
+    };
+    if (touched) {
+      ctx.lineWidth = ct().ow * 1.3 * 2 + ct().ow; ctx.strokeStyle = TEAL; ctx.lineJoin = 'round';
+      for (const k of necks) { ctx.beginPath(); tube(ctx, k.pts, k.w); ctx.stroke(); }
+    }
+    // from behind the necks rise beyond the body (drawn first); from the front they come over it at the camera
+    if (!fr) { ctx.globalAlpha = ga * alpha; drawNecks(); ctx.globalAlpha = ga; }
+    stackView(ctx, body, 'mv', bf, res, far, touched, tint, fl, alpha, 0, t);
+    if (fr) { ctx.globalAlpha = ga * alpha; drawNecks(); ctx.globalAlpha = ga; }
+    for (const k of necks) {
+      const H = k.H;
+      ctx.save(); ctx.translate(k.hx, k.hy);
+      const st2 = H.st === 'regrow' ? 'stump' : k.stump ? H.st : (H.small ? 'small' : 'alive');
+      const f2 = (k.aim > 0.45 || fire) && !k.stump ? 1 : 0;
+      stackView(ctx, hd, st2, Math.min(f2, (hd.states[st2] || 1) - 1), res, far, touched, tint, k.fl, alpha, 0, t);
+      if (H.st === 'regrow') {
+        const g2 = clamp(H.regrow || 0.5, 0, 1);
+        for (const q of [-1, 1]) { ctx.save(); ctx.translate(q * (3 + g2 * 6), -3 - g2 * 8); ctx.scale(0.3 + g2 * 0.4, 0.3 + g2 * 0.4); stackView(ctx, hd, 'small', 0, res, far, touched, tint, k.fl, alpha, 0, t); ctx.restore(); }
+      }
+      ctx.restore();
+    }
+  }
+
+  // unknown ids with a view: a palette-coloured outlined capsule 60 u tall, two eyes on the front (RESTYLE §2.4)
+  function fallbackView(ctx, id, s, view) {
+    const d = (G.DATA && G.DATA.ENEMIES && G.DATA.ENEMIES[id]) || NO;
+    const pal = (G.DATA && G.DATA.CARTOON && G.DATA.CARTOON.palette) || NO;
+    const cols = [pal.hostile || MAGC, pal.stone || '#C7C1D9', '#B36BFF', pal.warn || '#FFD23F'];
+    const col = (d.colors && (d.colors.body || d.colors.skin || d.colors.coat)) || cols[(hash(String(id).length * 31 + (String(id).charCodeAt(0) || 0)) * 4) | 0];
+    const sc = s.scale > 0 ? +s.scale : 1;
+    ctx.save(); ctx.scale(sc, sc);
+    CK.ow = ct().ow;
+    kL(ctx, 0, -48, 0, -12, 12, 12, col, { sd: 3, hi: [-4, -50, 3, 4] });
+    if (view !== 'back') { kEye(ctx, -4, -46, 3, TEALC); kEye(ctx, 4, -46, 3, TEALC); }
+    const fl = +s.flash || 0;
+    if (fl > 0.01) { ctx.globalAlpha *= fl; ctx.fillStyle = '#FFFFFF'; ctx.beginPath(); capsule(ctx, 0, -48, 0, -12, 12, 12); ctx.fill(); }
+    ctx.restore();
+  }
+
+  // pre-warm (RESTYLE §2.1): on a biome change, build the move cycle of the recently seen enemies (both views) at the
+  // 3 most used buckets, at most 2 ms of building per frame (run from drawBackground)
+  function queueWarm(key) {
+    if (VW.warmKey === key) return;
+    VW.warmKey = key;
+    VW.warm.length = 0;
+    const bs = Object.keys(VW.hist).map(Number).sort((a, b) => VW.hist[b] - VW.hist[a]).slice(0, 3);
+    if (!bs.length) bs.push(1, 1.414, 2);
+    const ids = Object.keys(VW.seen).filter((id) => CC.tick - VW.seen[id] < 120000);
+    for (const id of ['spartos', 'vrykolakas', 'harpy']) if (ids.indexOf(id) < 0) ids.push(id);
+    for (const id of ids) {
+      const V = VD[id];
+      if (!V || id === 'hydra_spawn') continue;
+      for (const b of bs) for (const v of ['back', 'front']) {
+        const o = V[v];
+        const r = viewRes(o, b);
+        for (let f = 0; f < (o.states.mv || 1); f++) VW.warm.push(() => viewFrame(o, 'mv', f, 'n', r, false));
+      }
+    }
+  }
+  function runWarm() {
+    if (!VW.warm.length) return;
+    const t0 = now();
+    while (VW.warm.length && now() - t0 < 2) { const fn = VW.warm.shift(); try { fn(); } catch (e) { /* builds lazily later */ } }
+  }
+
+  // ================================================================== RESTYLE P3: the perspective backdrop (RESTYLE §1.5 step 1, §2.2)
+  // When weather.cam (a G.CAM.frame() snapshot) is set, drawBackground and drawForeground draw in screen space (CSS px)
+  // over the full W x H plus cam.overscan px past every edge: sky, sun, 3 rows of clouds, the far ridge (a cached 2·W
+  // tile, parallax 0.05 with camY), the ground with cross stripes, the projected road (cross bands every 80 world x
+  // scrolling with scrollX, lane dashes at y 370 and 440, kerbs), scenery billboards beside the road, the bridge deck
+  // and rails, and the storm, night and eclipse tints. Below the zMin line the road and ground continue with the true
+  // perspective (nothing in the world is projected there, the backdrop just extends the road edges).
+  const CB = {
+    argos: { sky: ['#5EC8FF', '#B8ECFF'], sun: '#FFE45E', cloud: '#FFFFFF', ridge: ['#A9CDF2', '#78ABDF'], ground: ['#7ED957', '#70CB4B'],
+      road: '#E9B872', roadDark: '#D9A35E', lane: '#FFF4D6', kerb: ['#E8453C', '#FFF4D6'], stone: '#EEE6F4', leaf: '#3FA34A', trunk: '#8A5A34',
+      accent: '#FFC83D', fire: '#FF8A2A', props: ['cypress', 'olive', 'column', 'statue', 'rock', 'shrine', 'brazier'], feature: 'temple' },
+    thessaly: { sky: ['#7FC4F0', '#E4F4FF'], sun: '#FFF6C0', cloud: '#FFFFFF', ridge: ['#D2DEF4', '#A6BCE6'], ground: ['#F4F8FF', '#E3ECF8'],
+      road: '#D9CBB2', roadDark: '#C8B89C', lane: '#FFFFFF', kerb: ['#3A7BD5', '#FFFFFF'], stone: '#DCE0EE', leaf: '#2E7A5A', trunk: '#6A4A34',
+      accent: '#9AD8FF', fire: '#FF9A3A', props: ['pine', 'rock', 'column', 'statue', 'shrine', 'brazier', 'deadtree'], feature: 'snow' },
+    obsidian: { sky: ['#FF8A5B', '#FFD2A0'], sun: '#FFE45E', cloud: '#FFE2C8', ridge: ['#9A6A9A', '#6A3A70'], ground: ['#5A4470', '#4E3B62'],
+      road: '#D2A276', roadDark: '#BE8C62', lane: '#FFE9C8', kerb: ['#FF5A3A', '#2E2238'], stone: '#7A6A8E', leaf: '#4E7A3A', trunk: '#5A3A2A',
+      accent: '#FF5A3A', fire: '#FF8A2A', props: ['spike', 'rock', 'column', 'brazier', 'statue', 'spike', 'deadtree'], feature: 'spikes' },
+    groves: { sky: ['#B98BE8', '#FFCFB8'], sun: '#FFD27A', cloud: '#FFE8F0', ridge: ['#9AA6DE', '#6A7AC0'], ground: ['#62C462', '#56B556'],
+      road: '#DDBE8E', roadDark: '#CCA878', lane: '#FFF4D6', kerb: ['#FFC83D', '#8A5A34'], stone: '#ECE2F0', leaf: '#2E8A4A', trunk: '#7A4A2A',
+      accent: '#FFC83D', fire: '#FF9A3A', props: ['olive', 'cypress', 'shrine', 'statue', 'brazier', 'olive', 'column'], feature: 'temple' },
+    etna: { sky: ['#FF6A3D', '#FFC06B'], sun: '#FFF0A0', cloud: '#9A7A78', ridge: ['#8A4A48', '#5A2E34'], ground: ['#5A4A50', '#4E4046'],
+      road: '#A8988C', roadDark: '#968678', lane: '#FFD2A0', kerb: ['#FF5A1A', '#2A2226'], stone: '#8A7E80', leaf: '#5A6A3A', trunk: '#3A2A26',
+      accent: '#FF5A1A', fire: '#FF7A2A', props: ['vent', 'spike', 'rock', 'deadtree', 'brazier', 'column', 'vent'], feature: 'volcano' },
+    broken_gates: { sky: ['#3A2A7E', '#8A6AD0'], sun: null, moon: '#EAF2FF', cloud: '#5E4EA6', ridge: ['#5A4A9A', '#30266A'], ground: ['#44507A', '#3C476E'],
+      road: '#9AA8C0', roadDark: '#8696B0', lane: '#D8FFF6', kerb: ['#5CF2D6', '#2A2440'], stone: '#9A9AC0', leaf: '#3A6A6A', trunk: '#2A2440',
+      accent: '#5CF2D6', fire: '#5CF2D6', props: ['gate', 'column', 'statue', 'deadtree', 'brazier', 'spike', 'rock'], feature: 'gates' },
+  };
+  const BGV = { warned: 0, lastKey: '', ah: 0.85, rc: 0.55, lastT: null, lastScroll: null };
+  function camConsts() {
+    const C = (G.DATA && G.DATA.CAMERA) || NO;
+    BGV.ah = +C.aheadStretch || 0.85; BGV.rc = +C.rearCompress || 0.55;
+  }
+  // raw depth of sim x (may fall below zMin: the backdrop keeps the true perspective there)
+  function bz(cam, x) { const d = x - cam.anchorX; return cam.back + (d >= 0 ? d * BGV.ah : d * BGV.rc); }
+  function bx(cam, z) { const d = z - cam.back; return cam.anchorX + (d >= 0 ? d / BGV.ah : d / BGV.rc); }
+  function bsy(cam, z) { return cam.horizonY + cam.height * cam.f / z; }
+  function bzOfSy(cam, sy) { return cam.height * cam.f / Math.max(1e-3, sy - cam.horizonY); }
+  function bsx(cam, y, z) { return cam.cx + (y - cam.camY) * cam.latMul * cam.f / z; }
+  // one projected ground quad: lateral y0..y1, depth z0 (near) .. z1 (far)
+  function gquad(ctx, cam, y0, y1, z0, z1) {
+    const s0 = bsy(cam, z0), s1 = bsy(cam, z1);
+    ctx.moveTo(bsx(cam, y0, z0), s0); ctx.lineTo(bsx(cam, y1, z0), s0);
+    ctx.lineTo(bsx(cam, y1, z1), s1); ctx.lineTo(bsx(cam, y0, z1), s1); ctx.closePath();
+  }
+  function camRes(ctx) { return clamp(Math.ceil(pxScale(ctx) * 2 - 0.25) / 2, 1, 3); }
+
+  // ---- sprites: sun, clouds, the ridge tile and the billboards
+  function cSun(B, r, res) {
+    return cache('cb:sun:' + (B.sun || B.moon) + ':' + Math.round(r), r * 2.6, r * 2.6, (c) => {
+      const x = r * 1.3;
+      const g = c.createRadialGradient(x, x, r * 0.8, x, x, r * 1.3);
+      g.addColorStop(0, rgba(B.sun || B.moon, 0.5)); g.addColorStop(1, rgba(B.sun || B.moon, 0));
+      c.fillStyle = g; c.fillRect(0, 0, r * 2.6, r * 2.6);
+      CK.ow = Math.max(2, r * 0.09);
+      kC(c, x, x, r, B.sun || B.moon, { sd: B.sun ? r * 0.12 : r * 0.25, shadow: B.sun ? cdark(B.sun, 0.08) : '#B8C4E0', hi: [x - r * 0.35, x - r * 0.4, r * 0.28, r * 0.2] });
+      CK.ow = ct().ow;
+    }, { res, rk: 'cb' });
+  }
+  function cCloud(B, v, w, res) {
+    const h = w * 0.5;
+    return cache('cb:cloud:' + B.cloud + ':' + v + ':' + Math.round(w), w + 8, h * 1.35 + 8, (c) => {
+      c.translate(0, h * 0.35);
+      const R = rng(v * 97 + 13);
+      const n = 4 + (v % 3);
+      const puffs = [];
+      for (let i = 0; i < n; i++) {
+        const u = (i + 0.5) / n;
+        const r = h * (0.28 + 0.22 * Math.sin(u * Math.PI)) * (0.85 + R() * 0.3);
+        puffs.push([4 + w * (0.1 + 0.8 * u), 4 + h - r * 0.9 - 2, r]);
+      }
+      const path = (q) => { for (const p of puffs) circ(q, p[0], p[1], p[2]); q.rect(4 + w * 0.1, 4 + h * 0.6, w * 0.8, h * 0.4 - 2); };
+      // outline first (thick, so overlapping puffs show only their outer edge), then the fill and a flat cel base
+      c.beginPath(); path(c); c.lineWidth = Math.max(3, w * 0.04) * 2; c.strokeStyle = ct().ink; c.lineJoin = 'round'; c.stroke();
+      c.beginPath(); path(c); c.fillStyle = B.cloud; c.fill();
+      c.save(); c.beginPath(); path(c); c.clip();
+      c.fillStyle = cdark(B.cloud, 0.12); c.fillRect(0, 4 + h * 0.72, w + 8, h);
+      c.fillStyle = 'rgba(255,255,255,0.55)'; c.beginPath(); ell(c, puffs[1][0], puffs[1][1] - puffs[1][2] * 0.4, puffs[1][2] * 0.4, puffs[1][2] * 0.22); c.fill();
+      c.restore();
+    }, { res, rk: 'cb' });
+  }
+  // the far ridge: a seamless 2·W tile (integer sine frequencies over the tile), cached per biome, W and ridge height
+  function cRidge(key, B, W, rh, res) {
+    const TWd = Math.round(W * 2);
+    return cache('cb:ridge:' + key + ':' + TWd + ':' + Math.round(rh), TWd, rh + 6, (c) => {
+      const R = rng(key.length * 131 + 7);
+      const wave = (amp, terms, seed) => {
+        const T = []; const r2 = rng(seed);
+        for (let i = 0; i < terms.length; i++) T.push([terms[i], r2() * TAU, 1 / (i + 1)]);
+        return (x) => { let v = 0, n = 0; for (const t of T) { v += Math.sin(TAU * t[0] * x / TWd + t[1]) * t[2]; n += t[2]; } return amp * (0.5 + 0.5 * v / n); };
+      };
+      const lw = Math.max(2, rh * 0.035);
+      const band = (fn, base, col) => {
+        c.beginPath(); c.moveTo(-10, rh + 6);
+        for (let x = -10; x <= TWd + 10; x += 6) c.lineTo(x, base - fn(((x % TWd) + TWd) % TWd));
+        c.lineTo(TWd + 10, rh + 6); c.closePath();
+        c.fillStyle = col; c.fill();
+        c.lineWidth = lw; c.strokeStyle = ct().ink; c.lineJoin = 'round'; c.stroke();
+      };
+      const far = wave(rh * 0.85, [2, 3, 5, 9], key.length * 7 + 1);
+      band(far, rh + 2, B.ridge[0]);
+      if (B.feature === 'snow') {   // snow caps on the far peaks
+        c.save(); c.beginPath(); c.moveTo(-10, rh + 6);
+        for (let x = -10; x <= TWd + 10; x += 6) c.lineTo(x, rh + 2 - far(((x % TWd) + TWd) % TWd));
+        c.lineTo(TWd + 10, rh + 6); c.closePath(); c.clip();
+        c.fillStyle = '#FFFFFF'; c.fillRect(0, 0, TWd, rh * 0.42);
+        c.restore();
+      }
+      if (B.feature === 'volcano') {   // Etna's cone with a glowing crater
+        const vx = TWd * 0.3, vw = rh * 1.6;
+        c.beginPath(); c.moveTo(vx - vw, rh + 6); c.lineTo(vx - vw * 0.18, 2); c.lineTo(vx + vw * 0.18, 2); c.lineTo(vx + vw, rh + 6); c.closePath();
+        c.fillStyle = B.ridge[1]; c.fill(); c.lineWidth = lw; c.strokeStyle = ct().ink; c.stroke();
+        c.beginPath(); c.moveTo(vx - vw * 0.18, 2); c.lineTo(vx - vw * 0.05, rh * 0.35); c.lineTo(vx + vw * 0.08, rh * 0.25); c.lineTo(vx + vw * 0.18, 2); c.closePath();
+        c.fillStyle = '#FF7A2A'; c.fill(); c.stroke();
+      }
+      const near = wave(rh * 0.45, [3, 4, 7, 11], key.length * 13 + 5);
+      band(near, rh + 4, B.ridge[1]);
+      // silhouettes on the near band: temples, spikes or gate pillars
+      for (let i = 0; i < 4; i++) {
+        const x = TWd * (i + 0.2 + R() * 0.6) / 4, by = rh + 4 - near(x) + 2;
+        c.fillStyle = B.ridge[1]; c.strokeStyle = ct().ink; c.lineWidth = lw;
+        c.beginPath();
+        if (B.feature === 'temple') {
+          const s = rh * 0.32;
+          c.rect(x - s, by - s * 0.9, s * 2, s * 0.9); c.moveTo(x - s * 1.2, by - s * 0.9); c.lineTo(x, by - s * 1.45); c.lineTo(x + s * 1.2, by - s * 0.9); c.closePath();
+        } else if (B.feature === 'spikes') {
+          const s = rh * (0.3 + R() * 0.3);
+          c.moveTo(x - s * 0.4, by); c.lineTo(x - s * 0.05, by - s * 1.6); c.lineTo(x + s * 0.4, by); c.closePath();
+        } else if (B.feature === 'gates') {
+          const s = rh * 0.5;
+          c.rect(x - s * 0.7, by - s * 1.3, s * 0.28, s * 1.3); c.rect(x + s * 0.42, by - s * 1.3, s * 0.28, s * 1.3); c.rect(x - s * 0.85, by - s * 1.45, s * 1.7, s * 0.22);
+        } else continue;
+        c.fill(); c.stroke();
+      }
+    }, { res, ax: 0, ay: 0, rk: 'cb', bk: key });
+  }
+  // billboard props, front view, drawn in world units with (0, 0) at the foot. Returns [width, height]
+  const PROP = {
+    cypress: [34, 130], pine: [44, 120], olive: [80, 84], column: [24, 108], statue: [40, 88], rock: [56, 34], shrine: [86, 80],
+    brazier: [26, 52], spike: [34, 96], vent: [64, 30], gate: [100, 150], deadtree: [60, 96],
+  };
+  function drawProp(c, kind, B) {
+    CK.ow = 3.2;
+    const st = B.stone, lf = B.leaf, tr = B.trunk;
+    switch (kind) {
+      case 'cypress': kL(c, 0, -4, 0, -14, 4, 4, tr, { sd: 1.4 }); kB(c, [0, -130, 12, -90, 16, -40, 10, -10, -10, -10, -16, -40, -12, -90], lf, { sd: 5, hi: [-6, -90, 3, 16] }); break;
+      case 'pine': kL(c, 0, -4, 0, -16, 5, 5, tr, { sd: 1 });
+        for (let i = 0; i < 3; i++) { const y = -18 - i * 32, w = 22 - i * 6; kP(c, [-w, y, 0, y - 46, w, y], lf, { sd: 4 }); kP(c, [-w * 0.55, y - 20, 0, y - 46, w * 0.55, y - 20, 0, y - 26], '#FFFFFF', { sd: 0, ink: 1.6 }); } break;
+      case 'olive': kT(c, [0, 0, -4, -24, 4, -44], [7, 5, 4], tr, { sd: 2 });
+        kB(c, [-38, -50, -30, -74, -6, -84, 18, -80, 38, -60, 30, -40, 6, -36, -20, -38], lf, { sd: 6, hi: [-16, -70, 8, 4] });
+        if (!CK.far) { c.fillStyle = '#6A4A8A'; c.beginPath(); for (const p of [[-18, -56], [4, -66], [20, -52], [-4, -48]]) circ(c, p[0], p[1], 2.6); c.fill(); } break;
+      case 'column': kP(c, [-14, -8, 14, -8, 14, 0, -14, 0], st, { sd: 2 }); kP(c, [-10, -100, 10, -100, 10, -8, -10, -8], st, { sd: 4, hi: [-5, -70, 2, 18] });
+        for (const x of [-4, 2]) kLine(c, [x, -96, x, -12], 1.6); kP(c, [-16, -108, 16, -108, 13, -100, -13, -100], st, { sd: 2 }); break;
+      case 'statue': kP(c, [-18, -16, 18, -16, 18, 0, -18, 0], st, { sd: 3 });
+        kB(c, [-9, -62, 9, -62, 12, -40, 8, -16, -8, -16, -12, -40], st, { sd: 4, hi: [-4, -54, 2, 6] });
+        kL(c, 9, -58, 18, -72, 3, 3, st, { sd: 0 }); kC(c, 0, -72, 8, st, { sd: 2, hi: [-3, -75, 2, 2] }); kLine(c, [-4, -80, 3, -66]); break;
+      case 'rock': kB(c, [-28, 0, -24, -18, -8, -32, 12, -30, 28, -14, 26, 0], st, { sd: 6, hi: [-10, -24, 5, 3] }); break;
+      case 'shrine': kP(c, [-40, -10, 40, -10, 40, 0, -40, 0], st, { sd: 2 });
+        for (const x of [-30, -10, 10, 30]) kP(c, [x - 4, -58, x + 4, -58, x + 4, -10, x - 4, -10], st, { sd: 2 });
+        kP(c, [-44, -58, 44, -58, 44, -66, -44, -66], st, { sd: 2 }); kP(c, [-46, -66, 0, -82, 46, -66], B.accent, { sd: 3 }); break;
+      case 'brazier': kP(c, [-3, -30, 3, -30, 8, 0, -8, 0], '#B8862E', { sd: 1 }); kB(c, [-13, -34, 13, -34, 9, -26, -9, -26], '#B8862E', { sd: 2 });
+        kB(c, [-9, -34, -6, -46, -1, -40, 2, -52, 6, -40, 9, -34], B.fire, { sd: 0 }); kB(c, [-4, -34, -1, -42, 3, -36, 4, -34], '#FFE45E', { sd: 0, ink: 0 }); break;
+      case 'spike': kP(c, [-16, 0, -4, -96, 6, -60, 16, 0], '#3A2A4A', { sd: 5, hi: [-6, -50, 1.6, 14, 0.12] }); kP(c, [8, 0, 18, -40, 24, 0], '#4A3A5A', { sd: 2 }); break;
+      case 'vent': kE(c, 0, -6, 30, 8, '#3A2E30', { sd: 3 }); kE(c, 0, -8, 18, 4, B.accent, { sd: 0 }); kE(c, 0, -9, 10, 2, '#FFE45E', { sd: 0, ink: 0 });
+        for (let i = 0; i < 3; i++) kC(c, -6 + i * 7, -18 - i * 6, 5 + i * 2, '#9A8A8A', { sd: 1.6 }); break;
+      case 'gate': for (const x of [-40, 40]) kP(c, [x - 9, -140, x + 9, -140, x + 10, 0, x - 10, 0], '#3A3060', { sd: 4 });
+        kP(c, [-52, -150, 52, -150, 50, -136, -50, -136], '#3A3060', { sd: 3 });
+        for (let i = -2; i <= 2; i++) kL(c, i * 14, -134, i * 14 + (i === 1 ? 6 : 0), i === 1 ? -60 : -10, 2, 2, '#5A5080', { sd: 0 });
+        kC(c, 0, -143, 4, B.accent, { sd: 0 }); break;
+      case 'deadtree': kT(c, [0, 0, -2, -40, 4, -70, 0, -92], [6, 4.4, 3, 1.6], tr, { sd: 2 });
+        kT(c, [-1, -44, -18, -60, -26, -78], [2.6, 2, 1.2], tr, { sd: 0 }); kT(c, [2, -58, 18, -72, 24, -88], [2.4, 1.8, 1.1], tr, { sd: 0 }); break;
+      default: kB(c, [-20, 0, -16, -30, 16, -30, 20, 0], st, { sd: 3 });
+    }
+    CK.ow = ct().ow;
+  }
+  function cProp(kind, key, B, res) {
+    const d = PROP[kind] || [40, 40];
+    const pw = d[0] + 24, ph = d[1] + 24;
+    while (res > 0.25 && Math.max(pw, ph) * res > 512) res /= Math.SQRT2;
+    res = Math.round(res * 1e4) / 1e4;
+    return cache('cb:prop:' + key + ':' + kind, pw, ph, (c) => drawProp(c, kind, B), { res, ax: pw / 2, ay: ph - 12, rk: 'cb', bk: key });
+  }
+
+  // ---- the scene for one biome in screen space
+  function camScene(ctx, key, cam, scrollX, t) {
+    const B = CB[key] || CB.argos;
+    const W = cam.W, H = cam.H, ov = cam.overscan || 16, hz = cam.horizonY;
+    const L = -ov, R = W + ov, T = -ov, Bt = H + ov;
+    const res = camRes(ctx);
+    // sky
+    const g = ctx.createLinearGradient(0, T, 0, hz);
+    g.addColorStop(0, B.sky[0]); g.addColorStop(1, B.sky[1]);
+    ctx.fillStyle = g; ctx.fillRect(L, T, R - L, hz - T + 2);
+    // sun (or the underworld's pale moon)
+    const sr = clamp(Math.min(W, H) * 0.07, 18, 60);
+    const sun = cSun(B, sr, res);
+    if (sun.canvas) ctx.drawImage(sun.canvas, W * 0.74 - sr * 1.3, hz * 0.32 - sr * 1.3, sr * 2.6, sr * 2.6);
+    // 3 rows of puffy clouds drifting slowly, with a little parallax on camY
+    const lat = (cam.camY - 405) * cam.latMul * (cam.kR || 1);
+    for (let row = 0; row < 3; row++) {
+      const cw = clamp(Math.min(W, H * 1.2) * (0.13 + row * 0.04), 60, 190) * (B.feature === 'volcano' ? 1.2 : 1);
+      const yy = hz * (0.12 + row * 0.24) + T * 0.2;
+      const span = W + cw * 2 + 40, n = 2 + (W > 700 ? 2 : 1);
+      for (let i = 0; i < n; i++) {
+        const sp = 6 + row * 5;
+        let x = (hash(row * 17 + i * 5) * span + i * span / n - t * sp - lat * (0.01 + row * 0.01)) % span; if (x < 0) x += span;
+        const e = cCloud(B, (row * 3 + i) % 6, Math.round(cw / 20) * 20, res);
+        if (e.canvas) ctx.drawImage(e.canvas, x - cw - 20, yy - e.h * 0.35 + hash(row * 7 + i) * hz * 0.08, e.w, e.h);
+      }
+    }
+    // far ridge, sitting on the horizon; sideways with camY only (parallax 0.05)
+    const rh = Math.max(26, Math.min(H * 0.1, hz * 0.45));
+    const rid = cRidge(key, B, W, rh, res);
+    if (rid.canvas) {
+      const TWd = rid.w;
+      let off = (-(cam.camY - 405) * cam.latMul * (cam.kR || 1) * 0.05 * 4) % TWd; if (off > 0) off -= TWd;
+      for (let x = off - TWd * 0.25; x < R; x += TWd) ctx.drawImage(rid.canvas, x, hz - rh - 2, TWd, rid.h);
+    }
+    // ground with cross stripes every 160 world x (the classic speed cue across the whole width)
+    ctx.fillStyle = B.ground[0]; ctx.fillRect(L, hz, R - L, Bt - hz);
+    const zFar = 2400, zNear = bzOfSy(cam, Bt);
+    const xNear = bx(cam, zNear), xFar = bx(cam, zFar);
+    ctx.fillStyle = B.ground[1];
+    ctx.beginPath();
+    for (let k = Math.floor((xNear + scrollX) / 160); k * 160 - scrollX < xFar; k++) {
+      if (k & 1) continue;
+      const x0 = Math.max(xNear, k * 160 - scrollX), x1 = Math.min(xFar, (k + 1) * 160 - scrollX);
+      const s0 = bsy(cam, bz(cam, x0)), s1 = bsy(cam, bz(cam, x1));
+      if (s0 - s1 < 0.6) break;
+      ctx.rect(L, s1, R - L, s0 - s1);
+    }
+    ctx.fill();
+    // a thin haze line where the ground meets the ridge
+    ctx.fillStyle = rgba(B.sky[1], 0.55); ctx.fillRect(L, hz, R - L, Math.max(2, H * 0.006));
+    // bridge: a chasm instead of the ground beside the road
+    const br = WX.bridge;
+    if (br > 0.01) {
+      ctx.globalAlpha = br;
+      ctx.fillStyle = '#2A1E3E'; ctx.fillRect(L, hz + 1, R - L, Bt - hz);
+      ctx.fillStyle = '#3A2C56';
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) { const z = 300 * Math.pow(1.45, i); const s = bsy(cam, z); ctx.rect(L, s, R - L, Math.max(1, (bsy(cam, z / 1.2) - s) * 0.4)); }
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    // billboards beside the road, far to near (front view only)
+    if (br < 0.99) { const ga = ctx.globalAlpha; ctx.globalAlpha = ga * (1 - br); drawProps(ctx, key, B, cam, scrollX, xNear, xFar, res); ctx.globalAlpha = ga; }
+    // the road: kerbs, surface, cross bands, lane dashes
+    const ry0 = 300, ry1 = 510, kw = 12;
+    const zN = zNear, zF = zFar;
+    if (br < 0.99) {
+      ctx.globalAlpha = 1 - br;
+      ctx.fillStyle = B.kerb[1];
+      ctx.beginPath(); gquad(ctx, cam, ry0 - kw, ry1 + kw, zN, zF); ctx.fill();
+      ctx.fillStyle = B.kerb[0];
+      ctx.beginPath();
+      for (let k = Math.floor((xNear + scrollX) / 40); k * 40 - scrollX < xFar; k++) {
+        if (k & 1) continue;
+        const x0 = Math.max(xNear, k * 40 - scrollX), x1 = Math.min(xFar, (k + 1) * 40 - scrollX);
+        const z0 = bz(cam, x0), z1 = bz(cam, x1);
+        if (bsy(cam, z0) - bsy(cam, z1) < 0.5) break;
+        gquad(ctx, cam, ry0 - kw, ry0, z0, z1); gquad(ctx, cam, ry1, ry1 + kw, z0, z1);
+      }
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    ctx.fillStyle = br > 0.5 ? '#9A6A44' : B.road;
+    ctx.beginPath(); gquad(ctx, cam, ry0, ry1, zN, zF); ctx.fill();
+    // cross bands every 80 world x scrolling with scrollX (planks on the bridge)
+    const bw = br > 0.5 ? 20 : 80;
+    ctx.fillStyle = br > 0.5 ? '#86583A' : B.roadDark;
+    ctx.beginPath();
+    for (let k = Math.floor((xNear + scrollX) / bw); k * bw - scrollX < xFar; k++) {
+      if (k & 1) continue;
+      const x0 = Math.max(xNear, k * bw - scrollX), x1 = Math.min(xFar, (k + 1) * bw - scrollX);
+      const z0 = bz(cam, x0), z1 = bz(cam, x1);
+      if (bsy(cam, z0) - bsy(cam, z1) < 0.5) break;
+      gquad(ctx, cam, ry0, ry1, z0, z1);
+    }
+    ctx.fill();
+    // lane dashes at y 370 and 440 (40 of every 80 world x)
+    if (br < 0.5) {
+      ctx.fillStyle = B.lane;
+      ctx.beginPath();
+      for (let k = Math.floor((xNear + scrollX) / 80); k * 80 - scrollX < xFar; k++) {
+        const x0 = Math.max(xNear, k * 80 + 20 - scrollX), x1 = Math.min(xFar, k * 80 + 60 - scrollX);
+        if (x1 <= x0) continue;
+        const z0 = bz(cam, x0), z1 = bz(cam, x1);
+        if (bsy(cam, z0) - bsy(cam, z1) < 0.8) break;
+        gquad(ctx, cam, 367, 373, z0, z1); gquad(ctx, cam, 437, 443, z0, z1);
+      }
+      ctx.fill();
+    }
+    // road edge ink lines (straight lines through the vanishing point)
+    ctx.strokeStyle = ct().ink; ctx.lineWidth = Math.max(1.5, (cam.kR || 1) * 1.6); ctx.lineCap = 'round';
+    ctx.beginPath();
+    const yy0 = br > 0.5 ? ry0 : ry0 - kw, yy1 = br > 0.5 ? ry1 : ry1 + kw;
+    for (const y of [yy0, yy1]) { ctx.moveTo(bsx(cam, y, zN), bsy(cam, zN)); ctx.lineTo(bsx(cam, y, zF), bsy(cam, zF)); }
+    ctx.stroke();
+    if (br > 0.01) drawRails(ctx, cam, scrollX, xNear, xFar, br);
+  }
+  function drawProps(ctx, key, B, cam, scrollX, xNear, xFar, res) {
+    const dpr = pxScale(ctx);   // device px per CSS px (dpr·Z)
+    const list = [];
+    for (let side = 0; side < 2; side++) {
+      for (let k = Math.floor((xNear + scrollX) / 120) - 1; k * 120 - scrollX < xFar; k++) {
+        const hs = hash(k * 2 + side * 7919 + key.length * 104729);
+        if (hs < 0.22) continue;
+        const x = k * 120 + 60 + (hash(k * 5 + side * 31) - 0.5) * 120 - scrollX;
+        if (x < xNear || x > xFar) continue;
+        const y = side ? 550 + hash(k * 3 + 11) * 100 : -140 + hash(k * 3 + 17) * 100;
+        const kind = B.props[(hash(k * 13 + side * 3 + 5) * B.props.length) | 0];
+        list.push([x, y, kind]);
+      }
+    }
+    list.sort((a, b) => b[0] - a[0]);
+    for (const p of list) {
+      const z = Math.max(bz(cam, p[0]), 30);
+      const k = cam.f / z;
+      const sx = bsx(cam, p[1], z), sy = bsy(cam, z);
+      const d = PROP[p[2]] || [40, 40];
+      if (sx + d[0] * k < -cam.overscan - 20 || sx - d[0] * k > cam.W + cam.overscan + 20 || d[1] * k < 1.5) continue;
+      if (d[1] * k > cam.H * 1.6) continue;
+      const e = cProp(p[2], key, B, pxBucket(k * dpr));
+      if (e.canvas) ctx.drawImage(e.canvas, sx - e.ax * k, sy - e.ay * k, e.w * k, e.h * k);
+    }
+  }
+  function drawRails(ctx, cam, scrollX, xNear, xFar, a) {
+    const ga = ctx.globalAlpha; ctx.globalAlpha = ga * a;
+    const ink = ct().ink;
+    for (const y of [294, 516]) {
+      const tops = [];
+      for (let k = Math.floor((xNear + scrollX) / 64); k * 64 - scrollX < xFar; k++) {
+        const x = k * 64 - scrollX;
+        if (x < xNear) continue;
+        const z = bz(cam, x), kk = cam.f / z;
+        if (kk * 4 < 0.4) break;
+        const sx = bsx(cam, y, z), sy = bsy(cam, z), top = cam.horizonY + (cam.height - 30) * kk;
+        tops.push([sx, top, kk]);
+        ctx.fillStyle = ink; ctx.fillRect(sx - 3.2 * kk, top - kk, 6.4 * kk, sy - top + kk);
+        ctx.fillStyle = '#E0A63A'; ctx.fillRect(sx - 2 * kk, top, 4 * kk, sy - top);
+      }
+      // the sagging rope between post tops
+      for (let pass = 0; pass < 2; pass++) {
+        ctx.beginPath();
+        for (let i = 0; i + 1 < tops.length; i++) {
+          const p = tops[i], q2 = tops[i + 1];
+          ctx.moveTo(p[0], p[1] + p[2] * 3); ctx.quadraticCurveTo((p[0] + q2[0]) / 2, (p[1] + q2[1]) / 2 + p[2] * 8, q2[0], q2[1] + q2[2] * 3);
+        }
+        ctx.lineWidth = pass ? Math.max(1, (cam.kR || 1) * 1.2) : Math.max(2, (cam.kR || 1) * 2.8);
+        ctx.strokeStyle = pass ? '#B8864A' : ink; ctx.lineCap = 'round'; ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = ga;
+  }
+
+  function drawBackgroundCam(ctx, scrollX, t, biomeId, weather) {
+    const cam = weather.cam;
+    camConsts();
+    readWeather(weather, scrollX, t);
+    const key = biomeKey(biomeId);
+    const W = cam.W, H = cam.H, ov = cam.overscan || 16;
+    let from = null, blend = 1;
+    if (weather.fromBiome != null && weather.blend != null && +weather.blend < 1) { from = biomeKey(weather.fromBiome); blend = clamp(+weather.blend, 0, 1); }
+    if (from && from !== key) {
+      camScene(ctx, from, cam, scrollX, t);
+      ctx.globalAlpha = smooth01(blend);
+      camScene(ctx, key, cam, scrollX, t);
+      ctx.globalAlpha = 1;
+    } else camScene(ctx, key, cam, scrollX, t);
+    if (WX.storm > 0.01) { ctx.fillStyle = rgba('#3A2E4A', 0.32 * WX.storm); ctx.fillRect(-ov, -ov, W + 2 * ov, H + 2 * ov); }
+    if (WX.night > 0.01) { ctx.fillStyle = rgba('#1A2060', 0.3 * WX.night); ctx.fillRect(-ov, -ov, W + 2 * ov, H + 2 * ov); }
+    if (WX.eclipse > 0.01) { ctx.fillStyle = rgba('#7A1030', 0.22 * WX.eclipse); ctx.fillRect(-ov, -ov, W + 2 * ov, H + 2 * ov); }
+    if (key !== BGV.lastKey) { BGV.lastKey = key; queueWarm(key); }
+    runWarm();
+  }
+
+  function drawForegroundCam(ctx, scrollX, t, biomeId, weather) {
+    const cam = weather.cam;
+    readWeatherLite(weather);
+    const key = biomeKey(biomeId);
+    const B = CB[key] || CB.argos;
+    const W = cam.W, H = cam.H, ov = cam.overscan || 16, hz = cam.horizonY, cx = cam.cx;
+    // speed lines streaming out of the vanishing point near the screen edges
+    const spd = clamp((WX.speed || 150) / 300, 0, 1.6);
+    const n = Math.round(6 + 10 * spd);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(255,255,255,' + (0.18 + 0.12 * spd).toFixed(3) + ')';
+    ctx.lineWidth = Math.max(1.5, Math.min(W, H) * 0.004);
+    ctx.beginPath();
+    const Rr = Math.hypot(W, H);
+    for (let i = 0; i < n; i++) {
+      const a = hash(i * 7 + 3) * TAU;
+      if (Math.sin(a) < -0.2) continue;   // not in the sky
+      const ph = (t * (1.2 + hash(i) * 0.8) * (0.6 + spd) + hash(i * 3)) % 1;
+      const r0 = Rr * (0.35 + ph * 0.55), r1 = r0 + Rr * (0.05 + 0.08 * spd);
+      ctx.moveTo(cx + Math.cos(a) * r0, hz + Math.sin(a) * r0 * 0.8); ctx.lineTo(cx + Math.cos(a) * r1, hz + Math.sin(a) * r1 * 0.8);
+    }
+    ctx.stroke();
+    // dust motes in the lower half
+    ctx.fillStyle = rgba(key === 'thessaly' ? '#FFFFFF' : B.road, 0.5);
+    ctx.beginPath();
+    for (let i = 0; i < 14; i++) {
+      const ph = (t * (0.5 + hash(i * 9) * 0.6) + hash(i * 9 + 1)) % 1;
+      const a = (hash(i * 9 + 2) - 0.5) * 2.4 + Math.PI / 2;
+      const r = Rr * (0.15 + ph * 0.6);
+      const x = cx + Math.cos(a) * r * 1.2, y = hz + Math.sin(a) * r * 0.7;
+      const rr = (1 + ph * 3) * Math.max(1, (cam.kR || 1) * 0.8);
+      ctx.moveTo(x + rr, y); ctx.arc(x, y, rr, 0, TAU);
+    }
+    ctx.fill();
+    // biome weather: snow, embers, teal wisps
+    if (key === 'thessaly' || key === 'etna' || key === 'broken_gates') {
+      for (let i = 0; i < 18; i++) {
+        const ph = (t * (0.08 + hash(i * 5) * 0.08) + hash(i * 5 + 1)) % 1;
+        let x = (hash(i * 5 + 2) * (W + 40) + Math.sin(t + i) * 20 - 20);
+        const y = key === 'thessaly' ? -ov + ph * (H + 2 * ov) : H + ov - ph * (H + 2 * ov);
+        if (key === 'thessaly') { ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.beginPath(); circ(ctx, x, y, 1.5 + hash(i) * 2); ctx.fill(); }
+        else drawGlow(ctx, key === 'etna' ? '#FF7A2A' : TEAL, x, y, 4 + hash(i) * 4, Math.sin(ph * Math.PI) * 0.8);
+      }
+    }
+    // storm: wind-driven streaks and a darker rim
+    if (WX.storm > 0.01) {
+      const ns = Math.round(30 * WX.storm);
+      ctx.strokeStyle = rgba(key === 'argos' || key === 'obsidian' ? '#E8C890' : '#DDE6FF', 0.35 + 0.25 * WX.storm);
+      ctx.lineWidth = Math.max(1.2, Math.min(W, H) * 0.003);
+      ctx.beginPath();
+      for (let i = 0; i < ns; i++) {
+        const ph = (t * (1.6 + hash(i) * 0.8) + hash(i * 3 + 1)) % 1;
+        const x = -ov + hash(i * 3 + 2) * (W + 2 * ov) + ph * W * 0.3 - W * 0.15, y = -ov + ph * (H + 2 * ov);
+        const len = Math.min(W, H) * (0.05 + 0.04 * hash(i));
+        ctx.moveTo(x, y); ctx.lineTo(x - len * 0.35, y + len);
+      }
+      ctx.stroke();
+      const e = stormRim(W, H);
+      if (e.canvas) { ctx.globalAlpha = 0.5 * WX.storm; ctx.drawImage(e.canvas, -ov, -ov, W + 2 * ov, H + 2 * ov); ctx.globalAlpha = 1; }
+    }
+    if (WX.night > 0.01) { ctx.fillStyle = rgba('#1A2060', 0.1 * WX.night); ctx.fillRect(-ov, -ov, W + 2 * ov, H + 2 * ov); }
+  }
+  // a radial dark rim for the storm (cached at a small size, stretched to the screen)
+  function stormRim() {
+    return cache('cb:stormrim', 256, 256, (c) => {
+      const g = c.createRadialGradient(128, 128, 60, 128, 128, 182);
+      g.addColorStop(0, 'rgba(40,30,50,0)'); g.addColorStop(1, 'rgba(40,30,50,1)');
+      c.fillStyle = g; c.fillRect(0, 0, 256, 256);
+    }, { res: 1, rk: 'cb' });
+  }
 
   // ================================================================== init
   let initDepth = 0;
@@ -3527,7 +5139,8 @@ window.G = window.G || {};
         const dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
         const ih = (typeof window !== 'undefined' && window.innerHeight) || 540;
         const guess = resBucket(Math.max(0.6, Math.min(2, ih / 540)) * dpr, 2);
-        if (!BG.res) { BG.res = guess; prebuildBiome('argos', guess); }
+        // (the side-view tiles are not needed by the third-person backdrop when G.CAM is loaded)
+        if (!BG.res && !G.CAM) { BG.res = guess; prebuildBiome('argos', guess); }
       }
     } catch (err) { console.warn('[art_world] init failed', err); }
     for (const fn of ['initChars', 'initFx']) {
@@ -3568,6 +5181,16 @@ window.G = window.G || {};
   ART.util.biomes = BIOMES;
   ART.util.biomeKey = biomeKey;
   ART.util.weather = WX;
+  // RESTYLE §2.1 shared cartoon helpers (art_chars and art_fx may use them if present):
+  //   ink(ctx, w): stroke the current path in cartoon ink (#1A1020), width w (default the 2.6 u outline), round joins;
+  //   cel(ctx, path, base, o): one cel-shaded part: path(ctx) builds the path; base fill, one hard shadow (base darkened
+  //     22%) away from the upper-left light, an optional highlight blob o.hi = [x, y, rx, ry] at 55% alpha, then the ink
+  //     outline (o.ink width, 0 = none; o.sd shadow shift in units, 0 = none)
+  ART.util.ink = (ctx, w) => { if (ctx) cink(ctx, w == null ? ct().ow : w); };
+  ART.util.cel = (ctx, path, base, o) => { if (ctx && typeof path === 'function') { const k = CK.ow; CK.ow = (o && o.ink != null) ? CK.ow : ct().ow; try { cel(ctx, path, base, o); } finally { CK.ow = k; } } };
+  ART.util.cartoon = ct;
+  ART.util.pxBucket = pxBucket;
+  ART.util.viewIds = () => Object.keys(VD).filter((k) => k.indexOf('__') !== 0);
   ART.util.enemyIds = () => Object.keys(EN).filter((k) => k.indexOf('__') !== 0);
   ART.util.enemyInfo = (id) => {
     const o = EN[ALIAS[id] || id];
