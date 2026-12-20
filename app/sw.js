@@ -6,14 +6,22 @@
  *  - the game's own files: cache-first from a versioned cache, filled on install; bump VERSION whenever the game
  *    changes so phones fetch the new files (the old cache is deleted on activate). On localhost it is
  *    network-first instead, so editing the game while it is served locally is never hidden by the cache;
- *  - Google Fonts: network-first, falling back to the cached copy, and to an empty stylesheet or no font when
- *    offline with nothing cached (the game's CSS has fallback fonts), so an offline start never fails;
+ *  - Google Fonts: the stylesheet index.html links (FONT_CSS) and its Latin font files are fetched on install as
+ *    well, so the first cold start offline already has them; every other font request is cached the first time it
+ *    is made, and all of them are cache-first from then on (the font URLs are versioned by Google, so they never
+ *    change under a cached copy). Opaque responses are kept for the stylesheet only (a font file must be CORS).
+ *    Offline with nothing cached: an empty stylesheet or no font; the game's CSS falls back to system fonts;
+ *  - updates: a new deploy changes this file (VERSION), so the browser installs the new worker, which takes over at
+ *    once (skipWaiting + clients.claim) and drops the old cache; ui.js reloads into the new version only on the
+ *    title screen, never during a run;
  *  - anything else (other hosts) is left to the network.
  */
 'use strict';
-const VERSION = 'chariot-2026-12-20-dba0084d';
+const VERSION = 'chariot-2026-12-20-28883f36';
 const GAME_CACHE = VERSION + '-game';
-const FONT_CACHE = 'chariot-fonts-v1';
+const FONT_CACHE = 'chariot-fonts-v2';
+// must match index.html's <link rel="stylesheet"> exactly (test/qa_app_native.js checks it)
+const FONT_CSS = 'https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;700;800&family=Cinzel:wght@500;700;900&family=Lilita+One&display=swap';
 const FILES = [
   './',
   'index.html',
@@ -48,7 +56,7 @@ self.addEventListener('install', (event) => {
         const res = await fetch(url, { cache: 'no-cache' });
         if (res && res.ok) await cache.put(url, res);
       } catch (e) { /* offline during install: the files are cached as they are used */ }
-    }));
+    }).concat([precacheFonts()]));
     await self.skipWaiting();
   })());
 });
@@ -62,6 +70,38 @@ self.addEventListener('activate', (event) => {
     await self.clients.claim();
   })());
 });
+
+/** The fonts stylesheet and the Latin font files it names (the game's text is all Latin), into FONT_CACHE. */
+async function precacheFonts() {
+  try {
+    const cache = await caches.open(FONT_CACHE);
+    let css = await cache.match(FONT_CSS);
+    if (!css) {
+      const res = await fetch(FONT_CSS, { mode: 'cors', credentials: 'omit' });
+      if (!res || !res.ok) return;
+      await cache.put(FONT_CSS, res.clone());
+      css = res;
+    }
+    if (css.type === 'opaque') return;
+    const text = await css.text();
+    // each @font-face block follows a /* subset */ comment: keep the latin ones
+    const urls = [];
+    const re = /\/\*\s*([a-z-]+)\s*\*\/\s*@font-face\s*\{([^}]*)\}/g;
+    let m;
+    while ((m = re.exec(text))) {
+      if (m[1] !== 'latin') continue;
+      const u = /url\((['"]?)(https:\/\/fonts\.gstatic\.com\/[^'")]+)\1\)/.exec(m[2]);
+      if (u && urls.indexOf(u[2]) < 0) urls.push(u[2]);
+    }
+    await Promise.all(urls.map(async (u) => {
+      try {
+        if (await cache.match(u)) return;
+        const r = await fetch(u, { mode: 'cors', credentials: 'omit' });
+        if (r && r.ok) await cache.put(u, r);
+      } catch (e) { /* cached when first used instead */ }
+    }));
+  } catch (e) { /* offline during install: cached when first used */ }
+}
 
 async function fromCache(cacheName, req, opts) {
   try { const c = await caches.open(cacheName); return await c.match(req, opts); } catch (e) { return undefined; }
@@ -94,12 +134,16 @@ async function gameFile(event) {
 }
 async function fontFile(event) {
   const req = event.request;
+  const css = new URL(req.url).hostname === 'fonts.googleapis.com';
+  // cache-first: an opaque copy only answers a no-cors request (a CORS request given one would fail)
+  const hit0 = await fromCache(FONT_CACHE, req, { ignoreVary: true });
+  if (hit0 && (hit0.type !== 'opaque' || req.mode === 'no-cors')) return hit0;
   try {
     const res = await fetch(req);
-    event.waitUntil(keep(FONT_CACHE, req, res.clone()));
+    if (res && (res.ok || (res.type === 'opaque' && css))) event.waitUntil(keep(FONT_CACHE, req, res.clone()));
     return res;
   } catch (e) {
-    const hit = await fromCache(FONT_CACHE, req);
+    const hit = hit0;
     if (hit) return hit;
     // offline and never cached: an empty stylesheet keeps the page quiet; the CSS falls back to system fonts
     if (new URL(req.url).hostname === 'fonts.googleapis.com') return new Response('/* offline */', { status: 200, headers: { 'Content-Type': 'text/css' } });

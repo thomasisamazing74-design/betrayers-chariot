@@ -1829,9 +1829,13 @@ window.G = window.G || {};
     try {
       if (document.hidden) {
         if (ctx.state === 'running') { live.hidSuspended = true; ctx.suspend().catch(() => {}); }
-      } else if (live.hidSuspended || ctx.state === 'interrupted') {
+      } else if (live.hidSuspended || ctx.state === 'interrupted' || ctx.state === 'suspended') {
+        // back in front (visibilitychange, or pageshow from the iOS app switcher): iOS may have suspended or
+        // interrupted the context itself; if resume() needs a gesture, the next touchend does it
         live.hidSuspended = false;
-        ctx.resume().catch(() => {});
+        const p = ctx.resume();
+        if (p && p.catch) p.catch(() => {});
+        if (ctx.state !== 'running') armGestureResume();
       }
     } catch (e) { /* ignore */ }
   }
@@ -1857,6 +1861,7 @@ window.G = window.G || {};
             s.start(0);
           } catch (e) { /* ignore */ }
           if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', onVisibility);
+          if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('pageshow', onVisibility);
           if (wanted.id || wanted.opts) musicSet(live, wanted.id, ctx.currentTime + 0.05, wanted.opts);
           wanted = { id: null, opts: null };
         }

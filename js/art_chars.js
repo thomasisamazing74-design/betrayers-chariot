@@ -2063,7 +2063,7 @@ window.G = window.G || {};
     const damage = clamp(num(s.damage, 0), 0, 1);
     const rate = clamp(2.3 * Math.max(30, speed) / 150, 1.4, 3.3);
     const gp = t * rate;
-    const shades = Array.isArray(s.shades) && !xray ? s.shades.slice(-3) : [];
+    const shades = Array.isArray(s.shades) && !s.xray ? s.shades.slice(-3) : [];
     const banner = s.banner || bannerOf(s.runnerId || s.runner || s.id || 'alkaios');
     ctx.save();
     ctx.translate(x, y);

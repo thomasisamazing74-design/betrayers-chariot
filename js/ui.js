@@ -1611,6 +1611,8 @@ window.G = window.G || {};
     screenMusic(id, params);
     applyLayout();
     if (MENU[id]) bowlTick(true);
+    wakeSync();
+    if (id === 'title' && swUp.pending) setTimeout(applyUpdateIfSafe, 400);
   }
   function screenMusic(id, params) {
     if (id === 'title' || id === 'story' || id === 'temple' || id === 'sky' || id === 'offline') music('title');
@@ -1686,6 +1688,8 @@ window.G = window.G || {};
     head.appendChild(el('div', 'tag', D().TAGLINE || 'Run. Free them. Be betrayed. The thread goes on.'));
     col.appendChild(head);
     const foot = el('div', 'title-foot');
+    const hint = a2hsHint();
+    if (hint) foot.appendChild(hint);
     const badge = el('button', 'bowl-badge');
     badge.type = 'button';
     const bcv = makeCanvas(34, 34);
@@ -4632,29 +4636,150 @@ window.G = window.G || {};
     } catch (e) { /* not on this browser */ }
   }
   /** The offline service worker: only for the page served top-level from its own https site (or localhost). */
+  const swUp = { reg: null, hadController: false, pending: false, bootAt: Date.now(), lastCheck: 0, reloading: false };
+  function inFrame() { try { return window.top !== window.self; } catch (e) { return true; } }
   function registerServiceWorker() {
     try {
-      if (window.top !== window.self) return;            // inside the claude.ai artifact frame: never
+      if (inFrame()) return;                             // inside the claude.ai artifact frame: never
       const loc = window.location;
       // http only on this machine, and only when asked (?sw=1): a worker that has claimed a local test page
       // serves its reloads itself, so page.route() file swaps in the self-tests would never be seen
       const local = loc.protocol === 'http:' && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(loc.hostname) && /[?&]sw=1(&|$)/.test(loc.search || '');
       if (loc.protocol !== 'https:' && !local) return;
       if (!('serviceWorker' in navigator)) return;
+      const sw = navigator.serviceWorker;
+      swUp.hadController = !!sw.controller;
+      // a new deploy: the new worker installs, takes over (skipWaiting + claim) and fires controllerchange here.
+      // The page in front keeps running the version it loaded; it switches to the new one only at a safe moment
+      // (the title screen, no run), never mid-run (see applyUpdateIfSafe).
+      sw.addEventListener('controllerchange', () => {
+        if (!swUp.hadController) { swUp.hadController = true; return; }     // the very first install: nothing to update
+        swUp.pending = true;
+        // straight after a launch (the update check a cold start makes): use the new version at once
+        if (Date.now() - swUp.bootAt < 12000) applyUpdateIfSafe();
+      });
       const go = () => {
         try {
-          const p = navigator.serviceWorker.register('sw.js', { scope: './', updateViaCache: 'none' });
-          if (p && p.catch) p.catch((e) => warn('service worker not registered', e && e.message));
+          const p = sw.register('sw.js', { scope: './', updateViaCache: 'none' });
+          if (p && p.then) p.then((r) => { swUp.reg = r; swUp.lastCheck = Date.now(); }, (e) => warn('service worker not registered', e && e.message));
         } catch (e) { /* storage blocked */ }
       };
       if (document.readyState === 'complete') setTimeout(go, 1200);
       else window.addEventListener('load', () => setTimeout(go, 1200), { once: true });
     } catch (e) { /* not available here */ }
   }
+  /** Back in front: ask for a new deploy (a Home Screen app resumed from the background makes no navigation, so
+   *  the browser would not look by itself), and use one that is already waiting if the title is showing. */
+  function checkForUpdate() {
+    try {
+      if (swUp.pending) { applyUpdateIfSafe(); return; }
+      if (!swUp.reg || Date.now() - swUp.lastCheck < 60000) return;
+      swUp.lastCheck = Date.now();
+      const p = swUp.reg.update();
+      if (p && p.catch) p.catch(() => { /* offline: try again next time */ });
+    } catch (e) { /* ignore */ }
+  }
+  function applyUpdateIfSafe() {
+    if (!swUp.pending || swUp.reloading) return false;
+    if (document.visibilityState === 'hidden') return false;
+    if (run.active || curScreen !== 'title' || hfx.playing) return false;
+    swUp.reloading = true;
+    try { saveOnHide(); } catch (e) { /* the save is written on every commit anyway */ }
+    try { window.location.reload(); } catch (e) { swUp.reloading = false; return false; }
+    return true;
+  }
+
+  /** Home Screen app (iOS navigator.standalone, or the display-mode media query elsewhere). */
+  function isStandalone() {
+    try { if (window.navigator.standalone === true) return true; } catch (e) { /* ignore */ }
+    try { return !!(window.matchMedia && (window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: fullscreen)').matches)); } catch (e) { return false; }
+  }
+  function markStandalone() {
+    try { document.documentElement.classList.toggle('standalone', isStandalone()); } catch (e) { /* ignore */ }
+  }
+
+  /** Screen Wake Lock: the screen stays on while a run is under way (not on menus or the pause screen). The lock
+   *  is dropped by the browser whenever the page is hidden, so it is asked for again on return. */
+  const wake = { lock: null, asking: false, failed: false, policy: undefined };
+  function wakeWanted() { return run.active && curScreen !== 'pause' && document.visibilityState === 'visible'; }
+  function wakeSync() {
+    try {
+      const wl = navigator.wakeLock;
+      if (!wl || typeof wl.request !== 'function' || wake.failed) return;
+      // a frame whose permissions policy leaves it out (the artifact frame): never ask (Chromium logs an error)
+      if (wake.policy === undefined) {
+        wake.policy = true;
+        try {
+          const pp = document.permissionsPolicy || document.featurePolicy;
+          if (pp && typeof pp.allowsFeature === 'function' && !pp.allowsFeature('screen-wake-lock')) wake.policy = false;
+        } catch (e) { /* unknown: ask, and stop on a refusal */ }
+      }
+      if (!wake.policy) { wake.failed = true; return; }
+      if (wake.lock && wake.lock.released) wake.lock = null;
+      if (wakeWanted()) {
+        if (wake.lock || wake.asking) return;
+        wake.asking = true;
+        wl.request('screen').then((l) => {
+          wake.asking = false;
+          wake.lock = l;
+          try { l.addEventListener('release', () => { if (wake.lock === l) wake.lock = null; }); } catch (e) { /* ignore */ }
+          if (!wakeWanted()) wakeSync();
+        }, (e) => {
+          wake.asking = false;
+          // blocked by the frame's permissions policy (the artifact frame): stop asking; other refusals retry later
+          if (e && (e.name === 'NotAllowedError' && inFrame())) wake.failed = true;
+        });
+      } else if (wake.lock) {
+        const l = wake.lock; wake.lock = null;
+        try { const p = l.release(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ }
+      }
+    } catch (e) { /* not on this browser */ }
+  }
+
+  /** iOS Safari (the browser, not the Home Screen app): a quiet hint on the title, until dismissed. */
+  const A2HS_KEY = 'betrayers-chariot-a2hs-dismissed';
+  let a2hsDismissed = false;
+  function a2hsWanted() {
+    if (a2hsDismissed || isStandalone() || inFrame()) return false;
+    try {
+      const ua = navigator.userAgent || '';
+      const ios = /iP(hone|od|ad)/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+      if (!ios || !/Safari/.test(ua) || /CriOS|FxiOS|EdgiOS|OPiOS|GSA\//.test(ua)) return false;
+    } catch (e) { return false; }
+    try { if (window.localStorage.getItem(A2HS_KEY)) { a2hsDismissed = true; return false; } } catch (e) { /* storage blocked: memory only */ }
+    return true;
+  }
+  function a2hsHint() {
+    if (!a2hsWanted()) return null;
+    const box = el('div', 'a2hs');
+    box.setAttribute('role', 'note');
+    const txt = el('span', 'a2hs-t');
+    txt.appendChild(document.createTextNode('Play it like an app: tap '));
+    const share = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    share.setAttribute('viewBox', '0 0 20 24'); share.setAttribute('class', 'a2hs-share'); share.setAttribute('aria-label', 'Share');
+    share.innerHTML = '<path d="M10 2v13M5.5 6.5 10 2l4.5 4.5M6 10H3.5v11.5h13V10H14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>';
+    txt.appendChild(share);
+    txt.appendChild(document.createTextNode(' then Add to Home Screen'));
+    box.appendChild(txt);
+    const x = el('button', 'a2hs-x', '\u00D7');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Hide this tip');
+    x.addEventListener('click', () => {
+      a2hsDismissed = true;
+      try { window.localStorage.setItem(A2HS_KEY, '1'); } catch (e) { /* memory only */ }
+      if (box.parentNode) box.parentNode.removeChild(box);
+    });
+    box.appendChild(x);
+    return box;
+  }
+
   function onPageShow(e) {
     remeasure();
+    markStandalone();
     // back from the bfcache (iOS app switcher, back/forward): come back to the pause screen, not a fight
     if (e && e.persisted && run.active && curScreen === 'run') pauseFromUi();
+    if (e && e.persisted) checkForUpdate();
+    wakeSync();
   }
   function setupPhone() {
     measureViewport();
@@ -4664,7 +4789,11 @@ window.G = window.G || {};
     window.addEventListener('resize', measureViewport);
     window.addEventListener('pageshow', onPageShow);
     try { if (window.visualViewport) window.visualViewport.addEventListener('resize', remeasure); } catch (e) { /* ignore */ }
-    try { if (window.navigator.standalone === true) document.documentElement.classList.add('standalone'); } catch (e) { /* ignore */ }
+    markStandalone();
+    try {
+      const mq = window.matchMedia && window.matchMedia('(display-mode: standalone)');
+      if (mq && mq.addEventListener) mq.addEventListener('change', markStandalone);
+    } catch (e) { /* ignore */ }
     registerServiceWorker();
   }
 
@@ -4700,6 +4829,7 @@ window.G = window.G || {};
     }
     if (curScreen === 'title') updateTitleBits();
     else if (curScreen === 'temple') templeBowl();
+    wakeSync();
   }
   function offerOfflineCard() {
     if (run.active || rideWait.on || !MENU[curScreen] || curScreen === 'offline' || curScreen === 'story') return false;
@@ -4769,8 +4899,11 @@ window.G = window.G || {};
       saveOnHide();
       // come back to the pause screen, not to a fight already under way
       if (run.active && curScreen === 'run') pauseFromUi();
+      wakeSync();
     } else {
       clock.lastSeenAt = now(); clock.lastLive = now();
+      wakeSync();
+      checkForUpdate();
       if (!away.done) return;                       // the boot credit still waits for the save
       if (syncTabs()) adopted();
       away.wait = true;
