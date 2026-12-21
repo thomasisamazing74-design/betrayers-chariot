@@ -3218,7 +3218,7 @@ window.G = window.G || {};
   const HURT = words('hurt hit recoil bounce knock stagger flinch');
   function pickFrame(o, s, t, ph) {
     if (o.pick) return o.pick(s, t, ph);
-    if (o.still) { const n0 = o.states[o.base] || 1; return [o.base, s.frame != null ? ((s.frame | 0) % n0 + n0) % n0 : Math.floor(ph * n0) % n0]; }
+    if (o.still) { const n0 = o.states[o.base] || 1; PFR[0] = o.base; PFR[1] = s.frame != null ? ((s.frame | 0) % n0 + n0) % n0 : Math.floor(ph * n0) % n0; return PFR; }
     const a = typeof s.anim === 'string' ? s.anim : '';
     let st = null;
     if (a) {
@@ -3242,8 +3242,10 @@ window.G = window.G || {};
     }
     if (s.frame != null) f = s.frame | 0;
     f = ((f % n) + n) % n;
-    return [st, f];
+    PFR[0] = st; PFR[1] = f;
+    return PFR;
   }
+  const PFR = ['', 0];   // pickFrame's result, reused (callers read it at once)
   function phaseOf(s, x, y) {
     if (s.uid != null) return hash((s.uid | 0) * 7 + 1);
     if (s.seed != null) return hash(s.seed | 0);
@@ -4459,8 +4461,43 @@ window.G = window.G || {};
     while (b > 0.25 && b * S > VW.maxSide) b /= Math.SQRT2;
     return Math.max(0.25, Math.round(b * 1e4) / 1e4);
   }
+  // PLAYTEST1 §4.3: with enemies approaching through depth, a sprite family uses only the ladder {0.5, 0.75, 1, 2, 3}
+  // (0.75 serves the far band), and each enemy keeps its bucket while the need stays within ±30% of it (stored on the
+  // enemy's persistent draw state), so an approaching pack crosses few bucket changes, all pre-warmed by warmEnemy.
+  const EBL = [0.5, 0.75, 1, 2, 3];
+  const EB = { changes: 0 };
+  function capRes(o, b) {
+    const S = Math.max(o.bw, o.bh);
+    while (b > 0.25 && b * S > VW.maxSide) b /= Math.SQRT2;
+    return Math.max(0.25, Math.round(b * 1e4) / 1e4);
+  }
+  function enemyResH(o, px, s, key, view) {
+    let li = -1;
+    const keep = s && s !== NO && s.__ebId === key && s.__ebV === view;
+    if (keep) {
+      li = s.__eb;
+      const b = EBL[li];
+      if (px > b * 1.3 || px < b * 0.7) { const l2 = pickLadder(EBL, px); if (l2 !== li) { li = l2; EB.changes++; } }
+    } else li = pickLadder(EBL, px);
+    if (s && s !== NO && Object.isExtensible(s)) { s.__ebId = key; s.__ebV = view; s.__eb = li; }
+    return capRes(o, EBL[li]);
+  }
   const VTINT = Object.assign({ ink: { col: CT.ink, a: 1, mode: 'source-in' } }, TINTS);
+  // a numeric memo in front of viewFrame (no key strings built per frame): far, state, frame, variant, resolution
+  const VFM = { st: Object.create(null), nst: 0, va: Object.create(null), nva: 0 };
   function viewFrame(o, st, f, variant, res, far) {
+    const si = VFM.st[st] != null ? VFM.st[st] : (VFM.st[st] = VFM.nst++);
+    const vi = VFM.va[variant] != null ? VFM.va[variant] : (VFM.va[variant] = VFM.nva++);
+    const mk = (((far ? 1 : 0) * 64 + si) * 64 + (f & 63)) * 64 + vi;
+    const rk = Math.round(res * 1e4);
+    const M = o.__vfm || (o.__vfm = new Map());
+    let row = M.get(mk);
+    if (row && row.rk === rk && row.e.canvas) { row.e.used = CC.tick; return row.e; }
+    const e = viewFrame0(o, st, f, variant, res, far);
+    if (!row) { row = { rk, e }; M.set(mk, row); } else { row.rk = rk; row.e = e; }
+    return e;
+  }
+  function viewFrame0(o, st, f, variant, res, far) {
     const base = (far ? 'ef:' : 'ev:') + o.vid + ':' + o.view + ':' + st + ':' + f + ':';
     const opts = { res, ax: o.ax, ay: o.ay, rk: 'ev' };
     if (variant === 'n') {
@@ -4516,20 +4553,22 @@ window.G = window.G || {};
   }
   // squash and stretch (RESTYLE §2.1): wind-up −8% height over the first 30% of an attack, +10% on release,
   // a ±3% bob on the move cycle, 0.85 on hurt; returns [sx, sy]
+  const SQ = [1, 1];   // squashOf's result, reused (read at once by drawEnemyView)
+  function sq2(x, y) { SQ[0] = x; SQ[1] = y; return SQ; }
   function squashOf(o, st, s, t, ph) {
     const aT = s.animT != null ? clamp(+s.animT, 0, 1) : -1;
     if (st === 'atk' && aT >= 0) {
-      if (aT < 0.3) { const k = Math.sin(aT / 0.3 * Math.PI * 0.5); return [1 + 0.05 * k, 1 - 0.08 * k]; }
+      if (aT < 0.3) { const k = Math.sin(aT / 0.3 * Math.PI * 0.5); return sq2(1 + 0.05 * k, 1 - 0.08 * k); }
       const k = Math.max(0, 1 - (aT - 0.3) / 0.5);
-      return [1 - 0.05 * k, 1 + 0.1 * k];
+      return sq2(1 - 0.05 * k, 1 + 0.1 * k);
     }
-    if (st === 'tele') { const k = clamp(+s.telegraph || 0.5, 0, 1); return [1 + 0.04 * k, 1 - 0.06 * k]; }
-    if (st === 'hurt') return [1.1, 0.85];
+    if (st === 'tele') { const k = clamp(+s.telegraph || 0.5, 0, 1); return sq2(1 + 0.04 * k, 1 - 0.06 * k); }
+    if (st === 'hurt') return sq2(1.1, 0.85);
     const fl = clamp(+s.flash || 0, 0, 1);
-    if (fl > 0) return [1 + 0.06 * fl, 1 - 0.1 * fl];
+    if (fl > 0) return sq2(1 + 0.06 * fl, 1 - 0.1 * fl);
     const r = (o.fps && o.fps.mv) || 8;
     const b = 0.03 * Math.sin((t * r + ph * 4) * Math.PI);
-    return [1 - b * 0.5, 1 + b];
+    return sq2(1 - b * 0.5, 1 + b);
   }
   function noteBucket(id, b) {
     VW.hist[b] = (VW.hist[b] || 0) + 1;
@@ -4546,7 +4585,7 @@ window.G = window.G || {};
     const px = (s.px > 0 ? +s.px : pxScale(ctx)) * sc;
     const kcss = (s.px > 0 ? +s.px : pxScale(ctx)) / Math.max(1, devDpr()) * scl;
     const far = kcss < ct().farK;
-    const res = viewRes(o, px);
+    const res = enemyResH(o, px, s, key, view);
     noteBucket(key, res);
     const fr = pickFrame(o, s, t, ph);
     const st = fr[0], f = fr[1];
@@ -4661,7 +4700,7 @@ window.G = window.G || {};
     VW.warmKey = key;
     VW.warm.length = 0;
     const bs = Object.keys(VW.hist).map(Number).sort((a, b) => VW.hist[b] - VW.hist[a]).slice(0, 3);
-    if (!bs.length) bs.push(1, 1.414, 2);
+    if (!bs.length) bs.push(0.75, 1, 2);
     const ids = Object.keys(VW.seen).filter((id) => CC.tick - VW.seen[id] < 120000);
     for (const id of ['spartos', 'vrykolakas', 'harpy']) if (ids.indexOf(id) < 0) ids.push(id);
     for (const id of ids) {
@@ -4669,7 +4708,7 @@ window.G = window.G || {};
       if (!V || id === 'hydra_spawn') continue;
       for (const b of bs) for (const v of ['back', 'front']) {
         const o = V[v];
-        const r = viewRes(o, b);
+        const r = capRes(o, EBL[pickLadder(EBL, b)]);
         for (let f = 0; f < (o.states.mv || 1); f++) VW.warm.push(() => viewFrame(o, 'mv', f, 'n', r, false));
       }
     }
@@ -4679,6 +4718,52 @@ window.G = window.G || {};
     const t0 = now();
     while (VW.warm.length && now() - t0 < 2) { const fn = VW.warm.shift(); try { fn(); } catch (e) { /* builds lazily later */ } }
   }
+
+  // PLAYTEST1 §4.3: G.ART.warmEnemy(id, px) - core calls it when the director first queues a type; px = device px per
+  // world unit at the runner (k_R x dpr). It queues the type's front-view move frames at every (far, bucket) pair an
+  // approach from the spawn point (k about 0.25 x k_R) to the runner and a little past will use, built one sprite per >= 8 ms.
+  const EW = { q: [], done: Object.create(null), lastT: 0, built: 0 };
+  function warmEnemy(id, px) {
+    let key = ALIAS[id] || id;
+    if (!VD[key]) return 0;
+    px = +px > 0 ? +px : 2;
+    const pq = Math.round(px * 4);
+    if (EW.done[key] === pq) return 0;
+    EW.done[key] = pq;
+    const dpr = Math.max(1, devDpr());
+    const views = key === 'hydra_spawn' ? [VD.__hydra_body.front, VD.__hydra_head.front] : [VD[key].front];
+    const pairs = [];
+    for (let need = px * 0.22; need <= px * 1.25; need *= 1.03) {
+      const far = need / dpr < ct().farK;
+      const li = pickLadder(EBL, need);
+      // the pick, and the bucket below it while the hysteresis still holds it (an approach only grows the need)
+      for (let l = li; l >= Math.max(0, li - 1); l--) {
+        if (l < li && EBL[l] * 1.3 < need) break;
+        const tag = (far ? 'f' : 'n') + l;
+        if (pairs.indexOf(tag) < 0) pairs.push(tag);
+      }
+    }
+    let n = 0;
+    for (const o of views) {
+      if (!o) continue;
+      const st = o.states.mv ? 'mv' : o.base;
+      const nf = o.states[st] || 1;
+      for (const tag of pairs) {
+        const far = tag[0] === 'f', r = capRes(o, EBL[+tag.slice(1)]);
+        for (let f = 0; f < nf; f++) { EW.q.push([o, st, f, r, far]); n++; }
+      }
+    }
+    return n;
+  }
+  function runEnemyWarm() {
+    if (!EW.q.length) return;
+    const t = now();
+    if (t - EW.lastT < 8) return;
+    EW.lastT = t;
+    const j = EW.q.shift();
+    try { viewFrame(j[0], j[1], j[2], 'n', j[3], j[4]); EW.built++; } catch (e) { /* built lazily later */ }
+  }
+  ART.warmEnemy = function (id, px) { try { return warmEnemy(String(id), px); } catch (e) { return 0; } };
 
   // ================================================================== RESTYLE P3: the perspective backdrop (RESTYLE §1.5 step 1, §2.2)
   // When weather.cam (a G.CAM.frame() snapshot) is set, drawBackground and drawForeground draw in screen space (CSS px)
@@ -4863,17 +4948,33 @@ window.G = window.G || {};
   }
 
   // ---- the scene for one biome in screen space
-  const SKYG = { k: '', g: null, ctx: null };
+  // PLAYTEST1 §4.2: every pass multiplies the caller's globalAlpha (the biome crossfade draws the incoming scene at
+  // smooth01(blend), and nothing inside resets it to 1, so the incoming road no longer pops in at full alpha); far
+  // ground stripes, kerb stripes, cross bands and lane dashes thinner than 2 px are drawn at alpha height/2 (no shimmer);
+  // a haze band over the last 22 px of road before the horizon fades them into the distance; props fade in from the
+  // horizon and out near the camera, with a per-prop sprite bucket chosen with hysteresis (no size snaps).
+  const SKYG = new Map();   // gradient per biome|top|horizon|ctx (two biomes during a crossfade: no new gradient a frame)
+  const HAZEG = new Map();
+  function gradOf(M, ctx, key, y0, y1, stops) {
+    let e = M.get(key);
+    if (e && e.ctx === ctx) return e.g;
+    if (M.size > 24) M.clear();
+    const g = ctx.createLinearGradient(0, y0, 0, y1);
+    for (let i = 0; i < stops.length; i += 2) g.addColorStop(stops[i], stops[i + 1]);
+    M.set(key, { g, ctx });
+    return g;
+  }
+  const HAZE = { px: 22, solid: 4, above: 8, a: 0.85 };
   function camScene(ctx, key, cam, scrollX, t) {
     const B = CB[key] || CB.argos;
     const W = cam.W, H = cam.H, ov = cam.overscan || 16, hz = cam.horizonY;
     const L = -ov, R = W + ov, T = -ov, Bt = H + ov;
     const res = camRes(ctx);
+    const ga0 = ctx.globalAlpha;
     // sky (the gradient object is kept while the biome, top and horizon stay the same: no new gradient a frame)
     const gk = key + '|' + T + '|' + hz;
-    let g = SKYG.k === gk && SKYG.ctx === ctx ? SKYG.g : null;
-    if (!g) { g = ctx.createLinearGradient(0, T, 0, hz); g.addColorStop(0, B.sky[0]); g.addColorStop(1, B.sky[1]); SKYG.k = gk; SKYG.g = g; SKYG.ctx = ctx; }
-    ctx.fillStyle = g; ctx.fillRect(L, T, R - L, hz - T + 2);
+    ctx.fillStyle = gradOf(SKYG, ctx, gk, T, hz, [0, B.sky[0], 1, B.sky[1]]);
+    ctx.fillRect(L, T, R - L, hz - T + 2);
     // sun (or the underworld's pale moon)
     const sr = clamp(Math.min(W, H) * 0.07, 18, 60);
     const sun = cSun(B, sr, res);
@@ -4905,47 +5006,60 @@ window.G = window.G || {};
     const xNear = bx(cam, zNear), xFar = bx(cam, zFar);
     ctx.fillStyle = B.ground[1];
     ctx.beginPath();
+    let farM = false;
     for (let k = Math.floor((xNear + scrollX) / 160); k * 160 - scrollX < xFar; k++) {
       if (k & 1) continue;
       const x0 = Math.max(xNear, k * 160 - scrollX), x1 = Math.min(xFar, (k + 1) * 160 - scrollX);
       const s0 = bsy(cam, bz(cam, x0)), s1 = bsy(cam, bz(cam, x1));
-      if (s0 - s1 < 0.6) break;
-      ctx.rect(L, s1, R - L, s0 - s1);
+      const h = s0 - s1;
+      if (h < 0.6) break;
+      if (h < 2) {   // anti-shimmer: a sub-2 px stripe is drawn at alpha h/2
+        if (!farM) { ctx.fill(); farM = true; }
+        ctx.globalAlpha = ga0 * h * 0.5; ctx.beginPath(); ctx.rect(L, s1, R - L, h); ctx.fill();
+      } else ctx.rect(L, s1, R - L, h);
     }
-    ctx.fill();
+    if (!farM) ctx.fill();
+    ctx.globalAlpha = ga0;
     // a thin haze line where the ground meets the ridge
     ctx.fillStyle = rgba(B.sky[1], 0.55); ctx.fillRect(L, hz, R - L, Math.max(2, H * 0.006));
     // bridge: a chasm instead of the ground beside the road
     const br = WX.bridge;
     if (br > 0.01) {
-      ctx.globalAlpha = br;
+      ctx.globalAlpha = ga0 * br;
       ctx.fillStyle = '#2A1E3E'; ctx.fillRect(L, hz + 1, R - L, Bt - hz);
       ctx.fillStyle = '#3A2C56';
       ctx.beginPath();
-      for (let i = 0; i < 6; i++) { const z = 300 * Math.pow(1.45, i); const s = bsy(cam, z); ctx.rect(L, s, R - L, Math.max(1, (bsy(cam, z / 1.2) - s) * 0.4)); }
+      for (let i = 0; i < 6; i++) { const z = 300 * Math.pow(1.45, i); const sy = bsy(cam, z); ctx.rect(L, sy, R - L, Math.max(1, (bsy(cam, z / 1.2) - sy) * 0.4)); }
       ctx.fill();
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = ga0;
     }
     // billboards beside the road, far to near (front view only)
-    if (br < 0.99) { const ga = ctx.globalAlpha; ctx.globalAlpha = ga * (1 - br); drawProps(ctx, key, B, cam, scrollX, xNear, xFar, res); ctx.globalAlpha = ga; }
+    if (br < 0.99) { ctx.globalAlpha = ga0 * (1 - br); drawProps(ctx, key, B, cam, scrollX, xNear, xFar, res, zFar); ctx.globalAlpha = ga0; }
     // the road: kerbs, surface, cross bands, lane dashes
     const ry0 = 300, ry1 = 510, kw = 12;
     const zN = zNear, zF = zFar;
     if (br < 0.99) {
-      ctx.globalAlpha = 1 - br;
+      const gk2 = ga0 * (1 - br);
+      ctx.globalAlpha = gk2;
       ctx.fillStyle = B.kerb[1];
       ctx.beginPath(); gquad(ctx, cam, ry0 - kw, ry1 + kw, zN, zF); ctx.fill();
       ctx.fillStyle = B.kerb[0];
       ctx.beginPath();
+      farM = false;
       for (let k = Math.floor((xNear + scrollX) / 40); k * 40 - scrollX < xFar; k++) {
         if (k & 1) continue;
         const x0 = Math.max(xNear, k * 40 - scrollX), x1 = Math.min(xFar, (k + 1) * 40 - scrollX);
         const z0 = bz(cam, x0), z1 = bz(cam, x1);
-        if (bsy(cam, z0) - bsy(cam, z1) < 0.5) break;
-        gquad(ctx, cam, ry0 - kw, ry0, z0, z1); gquad(ctx, cam, ry1, ry1 + kw, z0, z1);
+        const h = bsy(cam, z0) - bsy(cam, z1);
+        if (h < 0.5) break;
+        if (h < 2) {
+          if (!farM) { ctx.fill(); farM = true; }
+          ctx.globalAlpha = gk2 * h * 0.5; ctx.beginPath();
+          gquad(ctx, cam, ry0 - kw, ry0, z0, z1); gquad(ctx, cam, ry1, ry1 + kw, z0, z1); ctx.fill();
+        } else { gquad(ctx, cam, ry0 - kw, ry0, z0, z1); gquad(ctx, cam, ry1, ry1 + kw, z0, z1); }
       }
-      ctx.fill();
-      ctx.globalAlpha = 1;
+      if (!farM) ctx.fill();
+      ctx.globalAlpha = ga0;
     }
     ctx.fillStyle = br > 0.5 ? '#9A6A44' : B.road;
     ctx.beginPath(); gquad(ctx, cam, ry0, ry1, zN, zF); ctx.fill();
@@ -4953,60 +5067,164 @@ window.G = window.G || {};
     const bw = br > 0.5 ? 20 : 80;
     ctx.fillStyle = br > 0.5 ? '#86583A' : B.roadDark;
     ctx.beginPath();
+    farM = false;
     for (let k = Math.floor((xNear + scrollX) / bw); k * bw - scrollX < xFar; k++) {
       if (k & 1) continue;
       const x0 = Math.max(xNear, k * bw - scrollX), x1 = Math.min(xFar, (k + 1) * bw - scrollX);
       const z0 = bz(cam, x0), z1 = bz(cam, x1);
-      if (bsy(cam, z0) - bsy(cam, z1) < 0.5) break;
-      gquad(ctx, cam, ry0, ry1, z0, z1);
+      const h = bsy(cam, z0) - bsy(cam, z1);
+      if (h < 0.5) break;
+      if (h < 2) {
+        if (!farM) { ctx.fill(); farM = true; }
+        ctx.globalAlpha = ga0 * h * 0.5; ctx.beginPath(); gquad(ctx, cam, ry0, ry1, z0, z1); ctx.fill();
+      } else gquad(ctx, cam, ry0, ry1, z0, z1);
     }
-    ctx.fill();
+    if (!farM) ctx.fill();
+    ctx.globalAlpha = ga0;
     // lane dashes at y 370 and 440 (40 of every 80 world x)
     if (br < 0.5) {
       ctx.fillStyle = B.lane;
       ctx.beginPath();
+      farM = false;
       for (let k = Math.floor((xNear + scrollX) / 80); k * 80 - scrollX < xFar; k++) {
         const x0 = Math.max(xNear, k * 80 + 20 - scrollX), x1 = Math.min(xFar, k * 80 + 60 - scrollX);
         if (x1 <= x0) continue;
         const z0 = bz(cam, x0), z1 = bz(cam, x1);
-        if (bsy(cam, z0) - bsy(cam, z1) < 0.8) break;
-        gquad(ctx, cam, 367, 373, z0, z1); gquad(ctx, cam, 437, 443, z0, z1);
+        const h = bsy(cam, z0) - bsy(cam, z1);
+        if (h < 0.8) break;
+        if (h < 2) {
+          if (!farM) { ctx.fill(); farM = true; }
+          ctx.globalAlpha = ga0 * h * 0.5; ctx.beginPath();
+          gquad(ctx, cam, 367, 373, z0, z1); gquad(ctx, cam, 437, 443, z0, z1); ctx.fill();
+        } else { gquad(ctx, cam, 367, 373, z0, z1); gquad(ctx, cam, 437, 443, z0, z1); }
       }
-      ctx.fill();
+      if (!farM) ctx.fill();
+      ctx.globalAlpha = ga0;
     }
     // road edge ink lines (straight lines through the vanishing point)
     ctx.strokeStyle = ct().ink; ctx.lineWidth = Math.max(1.5, (cam.kR || 1) * 1.6); ctx.lineCap = 'round';
     ctx.beginPath();
     const yy0 = br > 0.5 ? ry0 : ry0 - kw, yy1 = br > 0.5 ? ry1 : ry1 + kw;
-    for (const y of [yy0, yy1]) { ctx.moveTo(bsx(cam, y, zN), bsy(cam, zN)); ctx.lineTo(bsx(cam, y, zF), bsy(cam, zF)); }
+    for (let i = 0; i < 2; i++) { const y = i ? yy1 : yy0; ctx.moveTo(bsx(cam, y, zN), bsy(cam, zN)); ctx.lineTo(bsx(cam, y, zF), bsy(cam, zF)); }
     ctx.stroke();
     if (br > 0.01) drawRails(ctx, cam, scrollX, xNear, xFar, br);
+    // the horizon haze (PLAYTEST1 §4.2): sky[1] at 0.85 over the last 22 px of ground above horizonY + 4, fading to 0 below
+    // and a little above, so bands, dashes, kerbs and props melt into the distance instead of ending at a hard line
+    // (the road itself ends at zFar, a few px under the horizon: the solid part reaches down to that end, then fades)
+    const sEnd = Math.max(hz + HAZE.solid, bsy(cam, zF));
+    const hy0 = hz - HAZE.above, hy1 = sEnd + HAZE.px;
+    const hk = key + '|' + hz + '|' + Math.round(sEnd);
+    const f1 = HAZE.above / (hy1 - hy0), f2 = (sEnd - hy0) / (hy1 - hy0);
+    ctx.fillStyle = gradOf(HAZEG, ctx, hk, hy0, hy1, [0, rgba(B.sky[1], 0), f1, rgba(B.sky[1], HAZE.a), f2, rgba(B.sky[1], HAZE.a), 1, rgba(B.sky[1], 0)]);
+    ctx.fillRect(L, hy0, R - L, hy1 - hy0);
   }
-  function drawProps(ctx, key, B, cam, scrollX, xNear, xFar, res) {
+  // ---- props (PLAYTEST1 §4.2, §4.3): a pooled list of reused tuples; fade-in alpha smoothstep(zFar, zFar - 600, z),
+  // fade-out near x (1 - smoothstep(1.2 H, 1.6 H, h)); the sprite bucket of each prop instance is chosen once from the
+  // ladder {0.5, 1, 2.5} and changed only past ±30% (stored by road index k*2 + side in a small ring per biome), so a
+  // prop crosses at most 2 bucket changes on its approach;
+  // drawn with fractional sizes so the sprite scales smoothly between buckets. propProbe() lists the last frame's props.
+  const PBL = [0.5, 1, 2.5];
+  function pickLadder(L, need) {
+    for (let i = 0; i < L.length; i++) if (L[i] * 1.25 >= need) return i;
+    return L.length - 1;
+  }
+  const PP = { list: [], n: 0, probe: [], pn: 0, ring: Object.create(null), changes: 0, fadeZ: 600 };
+  function propRing(key) {
+    let r = PP.ring[key];
+    if (!r) r = PP.ring[key] = { idx: new Float64Array(256).fill(NaN), b: new Int8Array(256) };
+    return r;
+  }
+  function propSlot(i) { return ((i % 256) + 256) % 256; }
+  // cProp through a memo (no key strings built per frame): biome -> kind -> ladder index -> cache entry
+  const PROPM = Object.create(null);
+  function cPropL(kind, key, B, li) {
+    const mk = PROPM[key] || (PROPM[key] = Object.create(null));
+    const arr = mk[kind] || (mk[kind] = []);
+    const e = arr[li];
+    if (e && e.canvas) { e.used = CC.tick; return e; }
+    return (arr[li] = cProp(kind, key, B, PBL[li]));
+  }
+  function drawProps(ctx, key, B, cam, scrollX, xNear, xFar, res, zFar) {
     const dpr = pxScale(ctx);   // device px per CSS px (dpr·Z)
-    const list = [];
+    const list = PP.list;
+    let n = 0;
+    zFar = zFar || 2400;
     for (let side = 0; side < 2; side++) {
       for (let k = Math.floor((xNear + scrollX) / 120) - 1; k * 120 - scrollX < xFar; k++) {
         const hs = hash(k * 2 + side * 7919 + key.length * 104729);
         if (hs < 0.22) continue;
         const x = k * 120 + 60 + (hash(k * 5 + side * 31) - 0.5) * 120 - scrollX;
         if (x < xNear || x > xFar) continue;
-        const y = side ? 550 + hash(k * 3 + 11) * 100 : -140 + hash(k * 3 + 17) * 100;
-        const kind = B.props[(hash(k * 13 + side * 3 + 5) * B.props.length) | 0];
-        list.push([x, y, kind]);
+        const p = list[n] || (list[n] = { x: 0, y: 0, kind: '', idx: 0 });
+        p.x = x;
+        p.y = side ? 550 + hash(k * 3 + 11) * 100 : -140 + hash(k * 3 + 17) * 100;
+        p.kind = B.props[(hash(k * 13 + side * 3 + 5) * B.props.length) | 0];
+        p.idx = k * 2 + side;
+        n++;
       }
     }
-    list.sort((a, b) => b[0] - a[0]);
-    for (const p of list) {
-      const z = Math.max(bz(cam, p[0]), 30);
-      const k = cam.f / z;
-      const sx = bsx(cam, p[1], z), sy = bsy(cam, z);
-      const d = PROP[p[2]] || [40, 40];
-      if (sx + d[0] * k < -cam.overscan - 20 || sx - d[0] * k > cam.W + cam.overscan + 20 || d[1] * k < 1.5) continue;
-      if (d[1] * k > cam.H * 1.6) continue;
-      const e = cProp(p[2], key, B, pxBucket(k * dpr));
-      if (e.canvas) ctx.drawImage(e.canvas, sx - e.ax * k, sy - e.ay * k, e.w * k, e.h * k);
+    // far to near (descending x): an insertion sort over reused tuples (no comparator closure, no new arrays)
+    for (let i = 1; i < n; i++) {
+      const p = list[i];
+      let j = i - 1;
+      while (j >= 0 && list[j].x < p.x) { list[j + 1] = list[j]; j--; }
+      list[j + 1] = p;
     }
+    PP.n = n;
+    const ring = propRing(key);
+    const ga = ctx.globalAlpha;
+    const H = cam.H;
+    for (let i = 0; i < n; i++) {
+      const p = list[i];
+      const z = Math.max(bz(cam, p.x), 30);
+      const k = cam.f / z;
+      const sx = bsx(cam, p.y, z), sy = bsy(cam, z);
+      const d = PROP[p.kind] || PROP.rock;
+      if (sx + d[0] * k < -cam.overscan - 20 || sx - d[0] * k > cam.W + cam.overscan + 20) continue;
+      const hpx = d[1] * k;
+      const a = smooth01((zFar - z) / PP.fadeZ) * (1 - smooth01((hpx - 1.2 * H) / (0.4 * H)));
+      if (a <= 0.004) continue;
+      // the bucket with hysteresis: keep it while the need stays within 0.7x..1.3x of it
+      const need = k * dpr;
+      const sl = propSlot(p.idx);
+      let li;
+      if (ring.idx[sl] === p.idx) {
+        li = ring.b[sl];
+        const b = PBL[li];
+        if (need > b * 1.3 || need < b * 0.7) { const l2 = pickLadder(PBL, need); if (l2 !== li) { li = l2; PP.changes++; } }
+      } else li = pickLadder(PBL, need);
+      ring.idx[sl] = p.idx; ring.b[sl] = li;
+      const e = cPropL(p.kind, key, B, li);
+      if (e.canvas) { ctx.globalAlpha = ga * a; ctx.drawImage(e.canvas, sx - e.ax * k, sy - e.ay * k, e.w * k, e.h * k); }
+      if (PP.pn < 128) {
+        const q = PP.probe[PP.pn] || (PP.probe[PP.pn] = { key: '', idx: 0, alpha: 0, h: 0, b: 0, sy: 0 });
+        q.key = key; q.idx = p.idx; q.alpha = ga * a; q.h = hpx; q.b = PBL[li]; q.sy = sy;
+        PP.pn++;
+      }
+    }
+    ctx.globalAlpha = ga;
+  }
+  // PLAYTEST1 §4.2: each biome's prop kinds x the 3 prop buckets {0.5, 1, 2.5} built ahead of time, one sprite per >= 8 ms
+  const PW = { q: [], done: Object.create(null), lastT: 0 };
+  function queuePropWarm(key) {
+    if (!key || PW.done[key]) return;
+    PW.done[key] = 1;
+    const B = CB[key];
+    if (!B) return;
+    const seen = Object.create(null);
+    for (const kind of B.props) {
+      if (seen[kind]) continue;
+      seen[kind] = 1;
+      for (let li = 0; li < 3; li++) PW.q.push([key, kind, li]);
+    }
+  }
+  function runPropWarm() {
+    if (!PW.q.length) return;
+    const t = now();
+    if (t - PW.lastT < 8) return;
+    PW.lastT = t;
+    const j = PW.q.shift();
+    try { cPropL(j[1], j[0], CB[j[0]], j[2]); } catch (e) { /* built lazily later */ }
   }
   function drawRails(ctx, cam, scrollX, xNear, xFar, a) {
     const ga = ctx.globalAlpha; ctx.globalAlpha = ga * a;
@@ -5043,6 +5261,7 @@ window.G = window.G || {};
     readWeather(weather, scrollX, t);
     const key = biomeKey(biomeId);
     const W = cam.W, H = cam.H, ov = cam.overscan || 16;
+    PP.pn = 0;
     let from = null, blend = 1;
     if (weather.fromBiome != null && weather.blend != null && +weather.blend < 1) { from = biomeKey(weather.fromBiome); blend = clamp(+weather.blend, 0, 1); }
     if (from && from !== key) {
@@ -5055,7 +5274,12 @@ window.G = window.G || {};
     if (WX.night > 0.01) { ctx.fillStyle = rgba('#1A2060', 0.3 * WX.night); ctx.fillRect(-ov, -ov, W + 2 * ov, H + 2 * ov); }
     if (WX.eclipse > 0.01) { ctx.fillStyle = rgba('#7A1030', 0.22 * WX.eclipse); ctx.fillRect(-ov, -ov, W + 2 * ov, H + 2 * ov); }
     if (key !== BGV.lastKey) { BGV.lastKey = key; queueWarm(key); }
+    // props: this biome's now (run start), the next one's once its boss is on the road (the previous leg's end)
+    queuePropWarm(key);
+    if (now() - BG.bossT < 3000) queuePropWarm(BIOME_ORDER[(BIOME_ORDER.indexOf(key) + 1) % BIOME_ORDER.length]);
     runWarm();
+    runPropWarm();
+    runEnemyWarm();
   }
 
   function drawForegroundCam(ctx, scrollX, t, biomeId, weather) {
@@ -5176,6 +5400,16 @@ window.G = window.G || {};
     return out;
   };
   ART.util.isPhone = isPhone;
+  // PLAYTEST1 §4.2 probes (core's __GAME_DEBUG.propProbe() reads this): the last frame's props, far to near
+  ART.util.propProbe = () => {
+    const out = [];
+    for (let i = 0; i < PP.pn; i++) { const q = PP.probe[i]; out.push({ key: q.key + ':' + q.idx, alpha: +q.alpha.toFixed(4), h: +q.h.toFixed(3), b: q.b, sy: +q.sy.toFixed(2) }); }
+    return out;
+  };
+  ART._propProbe = ART.util.propProbe;
+  ART.util.pt1Stats = () => ({ propBucketChanges: PP.changes, enemyBucketChanges: EB.changes, enemyWarmQueued: EW.q.length, enemyWarmBuilt: EW.built, propWarmQueued: PW.q.length });
+  // pre-warm a biome's prop sprites (core may call it at run start or at the previous leg's boss warning)
+  ART.warmBiome = function (biomeId) { try { queuePropWarm(biomeKey(biomeId)); } catch (e) { /* lazily later */ } };
   // art_chars calls this on every drawBoss: a boss on the road means the next biome is near (see drawBackground)
   ART.util.noteBoss = () => { BG.bossT = now(); };
   ART.util.tube = tube;

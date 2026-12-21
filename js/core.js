@@ -65,9 +65,11 @@ window.G = window.G || {};
   const DA = () => G.DATA || null;
   function V() { return (G.DATA && G.DATA.VIEW) || FALLBACK_VIEW; }
   const FALLBACK_VIEW = { w: 960, h: 540, top: 0, horizonY: 205, skyTop: 70, skyBottom: 270, roadTop: 300, roadBottom: 510, lanes: [335, 405, 475], laneHeight: 70, unitsPerMetre: 10 };
+  const DPATH = new Map();   // PLAYTEST1 §4.3: split paths kept (dget runs per enemy per frame; split() was the top allocator)
   function dget(path, d) {
     let o = G.DATA;
-    const parts = path.split('.');
+    let parts = DPATH.get(path);
+    if (!parts) { parts = path.split('.'); if (DPATH.size < 4096) DPATH.set(path, parts); }
     for (let i = 0; i < parts.length; i++) { if (o == null) return d; o = o[parts[i]]; }
     return o === undefined ? d : o;
   }
@@ -272,7 +274,14 @@ window.G = window.G || {};
     let dpr = HAS_DOM ? num(window.devicePixelRatio, 1) : 1;
     dpr = Math.min(dpr, num(dget('PERF.dprCap', 2), 2));
     if (S.dprDyn != null) dpr = Math.min(dpr, S.dprDyn);   // desktop step-down under load (perfTrack)
-    if (S.phone && S.lowDpr) dpr = Math.min(dpr, phoneDprCap());
+    if (S.phone && phoneDprFixed()) {
+      // fixer: a phone not yet probed starts at the top probe step (1.5), never the device maximum (a RUN tapped in the
+      // first 2.5 s used to run the whole session at 2)
+      const top0 = num((dget('PERF.dprProbeSteps', [1.5]) || [1.5])[0], 1.5);
+      dpr = Math.min(dpr, S.phoneDprSel > 0 ? S.phoneDprSel : top0);
+      if (S.duelDprCap > 0) dpr = Math.min(dpr, S.duelDprCap);
+    }
+    else if (S.phone && S.lowDpr) dpr = Math.min(dpr, phoneDprCap());
     dpr = Math.max(0.5, dpr);
     // fixer: a new render scale mid-duel lets every locked sprite family pick its bucket for it once (else the duel
     // keeps drawing, and caching, sprites sized for the old scale)
@@ -281,6 +290,85 @@ window.G = window.G || {};
     const bw = Math.max(1, Math.round(S.cssW * dpr)), bh = Math.max(1, Math.round(S.cssH * dpr));
     if (cv.width !== bw) cv.width = bw;
     if (cv.height !== bh) cv.height = bh;
+  }
+  /* ---- PLAYTEST1 §4.3: one phone DPR per session, from a probe on the title idle scene (no mid-road changes) */
+  function phoneDprFixed() { return dget('PERF.phoneDprFixed', false) === true; }
+  const PERF_KEY = 'myth_chase_perf_v1';
+  function savedPhoneDpr() {
+    const ver = num(dget('VERSION', 1), 1);
+    try {
+      const sv = getSave(), p = sv && sv.settings && sv.settings.perf;
+      if (p && num(p.v, -1) === ver && num(p.dpr, 0) > 0) return num(p.dpr, 0);
+    } catch (err) { /* no save */ }
+    try {
+      if (HAS_DOM && window.localStorage) { const j = JSON.parse(window.localStorage.getItem(PERF_KEY) || 'null'); if (j && num(j.v, -1) === ver && num(j.dpr, 0) > 0) return num(j.dpr, 0); }
+    } catch (err) { /* private mode */ }
+    return 0;
+  }
+  function storePhoneDpr(d) {
+    const ver = num(dget('VERSION', 1), 1);
+    try { const sv = getSave(); if (sv && sv.settings) sv.settings.perf = { dpr: d, v: ver }; } catch (err) { /* ignore */ }
+    try { if (HAS_DOM && window.localStorage) window.localStorage.setItem(PERF_KEY, JSON.stringify({ dpr: d, v: ver })); } catch (err) { /* ignore */ }
+  }
+  /** Called each idle frame on a phone: start the probe once (when nothing is saved for this VERSION). */
+  function dprProbeMaybe() {
+    if (!S.phone || !phoneDprFixed() || S.dprProbeDone || S.dprProbe) return;
+    const sv = savedPhoneDpr();
+    // integrator: a saved choice is kept under today's top step (PERF.dprProbeSteps[0])
+    const top = num((dget('PERF.dprProbeSteps', [1.5]) || [1.5])[0], 1.5);
+    if (sv > 0) { const d = Math.min(sv, top); S.dprProbeDone = true; if (S.phoneDprSel !== d) { S.phoneDprSel = d; applyDpr(); } return; }
+    S.dprProbe = { t0: nowMs(), costs: [] };
+  }
+  function dprProbeTick(ms) {
+    const P = S.dprProbe;
+    if (!P) return;
+    if (R && !R.ended) { S.dprProbe = null; return; }   // a run started: keep the current DPR, probe on a later title visit
+    if (S.lastSteps === undefined) { /* idle */ }
+    P.costs.push(ms);
+    if (nowMs() - P.t0 < num(dget('PERF.dprProbeSec', 2.5), 2.5) * 1000 || P.costs.length < 20) return;
+    const c = P.costs.slice().sort((a, b) => a - b), med = c[Math.floor(c.length / 2)];
+    const th = dget('PERF.dprProbeMs', [9, 14]) || [9, 14], st = dget('PERF.dprProbeSteps', [2, 1.5, 1]) || [2, 1.5, 1];
+    const d = med <= num(th[0], 9) ? num(st[0], 2) : med <= num(th[1], 14) ? num(st[1], 1.5) : num(st[2], 1);
+    S.dprProbe = null; S.dprProbeDone = true; S.dprProbeMed = med;
+    S.phoneDprSel = d; storePhoneDpr(d); applyDpr();
+  }
+  /** fixer: one phone DPR notch down now (the PERF.phoneDprSteps ladder, floor its last step); false when none is left. */
+  function dprStepNow() {
+    if (!S.phone || !phoneDprFixed()) return false;
+    if (num(S.runStepDowns, 0) >= num(dget('PERF.maxRunStepDowns', 2), 2)) return false;
+    const ladder = phoneDprSteps();
+    let nd = 0;
+    for (let i = 0; i < ladder.length; i++) if (num(ladder[i], 0) < S.dpr - 1e-6) { nd = num(ladder[i], 0); break; }
+    if (!(nd > 0)) return false;
+    S.phoneDprSel = nd; S.runStepDowns = num(S.runStepDowns, 0) + 1;
+    const was = S.dpr; applyDpr(); if (S.dpr !== was) S.dprChanges++;
+    return true;
+  }
+  /** In a run the phone DPR may step down one notch, only at a leg boundary while a modal covers the screen. */
+  function dprStepAtModal() {
+    duelDprAtModal();
+    if (!S.dprStepWanted || !R || !R.modal || !S.phone || !phoneDprFixed()) return;
+    const t = R.modal.type;
+    if (t !== 'boss_intro' && t !== 'handoff' && t !== 'heart') return;
+    if (num(S.runStepDowns, 0) >= num(dget('PERF.maxRunStepDowns', 1), 1)) { S.dprStepWanted = false; return; }
+    const ladder = [2, 1.5, 1, 0.75];
+    let nd = 0;
+    for (let i = 0; i < ladder.length; i++) if (ladder[i] < S.dpr - 1e-6) { nd = ladder[i]; break; }
+    S.dprStepWanted = false;
+    if (!(nd > 0)) return;
+    S.phoneDprSel = nd; S.runStepDowns = num(S.runStepDowns, 0) + 1; applyDpr(); S.dprChanges++;
+  }
+  /** Integrator (PLAYTEST1 §4.3): at DPR 2 a duel's sprite set (runner strike / dash / pose frames, the boss, the
+   *  thrall) is larger than the phone sprite budget, so the cache thrashed and re-rendered sprites all fight long. A phone
+   *  above PERF.duelPhoneDprCap draws the duel at that cap: set at the stare-down (boss_intro, a modal leg boundary),
+   *  released at the next modal after the duel (the Turning, a lost heart). */
+  function duelDprAtModal() {
+    if (!R || !R.modal || !S.phone || !phoneDprFixed()) return;
+    const cap = num(dget('PERF.duelPhoneDprCap', 0), 0);
+    const bossUp = duelOnNow() || !!(R.boss && !R.boss.defeated);
+    if (R.modal.type === 'boss_intro' && bossUp && cap > 0) {
+      if (S.duelDprCap !== cap) { const was = S.dpr; S.duelDprCap = cap; applyDpr(); if (S.dpr !== was) S.dprChanges++; }
+    } else if (S.duelDprCap > 0 && !bossUp) { const was = S.dpr; S.duelDprCap = 0; applyDpr(); if (S.dpr !== was) S.dprChanges++; }
   }
   /** The chariot box (DESIGN §3.4), shrunk to the bridge while one is crossed (§8.4). */
   function getBox() {
@@ -345,6 +433,7 @@ window.G = window.G || {};
     const L = S.evLog || (S.evLog = []);
     const rec = { type: evt && evt.type, button: evt && evt.button, t: Math.round(S.clock * 1000) / 1000 };
     if (evt && evt.retry != null) rec.retry = evt.retry;
+    if (evt && evt.phase != null) rec.phase = evt.phase;   // PLAYTEST1 §5.3a: ult_seq start / release / end
     if (evt && evt.duel != null) rec.duel = evt.duel;
     if (evt && evt.bossId != null) rec.bossId = evt.bossId;
     L.push(rec);
@@ -669,25 +758,143 @@ window.G = window.G || {};
   function abilityImpl(a) { const I = G.ABILITIES_IMPL; return a && I && typeof I === 'object' ? I[a.id] || null : null; }
   function useAbility() {
     if (!R || R.ended || R.modal || R.turning || R.runnerDead) return false;
+    // PLAYTEST1 §5.1: a second press during the sequence skips the wind-up (no deny shake); it never casts twice
+    if (R.ultSeq) { skipUltSeq(); return false; }
     const a = R.ability;
     if (!a || a.charge < 1) return false;
     const impl = abilityImpl(a);
     if (!impl || typeof impl.use !== 'function') return false;
+    if (ultSeqAllowed()) return startUltSeq(a);
     const ok = safe('ability.use:' + a.id, impl.use, impl, a, W);
-    if (ok) {
-      a.charge = 0;
-      R.abilityUses++;
-      // weapons.js plays ability_<runnerId> itself (its use() wrapper)
-      R.runner.anim = 'ability'; R.runner.animT = 0;
-      // RESTYLE §5 "ULTIMATE cast"
-      const r = R.runner;
-      juice('ultCast', { x: r.x, y: r.y, alt: 40 });
-      addEffect('shockwave', r.x, r.y, { life: 0.6, r: 160, ground: true });
-      sfx('ult_cast', panOpts(r.x, r.y));
-      emit({ type: 'ultimate', runnerId: R.runnerId });
-      return true;
-    }
+    if (ok) { ultSuccess(a); return true; }
     return false;
+  }
+  /** The ultimate's success effects (today's instant path, or the sequence's release). */
+  function ultSuccess(a) {
+    a.charge = 0;
+    R.abilityUses++;
+    // weapons.js plays ability_<runnerId> itself (its use() wrapper)
+    R.runner.anim = 'ability'; R.runner.animT = 0;
+    // RESTYLE §5 "ULTIMATE cast"
+    const r = R.runner;
+    const red = ultReduced();   // PLAYTEST1 §5.3a: reduced motion casts with no zoom and no slow
+    juice('ultCast', { x: r.x, y: r.y, alt: 40, noZoom: red, noSlow: red });
+    addEffect('shockwave', r.x, r.y, { life: 0.6, r: 160, ground: true });
+    sfx('ult_cast', panOpts(r.x, r.y));
+    emit({ type: 'ultimate', runnerId: R.runnerId });
+  }
+  /* ---- PLAYTEST1 §5.1: the ULTIMATE sequence (wind-up, release at 0.28 s, follow-through to 0.70 s) */
+  function UA(k, d) { return dget('ULT_ANIM.' + k, d); }
+  function ultSeqAllowed() {
+    if (S.ultAnim === false) return false;
+    if (setting('ultAnim', true) === false || setting('ultAnim', true) === 'off') return false;
+    const du = R.duel;
+    if (du && du.phase && du.phase !== 'off' && du.phase !== 'fight') return false;
+    return true;
+  }
+  function ultReduced() { return !!S.reducedMotion || setting('shake', 'on') === 'off'; }
+  function startUltSeq(a) {
+    const r = R.runner;
+    const T = num(UA('sec', 0.7), 0.7), rel = num(UA('releaseAt', 0.28), 0.28);
+    const reduced = ultReduced();
+    R.ultSeq = { rid: R.runnerId, a, t: 0, T, releaseAt: rel, fired: false, k: 0, u: 0, reduced, skipT: null, fx: null };
+    a.charge = 0;   // spent at the press (refunded if the release finds nothing valid)
+    if (r.invuln !== true) {
+      const was = num(r.invuln, 0), isec = num(UA('iframeSec', 0.85), 0.85);
+      r.invuln = Math.max(was, isec);
+      // the ultimate's own i-frames do not blink (the pose is the tell); a longer hit / Turning invulnerability still does
+      if (isec >= was) R.ultInvulnUntil = R.t + isec;
+    }
+    R.ultSeq.fx = addEffect('ult_burst', r.x, r.y, { life: T, release: rel / T, r: 120, h: 40, color: runnerColor(R.runnerId)[0], reduced, follow: r });
+    sfx('ult_windup', Object.assign({ runnerId: R.runnerId }, panOpts(r.x, r.y)));
+    emit({ type: 'ult_seq', phase: 'start', runnerId: R.runnerId });
+    warmRunnerSets(R.runnerId);
+    return true;
+  }
+  /** The canvas tap / a second ULTIMATE press: in the wind-up, release now; in the hold, end the cut-in banner early. */
+  function skipUltSeq() {
+    const q = R && R.ultSeq;
+    if (!q) return false;
+    if (!q.fired) { q.t = Math.max(q.t, q.releaseAt); return true; }
+    if (q.skipT == null) q.skipT = q.t;
+    return true;
+  }
+  function ultRelease(q) {
+    q.fired = true;
+    const a = q.a;
+    const impl = abilityImpl(a);
+    const ok = R.ability === a && impl && typeof impl.use === 'function' ? safe('ability.use:' + a.id, impl.use, impl, a, W) : false;
+    if (!ok) {
+      a.charge = 1;
+      R.ultSeq = null;
+      deny('ultimate');
+      emit({ type: 'ult_seq', phase: 'end', runnerId: q.rid, denied: true });
+      return;
+    }
+    ultSuccess(a);
+    const r = R.runner;
+    // the sequence's 'ult' keys replace the old 'ability' pose: back to the run cycle after the follow-through (no cold
+    // 'ability' sprites after the sequence; PLAYTEST1 §5.1, §4.3)
+    if (r.anim === 'ability') { r.anim = 'run'; r.animT = 0; r.animHold = null; }
+    addEffect('ult_release', r.x, r.y, { life: num(UA('ring.sec', 0.25), 0.25), r: num(UA('ring.r', 140), 140), ground: true, color: runnerColor(q.rid)[0], reduced: q.reduced });
+    emit({ type: 'ult_seq', phase: 'release', runnerId: q.rid });
+  }
+  function updateUltSeq(dt) {
+    const q = R.ultSeq;
+    if (!q) return;
+    if (q.rid !== R.runnerId || R.ended) { R.ultSeq = null; return; }
+    q.t += dt;
+    if (!q.fired && q.t >= q.releaseAt - 1e-9) { if (R.modal) return; ultRelease(q); if (!R.ultSeq) return; }
+    const keys = UA('keys', [0, 0.12, 0.28, 0.45]) || [0, 0.12, 0.28, 0.45];
+    let k = 0;
+    for (let i = 1; i < keys.length; i++) if (q.t >= keys[i]) k = i;
+    const k0 = num(keys[k], 0), k1 = k + 1 < keys.length ? num(keys[k + 1], q.T) : q.T;
+    q.k = k; q.u = clamp01((q.t - k0) / Math.max(0.01, k1 - k0));
+    if (q.fx) { q.fx.x = R.runner.x; q.fx.y = R.runner.y; }
+    if (q.t >= q.T || (R.turning && q.fired)) {
+      R.ultSeq = null;
+      emit({ type: 'ult_seq', phase: 'end', runnerId: q.rid });
+    }
+  }
+  /** The ultimate wind-up's sim-time multiplier (ULT_ANIM.slow, none under reduced motion). */
+  function ultSlowMult() {
+    const q = R && R.ultSeq;
+    if (!q || q.fired || q.reduced) return 1;
+    return q.t < num(UA('slow.sec', 0.28), 0.28) ? clamp(num(UA('slow.mult', 0.35), 0.35), 0.05, 1) : 1;
+  }
+  /** The ultimate's camera zoom: up to ULT_ANIM.zoom[0] over zoom[1] s, held to zoom[2] s, back to 1 by the end. */
+  function ultZoom() {
+    const q = R && R.ultSeq;
+    if (!q || q.reduced) return 1;
+    const Zc = UA('zoom', [1.15, 0.12, 0.42]) || [1.15, 0.12, 0.42];
+    const pk = num(Zc[0], 1.15), up = num(Zc[1], 0.12), hold = num(Zc[2], 0.42), t = q.t;
+    if (t < up) return 1 + (pk - 1) * smooth(clamp01(t / up));
+    if (t < hold) return pk;
+    return 1 + (pk - 1) * (1 - smooth(clamp01((t - hold) / Math.max(0.01, q.T - hold))));
+  }
+  function runnerColor(id) {
+    const pal = dget('RUNNERS.' + id + '.palette', null) || EMPTY;
+    const c1 = pal.banner || pal.cloth || pal.cloak || pal.cuirass || '#E8453C';
+    const c2 = pal.cloak && pal.cloak !== c1 ? pal.cloak : (pal.cuirassDark || pal.skirt || '#7A1E28');
+    return [c1, c2];
+  }
+  /** §4.1 / §5.3 pre-warm: the runner's 16 run frames and 4 ultimate keys at the road scale. */
+  function warmRunnerSets(id) {
+    if (!HAS_DOM || !G.ART || typeof G.ART.warmRunner !== 'function' || !id) return;
+    const px = Math.round(num(S.lay && S.lay.kR, 1) * S.dpr * 4) / 4;
+    const key = id + '@' + px;
+    const W0 = S.warmedRunners || (S.warmedRunners = {});
+    if (W0[key]) return;
+    W0[key] = true;
+    safe('ART.warmRunner', G.ART.warmRunner, G.ART, id, 'ult', px);
+    // the ultimate's zoom punch (ULT_ANIM.zoom[0], 1.15) can push the runner into the next sprite bucket: warm the ult keys
+    // and the run cycle there too, so the punch and the frames after it draw from the cache (PLAYTEST1 §4.3)
+    const zk = Math.max(1, num((UA('zoom', null) || [1.15])[0], 1.15));
+    if (zk > 1.001) {
+      const pz = Math.round(px * zk * 4) / 4;
+      safe('ART.warmRunner', G.ART.warmRunner, G.ART, id, 'ult', pz);
+      safe('ART.warmRunner', G.ART.warmRunner, G.ART, id, 'run', pz);
+    }
   }
 
   /* ================================================================== the boss bag (DESIGN §5.6) */
@@ -786,6 +993,7 @@ window.G = window.G || {};
     R.buffs.length = 0;
     R.statsDirty = true;
     computeStats();
+    R.aim = null; W.aim = null; R.ultSeq = null;
     R.runnerDead = false; R.deathT = 0; R.forceDeath = false;
     r.hp = r.maxHp; r.anim = 'run'; r.animT = 0; r.flashT = 0;
     r.invuln = num(dget('HEARTS.retryInvulnSec', 3), 3); r.blinkHz = num(dget('HANDOFF.blinkHz', 8), 8);
@@ -805,7 +1013,9 @@ window.G = window.G || {};
     R.retries++;
     R.duel.camBlend = 0; R.duelCam = null;
     R.trauma = 0; R.zoom = 1; R.zoomVel = 0; R.zoomHold = null; R.hitstop = 0; R.slowT = 0; R.slowMult = 1; R.flash = 0; R.hurtEdge = 0;
-    try { CAM().snap(R); } catch (err) { warn('CAM.snap', err); }
+    // PLAYTEST1 §4.2: no hard camera snap on a retry; the camera blends (real-time follow) under a 0.25 s white veil, and the
+    // road scroll stays continuous
+    flashSet(0.9, 0.25, '#FFFFFF');
     music('run');
     musicState();
     sfx('retry_horn');
@@ -888,6 +1098,8 @@ window.G = window.G || {};
       bag: dget('BOSS_BAG.pool', []).slice(), plannedBoss: null, boss: null, biome: null, biomeFrom: null, biomeBlendT: 99, lastEventType: null, events: [],
       enemies: [], eshots: [], pshots: [], allies: [], pickups: [], tgs: [], zones: [], rings: [], fx: [], nums: [], incoming: [], banners: [],
       buffs: [], instances: {}, tgLog: [], tempo: {}, uid: 1, enemyCount: 0, delayed: [], props: {},
+      // PLAYTEST1: spawn sides (§1.3), the aim (§6), the ultimate sequence (§5.1), interpolation (§4.2)
+      spawnStats: { ahead: 0, behind: 0, inPlace: 0 }, aim: null, ultSeq: null, scrollXPrev: 0, tPrev: 0, chevrons: 0, scrollXDraw: 0, tDraw: 0, phaseDraw: 0,
       dir: { budget: 0, pending: null, pendingCost: 0, pendingT: 0, roadTime: 0, surgeLeft: 0, rampT: 99, pauseT: 0, ambushLead: 0 },
       offers: [], urns: [], offerDelay: 0, choices: null, choiceOffer: null, levelEase: -1,
       modal: null, turning: null, nameCard: null,
@@ -914,6 +1126,9 @@ window.G = window.G || {};
       fate: 0, fateBy: { enemies: 0, bosses: 0 }, fateLeg: {}, fateDry: 0, fateSpawned: 0, fateFlushed: 0, fatePickT: [], trainHp: 1,
     };
     W.rng = R.rng;
+    W.aim = null;
+    S.runStepDowns = 0; S.phoneSlowN = 0; S.dprStepWanted = false;
+    if (S.duelDprCap > 0) { S.duelDprCap = 0; applyDpr(); }
     W.runner = R.runner;
     W.enemies = R.enemies;
     W.projectiles = R.pshots;
@@ -1022,6 +1237,9 @@ window.G = window.G || {};
     // GODS §1.5: the trait's stat keys (critAdd, armorAdd, luckAdd) are read by computeStats
     R.statsDirty = true; computeStats(); r.hp = r.maxHp;
     R.firstLevelUpDone = false;
+    // PLAYTEST1 §4.1 / §5.3: pre-warm this runner's run cycle and ultimate keys (one sprite per >= 8 ms in art)
+    R.aim = null; W.aim = null; R.ultSeq = null;
+    warmRunnerSets(rid);
   }
   /** The weapons.js implementation of the current runner's trait, or null (core then runs its own fallback). */
   function traitImpl() {
@@ -1694,7 +1912,8 @@ window.G = window.G || {};
     const id = HR('enemyId', 'teumessian_fox');
     const lanes = HR('lanesY', null) || V().lanes || [335, 405, 475];
     const y = num(opts.y, lanes[Math.min(lanes.length - 1, Math.floor(R.rng() * lanes.length))]);
-    const e = spawnEnemyAt(id, num(opts.x, num(HR('spawnX', -60), -60)), y, { force: true, noBudget: true });
+    // PLAYTEST1 §1.7 / §9.8: the fox enters from AHEAD (x 1080) and runs back toward the look1 band
+    const e = spawnEnemyAt(id, num(opts.x, num(HR('spawnX', 1080), 1080)), y, { force: true, noBudget: true, heart: true });
     if (!e) return null;
     const m = clamp(num(HR('hpMult', 1), 1), 0.1, 10);
     const hp = opts.hp != null ? Math.max(1, num(opts.hp, e.maxHp)) : Math.max(1, Math.round(e.maxHp * m));
@@ -1768,13 +1987,18 @@ window.G = window.G || {};
   function drawFoxWarning(ctx) {
     if (!R || !(R.foxWarnT > 0)) return;
     const W0 = S.cssW || 960, H0 = S.cssH || 540;
-    const yf = dget('CAMERA.chevron.yFrac', EMPTY) || EMPTY;
-    const y = H0 * num(H0 > W0 ? yf.portrait : yf.landscape, H0 > W0 ? 0.62 : 0.66);
-    const x = W0 / 2;
+    // PLAYTEST1 §1.7: the gold flash stays at the spawn point, up the road ahead (a down-pointing marker above it)
+    let x = W0 / 2, y = H0 * 0.4, flip = false;
+    try {
+      const p = CAM().project(num(HR('spawnX', 1080), 1080), num(R.foxWarnY, 405), 0, PJ2);
+      x = clamp(zx(p.sx), 30, W0 - 30); y = clamp(zy(p.sy) - 34, 40, H0 * 0.8); flip = true;
+    } catch (err) { flip = false; }
+    void W0;
     const pulse = 0.6 + 0.4 * Math.sin(R.t * TAU * 4);
     ctx.save();
     ctx.globalAlpha = pulse;
     ctx.translate(x, y);
+    if (flip) ctx.rotate(Math.PI);
     ctx.fillStyle = String(HR('warnColor', '#FFC83D')); ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.lineJoin = 'round';
     ctx.beginPath(); ctx.moveTo(0, -16); ctx.lineTo(15, 9); ctx.lineTo(0, 2); ctx.lineTo(-15, 9); ctx.closePath();
     ctx.fill(); ctx.stroke();
@@ -2053,6 +2277,13 @@ window.G = window.G || {};
     if (opts.stampede) { e.stampede = true; e.mem.stripeY = num(opts.stripeY, e.y); }
     else if (opts.stripeY != null) e.mem.stripeY = opts.stripeY;
     e.px = e.x; e.py = e.y;
+    // PLAYTEST1 §1.1.3 / §1.3: a split, a Rise Again corpse or a summon that appears behind the runner (at a passed foe's
+    // body) inherits `passed` (nothing comes back from behind); other non-director spawns count by their x
+    if (!opts.counted && !opts.debugX && R.runner) {
+      if (num(e.x, 0) < R.runner.x - num(AP('passGap', 70), 70) && !opts.heart && !(def && def.heartRunner)) { e.passed = true; e.passT = R.t; countSpawn(e.x, true); }
+      // a non-director spawn beside or just behind the runner (a split, a summoner's minion) is in place, not a director entry
+      else countSpawn(e.x, !!opts.duelMinion || !!opts.rise || num(e.x, 0) < R.runner.x + num(AP('behindCountFrom', -40), -40));
+    }
     R.enemies.push(e);
     const impl = foeImpl(e);
     if (impl && impl.spawn) safe('foe.spawn:' + e.behaviour, impl.spawn, impl, e, W);
@@ -2078,6 +2309,7 @@ window.G = window.G || {};
     const es = R.enemies;
     const vw = V().w;
     const r = R.runner;
+    const passGap = num(AP('passGap', 70), 70), retreat = num(AP('retreatSpeed', 60), 60), passVy = num(AP('passVyMult', 0.5), 0.5), passNc = num(AP('noContactAfterPassSec', 0.3), 0.3);
     let count = 0;
     for (let i = 0; i < es.length; i++) {
       const e = es[i];
@@ -2103,6 +2335,12 @@ window.G = window.G || {};
       if (e.dead) continue;
       tickStatuses(e, dt);
       if (e.dead) continue;
+      // PLAYTEST1 §1.1.3: one-way `passed`. A foe that got past the runner drifts out under the camera and never turns back
+      if (!e.passed && e.x < r.x - passGap && !e.charmed && !e.heartRunner && !(e.def && e.def.heartRunner)) { e.passed = true; e.passT = R.t; }
+      if (e.passed) {
+        e.vx = -(num(R.scroll, 0) + retreat); e.vy = num(e.vy, 0) * passVy;
+        if (!e.noContact && R.t - num(e.passT, R.t) >= passNc) e.noContact = true;
+      }
       let vx = num(e.vx, 0), vy = num(e.vy, 0);
       if (frozen || (st.root && st.root.sec > 0)) { vx = 0; vy = 0; }
       if (e.charmed && st.charm) {
@@ -2233,7 +2471,7 @@ window.G = window.G || {};
       // shots travel in the ground plane at the runner's height band: compare to the runner's body centre too
       if (dist2(p.x, p.y, r.x, r.y) <= rr * rr || dist2(p.x, p.y, r.x, r.y - 24) <= (p.radius + 12) * (p.radius + 12)) {
         if (num(r.reflectT, 0) > 0 && !p.persist && !(p.life === Infinity) && reflectShot(p)) continue;
-        const hit = hurtRunner(p.damage, p.source || p.owner && p.owner.id || p.kind, { projectile: true, status: p.status, knock: p.knock, instance: p.instance, kind: p.kind, boss: !!p.boss });
+        const hit = hurtRunner(p.damage, p.source || p.owner && p.owner.id || p.kind, { projectile: true, status: p.status, knock: p.knock, instance: p.instance, kind: p.kind, boss: !!p.boss, by: p.owner && typeof p.owner === 'object' ? p.owner : null });
         if (typeof p.onHit === 'function') safe('eshot.onHit:' + p.kind, p.onHit, p, p, r, W);
         if (hit !== null && !p.persist && !(p.pierce > 0)) p.dead = true;
       }
@@ -2531,6 +2769,11 @@ window.G = window.G || {};
     const inDuel = !!(R.duel && R.duel.on);
     if (bossHit && R.duel && R.duel.phase === 'enter') return null;
     if (!dot && (r.invuln === true || r.invuln > 0)) { if (bossHit && inDuel) tryPerfect(source, opts); return null; }
+    // fixer (verify6): a foe that has just appeared (a horde drop, a grave rise, a summon) cannot hurt the runner in its
+    // first SPAWN.approach.contactGraceSec (0.5 s): no hit from something never seen
+    { const by = opts.enemy || opts.by; if (by && !by.isBoss && !dot && R.t - num(by.born, -1e9) < num(AP('contactGraceSec', 0.5), 0.5)) return null; }
+    // PLAYTEST1 §1.11: the enemy's first damage to the runner (contact or its own shot), for the visible-before-contact test
+    { const by = opts.enemy || opts.by; if (by && by.firstHitT == null && !by.isBoss) { by.firstHitT = R.t; const L = R.hitLog || (R.hitLog = []); if (L.length < 4000) L.push([by.id, num(by.firstSeenT, -1), R.t, Math.round(num(by.born, 0) * 100) / 100]); } }
     amount = num(amount, 0);
     // DUEL §3.9: minion contact and shot damage × minionDmgMult in a duel
     if (inDuel && !bossHit) amount *= num(DU('minionDmgMult', 0.5), 0.5);
@@ -4056,7 +4299,7 @@ window.G = window.G || {};
     const fl = jv('flash', row, 0);
     if (fl > 0 && row !== 'runnerHurt') flashSet(fl, jv('flashSec', row, 0.3), dget('JUICE.flashColor.' + row, '#FFFFFF'));
     const sl = dget('JUICE.slow.' + row, null);
-    if (sl && num(sl.sec, 0) > 0) slowSet(num(sl.mult, 1), num(sl.sec, 0));
+    if (sl && num(sl.sec, 0) > 0 && !o.noSlow) slowSet(num(sl.mult, 1), num(sl.sec, 0));
   }
   /** RESTYLE §5 "Boss attack lands": trauma (the shake value or 0.45), a small zoom, the slam effect and slam_land; deduped within 0.15 s. */
   function bossSlam(amount, x, y) {
@@ -4125,6 +4368,8 @@ window.G = window.G || {};
       const tz = tr.T < 1 ? 1 + 0.12 * smooth(clamp01(tr.T)) : 1 + 0.12 * (1 - smooth(clamp01((tr.T - 1) / 0.5)));
       if (tz > Z) { Z = tz; const p = focusOf(tr.b.x, tr.b.y, 50); fx = p[0]; fy = p[1]; }
     }
+    // PLAYTEST1 §5.1: the ultimate's zoom about the runner
+    if (R && R.ultSeq) { const uz = ultZoom(); if (uz > Z) { Z = uz; const p = focusOf(R.runner.x, R.runner.y, 50); fx = p[0]; fy = p[1]; } }
     if (S.reducedMotion) Z = 1;
     out.Z = Math.max(1, Math.min(Z, 1.5)); out.fx = clamp(num(fx, S.cssW / 2), 0, S.cssW); out.fy = clamp(num(fy, S.cssH / 2), 0, S.cssH);
     return out;
@@ -4317,6 +4562,72 @@ window.G = window.G || {};
     b.expire = R.t + wait + buf;
     return true;
   }
+  /* ---- PLAYTEST1 §6: hold ATTACK and drag to aim (ui.js sends the drag from the ATTACK button's captured pointer) */
+  function AIMC(k, d) { return dget('CONTROLS.aim.' + k, d); }
+  function aimTarget(dxPx, dyPx) {
+    const fwd = -num(dyPx, 0) * num(AIMC('fwdMult', 1.6), 1.6), lat = num(dxPx, 0);
+    const cone = num(AIMC('coneDeg', 80), 80) * Math.PI / 180;
+    if (fwd <= 0) {
+      // a drag backward clamps to the nearer cone edge (or straight ahead when it is nearly straight down)
+      if (Math.abs(lat) < num(AIMC('backDeadPx', 6), 6)) return 0;
+      return lat > 0 ? cone : -cone;
+    }
+    return clamp(Math.atan2(lat, fwd), -cone, cone);
+  }
+  function aimRangeOf(w) {
+    w = w || btnWeapon('attack');
+    const r = w && w.stats ? num(w.stats.range, 0) : 0;
+    return r > 0 ? r : num(AIMC('rangeDefault', 520), 520);
+  }
+  function aimMove(dxPx, dyPx) {
+    if (!R || R.ended || R.modal || R.turning || R.runnerDead) return false;
+    const tgt = aimTarget(dxPx, dyPx);
+    let a = R.aim;
+    if (!a || !a.on) {
+      a = R.aim = { on: true, ang: tgt, target: tgt, lock: null, dirX: Math.cos(tgt), dirY: Math.sin(tgt), range: aimRangeOf(), endT: null, t0: R.t, drawAng: tgt };
+      R.aimedEver = true;
+      sfx('aim_on');
+      emit({ type: 'aim', on: true });
+      aimLock(a);
+    } else { a.target = tgt; a.endT = null; }
+    return true;
+  }
+  function aimEnd() {
+    const a = R && R.aim;
+    if (!a || !a.on) return;
+    if (a.endT == null) a.endT = R.t + num(AIMC('graceSec', 0.12), 0.12);
+  }
+  /** Magnetism: the nearest enemy within ±lockDeg of the aim and within range becomes the lock (bosses and the fox too). */
+  function aimLock(a) {
+    const r = R.runner, ld = num(AIMC('lockDeg', 14), 14) * Math.PI / 180, rng = a.range;
+    let best = null, bd = 1e9;
+    for (let i = 0; i < R.enemies.length; i++) {
+      const e = R.enemies[i];
+      if (e.dead || e.prop || e.charmed || e.pig || e.fleeing || e.passed || !targetable(e)) continue;
+      const dx = e.x - r.x, dy = e.y - r.y, d = Math.hypot(dx, dy);
+      if (d > rng + num(e.radius, 0) || d < 1) continue;
+      if (Math.abs(angDiff(Math.atan2(dy, dx), a.ang)) > ld) continue;
+      if (d < bd) { bd = d; best = e; }
+    }
+    const old = a.lock;
+    a.lock = best;
+    if (best && best !== old) { sfx('aim_lock'); a.lockT = R.t; }
+  }
+  function updateAim(dt) {
+    const a = R.aim;
+    if (!a) { W.aim = null; return; }
+    if (a.endT != null && R.t >= a.endT) { R.aim = null; W.aim = null; emit({ type: 'aim', on: false }); return; }
+    a.ang += angNorm(a.target - a.ang) * (1 - Math.exp(-num(AIMC('smoothRate', 25), 25) * dt));
+    a.range = aimRangeOf();
+    if (a.lock && (a.lock.dead || a.lock.passed)) a.lock = null;
+    aimLock(a);
+    const r = R.runner;
+    a.drawAng = a.lock ? Math.atan2(a.lock.y - r.y, a.lock.x - r.x) : a.ang;
+    a.dirX = Math.cos(a.ang); a.dirY = Math.sin(a.ang);
+    const w = W.aim || (W.aim = {});
+    w.on = true; w.ang = a.ang; w.lock = a.lock; w.dirX = a.dirX; w.dirY = a.dirY; w.range = a.range;
+    W.aim = w;
+  }
   function buttonUp(name) {
     if (!R) return;
     name = name === 'ability' ? 'ultimate' : name;
@@ -4480,7 +4791,7 @@ window.G = window.G || {};
     if (R.stage === 'boss' && R.boss && sideOf(id) === 'ahead' && R.boss.hp / R.boss.maxHp <= num(dget('SPAWN.rules.bossLastFrac', 0.1), 0.1) && id !== 'spartos') return false;
     return true;
   }
-  function sideOf(id) { const d = enemyDef(id); return d ? d.side || 'behind' : 'behind'; }
+  function sideOf(id) { const d = enemyDef(id); return d ? d.side || 'ahead' : 'ahead'; }
   function rollType() {
     let ws = null;
     try { ws = G.DATA.spawnWeights ? G.DATA.spawnWeights(dkmNow()) : null; } catch (err) { ws = null; }
@@ -4511,6 +4822,9 @@ window.G = window.G || {};
     if (R.bridge > 0.5) m *= num(EM.bridge, 0.8);
     const r = R.runner, mc = SP.mercy || EMPTY;
     if (r.hp < r.maxHp * num(mc.hpFrac, 0.25) && R.mercyUsed < num(mc.maxSecPerLeg, 10)) { m *= num(mc.mult, 0.8); R.mercyUsed += dt; }
+    // PLAYTEST1 §1.3 / §1.10: the approach balance knob (the horde now walks in from ahead, in weapon range for longer)
+    const AP = SP.approach || EMPTY, rg = Array.isArray(AP.budgetMultRange) ? AP.budgetMultRange : [0.5, 2];
+    m *= clamp(num(AP.budgetMult, 1), num(rg[0], 0.5), num(rg[1], 2));
     return m;
   }
   function updateDirector(dt) {
@@ -4590,35 +4904,68 @@ window.G = window.G || {};
     if (e) { e.duelMinion = true; e.noDuelElite = true; }
   }
   function incomingCount() { let n = 0; for (let i = 0; i < R.incoming.length; i++) n += R.incoming[i].n; return n; }
-  /** A side entry: a chevron at the screen edge for 0.8 s, then the enemy (or pack) enters there (DESIGN §3.4). */
+  function AP(k, d) { return dget('SPAWN.approach.' + k, d); }
+  /** PLAYTEST1 §1.3: R.spawnStats {ahead, behind, inPlace} by the spawn x relative to the runner. */
+  function countSpawn(x, inPlace) {
+    const st = R.spawnStats || (R.spawnStats = { ahead: 0, behind: 0, inPlace: 0 });
+    const rx = R.runner.x;
+    if (inPlace) st.inPlace++;
+    else if (x >= rx + num(AP('aheadCountFrom', 200), 200)) st.ahead++;
+    else if (x < rx + num(AP('behindCountFrom', -40), -40)) st.behind++;
+    else st.inPlace++;
+  }
+  /**
+   * PLAYTEST1 §1.1-§1.3: every director entry is AHEAD, up the road near the horizon (ground x = approach.spawnX,
+   * flyers x = approach.skyX), and walks toward the runner. 'behind' / 'sky_behind' map to their ahead sides (a safety
+   * net for old data and debug calls; opts.flank keeps a real rear entry, which no data uses). The 0.8 s lead stays as
+   * a queue delay (determinism and cap accounting); ahead entries draw no chevron, they are visible long before contact.
+   */
   function queueSideSpawn(id, n, touched, opts) {
     const def = enemyDef(id);
     if (!def) return null;
     opts = opts || EMPTY;
-    let side = opts.side || def.side || 'behind';
-    const p = def.params || EMPTY;
-    if (id === 'spartos' && !opts.side) {
-      let rs = 12;
-      try { rs = G.DATA.roadSpeed(R.leg); } catch (err) { rs = 12; }
-      if (rs >= num(p.aheadFromRoadSpeed, 15) && R.rng() < num(p.aheadChance, 0.2)) side = 'ahead';
-    }
+    let side = opts.side || def.side || 'ahead';
+    if (!opts.flank) { if (side === 'behind') side = 'ahead'; else if (side === 'sky_behind') side = 'sky_ahead'; }
+    if (def.flying && side === 'ahead') side = 'sky_ahead';
     const VV = V();
     const sd = dget('SPAWN.sides.' + side, EMPTY);
+    const left = side === 'behind' || side === 'sky_behind';
     let y;
     if (opts.y != null) y = opts.y;
     else if (def.flying) {
       const hi = !!sd.high;
       y = hi ? VV.skyTop + 10 + R.rng() * 50 : VV.skyTop + 30 + R.rng() * (VV.skyBottom - VV.skyTop - 60);
-    } else if (side === 'behind' && R.rng() < num(sd.nearChariotChance, 0.6)) {
+    } else if (left && R.rng() < num(sd.nearChariotChance, 0.6)) {
       y = clamp(R.runner.y + (R.rng() * 2 - 1) * num(sd.nearChariotRange, 80), VV.roadTop + 14, VV.roadBottom - 10);
-    } else y = VV.roadTop + 14 + R.rng() * (VV.roadBottom - VV.roadTop - 24);
+    } else {
+      // §1.2: uniform over the road band, laneBias of the packs aimed at the runner's lane ± laneBiasRange
+      const band = AP('laneBand', null);
+      const y0 = Array.isArray(band) ? num(band[0], VV.roadTop + 14) : VV.roadTop + 14, y1 = Array.isArray(band) ? num(band[1], VV.roadBottom - 10) : VV.roadBottom - 10;
+      if (R.rng() < num(AP('laneBias', 0.35), 0.35)) y = clamp(R.runner.y + (R.rng() * 2 - 1) * num(AP('laneBiasRange', 60), 60), y0, y1);
+      else y = y0 + R.rng() * (y1 - y0);
+    }
     if (R.bridge > 0.5 && !def.flying) y = clamp(y, num(dget('EVENTS.bridge.roadTop', 342), 342) + 10, num(dget('EVENTS.bridge.roadBottom', 468), 468) - 8);
-    const left = side === 'behind' || side === 'sky_behind';
-    const x = left ? num(sd.xOffset, -40) : VV.w + num(sd.xOffset, 40);
-    const inc = { id, n, touched: !!touched, side, x, y, t: num(opts.lead, num(dget('SPAWN.rules.chevronSec', 0.8), 0.8)), life: 0, left, opts, flying: !!def.flying };
+    let x;
+    if (left) x = num(sd.xOffset, -40);
+    else {
+      x = def.flying ? num(AP('skyX', VV.w + num(sd.xOffset, 160)), 1120) : num(AP('spawnX', VV.w + num(sd.xOffset, 220)), 1180);
+      x = Math.max(x, R.runner.x + num(AP('minAhead', 420), 420));
+    }
+    const inc = { id, n, touched: !!touched, side, x, y, t: num(opts.lead, num(dget('SPAWN.rules.chevronSec', 0.8), 0.8)), life: 0, left, opts, flying: !!def.flying, director: !opts.noBudget };
     inc.life = inc.t;
     R.incoming.push(inc);
+    // §4.3: the type's front-view walk frames are built before the pack is near (art_world, one sprite per >= 8 ms)
+    warmEnemyType(id);
     return inc;
+  }
+  function warmEnemyType(id) {
+    if (!HAS_DOM || !G.ART || typeof G.ART.warmEnemy !== 'function') return;
+    const wm = S.warmedEnemies || (S.warmedEnemies = {});
+    const px = Math.round(num(S.lay && S.lay.kR, 1) * S.dpr * 4) / 4;
+    const key = id + '@' + px;
+    if (wm[key]) return;
+    wm[key] = true;
+    safe('ART.warmEnemy', G.ART.warmEnemy, G.ART, id, px);
   }
   function updateIncoming(dt) {
     for (let i = 0; i < R.incoming.length; i++) {
@@ -4634,34 +4981,45 @@ window.G = window.G || {};
     const def = enemyDef(inc.id);
     const sep = num(def.params && def.params.separation, 22);
     const out = [];
+    // PLAYTEST1 §1.3: an ahead pack spreads toward +x (further up the road), so it reads as a column coming down the road
+    const dirX = inc.left ? -1 : 1;
+    const vSp = num(AP('packSpreadV', 26), 26), cSp = num(AP('packSpreadMult', 1.2), 1.2);
     for (let k = 0; k < inc.n; k++) {
       let x = inc.x, y = inc.y;
       if (inc.n > 1) {
-        if (def.formation === 'V') { const row = Math.ceil(k / 2), sgn = k % 2 ? -1 : 1; x += (inc.left ? -1 : 1) * row * 26; y += sgn * row * 18; }
-        else { x += (inc.left ? -1 : 1) * (k % 3) * sep * 1.2; y += ((k % 2 ? -1 : 1) * Math.ceil(k / 2)) * sep; }
+        if (def.formation === 'V') { const row = Math.ceil(k / 2), sgn = k % 2 ? -1 : 1; x += dirX * row * vSp; y += sgn * row * 18; }
+        else { x += dirX * (k % 3) * sep * cSp; y += ((k % 2 ? -1 : 1) * Math.ceil(k / 2)) * sep; }
         if (!def.flying) y = clamp(y, V().roadTop + 10, V().roadBottom - 6);
       }
       const o = Object.assign({ side: inc.side, force: true }, inc.opts || EMPTY);
       o.touched = inc.touched && (k === 0 || inc.n === 1);
+      o.counted = true;
       const e = spawnEnemyAt(inc.id, x, y, o);
-      if (e) { e.entrySide = inc.side; out.push(e); }
+      if (e) {
+        e.entrySide = inc.side; out.push(e);
+        if (!inc.left) e.fadeSec = num(AP('fadeInSec', 0.6), 0.6);
+        if (inc.director) countSpawn(x, false);
+      }
     }
     return out;
   }
-  /** Grave Ambush: the dead claw up from both verges, never within 160 u of the chariot (DESIGN §8.4). */
+  /** Grave Ambush (PLAYTEST1 §1.3): the dead claw up AHEAD and beside the road, x over [runner.x + 200, runner.x + 620]
+   *  on either verge, never within 160 u of the runner (DESIGN §8.4). */
   function ambushSpawn(id, n, touched) {
     const VV = V();
     const minD = num(dget('EVENTS.grave_ambush.minDistFromChariot', 160), 160);
+    const am = AP('ambush', null) || EMPTY;
+    const rx = R.runner.x, a0 = rx + num(am.from, 200), a1 = rx + num(am.to, 620);
     for (let k = 0; k < n; k++) {
       let x = 0, y = 0, tries = 0;
       do {
-        x = 30 + R.rng() * (VV.w - 60);
+        x = a0 + R.rng() * (a1 - a0);
         y = R.rng() < 0.5 ? VV.roadTop + 8 : VV.roadBottom - 4;
         tries++;
       } while (dist(x, y, R.runner.x, R.runner.y) < minD && tries < 12);
-      if (dist(x, y, R.runner.x, R.runner.y) < minD) x = R.runner.x + (x < R.runner.x ? -minD - 20 : minD + 20);
-      const e = spawnEnemyAt(id, x, y, { touched: touched && k === 0, force: true, rise: true, side: 'verge' });
-      if (e) { e.riseT = 0; addEffect('dust', x, y, { life: 0.6, r: 26 }); }
+      if (dist(x, y, R.runner.x, R.runner.y) < minD) x = R.runner.x + minD + 20;
+      const e = spawnEnemyAt(id, x, y, { touched: touched && k === 0, force: true, rise: true, side: 'verge', counted: true });
+      if (e) { e.riseT = 0; addEffect('dust', x, y, { life: 0.6, r: 26 }); countSpawn(x, false); }
     }
   }
 
@@ -4712,6 +5070,8 @@ window.G = window.G || {};
     const name = B ? upper(B.name) : upper(R.plannedBoss || '');
     banner(fmt(dget('BOSS_RULES.warnBanner', 'THRALL AHEAD: {NAME}'), { NAME: name }), 'thrall', 3);
     sfx('boss_warn');
+    // PLAYTEST1 §4.2: the next leg's biome props are built now, before its crossfade shows them
+    if (HAS_DOM && G.ART && typeof G.ART.warmBiome === 'function') { try { const nb = biomeFor(R.leg + 1); if (nb && nb.id) G.ART.warmBiome(nb.id); } catch (err) { warn('ART.warmBiome', err); } }
     // hazards in progress end at the warning (events never overlap it)
     if (R.stormT > 0) R.stormT = Math.min(R.stormT, 1);
     R.ambushT = 0;
@@ -5456,6 +5816,8 @@ window.G = window.G || {};
     // RESTYLE §3.3: no right-click or two-finger ability (the ULTIMATE button does it)
     if (!touch && ev.button === 2) { if (dget('CONTROLS.rightClickAbility', false) === true) buttonDown('ultimate'); ev.preventDefault(); return; }
     if (!touch && ev.button !== 0) return;
+    // PLAYTEST1 §5.1: a canvas tap during the ultimate sequence skips its wind-up / cut-in (steering still starts)
+    if (R.ultSeq) skipUltSeq();
     if (touch) {
       S.touches[ev.pointerId] = { t: nowMs(), x: ev.clientX, y: ev.clientY };
       S.touchCount = Object.keys(S.touches).length;
@@ -5892,6 +6254,9 @@ window.G = window.G || {};
   }
   function step(dt) {
     R.stepId++;
+    // PLAYTEST1 §4.2: the render interpolates from the state at the start of this step (scroll, clock, run phase)
+    R.scrollXPrev = R.scrollX; R.tPrev = R.t;
+    { const r0 = R.runner; r0.phasePrev = num(r0.runPhase, 0); }
     const m = R.modal;
     if (m) {
       m.t += dt;
@@ -5907,11 +6272,14 @@ window.G = window.G || {};
       return;
     }
     if (R.hitstop > 0) { R.hitstop -= dt; sub('effects', updateEffects, dt); return; }
+    // PLAYTEST1 §5.1: the ultimate sequence runs on unslowed step time (deterministic at any setSpeed)
+    if (R.ultSeq) sub('ultSeq', updateUltSeq, dt);
     const tr = R.turning;
     let slow = 1;
     if (tr && tr.T < 1) slow = num(dget('HANDOFF.slowmo', 0.3), 0.3);
     else if (R.levelEase >= 0) slow = 0.3;
     if (R.slowT > 0) slow *= clamp(num(R.slowMult, 1), 0.05, 1);   // RESTYLE §5 slow-mo rows (ULT cast, death, finisher)
+    if (R.ultSeq) slow *= ultSlowMult();
     const sdt = dt * slow;
     R.t += sdt;
     R.timeSec += dt;
@@ -5919,6 +6287,11 @@ window.G = window.G || {};
     if (tr && tr.T < 1) sc *= num(dget('HANDOFF.slowmo', 0.3), 0.3);
     R.scroll = sc;
     R.scrollX += sc * sdt;
+    // §4.1: the run cycle's continuous phase (art draws frame floor(runPhase x 16) plus continuous body offsets)
+    { const r0 = R.runner, RA = dget('RUN_ANIM', EMPTY) || EMPTY, hz = Array.isArray(RA.strideHz) ? RA.strideHz : [2, 3.2];
+      const v = Math.max(150, num(sc, 0));
+      const f = clamp(num(RA.strideRef, 2.6) * v / num(RA.speedRef, 200), num(hz[0], 2), num(hz[1], 3.2));
+      r0.runPhase = (num(r0.runPhase, 0) + f * sdt) % 1; }
     if (!tr) advanceDistance(roadSpeedNow() * sdt);
     syncWorld(sdt);
     sub('duelCam', updateDuelCam, dt);
@@ -5939,6 +6312,7 @@ window.G = window.G || {};
     }
     sub('buffs', updateBuffs, sdt);
     sub('runner', updateRunner, sdt);
+    sub('aim', updateAim, sdt);
     sub('leg', updateLeg, sdt);
     sub('heartRunner', updateHeartRunner, sdt);
     if (R.stage === 'road' || R.stage === 'boss') sub('director', updateDirector, sdt);
@@ -6008,6 +6382,8 @@ window.G = window.G || {};
       hearts: R.hearts, heartsMax: R.heartsMax, buttons: buttonsHud(), runLabel: 'RUN ' + R.leg, autoFire: !!S.autoFire,
       // ECONOMY §1.4, §6.2: this run's Fate Threads and the live runner's training
       fate: Math.max(0, Math.floor(num(R.fate, 0))), train: Object.assign({}, trainOf(R.runnerId)),
+      // PLAYTEST1 §7.2
+      ultSeq: R.ultSeq ? { t01: clamp01(R.ultSeq.t / R.ultSeq.T), k: R.ultSeq.k } : null, aiming: !!(R.aim && R.aim.on),
     };
   }
   /** HudState.buttons (RESTYLE §6.6): cd01 0 = ready, 1 = just fired. */
@@ -6023,7 +6399,7 @@ window.G = window.G || {};
     const a = R.ability;
     const tl = trainOf(R.runnerId);
     return {
-      attack: { id: at.id, ready: at.ready, cd01: at.cd01, held: !!(R.btn && R.btn.attack.held), trainLv: tl.atk },
+      attack: { id: at.id, ready: at.ready, cd01: at.cd01, held: !!(R.btn && R.btn.attack.held), trainLv: tl.atk, aiming: !!(R.aim && R.aim.on && R.aim.endT == null) },
       special: { id: sp.id, ready: sp.ready, cd01: sp.cd01, cdSec: sp.cdSec, trainLv: tl.spc },
       ultimate: { id: a ? a.id : null, charge: a ? clamp01(a.charge) : 0, ready: !!a && a.charge >= 1 && !R.turning && !R.modal && !R.runnerDead, active: !!(a && a.active), trainLv: tl.ult },
     };
@@ -6031,7 +6407,10 @@ window.G = window.G || {};
 
   /* ================================================================== rendering (RESTYLE §1.5: third person through G.CAM) */
   function art(name) { const A = G.ART; return A && typeof A[name] === 'function' && !BROKEN['art.' + name] ? A[name] : null; }
+  const IDLE_COUNT = { drawEnemy: 'enemy', drawBoss: 'boss', drawHeartRunner: 'heartRunner' };
   function drawCall(name, a, b, c, d, e, f, g) {
+    // PLAYTEST1 §3: counters for enemy / boss / fox draws while no run plays (the pre-run screens must show none)
+    if ((!R || R.ended) && IDLE_COUNT[name]) { const D0 = S.idleDraws || (S.idleDraws = { enemy: 0, boss: 0, heartRunner: 0 }); D0[IDLE_COUNT[name]]++; }
     const fn = art(name);
     if (!fn) return false;
     try { fn.call(G.ART, a, b, c, d, e, f, g); return true; } catch (err) {
@@ -6039,7 +6418,7 @@ window.G = window.G || {};
       return false;
     }
   }
-  function ip(o, a, k) { const p = o['p' + k]; return p == null ? o[k] : lerp(p, o[k], a); }
+  function ip(o, a, k) { const x = k === 'x'; const p = x ? o.px : k === 'y' ? o.py : o['p' + k]; const v = x ? o.x : o[k]; return p == null ? v : lerp(p, v, a); }
   function ccfg(k, d) { return dget('CAMERA.' + k, d); }
   const INK = '#1A1020';
   function skyCol() { const p = dget('CARTOON.palette.sky', null); return Array.isArray(p) && typeof p[0] === 'string' ? p[0] : '#5EC8FF'; }
@@ -6194,9 +6573,9 @@ window.G = window.G || {};
     setXf(ctx, false);
     S.bgOk = !!drawCall('drawBackground', ctx, S.idleScroll, t, S.idleBiome, w);
     if (!S.bgOk) fallbackBackground(ctx, S.idleScroll, fr);
-    // the title poster (RESTYLE §2.2): the next thrall boss on its mount, ahead on the road, facing the chariot
-    drawIdleBoss(ctx, c, st, t);
-    // the runner from behind, running on foot (DUEL §1.4)
+    // PLAYTEST1 §2.1 / §3: no boss and no enemies behind any menu (drawIdleBoss stays, uncalled). The SELECTED runner
+    // from behind, running on foot (DUEL §1.4), with the 16-frame run cycle (§4.1)
+    warmIdleRunner();
     const p = c.project(st.x, st.y, 0, PJ);
     if (p.vis > 0) {
       const ge = c.groundEllipse(st.x, st.y, 22, GE);
@@ -6208,10 +6587,22 @@ window.G = window.G || {};
       const rs = S._irs || (S._irs = {});
       rs.t = t; rs.flash = 0; rs.facing = 1; rs.onFoot = true; rs.anim = 'run'; rs.animT = 0; rs.speed = 180;
       rs.view = 'back'; rs.lean = 0.15 * Math.sin(t * 0.7); rs.depth = 1; rs.alt = 0; rs.px = p.k * S.dpr; rs.alpha = 1;
+      { const RA = dget('RUN_ANIM', EMPTY) || EMPTY, hz = Array.isArray(RA.strideHz) ? RA.strideHz : [2, 3.2];
+        rs.runPhase = (t * clamp(num(RA.strideRef, 2.6) * 180 / num(RA.speedRef, 200), num(hz[0], 2), num(hz[1], 3.2))) % 1; }
       if (!drawCall('drawRunner', ctx, idleRunnerId(), 0, 0, rs)) { ctx.fillStyle = '#E0A040'; ctx.strokeStyle = INK; ctx.lineWidth = 2.6; ctx.fillRect(-6, -62, 12, 30); ctx.strokeRect(-6, -62, 12, 30); }
       ctx.restore();
     }
     drawCall('drawForeground', ctx, S.idleScroll, t, S.idleBiome, w);
+  }
+  /** §4.1 pre-warm: the selected runner's run frames are queued on the title (one sprite per >= 8 ms in art). */
+  function warmIdleRunner() {
+    const id = idleRunnerId();
+    if (!HAS_DOM || !G.ART || typeof G.ART.warmRunner !== 'function') return;
+    const px = Math.round(num(S.lay && S.lay.kR, 1) * S.dpr * 4) / 4;
+    const key = id + '@' + px;
+    if (S.idleWarmKey === key) return;
+    S.idleWarmKey = key;
+    safe('ART.warmRunner', G.ART.warmRunner, G.ART, id, 'run', px * num(XF.Z, 1));
   }
   function idleBossId() {
     if (S.idleBoss) return S.idleBoss;
@@ -6264,7 +6655,7 @@ window.G = window.G || {};
   }
   function enemyS(e) {
     const s = e._s || (e._s = { uid: e.uid, seed: e.uid });
-    s.t = R.t; s.flash = e.flashT > 0 ? clamp01(e.flashT / num(dget('JUICE.hitFlashSec', 0.06), 0.06)) : 0; s.hp = e.maxHp > 0 ? clamp01(e.hp / e.maxHp) : 1;
+    s.t = R.tDraw; s.flash = e.flashT > 0 ? clamp01(e.flashT / num(dget('JUICE.hitFlashSec', 0.06), 0.06)) : 0; s.hp = e.maxHp > 0 ? clamp01(e.hp / e.maxHp) : 1;
     s.anim = e.anim || (e.riseT != null ? 'rise' : e.pig ? 'pig' : null); s.animT = e.riseT != null ? e.riseT : e.animT;
     s.facing = e.facing; s.vx = e.vx; s.telegraph = num(e.telegraph, 0); s.scale = num(e.scale, 1);
     s.touched = !!e.touched; s.elite = !!e.elite; s.pig = !!e.pig; s.status = e.status; s.heads = e.heads; s.frame = e.frame;
@@ -6274,6 +6665,37 @@ window.G = window.G || {};
     // D4: core has projected and scaled; the art draws at (0, 0) with no own depth scale or altitude lift
     s.depth = 1; s.alt = 0; s.bodyY = undefined;
     return s;
+  }
+  /**
+   * PLAYTEST1 §1.9: the drawn view of a non-boss enemy, with CAMERA.enemyView.holdSec hysteresis per enemy. 'front' while it is
+   * at or ahead of the runner (x >= runner.x + frontFromDx), unless it has been moving away (vx > awayVx) for holdSec; 'back'
+   * once passed or while retreating up the road. Replaces the old facing/vx test that flickered around hold points.
+   */
+  /** PLAYTEST1 §1.11 probes (cheap, every drawn frame): first seen time, and the per-frame counts the tests read. */
+  const PT1F = { below: 0, nearPlane: 0, enemies: 0, frames: 0, framesBelow: 0, nearMax: 0 };
+  function pt1Probe(e, it, W0, zMin) {
+    if (e.firstSeenT == null && it.vis >= 0.5 && it.sx >= 0 && it.sx <= W0) e.firstSeenT = R.t;
+    if (e.passed || e.heartRunner || e.charmed || e.pig || e.fleeing) return;   // not a threat (leaving, friendly, a pig)
+    PT1F.enemies++;
+    if (CHAR_IT && it.sy > CHAR_IT.sy + 20) PT1F.below++;
+    if (it.zr < zMin) PT1F.nearPlane++;
+  }
+  function enemyView(e) {
+    const EV = ccfg('enemyView', null) || EMPTY;
+    const awayVx = num(EV.awayVx, 60), hold = num(EV.holdSec, 0.25), fd = num(EV.frontFromDx, -10);
+    const t = R.t;
+    if (e.passed) { e._view = 'back'; return 'back'; }
+    if (num(e.vx, 0) > awayVx) { if (e._awayT == null) e._awayT = t; } else e._awayT = null;
+    let v;
+    if (e._awayT != null && t - e._awayT >= hold) v = 'back';
+    else if (e.x >= R.runner.x + fd) v = 'front';
+    else v = e._view || (num(e.facing, 1) < 0 || num(e.vx, 0) < -20 ? 'front' : 'back');
+    if (v !== e._view) {
+      // a change must hold for holdSec before it shows (no flicker at hold points)
+      if (e._viewPend !== v) { e._viewPend = v; e._viewT = t; }
+      if (e._view == null || t - num(e._viewT, t) >= hold) { e._view = v; e._viewPend = null; }
+    } else e._viewPend = null;
+    return e._view || v;
   }
   function groundYOf(e) {
     const VV = V();
@@ -6303,6 +6725,8 @@ window.G = window.G || {};
   /** Builds DRAW from the run's things. */
   function buildDraw(a) {
     POOL_N = 0; DRAW.length = 0; REAR_N = 0; CHAR_IT = null;
+    PT1F.frames++; if (PT1F.below > 0) PT1F.framesBelow++; if (PT1F.nearPlane > PT1F.nearMax) PT1F.nearMax = PT1F.nearPlane;
+    PT1F.below = 0; PT1F.nearPlane = 0; PT1F.enemies = 0;
     const c = CAM();
     const W0 = S.cssW || 960, H0 = S.cssH || 540;
     const vw = V().w;
@@ -6364,12 +6788,16 @@ window.G = window.G || {};
         if (cap > 0 && it.k > cap) it.k = cap;
       }
       it.r = num(e.radius, 14);
-      it.vis *= clamp01(num(e.age, 1) / fadeSec);
+      // PLAYTEST1 §1.1.2: a director spawn fades in over approach.fadeInSec (0.6 s) far up the road
+      it.vis *= clamp01(num(e.age, 1) / (e.fadeSec > 0 ? e.fadeSec : fadeSec));
       it.sqx = 1 + num(e.sqv, 0); it.sqy = 1 - num(e.sqv, 0);
       it.shadow = it.alt > 4 ? 2 : 1;
-      // a rear threat: faded because it is behind the near plane (not because it is far or newly spawned)
-      if (it.zr < zMin && !e.prop) rearPush(it.sx, it.sy, -Math.PI / 2);
-      else if ((it.sx < 0 || it.sx > W0) && !e.prop && it.z < 1400) rearPush(it.sx, clamp(it.sy, H0 * 0.3, H0 * 0.85), it.sx < 0 ? Math.PI : 0);
+      // a rear threat: faded because it is behind the near plane (not because it is far or newly spawned). PLAYTEST1 §1.1.4:
+      // a passed foe is leaving, never a threat, so it gets no chevron (rear chevrons should not fire in normal play)
+      if (e.passed || e.heartRunner || e.charmed || e.pig || e.fleeing) { /* no chevron: leaving, friendly or harmless */ }
+      else if (it.zr < zMin && !e.prop) rearPush(it.sx, it.sy, -Math.PI / 2);
+      else if ((it.sx < 0 || it.sx > W0) && !e.prop && it.z < 1400 && it.zr < num(S.lay && S.lay.back, 260)) rearPush(it.sx, clamp(it.sy, H0 * 0.3, H0 * 0.85), it.sx < 0 ? Math.PI : 0);
+      if (!e.prop) pt1Probe(e, it, W0, zMin);
       if (cullOut(it, W0)) { POOL_N--; continue; }
       // the button cluster hides it: a chevron on the cluster's top edge (counts toward the limit), and the enemy itself
       // fades under the buttons so a crowd there never turns into a dark mass behind them
@@ -6378,7 +6806,7 @@ window.G = window.G || {};
         for (let j = 0; j < S.occl.length; j++) {
           const o = S.occl[j];
           if (ex >= o.x && ex <= o.x + o.w && cy >= o.y && cy <= o.y + o.h) {
-            rearPush(clamp(ex, o.x + 12, o.x + o.w - 12), o.y, -Math.PI / 2 - 1000);
+            if (!e.passed) rearPush(clamp(ex, o.x + 12, o.x + o.w - 12), o.y, -Math.PI / 2 - 1000);
             it.alpha = Math.min(it.alpha, num(ccfg('underButtonsAlpha', 0.3), 0.3));
             it.noK = true;   // faded under the buttons without the extra outline pass (the chevron marks it)
             break;
@@ -6425,6 +6853,9 @@ window.G = window.G || {};
       const it = item(K_FX, e);
       projW(e.x, e.y, num(e.s.h, 0), it);
       if (it.vis <= 0) it.vis = 0.0001;   // an effect behind the near plane still plays (clamped to zMin)
+      // fixer (verify6): the ultimate's rays and release flash sit just behind the runner, so the release and
+      // follow-through poses stay readable instead of washed out under the glow
+      if (e.kind === 'ult_burst' || e.kind === 'ult_release') it.z += 2;
       DRAW.push(it);
     }
     // the freed rider's leap (RESTYLE §2.5, 1.0 - 1.8 s): its own item so depth sorting is right
@@ -6587,20 +7018,33 @@ window.G = window.G || {};
     ctx.stroke();
     ctx.restore();
   }
+  /** PLAYTEST1 §4.2: the interpolated render clock, scroll and run phase (a = the fixed-step alpha). */
+  function interpState(a) {
+    a = clamp(num(a, 1), 0, 2);
+    const sp = num(R.scrollXPrev, R.scrollX), tp = num(R.tPrev, R.t);
+    R.scrollXDraw = sp + (R.scrollX - sp) * a;
+    R.tDraw = tp + (R.t - tp) * a;
+    const r = R.runner, p0 = num(r.phasePrev, num(r.runPhase, 0)), p1 = num(r.runPhase, 0);
+    let d = p1 - p0; if (d < -0.5) d += 1; else if (d > 0.5) d -= 1;
+    let ph = p0 + d * a; ph -= Math.floor(ph);
+    R.phaseDraw = ph;
+  }
   function drawRun(ctx, a) {
     const c = CAM();
+    interpState(a);
     const biomeId = R.biome ? R.biome.id : 'argos';
     const wx = weatherFor(biomeId);
     const fr = c.frame();
     wx.cam = fr;
-    // 0-1: the unshaken, overscanned backdrop
+    // 0-1: the unshaken, overscanned backdrop (§4.2: at the interpolated scroll and clock, so the road never jumps)
     setXf(ctx, false);
-    S.bgOk = !!drawCall('drawBackground', ctx, R.scrollX, R.t, biomeId, wx);
-    if (!S.bgOk) fallbackBackground(ctx, R.scrollX, fr);
+    S.bgOk = !!drawCall('drawBackground', ctx, R.scrollXDraw, R.tDraw, biomeId, wx);
+    if (!S.bgOk) fallbackBackground(ctx, R.scrollXDraw, fr);
     // 2-5 carry the shake
     setXf(ctx, true);
     buildDraw(a);
     drawGround(ctx, a);
+    drawAimLine(ctx, a);
     for (let i = 0; i < DRAW.length; i++) {
       const it = DRAW[i];
       try { drawItem(ctx, it, a); } catch (err) { warn('draw.item' + it.kind, err); }
@@ -6609,12 +7053,14 @@ window.G = window.G || {};
     // something nearer the camera overlaps the chariot: draw the hero again over it, part-transparent (an x-ray), so the
     // player always reads through a crowd of pursuers
     if (R._heroOcc && CHAR_IT) { try { drawHeroXray(ctx, CHAR_IT, a); } catch (err) { warn('draw.heroXray', err); } }
-    drawCall('drawForeground', ctx, R.scrollX, R.t, biomeId, wx);
+    drawAimOver(ctx);
+    drawCall('drawForeground', ctx, R.scrollXDraw, R.tDraw, biomeId, wx);
     drawNumbers(ctx, a);
     // screen-space overlays: plain CSS px, no zoom, no shake
     setScreenXf(ctx);
     drawRearChevrons(ctx);
     drawFoxWarning(ctx);
+    drawUltCut(ctx);
     const tr = R.turning;
     if (tr || (R.modal && R.modal.type === 'handoff')) drawTurningOverlay(ctx, a);
     drawVignette(ctx);
@@ -6626,6 +7072,79 @@ window.G = window.G || {};
     }
     if (R.flash > 0 && flashesOn()) { ctx.globalAlpha = clamp01(R.flash * 0.55); ctx.fillStyle = R.flashCol || '#FFFFFF'; ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
     if (R.boss && R.boss.enrageFlashT > 0) { ctx.fillStyle = 'rgba(226,59,59,' + (R.boss.enrageFlashT * 0.25).toFixed(3) + ')'; ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); }
+  }
+  /** PLAYTEST1 §6.3: the aim ray projected on the ground (N points runner -> range or the lock) and its end ring. */
+  const AIM_PTS = [], AIM_O = { pts: AIM_PTS, end: { cx: 0, cy: 0, rx: 0, ry: 0 }, lock: false, color: '#FF7A2E', t: 0, alpha: 1 };
+  function drawAimLine(ctx, a) {
+    const am = R.aim;
+    if (!am || R.modal) return;
+    const fn = art('drawAimReticle');
+    const c = CAM(), r = R.runner;
+    const rx = ip(r, a, 'x'), ry = ip(r, a, 'y');
+    const RC = AIMC('reticle', EMPTY) || EMPTY;
+    const N = Math.max(2, Math.floor(num(RC.points, 10)));
+    const lk = am.lock && !am.lock.dead ? am.lock : null;
+    let ex, ey;
+    if (lk) { ex = ip(lk, a, 'x'); ey = ip(lk, a, 'y'); if (!lk.flying && lk.groundY == null) ey = clamp(ey, num(V().roadTop, 300), num(V().roadBottom, 510)); }
+    else {
+      ex = rx + Math.cos(am.ang) * am.range; ey = ry + Math.sin(am.ang) * am.range;
+      // keep the end on the road band
+      const yc = clamp(ey, num(V().roadTop, 300) + 6, num(V().roadBottom, 510) - 4);
+      if (yc !== ey && Math.abs(Math.sin(am.ang)) > 1e-3) { const f = (yc - ry) / (ey - ry); ex = rx + (ex - rx) * f; ey = yc; }
+    }
+    if (lk && lk.flying) { const g = groundYOf(lk); ey = g; }
+    for (let i = 0; i < N; i++) {
+      const u = i / (N - 1);
+      const p = c.project(lerp(rx, ex, u), lerp(ry, ey, u), 0, PJ2);
+      const q = AIM_PTS[i] || (AIM_PTS[i] = [0, 0]);
+      q[0] = p.sx; q[1] = p.sy;
+    }
+    AIM_PTS.length = N;
+    const ge = c.groundEllipse(ex, ey, lk ? num(lk.radius, 16) * num(RC.lockRMult, 1.3) : num(RC.endR, 26), GE);
+    const E = AIM_O.end; E.cx = ge.cx; E.cy = ge.cy; E.rx = ge.rx; E.ry = Math.max(1, ge.ry);
+    AIM_O.lock = !!lk; AIM_O.t = S.clock; AIM_O.color = String(RC.color || '#FF7A2E');
+    AIM_O.alpha = am.endT != null ? clamp01((am.endT - R.t) / Math.max(0.01, num(AIMC('graceSec', 0.12), 0.12))) : 1;
+    S.aimDraws = num(S.aimDraws, 0) + 1;
+    if (fn) { AIM_O.ok = true; try { fn.call(G.ART, ctx, AIM_O); } catch (err) { warn('art.drawAimReticle', err); } return; }
+    ctx.save(); ctx.globalAlpha = 0.8 * AIM_O.alpha; ctx.strokeStyle = AIM_O.lock ? '#FFC83D' : AIM_O.color; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(AIM_PTS[0][0], AIM_PTS[0][1]); for (let i = 1; i < N; i++) ctx.lineTo(AIM_PTS[i][0], AIM_PTS[i][1]); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(E.cx, E.cy, Math.max(0.1, E.rx), Math.max(0.1, E.ry), 0, 0, TAU); ctx.stroke(); ctx.restore();
+  }
+  /** verify6: the far part of the aim line and its end ring again, part-transparent, over the runner and the foes, so the
+   *  aim still reads when it points up the road into the crowd (the ground pass alone is hidden behind them). */
+  const AIM_O2 = { pts: [], end: null, lock: false, color: '#FF7A2E', t: 0, alpha: 1, over: true };
+  function drawAimOver(ctx) {
+    if (!AIM_O.ok) return;
+    AIM_O.ok = false;
+    const fn = art('drawAimReticle');
+    if (!fn || !R.aim || R.modal) return;
+    // the end sits on the runner's own sprite (a foe right beside them): the ground pass is enough, do not paint over them
+    const E0 = AIM_O.end, ci = CHAR_IT;
+    if (ci && E0 && Math.abs(E0.cx - ci.sx) < 48 && E0.cy > ci.sy - 110 && E0.cy < ci.sy + 20) return;
+    const N = AIM_PTS.length, k0 = Math.min(N - 2, Math.floor(N * 0.4));
+    AIM_O2.pts.length = 0;
+    for (let i = Math.max(0, k0); i < N; i++) AIM_O2.pts.push(AIM_PTS[i]);
+    AIM_O2.end = AIM_O.end; AIM_O2.lock = AIM_O.lock; AIM_O2.color = AIM_O.color; AIM_O2.t = AIM_O.t;
+    AIM_O2.alpha = AIM_O.alpha * 0.7;
+    try { fn.call(G.ART, ctx, AIM_O2); } catch (err) { warn('art.drawAimReticle', err); }
+  }
+  /** PLAYTEST1 §5.2: the ultimate's cut-in banner, screen space over the scene (under the DOM HUD). */
+  function drawUltCut(ctx) {
+    const q = R.ultSeq;
+    if (!q) return;
+    const fn = art('drawUltCutIn');
+    if (!fn) return;
+    let u = q.t / q.T;
+    if (q.skipT != null) u = Math.max(u, num(UA('cutIn.out', 0.64), 0.64) + (q.t - q.skipT) / q.T * 2);
+    const o = S._cutO || (S._cutO = { runnerId: '', name: '', color: '', color2: '', reduced: false, face: null });
+    if (o.runnerId !== q.rid) {
+      const c = runnerColor(q.rid);
+      o.runnerId = q.rid; o.color = c[0]; o.color2 = c[1];
+      o.name = String(UA('runners.' + q.rid + '.label', '') || (R.ability && R.ability.name ? upper(R.ability.name) : ''));
+      o.face = function (g, w, h) { if (G.ART && typeof G.ART.drawFaceCloseup === 'function') G.ART.drawFaceCloseup(g, o.runnerId, w, h, { expr: 'shout' }); };
+    }
+    o.reduced = !!q.reduced;
+    try { fn.call(G.ART, ctx, S.cssW || 960, S.cssH || 540, u, o); S.cutInDraws = num(S.cutInDraws, 0) + 1; } catch (err) { warn('art.drawUltCutIn', err); }
   }
   /** One DRAW item: save, alpha, translate to the projected ground point, scale by k (x squash), art at (0, 0), restore. */
   function drawItem(ctx, it, a) {
@@ -6642,13 +7161,12 @@ window.G = window.G || {};
       case K_CHARIOT: drawChariotItem(ctx, it, a, px); break;
       case K_ENEMY: {
         const e = it.ref, s = enemyS(e);
-        const vx = num(e.vx, 0);
-        s.view = num(e.facing, 1) < 0 || vx < -20 ? 'front' : 'back';
+        s.view = enemyView(e);
         s.lean = clamp(num(e.vy, 0) / 300, -1, 1); s.px = px; s.alpha = it.alpha; s.noOutline = it.noK;
         // GODS §4.1: the heart runner has its own art (it draws its heart, glow and HP bar itself)
         const hr = !!(e.def && e.def.heartRunner);
         // FIX round: drawn larger (1.35x on a phone-width screen, 1.15x else) so it reads far up the road
-        if (hr) { s.hpFrac = s.hp; s.anim = e.anim || 'run'; s.scale = (S.cssW || 960) < 700 ? 1.35 : 1.15; }
+        if (hr) { s.hpFrac = s.hp; s.anim = e.anim || 'run'; s.scale = (S.cssW || 960) < 700 ? 1.35 : 1.15; if (e.foxView) s.view = e.foxView; }
         if (!(hr && drawCall('drawHeartRunner', ctx, e.id, 0, 0, s)) && !drawCall('drawEnemy', ctx, e.id, 0, 0, s)) {
           ctx.globalAlpha *= it.alpha;
           ctx.fillStyle = e.touched ? '#5CF2D6' : e.prop ? '#9A8A70' : '#C0567A'; ctx.strokeStyle = INK; ctx.lineWidth = 2.6;
@@ -6681,14 +7199,14 @@ window.G = window.G || {};
         else if (kd === 'urn') kd = 'chest';
         const s = PK_S;
         s.view = 'front'; s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1; s.uid = p.uid;
-        if (!drawCall('drawPickup', ctx, kd, 0, 0, R.t + (p.t || 0), s)) { ctx.fillStyle = p.coin ? '#FFC83D' : '#4DA3FF'; ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, -6, p.coin ? 5 : 4, 0, TAU); ctx.fill(); ctx.stroke(); }
+        if (!drawCall('drawPickup', ctx, kd, 0, 0, R.tDraw + (p.t || 0), s)) { ctx.fillStyle = p.coin ? '#FFC83D' : '#4DA3FF'; ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, -6, p.coin ? 5 : 4, 0, TAU); ctx.fill(); ctx.stroke(); }
         break;
       }
       case K_FX: drawFxItem(ctx, it, px); break;
       case K_LEAP: {
         const tr = it.ref;
         const fs = R._ls || (R._ls = {});
-        fs.t = R.t; fs.flash = 0; fs.anim = 'freed'; fs.animT = it.ang < 1 ? 0.25 : 1; fs.facing = 1;
+        fs.t = R.tDraw; fs.flash = 0; fs.anim = 'freed'; fs.animT = it.ang < 1 ? 0.25 : 1; fs.facing = 1;
         fs.view = it.ang < 0.5 ? 'front' : 'back'; fs.depth = 1; fs.alt = 0; fs.px = px; fs.alpha = 1; fs.lean = 0;
         if (!drawCall('drawRunner', ctx, tr.freed, 0, 0, fs)) { ctx.fillStyle = '#E0A040'; ctx.fillRect(-6, -56, 12, 30); }
         break;
@@ -6739,7 +7257,7 @@ window.G = window.G || {};
   function drawBossItem(ctx, b, px) {
     const s = b._s || (b._s = { uid: b.uid, seed: b.uid });
     // a hit flashes the boss at 55% so a stream of hits never strobes; phase changes and the defeat flash fully
-    s.t = R.t; s.flash = b.flashT > 0.1 ? 1 : b.flashT > 0 ? 0.55 * clamp01(b.flashT / num(dget('JUICE.hitFlashSec', 0.06), 0.06)) : 0; s.hp = clamp01(b.hp / b.maxHp); s.anim = b.anim || null; s.facing = b.facing; s.telegraph = num(b.telegraph, 0);
+    s.t = R.tDraw; s.flash = b.flashT > 0.1 ? 1 : b.flashT > 0 ? 0.55 * clamp01(b.flashT / num(dget('JUICE.hitFlashSec', 0.06), 0.06)) : 0; s.hp = clamp01(b.hp / b.maxHp); s.anim = b.anim || null; s.facing = b.facing; s.telegraph = num(b.telegraph, 0);
     s.scale = num(b.scale, 1); s.phase = b.phase; s.attack = b.attack; s.attackT = clamp01(num(b.attackT, 0)); s.thrall = clamp01(num(b.thrall, 1));
     s.mountGone = clamp01(num(b.mountGone, 0)); s.airborne = typeof b.airborne === 'number' ? clamp01(b.airborne) : (bossAirborne(b) ? 1 : 0);
     s.enraged = !!b.enraged; s.vx = b.vx; s.heads = b.heads; s.state = b.state; s.status = b.status;
@@ -6770,24 +7288,28 @@ window.G = window.G || {};
     // hero stays solid and readable while it blinks (not during a dash's i-frames: the afterimages show those)
     let blinkFl = 0;
     const dashing = !!(R.duel && R.t < num(R.duel.dash.until, 0));
-    if (r.invuln > 0 && r.invuln < 50 && !tr && !dashing && !(R.duel && R.t < num(R.duel.dash.iUntil, 0))) { const hz = num(r.blinkHz, 10); if (Math.floor(R.t * hz * 2) % 2) blinkFl = flashesOn() ? 0.16 : 0.1; }
+    if (r.invuln > 0 && r.invuln < 50 && !tr && !dashing && !R.ultSeq && !(R.t < num(R.ultInvulnUntil, -1)) && !(R.duel && R.t < num(R.duel.dash.iUntil, 0))) { const hz = num(r.blinkHz, 10); if (Math.floor(R.t * hz * 2) % 2) blinkFl = flashesOn() ? 0.16 : 0.1; }
     const hitFl = Math.max(blinkFl, r.flashT > 0 ? 0.55 * clamp01(r.flashT / 0.12) : 0);
     const rim = xray ? 0 : num(ccfg('heroRimPx', 2.2), 2.2);
     const lean = clamp(num(r.vy, 0) / 300, -1, 1);
     const speed = Math.max(150, num(R.scroll, 0));
     const rs = R._rs || (R._rs = {});
-    rs.t = R.t; rs.flash = hitFl; rs.facing = 1; rs.onFoot = true; rs.speed = speed; rs.guard = false; rs.step = 1; rs.dashDir = 0;
+    rs.t = R.tDraw; rs.flash = hitFl; rs.facing = 1; rs.onFoot = true; rs.speed = speed; rs.guard = false; rs.step = 1; rs.dashDir = 0;
     rs.view = 'back'; rs.lean = lean; rs.depth = 1; rs.alt = 0; rs.px = px; rs.alpha = 1; rs.rim = rim;
     rs.tint = null; rs.relic = null;
+    // PLAYTEST1 §4.1: the interpolated run phase (16 frames + continuous body offsets in art)
+    const ph = num(R.phaseDraw, 0);
+    rs.runPhase = ph; rs.ultK = undefined; rs.ultU = undefined;
     // Shades: translucent ghosts running a little behind and to the sides (drawn first, so behind the runner)
     if (R.shades.length && !tr) {
       const ss = R._ss || (R._ss = {});
-      ss.t = R.t; ss.flash = 0; ss.facing = 1; ss.onFoot = true; ss.speed = speed; ss.view = 'back'; ss.lean = lean * 0.6;
+      ss.t = R.tDraw; ss.flash = 0; ss.facing = 1; ss.onFoot = true; ss.speed = speed; ss.view = 'back'; ss.lean = lean * 0.6;
       ss.depth = 1; ss.alt = 0; ss.px = px * 0.9; ss.alpha = 1; ss.rim = 0; ss.anim = 'shade';
       for (let i = 0; i < R.shades.length; i++) {
         const sh = R.shades[i];
         const side = i % 2 ? 1 : -1, ring = 1 + Math.floor(i / 2);
         ss.animT = sh.riseT != null && sh.riseT < 1 ? clamp01(sh.riseT) : null;
+        ss.runPhase = (ph + 0.5 + 0.17 * i) % 1;
         ctx.save();
         ctx.translate(side * (30 + 16 * ring) * latMul, -10 - 6 * ring);
         ctx.scale(0.9, 0.9);
@@ -6798,7 +7320,8 @@ window.G = window.G || {};
     if (tr) {
       const T = tr.T;
       const fs = R._fs || (R._fs = {});
-      fs.t = R.t; fs.flash = 0; fs.view = 'back'; fs.lean = 0; fs.depth = 1; fs.alt = 0; fs.px = px; fs.alpha = 1; fs.rim = rim; fs.onFoot = true; fs.speed = speed;
+      fs.t = R.tDraw; fs.flash = 0; fs.view = 'back'; fs.lean = 0; fs.depth = 1; fs.alt = 0; fs.px = px; fs.alpha = 1; fs.rim = rim; fs.onFoot = true; fs.speed = speed;
+      fs.runPhase = (ph + 0.5) % 1;
       const ART = G.ART || EMPTY;
       const bdx = num(ART.BETRAYER_DX_BACK, 40) * latMul;   // the freed runner lands running +40 u lateral beside it
       if (T >= 3.8) {
@@ -6840,10 +7363,13 @@ window.G = window.G || {};
       const anim = r.anim === 'ride' || r.anim === 'attack' ? 'run' : (r.anim || 'run');
       rs.anim = anim; rs.animT = clamp01(r.animT / Math.max(0.05, animHold(r)));
       rs.step = num(r.animStep, 1);
+      // PLAYTEST1 §5.1 / §5.3: the ultimate's 4 pose keys replace the run frames during the sequence
+      const uq = R.ultSeq;
+      if (uq) { rs.anim = 'ult'; rs.ultK = uq.k; rs.ultU = uq.u; }
       let mirror = false, lift = 0;
       if (anim === 'dash') { rs.dashDir = num(r.dashDir, 0); mirror = rs.dashDir < 0; }
       if (anim === 'guard') rs.guard = true;
-      if (anim === 'leap' && r.leapT) { const u = clamp01((R.t - r.leapT.t0) / r.leapT.T); lift = num(r.leapT.alt, 60) * Math.sin(Math.PI * u); }
+      if (anim === 'leap' && r.leapT) { const u = clamp01((R.tDraw - r.leapT.t0) / r.leapT.T); lift = num(r.leapT.alt, 60) * Math.sin(Math.PI * u); }
       // dash afterimages: the runner's current frame at 60/40/20% at the last 3 positions, 50 ms apart (no new sprite)
       const ds = R.duel && R.duel.dash;
       if (dashing && ds && ds.trail && ds.trail.length && !xray) {
@@ -6888,6 +7414,7 @@ window.G = window.G || {};
       rearPush(p.sx, yRear, -Math.PI / 2);
     }
     CHV.length = 0;
+    let nOccl = 0, nSide = 0;
     for (let i = 0; i < REAR_N && CHV.length < max * 3; i++) {
       let x = REAR[i * 3], y = REAR[i * 3 + 1], ang = REAR[i * 3 + 2];
       const occl = ang < -100;
@@ -6902,6 +7429,14 @@ window.G = window.G || {};
       if (merged) continue;
       if (CHV.length >= max * 3) break;
       CHV.push(x, y, ang);
+      if (occl) nOccl++; else if (Math.abs(ang + Math.PI / 2) >= 0.01) nSide++;
+    }
+    // PLAYTEST1 §1.11: R.chevrons counts the rear ones (a threat behind the camera); the side ones (a foe beside the runner
+    // off a narrow screen's edge) and the button-cluster markers (a foe under the buttons) are counted apart
+    if (CHV.length) {
+      R.chevrons = num(R.chevrons, 0) + CHV.length / 3 - nOccl - nSide;
+      R.chevronsOccl = num(R.chevronsOccl, 0) + nOccl; R.chevronsSide = num(R.chevronsSide, 0) + nSide;
+      S.chevronsDrawn = num(S.chevronsDrawn, 0) + CHV.length / 3;
     }
     for (let j = 0; j < CHV.length; j += 3) {
       const x = CHV[j], y = CHV[j + 1], ang = CHV[j + 2];
@@ -7220,12 +7755,27 @@ window.G = window.G || {};
   /* ================================================================== the frame loop (fixed step, interpolated render) */
   function frame(ts) {
     S.raf = HAS_DOM ? requestAnimationFrame(frame) : 0;
+    const c0 = nowMs();
+    frameBody(ts);
+    frameCost(nowMs() - c0);
+  }
+  /** PLAYTEST1 §4.3: the in-page frame cost (the frame body), in a ring of PERF.frameCostRing (tests read it). */
+  function frameCost(ms) {
+    const n = Math.max(60, Math.floor(num(dget('PERF.frameCostRing', 1200), 1200)));
+    const F = S.frameCostMs || (S.frameCostMs = new Float32Array(n));
+    F[S.frameCostI % F.length] = ms;
+    S.frameCostI = num(S.frameCostI, 0) + 1;
+    if (S.dprProbe) dprProbeTick(ms);
+  }
+  function frameBody(ts) {
     const now = num(ts, nowMs());
     let realDt = S.lastNow ? (now - S.lastNow) / 1000 : 1 / 60;
     S.lastNow = now;
     if (!(realDt > 0)) realDt = 0;
     const frameMs = realDt * 1000;
     realDt = Math.min(realDt, 0.1);
+    // PLAYTEST1 §4.2 test hook: a uniform display clock with a forced alternating 0 / 2 sim-step pattern
+    if (S.jitterN > 0) realDt = STEP / Math.max(0.1, S.debugSpeed);
     perfTrack(frameMs, realDt);
     refreshSettings(realDt);
     S.clock += realDt;
@@ -7239,20 +7789,37 @@ window.G = window.G || {};
       S.acc += S.simHold ? 0 : realDt * S.debugSpeed;
       const maxSteps = 5 * Math.max(1, Math.ceil(S.debugSpeed));
       let n = 0;
-      while (S.acc >= STEP && n < maxSteps) {
-        safe('step', step, null, STEP);
-        n++;
-        if (!R || R.ended) break;
-        S.acc -= STEP;
+      if (S.jitterN > 0) {
+        // even frames: no step; odd frames: two (the time is kept in acc, so the render extrapolates the held frame)
+        const want = S.jitterN % 2 ? 2 : 0;
+        S.jitterN--;
+        while (n < want && S.acc >= STEP * 0.5) { safe('step', step, null, STEP); n++; if (!R || R.ended) break; S.acc -= STEP; }
+        alpha = clamp(S.acc / STEP, 0, 2);
+      } else {
+        while (S.acc >= STEP && n < maxSteps) {
+          safe('step', step, null, STEP);
+          n++;
+          if (!R || R.ended) break;
+          S.acc -= STEP;
+        }
+        if (n >= maxSteps) S.acc = 0;
+        alpha = clamp01(S.acc / STEP);
       }
-      if (n >= maxSteps) S.acc = 0;
-      alpha = clamp01(S.acc / STEP);
+      S.lastSteps = n;
       if (R && R.modal) alpha = 1;
+      if (R && R.modal) dprStepAtModal();
     } else {
       S.idleT += realDt;
       S.idleScroll += realDt * 120;
+      dprProbeMaybe();
     }
-    if (R && !R.ended) { try { CAM().update(R, realDt); } catch (err) { warn('CAM.update', err); } }
+    // §4.2: the camera follows in real time, but toward the interpolated runner point (so it moves with the drawn runner)
+    if (R && !R.ended) {
+      const r = R.runner, cs = S._camStub || (S._camStub = { x: 0, y: 0 });
+      cs.x = ip(r, Math.min(1, alpha), 'x'); cs.y = ip(r, Math.min(1, alpha), 'y'); cs.duelCam = R.duelCam;
+      try { CAM().update(cs, realDt); } catch (err) { warn('CAM.update', err); }
+    }
+    S.lastAlpha = alpha;
     // a frozen world under a card or pause modal is drawn once, then not redrawn every frame (on a phone with a
     // software canvas the full-screen raster is the frame cost); any juice still settling, a resize or a new modal
     // draws again
@@ -7306,7 +7873,19 @@ window.G = window.G || {};
         }
       }
       const slowPhone = avg > num(dget('PERF.phoneFrameMs', 18), 18);
-      if (S.phone && !S.lowDpr && slowPhone && !hidden) { S.lowDpr = true; S.phoneStep = 0; S.phoneSlowN = 0; applyDpr(); P.sinceDprDown = 0; }
+      if (S.phone && phoneDprFixed()) {
+        // fixer (verify6 perf): the title probe measures only the cheap idle scene, so a slow phone settled at 1.5 and
+        // then ran duels, the ultimate and crossfades at ~12-20 fps with no way down. In a run, two slow windows in a
+        // row (or one very slow window, > 2x phoneFrameMs) now step the DPR down one notch at once (1.5 -> 1 -> 0.75,
+        // at most PERF.maxRunStepDowns a run); the window after a step is a grace window (its sprite re-render);
+        // never back up mid-run.
+        const grace = P.sinceDprDown < 2 * win - 1e-6;
+        if (slowPhone && !hidden && R && !R.ended && !grace) {
+          S.phoneSlowN++;
+          const verySlow = avg > 2 * num(dget('PERF.phoneFrameMs', 18), 18);
+          if (S.phoneSlowN >= 2 || verySlow) { S.phoneSlowN = 0; if (dprStepNow()) P.sinceDprDown = 0; }
+        } else if (!slowPhone) S.phoneSlowN = 0;
+      } else if (S.phone && !S.lowDpr && slowPhone && !hidden) { S.lowDpr = true; S.phoneStep = 0; S.phoneSlowN = 0; applyDpr(); P.sinceDprDown = 0; }
       else if (S.phone && S.lowDpr && !hidden && R && !R.ended && !R.modal) {
         // further notches (1.5 -> 1 -> 0.75): two slow windows in a row per notch; one notch back up after 15 s of
         // windows under 12 ms and at least 60 s since the last step down (no oscillation)
@@ -7391,6 +7970,10 @@ window.G = window.G || {};
     W.hurtRunner = function (amount, source, opts) { return R ? hurtRunner(amount, source, opts) : null; };
     W.pushRunner = function (dx, dy, sec) { if (R) pushRunner(dx, dy, sec); };
     W.spawnEnemy = function (id, x, y, opts) { return R ? spawnEnemyAt(id, x, y, Object.assign({ noBudget: true }, opts || {})) : null; };
+    // PLAYTEST1 §6.2: the hold-to-aim state (null, or {on, ang, lock, dirX, dirY, range}) for the ATTACK weapon, its range, +x
+    W.aim = null;
+    W.aimRange = function (w) { return R ? aimRangeOf(w) : num(AIMC('rangeDefault', 520), 520); };
+    W.fwd = 1;
   })();
 
   /* ================================================================== debug API (DESIGN §17) */
@@ -7463,6 +8046,12 @@ window.G = window.G || {};
         broken: !!(bb && num(bb.broken, 0) > 0), opening: !!(bb && num(bb.opening, 0) > 0), comboStep: R.t <= d.combo.chainUntil ? num(d.combo.cur, 0) : 0, dashReady: R.t >= d.dash.cdUntil } : null;
     } else st.juice = { hitstop: 0, trauma: 0, zoom: 1, slow: 1 };
     st.cssW = S.cssW; st.cssH = S.cssH; st.canvasW = S.canvas ? S.canvas.width : 0; st.canvasH = S.canvas ? S.canvas.height : 0;
+    // PLAYTEST1 §7.2
+    st.spawnStats = R ? Object.assign({}, R.spawnStats) : null;
+    st.aim = R && R.aim ? { on: !!R.aim.on, ang: R.aim.ang, lock: R.aim.lock ? R.aim.lock.uid : null, range: R.aim.range } : { on: false };
+    st.ultSeq = R && R.ultSeq ? { t: R.ultSeq.t, k: R.ultSeq.k, fired: !!R.ultSeq.fired } : null;
+    st.dprChanges = S.dprChanges;
+    if (st.juice && R && R.ultSeq) { st.juice.slow = Math.min(st.juice.slow, ultSlowMult()); }
     return st;
   }
   function dbgWarn(msg) { try { console.warn('[__GAME_DEBUG] ' + msg); } catch (err) { /* ignore */ } }
@@ -7662,7 +8251,8 @@ window.G = window.G || {};
       const w = btnWeapon(name === 'special' ? 'special' : 'attack');
       if (!w || !w.stats) return null;
       return { id: w.id, damage: typeof w.stats.damage === 'number' ? Math.round(w.stats.damage * 1000) / 1000 : null, dps: typeof w.stats.dps === 'number' ? Math.round(w.stats.dps * 1000) / 1000 : null,
-        cooldown: typeof w.stats.cooldown === 'number' ? Math.round(w.stats.cooldown * 1000) / 1000 : null, trainLv: num(w.trainLv, 0), level: w.level };
+        cooldown: typeof w.stats.cooldown === 'number' ? Math.round(w.stats.cooldown * 1000) / 1000 : null, trainLv: num(w.trainLv, 0), level: w.level,
+        fired: R.btn ? num(R.btn[name === 'special' ? 'special' : 'attack'].fired, 0) : 0 };   // PLAYTEST1 §5.3a
     },
     // RESTYLE §6.7
     setHearts(n) {
@@ -7835,6 +8425,49 @@ window.G = window.G || {};
       if (runnerId === R.runnerId) { equipVariants(runnerId); markButtons(); R.statsDirty = true; computeStats(); }
       return getState();
     },
+    // PLAYTEST1 §7.2 test hooks
+    ultSeq() { const q = R && R.ultSeq; return q ? { on: true, t: Math.round(q.t * 1000) / 1000, k: q.k, u: Math.round(q.u * 1000) / 1000, fired: !!q.fired, rid: q.rid, reduced: !!q.reduced } : { on: false, t: 0, k: -1, fired: false, rid: null }; },
+    ultAnim(on) { S.ultAnim = on === undefined ? true : !!on; return S.ultAnim; },
+    aim() { const a = R && R.aim; return a ? { on: !!a.on, ang: a.ang, target: a.target, lock: a.lock ? { uid: a.lock.uid, id: a.lock.id, x: a.lock.x, y: a.lock.y } : null, dirX: a.dirX, dirY: a.dirY, range: a.range, ending: a.endT != null } : { on: false }; },
+    aimMove(dx, dy) { return aimMove(dx, dy); },
+    aimEnd() { aimEnd(); return true; },
+    aimDraw() { return num(S.aimDraws, 0); },
+    frameProbe() {
+      if (!R) return null;
+      const c = CAM(), sxd = num(R.scrollXDraw, R.scrollX), rx = R.runner.x;
+      const dash = [];
+      for (let k = Math.floor((rx + sxd) / 80); dash.length < 3 && k < 1e6; k++) {
+        const x = k * 80 + 20 - sxd;
+        if (x < rx) continue;
+        dash.push(Math.round(c.project(x, 370, 0, {}).sy * 1000) / 1000);
+      }
+      return { scrollXDraw: sxd, scrollX: R.scrollX, runnerSx: CHAR_IT ? CHAR_IT.sx : null, runnerSy: CHAR_IT ? CHAR_IT.sy : null, dashSy: dash, alpha: num(S.lastAlpha, 1), steps: num(S.lastSteps, 0), tDraw: num(R.tDraw, R.t), phase: num(R.phaseDraw, 0) };
+    },
+    propProbe() { try { const U = G.ART && G.ART.util; if (U && typeof U.propProbe === 'function') return U.propProbe(); if (G.ART && typeof G.ART._propProbe === 'function') return G.ART._propProbe(); } catch (err) { /* ignore */ } return []; },
+    jitter(on) { S.jitterN = on === false ? 0 : Math.max(0, Math.floor(num(on === true || on === undefined ? 120 : on, 120))); return S.jitterN; },
+    frameCosts() { const F = S.frameCostMs; if (!F) return []; const n = Math.min(F.length, num(S.frameCostI, 0)), out = []; for (let i = num(S.frameCostI, 0) - n; i < num(S.frameCostI, 0); i++) out.push(Math.round(F[i % F.length] * 100) / 100); return out; },
+    spawnStats() { return R ? Object.assign({}, R.spawnStats) : null; },
+    idleDraws() { return Object.assign({ enemy: 0, boss: 0, heartRunner: 0 }, S.idleDraws || {}); },
+    resetIdleDraws() { S.idleDraws = { enemy: 0, boss: 0, heartRunner: 0 }; return true; },
+    pt1() {
+      if (!R) return null;
+      let behindNear = 0;
+      for (let i = 0; i < R.enemies.length; i++) { const e = R.enemies[i]; if (!e.dead && !e.passed && !e.prop && !e.isBoss && e.x < R.runner.x) behindNear++; }
+      return { below: PT1F.below, nearPlane: PT1F.nearPlane, onScreen: PT1F.enemies, frames: PT1F.frames, framesBelow: PT1F.framesBelow, nearMax: PT1F.nearMax, chevrons: num(R.chevrons, 0), chevronsOccl: num(R.chevronsOccl, 0), chevronsSide: num(R.chevronsSide, 0), chevronsAll: num(S.chevronsDrawn, 0),
+        hitLog: (R.hitLog || []).slice(), behindRunner: behindNear, dpr: S.dpr, dprChanges: S.dprChanges, dprProbe: S.dprProbeMed || null, phoneDprSel: S.phoneDprSel || null, cutInDraws: num(S.cutInDraws, 0) };
+    },
+    /** PLAYTEST1 §4.2 test hook: starts the biome crossfade into biome id (default: the next leg's) on the open road. */
+    forceBiome(id) {
+      if (!R || !R.biome) return null;
+      const B = dget('BIOMES', []) || [];
+      const b = (id && B.find && B.find((x) => x && x.id === id)) || biomeFor(R.leg + 1);
+      if (!b || b.id === R.biome.id) return null;
+      try { if (G.ART && typeof G.ART.warmBiome === 'function') G.ART.warmBiome(b.id); } catch (err) { /* ignore */ }
+      R.biomeFrom = R.biome.id; R.biome = b; R.biomeBlendT = 0;
+      return b.id;
+    },
+    /** PLAYTEST1 §1.11: restarts the frame counters of pt1() (frames, framesBelow, nearMax) for a new window. */
+    pt1Reset() { PT1F.frames = 0; PT1F.framesBelow = 0; PT1F.nearMax = 0; if (R) R.chevrons = 0; return true; },
     // extra (not in §17): starts a road event or set-piece now, for testing (DESIGN §8.4 ids)
     startEvent(id) {
       if (!runOk('startEvent')) return getState();
@@ -7908,6 +8541,11 @@ window.G = window.G || {};
     // DUEL §8.3
     dash(dx, dy) { return R && !R.ended ? screenDash(dx, dy) : false; },
     clearButtons() { clearButtons(); if (R && R.duel) { R.duel.combo.lastPressT = -9; R.duel.combo.usedPressT = -9; } },
+    // PLAYTEST1 §7.2
+    aimMove(dx, dy) { return aimMove(dx, dy); },
+    aimEnd() { aimEnd(); },
+    setIdleRunner(id) { if (id && runnerDef(id)) { S.idleRunner = id; } else if (!id) S.idleRunner = null; return S.idleRunner || idleRunnerId(); },
+    skipUltSeq() { return skipUltSeq(); },
   };
   function setAutoFire(on) { S.autoFire = !!on; }
   function setOcclusion(rects) {

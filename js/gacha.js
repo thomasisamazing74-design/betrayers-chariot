@@ -1177,6 +1177,8 @@ window.G = window.G || {};
   const CSS = `
 .g-root{width:100%;max-width:980px;margin:0 auto;display:flex;flex-direction:column;gap:10px;color:${INK};font-family:'Lilita One','Arial Black',sans-serif;min-width:0;box-sizing:border-box}
 .g-root *{box-sizing:border-box}
+.g-link{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:0 6px;border:0;background:transparent;color:#2E6FD8;font-family:'Lilita One','Arial Black',sans-serif;font-size:15px;text-decoration:underline;cursor:pointer;touch-action:manipulation}
+.g-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .g-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
 .g-head .g-title{flex:1 1 160px;min-width:0;font-size:22px;line-height:1.05;color:#FFD84A;letter-spacing:.02em;text-shadow:-2px -2px 0 ${INK},2px -2px 0 ${INK},-2px 2px 0 ${INK},2px 2px 0 ${INK},0 3px 0 ${INK}}
 .g-cur{display:flex;gap:6px;flex-wrap:wrap}
@@ -1299,6 +1301,13 @@ window.G = window.G || {};
   }
 
   function header(root, title, opts) {
+    // PLAYTEST1 §2.3: the shared hub header from ui.js (settings and Back circles, tabs, (i)); the currencies on its second line
+    const e0 = X();
+    if (opts && opts.screen && typeof e0.hubHeader === 'function') {
+      const extra = opts.currencies === false ? null : currencyRow();
+      const onBack = () => { const e = X(); if (opts.onBack) opts.onBack(); else if (e.back) e.back(); else if (e.show) e.show('title'); };
+      return e0.hubHeader(opts.screen, { hub: opts.hub, active: opts.active, title: opts.hubTitle || title, onBack, info: opts.info, extra });
+    }
     const h = el('div', 'g-head');
     const b = btn(tx('back'), 'small ghost', () => { const e = X(); if (opts && opts.onBack) opts.onBack(); else if (e.back) e.back(); else if (e.show) e.show('title'); }, 'back');
     h.appendChild(b);
@@ -1840,7 +1849,7 @@ window.G = window.G || {};
   /** Re-renders the header and buttons only (after a weave or an offering), keeping the stage. */
   function refreshLoom() {
     if (!loom.root || ANIM.playing) return;
-    const head = loom.root.querySelector('.g-head .g-cur');
+    const head = (loom.screen && loom.screen.querySelector('.hub-head .g-cur')) || loom.root.querySelector('.g-head .g-cur');
     if (head) head.parentNode.replaceChild(currencyRow(), head);
     const side = loom.root.querySelector('.g-side');
     if (side) { const n = loomSide(); side.parentNode.replaceChild(n, side); }
@@ -1875,11 +1884,17 @@ window.G = window.G || {};
     r2.appendChild(btn(tx('odds'), '', () => openOdds(), 'odds'));
     r2.appendChild(btn(tx('offerings'), '', () => openOfferings(), 'exchange'));
     side.appendChild(r2);
-    const r3 = el('div', 'g-row');
-    r3.appendChild(btn(tx('collection'), '', () => { const e = X(); if (e.show) e.show('collection', { from: 'loom' }); }, 'collection'));
-    side.appendChild(r3);
-    side.appendChild(el('div', 'g-note', free ? TEXT.freeRule : fmt(TEXT.pityNow, { e: int0(g.pityEpic), l: int0(g.pityLeg) })));
-    side.appendChild(el('div', 'g-note', TEXT.noMoney));
+    // PLAYTEST1 §2.3: the Collection is a CHARACTER tab now; a small text link keeps one-tap access from a pull result
+    const UT = D().UI_TEXT || {};
+    const link = el('button', 'g-link', UT.collectionLink || (tx('collection') + ' \u203A'));
+    link.type = 'button';
+    link.setAttribute('data-action', 'collection');
+    link.addEventListener('click', () => { sfx('ui_click'); const e = X(); if (e.show) e.show('collection', { from: 'loom', hub: 'character' }); });
+    // one footer line: the free first weave, else where Fate Threads come from (the pity count is on the Odds sheet)
+    const foot = el('div', 'g-row g-foot');
+    foot.appendChild(el('div', 'g-note', free ? TEXT.freeRule : fmt(UT.loomFooter || 'Fate Threads drop on the road: {n} a weave', { n: num(gd.weaveCost, 50) }).replace(/\b50\b/, String(num(gd.weaveCost, 50)))));
+    foot.appendChild(link);
+    side.appendChild(foot);
     return side;
   }
   /** ECONOMY §2: "A weave takes 50 Fate Threads. Weave ×5 takes 200 and holds at least one Rare or better." (from data) */
@@ -1986,7 +2001,10 @@ window.G = window.G || {};
     const land = layoutOf() === 'landscape';
     const wrap = el('div', 'g-root g-loom' + (land ? ' g-land' : ''));
     loom.root = wrap;
-    header(wrap, GD().title || TEXT.loomTitle);
+    loom.screen = root;
+    const UT = D().UI_TEXT || {};
+    header(wrap, GD().title || TEXT.loomTitle, { screen: root, hub: 'loom', active: 'loom', hubTitle: (UT.hubTitles && UT.hubTitles.loom) || UT.summon || 'Summon',
+      info: () => { const e = X(); if (e.tutorial) e.tutorial('loom', null, { force: true }); } });
     const body = el('div', 'g-body');
     const S = stageSize();
     loom.S = S;
@@ -2003,7 +2021,8 @@ window.G = window.G || {};
     // GODS §3.1: the pool-news line, shown once after this update (gacha.seenPoolNews)
     const sv0 = getSave();
     if (sv0 && GD().text.poolNews && !(isObj(sv0.gacha) && sv0.gacha.seenPoolNews === true)) {
-      const nw = el('div', 'g-note g-news', GD().text.poolNews);
+      // PLAYTEST1 §2.3: one line ("New: Zeus, Poseidon + 9 more"); the details are on the Odds sheet
+      const nw = el('div', 'g-note g-news', newsLine());
       nw.setAttribute('data-news', 'pool');
       wrap.insertBefore(nw, body);
       mutate((s2) => { gOf(s2).seenPoolNews = true; }, false);
@@ -2019,6 +2038,18 @@ window.G = window.G || {};
     };
     window.addEventListener('resize', loom.onResize);
     if (params && params.auto === 'pull1') setTimeout(() => doWeave(1), 0);
+    else { const e = X(); if (e.tutorialFirst) e.tutorialFirst('loom', 'loom'); }
+  }
+  /** "New: Zeus, Poseidon + 9 more": the Loom-only runners, legendary first (from data). */
+  function newsLine() {
+    const UT = D().UI_TEXT || {};
+    const ids = RUNNER_IDS().filter((r) => isGachaOnlyRunner(r));
+    if (!ids.length) return GD().text.poolNews;
+    const rk = { legendary: 0, epic: 1, rare: 2 };
+    ids.sort((a, b) => (rk[(runnerOf(a) || {}).rarity] == null ? 3 : rk[(runnerOf(a) || {}).rarity]) - (rk[(runnerOf(b) || {}).rarity] == null ? 3 : rk[(runnerOf(b) || {}).rarity]));
+    const names = ids.slice(0, 2).map((r) => runnerName(r)).join(', ');
+    const more = ids.length - Math.min(2, ids.length);
+    return more > 0 ? fmt(UT.loomNews || 'New: {names} + {n} more', { names, n: more }) : 'New: ' + names;
   }
   function leaveLoom() {
     stopRaf();
@@ -2027,7 +2058,7 @@ window.G = window.G || {};
     closeReveal();
     if (loom.onResize) window.removeEventListener('resize', loom.onResize);
     loom.onResize = null;
-    loom.root = null; loom.cv = null; loom.g = null; loom.bg = null; loom.stagebox = null; loom.summary = null;
+    loom.root = null; loom.screen = null; loom.cv = null; loom.g = null; loom.bg = null; loom.stagebox = null; loom.summary = null;
     RAYS.clear();
   }
 
@@ -2063,7 +2094,8 @@ window.G = window.G || {};
     coll.root = wrap;
     if (params && params.tab) coll.tab = params.tab;
     header(wrap, tx('collection'), {
-      onBack: () => { const e = X(); if (params && params.from === 'loom' && e.show) e.show('loom'); else if (e.back) e.back(); else if (e.show) e.show('title'); },
+      screen: root, hub: 'character', active: 'collection', hubTitle: ((D().UI_TEXT || {}).hubTitles || {}).character, currencies: false,
+      onBack: () => { const e = X(); if (params && params.from === 'loom' && e.show) e.show('loom', { from: 'title' }); else if (e.hubBack) e.hubBack(); else if (e.back) e.back(); else if (e.show) e.show('title'); },
     });
     // counts
     let have = 0;
@@ -2244,7 +2276,8 @@ window.G = window.G || {};
     lo.fresh = false;
     const land = layoutOf() === 'landscape';
     const wrap = el('div', 'g-root g-loadout' + (land ? ' g-land' : ''));
-    header(wrap, TEXT.loadoutTitle, { currencies: false, onBack: () => { lo.fresh = true; const e = X(); if (e.back) e.back(); else if (e.show) e.show('title'); } });
+    header(wrap, TEXT.loadoutTitle, { screen: root, hub: 'character', active: 'loadout', hubTitle: ((D().UI_TEXT || {}).hubTitles || {}).character, currencies: false,
+      onBack: () => { lo.fresh = true; const e = X(); if (e.hubBack) e.hubBack(); else if (e.back) e.back(); else if (e.show) e.show('title'); } });
     const box = el('div', 'g-lo');
     const rid = ids[lo.idx];
     const own = runnerOwned(save, rid);
@@ -2405,7 +2438,8 @@ window.G = window.G || {};
       if (e.startRun) e.startRun(lo.params || {});
     }, 'go');
     if (!own) goB.classList.add('off');
-    gor.appendChild(btn(tx('back'), '', () => { lo.fresh = true; const e = X(); if (e.back) e.back(); else if (e.show) e.show('title'); }, 'back'));
+    // PLAYTEST1 §2.3: Back is the hub header's circle; without it (old ui.js) the row keeps its own Back
+    if (typeof X().hubHeader !== 'function') gor.appendChild(btn(tx('back'), '', () => { lo.fresh = true; const e = X(); if (e.back) e.back(); else if (e.show) e.show('title'); }, 'back'));
     gor.appendChild(goB);
     slots.appendChild(gor);
     box.appendChild(slots);

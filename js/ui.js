@@ -55,13 +55,17 @@ window.G = window.G || {};
       collection: ['M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z', 'fill'],
       // ECONOMY §7.2: the Training Grounds, a sword over a rising chevron
       train: ['M17.6 2.4 21.6 2.4 21.6 6.4 12.6 15.4 10.9 13.7 9.5 15.1 8.1 13.7 9.5 12.3 7.8 10.6 9.2 9.2 10.9 10.9zM7.2 14.6 9.4 16.8 6.6 19.6 4.4 17.4zM3 21.6l9-5.6 9 5.6v2.2l-9-5.6-9 5.6z', 'fill'],
+      // PLAYTEST1 §2.1: CHARACTER (a runner's head and shoulders), UPGRADE (an up-chevron over a column), info (i)
+      runner: ['M12 2.6a4.6 4.6 0 1 1 0 9.2 4.6 4.6 0 0 1 0-9.2zM3.4 21.4c.4-4.9 3.9-7.9 8.6-7.9s8.2 3 8.6 7.9z', 'fill'],
+      upgrade: ['M12 1.8 20.2 10h-5v2.2h-6.4V10h-5zM8.8 14h6.4v2.4H8.8zM8.8 18.2h6.4v3.6H8.8z', 'fill'],
+      info: ['M12 2.4a9.6 9.6 0 1 1 0 19.2 9.6 9.6 0 0 1 0-19.2zm-1.4 8.2v7.6h2.8v-7.6zM12 5.6a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4z', 'fill', 1],
       back: ['M14.5 5 7.5 12l7 7', 'stroke'],
       close: ['M6 6l12 12M18 6 6 18', 'stroke'],
     };
     const p = paths[kind] || paths.pause;
     const path = document.createElementNS(NS, 'path');
     path.setAttribute('d', p[0]);
-    if (p[1] === 'fill') path.setAttribute('fill', 'currentColor');
+    if (p[1] === 'fill') { path.setAttribute('fill', 'currentColor'); if (p[2]) path.setAttribute('fill-rule', 'evenodd'); }
     else { path.setAttribute('fill', 'none'); path.setAttribute('stroke', 'currentColor'); path.setAttribute('stroke-width', '2.4'); path.setAttribute('stroke-linecap', 'round'); path.setAttribute('stroke-linejoin', 'round'); }
     s.appendChild(path);
     return s;
@@ -760,7 +764,7 @@ window.G = window.G || {};
   }
 
   const STORY_PAINTERS = [
-    // 1. the burst gate spilling teal mist and the horde
+    // 1. the burst gate spilling teal mist over the road (PLAYTEST1 §3: no figures before a run)
     (x) => {
       const G0 = BF.ground;
       x.fillStyle = BF.black;
@@ -772,15 +776,14 @@ window.G = window.G || {};
       bfPoly(x, [346, 90, 392, 120, 392, G0, 346, G0 - 4]);
       bfPoly(x, [440, 80, 476, 104, 470, G0 - 30, 440, G0 - 40]);
       for (let i = 0; i < 4; i++) bfIncise(x, [350, 108 + i * 34, 388, 128 + i * 34]);
-      bfMist(x, 410, G0 - 30, 140, 0.75);
-      bfMist(x, 300, G0 - 10, 150, 0.45);
-      bfMist(x, 170, G0 - 4, 140, 0.3);
-      bfHydra(x, 392, G0, 1.0, -1);
-      bfHorse(x, 250, G0, 0.95, { dir: -1, gallop: 0.7, horn: true, hornColor: BF.teal });
-      bfHorse(x, 128, G0, 0.85, { dir: -1, gallop: 0.2, horn: true, hornColor: BF.teal });
-      bfHuman(x, 320, G0, 1.0, { dir: -1, skeleton: true, thin: true, shield: true, spear: true, legF: 0.9, legF2: 0.1, legB: -0.7, legB2: 0.5 });
-      bfHuman(x, 196, G0, 0.92, { dir: -1, skeleton: true, thin: true, shield: true, legF: 0.7, legB: -0.6, armF: 1.6, armF2: 1.9 });
-      bfHuman(x, 62, G0, 0.85, { dir: -1, skeleton: true, thin: true, spear: true, legF: 0.9, legB: -0.5 });
+      // broken door planks thrown down the road
+      bfPoly(x, [250, G0 - 2, 296, G0 - 14, 300, G0 - 6, 254, G0 + 4]);
+      bfPoly(x, [182, G0, 214, G0 - 6, 216, G0, 184, G0 + 5]);
+      // the teal mist pouring out of the gate and down the road
+      bfMist(x, 410, G0 - 40, 150, 0.8);
+      bfMist(x, 320, G0 - 14, 150, 0.6);
+      bfMist(x, 210, G0 - 6, 150, 0.45);
+      bfMist(x, 100, G0 - 2, 130, 0.3);
     },
     // 2. the three Fates at the loom; the clawed hand snatches the shears
     (x) => {
@@ -813,30 +816,56 @@ window.G = window.G || {};
       x.lineWidth = 2; x.beginPath(); x.arc(392, 130, 5, 0, TAU); x.stroke(); x.beginPath(); x.arc(384, 118, 5, 0, TAU); x.stroke();
       x.restore();
     },
-    // 3. heroes in thrall on their mounts, hanging from threads
+    // 3. the stolen shears high in the clawed hand, golden threads drawn taut from the blades down to four heroes'
+    //    empty helmets on the empty road (fixer, PLAYTEST1 §3: no monsters or mounts on any pre-run screen)
     (x) => {
       const G0 = BF.ground;
-      const c = bfHorse(x, 74, G0, 0.82, { dir: 1, gallop: 0.4, torso: true });
-      bfRider(x, c.saddleX - 6, c.saddleY + 4, 0.8, { dir: 1, braid: true });
-      bfThread(x, 70, 30, c.saddleX - 5, c.saddleY - 20);
-      const b = bfBoar(x, 188, G0, 0.82, 1);
-      bfRider(x, b.saddleX, b.saddleY + 2, 0.78, { dir: 1, item: 'bow', braid: true });
-      bfThread(x, 186, 30, b.saddleX, b.saddleY - 22);
-      const dr = bfDragon(x, 302, G0 - 40, 0.8, 1, true);
-      bfRider(x, dr.saddleX, dr.saddleY + 2, 0.74, { dir: 1, item: 'staff', rays: true });
-      bfThread(x, 300, 30, dr.saddleX, dr.saddleY - 22);
-      const h = bfHound(x, 410, G0, 0.82, 1);
-      bfRider(x, h.saddleX, h.saddleY + 2, 0.74, { dir: 1, item: 'lyre' });
-      bfThread(x, 412, 30, h.saddleX, h.saddleY - 22);
+      const sx = 240, sy = 74;   // the shears' pivot
+      // the clawed hand reaching down from the top
+      x.save();
+      x.fillStyle = '#2E3F5C'; x.strokeStyle = '#2E3F5C'; x.lineCap = 'round';
+      bfPoly(x, [226, 0, 258, 0, 252, 44, 230, 46]);
+      x.beginPath(); x.ellipse(241, 52, 19, 13, 0, 0, TAU); x.fill();
+      [[-0.9, 22], [-0.35, 24], [0.35, 24], [0.9, 22]].forEach((c) => {
+        const a = Math.PI / 2 + c[0];
+        x.lineWidth = 5; x.beginPath(); x.moveTo(241, 56);
+        x.quadraticCurveTo(241 + Math.cos(a) * c[1] * 0.7, 56 + Math.sin(a) * c[1] * 0.4, 241 + Math.cos(a) * c[1], 56 + Math.sin(a) * c[1]); x.stroke();
+      });
+      x.restore();
+      // the shears: two crossed gold blades and their finger loops (drawn 1.6x about the pivot)
+      x.save(); x.translate(sx, sy); x.scale(1.6, 1.6); x.translate(-sx, -sy); x.strokeStyle = BF.gold; x.fillStyle = BF.gold; x.lineCap = 'round';
+      x.lineWidth = 4; x.beginPath(); x.moveTo(sx - 6, sy - 10); x.lineTo(sx + 30, sy + 34); x.stroke();
+      x.beginPath(); x.moveTo(sx + 6, sy - 10); x.lineTo(sx - 30, sy + 34); x.stroke();
+      x.lineWidth = 2.4; x.beginPath(); x.arc(sx - 10, sy - 16, 6, 0, TAU); x.stroke(); x.beginPath(); x.arc(sx + 10, sy - 16, 6, 0, TAU); x.stroke();
+      x.beginPath(); x.arc(sx, sy + 2, 3, 0, TAU); x.fill();
+      x.restore();
+      // four empty crested helmets on the road, each bound by a taut gold thread to the shears
+      const helms = [[74, 1.35], [180, 1.5], [300, 1.5], [406, 1.35]];
+      helms.forEach((h) => {
+        const hx = h[0], s = h[1], hy = G0 - 4;
+        x.save(); x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round';
+        x.beginPath(); x.ellipse(hx, hy - 18 * s, 15 * s, 16 * s, 0, Math.PI, TAU); x.fill();     // dome
+        bfPoly(x, [hx - 15 * s, hy - 18 * s, hx - 13 * s, hy, hx - 4 * s, hy, hx - 5 * s, hy - 10 * s,
+          hx + 5 * s, hy - 10 * s, hx + 4 * s, hy, hx + 13 * s, hy, hx + 15 * s, hy - 18 * s]);   // cheek guards
+        // the horsehair crest
+        x.beginPath(); x.moveTo(hx - 16 * s, hy - 30 * s);
+        x.quadraticCurveTo(hx, hy - 50 * s, hx + 18 * s, hy - 30 * s);
+        x.quadraticCurveTo(hx, hy - 38 * s, hx - 16 * s, hy - 30 * s); x.fill();
+        bfIncise(x, [hx - 10 * s, hy - 22 * s, hx + 10 * s, hy - 22 * s], 1.1 * s);
+        x.restore();
+        x.save(); x.strokeStyle = BF.gold; x.lineWidth = 1.8; x.lineCap = 'round';
+        x.beginPath(); x.moveTo(sx + (hx < sx ? -40 : 40), sy + 50); x.lineTo(hx, hy - 40 * s); x.stroke();
+        x.restore();
+      });
       x.save(); x.globalAlpha = 0.5; bfMist(x, 240, G0 - 2, 220, 0.35); x.restore();
     },
-    // 4. Alkaios runs on foot, his cloak streaming, dust at his heels; the horde behind; far ahead a woman rides a centaur
+    // 4. Alkaios runs alone toward the right, dust at his heels; far ahead, on the gold thread, the first thrall rider
     (x) => {
       const G0 = BF.ground;
       x.fillStyle = BF.black; x.strokeStyle = BF.black;
       // dust puffs kicked up behind his heels (clay-coloured, so they read on the black-figure ground)
       x.save(); x.fillStyle = BF.clay; x.globalAlpha = 0.55;
-      [[150, G0 - 6, 11], [128, G0 - 12, 8], [110, G0 - 4, 13], [92, G0 - 14, 7]].forEach((d) => { x.beginPath(); x.arc(d[0], d[1], d[2], 0, TAU); x.fill(); });
+      [[150, G0 - 6, 11], [128, G0 - 12, 8], [110, G0 - 4, 13], [92, G0 - 14, 7], [70, G0 - 6, 9]].forEach((d) => { x.beginPath(); x.arc(d[0], d[1], d[2], 0, TAU); x.fill(); });
       x.restore();
       // the cloak streaming back from his shoulders (drawn first, behind the body)
       bfPoly(x, [224, G0 - 60, 214, G0 - 66, 168, G0 - 62, 126, G0 - 48, 140, G0 - 40, 150, G0 - 46, 160, G0 - 38, 178, G0 - 48, 212, G0 - 50]);
@@ -844,13 +873,11 @@ window.G = window.G || {};
       bfIncise(x, [206, G0 - 55, 162, G0 - 46], 1.1);
       // Alkaios mid-stride, leaning in, lion hood up, club over the shoulder
       bfHuman(x, 214, G0, 1.12, { dir: 1, hood: true, club: true, legF: 1.25, legF2: 0.2, legB: -0.95, legB2: 1.35, armF: 1.6, armF2: 2.3, armB: -1.2, armB2: -2.0, lean: 7 });
-      // a skeleton lunging after him, a stride behind
-      bfHuman(x, 72, G0, 0.92, { dir: 1, skeleton: true, thin: true, spear: true, legF: 0.9, legF2: 0.2, legB: -0.8, legB2: 0.6, armF: 1.9, armF2: 1.6, lean: 5 });
-      // far down the road: a woman riding a centaur, tied to the sky by a thread
-      const c = bfHorse(x, 420, G0, 0.48, { dir: -1, gallop: 0.3, torso: true });
-      bfRider(x, c.saddleX + 2, c.saddleY + 3, 0.46, { dir: -1, braid: true });
-      bfThread(x, 424, 30, c.saddleX + 2, c.saddleY - 12);
-      bfMist(x, 60, G0 - 6, 110, 0.35);
+      // far down the road, small: the first thrall rider, tied to the sky by the gold thread (the next runner, not a horde)
+      const c = bfHorse(x, 428, G0, 0.34, { dir: -1, gallop: 0.3, torso: true });
+      bfRider(x, c.saddleX + 2, c.saddleY + 3, 0.33, { dir: -1, braid: true });
+      bfThread(x, 300, 24, c.saddleX + 2, c.saddleY - 9);
+      bfThread(x, 232, 40, 300, 24);
     },
   ];
 
@@ -988,6 +1015,7 @@ window.G = window.G || {};
     s.swipeDash = s.swipeDash !== false;
     s.damageNumbers = s.damageNumbers !== false;
     s.touchSens = Math.round(clamp(num(s.touchSens, def.touchSens), 1, 1.6) * 100) / 100;
+    s.ultAnim = s.ultAnim !== false && s.ultAnim !== 'off';      // PLAYTEST1 §5.1 "Ultimate animations
     if (isFresh && reducedMotion()) { s.shake = 'reduced'; s.flashes = 'reduced'; }
     return s;
   }
@@ -1055,6 +1083,16 @@ window.G = window.G || {};
       fate: Math.max(0, Math.floor(num(pr.fate, 0))),
     } : null;
     if (out.pendingRun && typeof pr.startRunner === 'string' && (!known || known[pr.startRunner])) out.pendingRun.startRunner = pr.startRunner;
+    // PLAYTEST1 §2.5 / §6.4: the first-open tutorials and the one-time tips (true flags only; "Replay tips" stamps tipsResetAt)
+    out.tut = {};
+    if (isObj(src.tut)) for (const k in src.tut) if (src.tut[k] === true) out.tut[k] = true;
+    out.tips = {};
+    if (isObj(src.tips)) {
+      for (const k in src.tips) if (src.tips[k] === true) out.tips[k] = true;
+      const n = Math.floor(num(src.tips.aimShows, 0));
+      if (n > 0) out.tips.aimShows = Math.min(99, n);
+    }
+    out.tipsResetAt = Math.max(0, num(src.tipsResetAt, 0));
     // DUEL §4.9: the Loom's state, the loadout and seenDuelTip (coerced, and an old save migrated once, by G.GACHA)
     if (G.GACHA && typeof G.GACHA.normalize === 'function') {
       try { G.GACHA.normalize(out, src); } catch (e) { warn('gacha normalize', e); }
@@ -1207,6 +1245,14 @@ window.G = window.G || {};
     const done = ids(O.recentRuns);
     O.pendingRun = [L.pendingRun, R.pendingRun].filter((p) => p && !done.has(p.id)).sort((a, b) => b.at - a.at)[0] || null;
     O.resetAt = Math.max(L.resetAt, R.resetAt);
+    // PLAYTEST1 §2.5: tutorial and tip flags merge true-wins; a side's flags older than the latest "Replay tips" are dropped
+    O.tipsResetAt = Math.max(L.tipsResetAt, R.tipsResetAt);
+    O.tut = {}; O.tips = {};
+    [L, R].forEach((x) => {
+      if (x.tipsResetAt < O.tipsResetAt) return;
+      for (const k in x.tut) if (x.tut[k] === true) O.tut[k] = true;
+      for (const k in x.tips) { if (x.tips[k] === true) O.tips[k] = true; else if (k === 'aimShows') O.tips.aimShows = Math.max(num(O.tips.aimShows, 0), num(x.tips[k], 0)); }
+    });
     O.savedAt = Math.max(now(), L.savedAt + 1, R.savedAt + 1);
     // DUEL §4.9: the Loom's counters add both sides' gains, pity takes the max, firsts the union, loadout the later `at`
     if (G.GACHA && typeof G.GACHA.merge === 'function') { try { G.GACHA.merge(O, B, L, R); } catch (e) { warn('gacha merge', e); } }
@@ -1642,6 +1688,8 @@ window.G = window.G || {};
     fn(save);
     if (G.GACHA && typeof G.GACHA.normalize === 'function') { try { G.GACHA.normalize(save, clone(save)); } catch (e) { warn('gacha normalize', e); } }
     commit(!!hostedWrite);
+    // PLAYTEST1 §2.1: the idle road behind the menus shows the selected runner
+    try { if (G.Game && typeof G.Game.setIdleRunner === 'function') G.Game.setIdleRunner(titleRunner()); } catch (e) { /* ignore */ }
   }
   /** Back from a Loom screen: where it was opened from (params.from), else the title. */
   function gachaBack() {
@@ -1650,13 +1698,8 @@ window.G = window.G || {};
     if (from === 'results' && run.lastResults) { show('results', run.lastResults); return; }
     show('title');
   }
-  /** RUN on the title or "Run Again" on the results: the loadout picker first when it has a choice to offer (§4.5). */
-  function runOrPick(from) {
-    let pick = false;
-    try { pick = !!(G.GACHA && typeof G.GACHA.pickerNeeded === 'function' && G.GACHA.pickerNeeded(save)); } catch (e) { pick = false; }
-    if (pick && GACHA_OK()) show('loadout', { from });
-    else startRun({});
-  }
+  /** "Run Again" on the results (and old callers): PLAYTEST1 §2.1 starts the run directly; the picker is CHARACTER. */
+  function runOrPick(from) { startRun({}); }
   const ext = {
     getSave: () => save,
     mutate: gachaMutate,
@@ -1672,7 +1715,13 @@ window.G = window.G || {};
     reducedMotion: () => reducedMotion(),
     layout: () => (applyLayout.orient || ((window.innerHeight || 800) > (window.innerWidth || 400) ? 'portrait' : 'landscape')),
     startRun: (opts) => startRun(opts || {}),
-    openRunnerCard: (rid) => { const from = curScreen === 'collection' ? 'collection' : 'sky'; show('sky', {}); setTimeout(() => { try { openRunnerCard(rid, from); } catch (e) { /* the Sky alone */ } }, 0); },
+    openRunnerCard: (rid) => { const from = curScreen === 'collection' ? 'collection' : 'sky'; show('sky', { hub: 'character', runner: rid, from: hubState.from, cardFrom: from }); },
+    // PLAYTEST1 §2.3 / §2.5
+    hubHeader: (root, opts) => hubHeader(root, opts || {}),
+    hubBack: () => hubBack(),
+    tutorial: (id, steps, opts) => tutorial(id, Array.isArray(steps) ? steps : tutSteps(id), opts || {}),
+    tutorialFirst: (id, screenId) => tutFirstOpen(id, screenId || curScreen),
+    tutorialSeen: (id) => tutorialSeen(id),
   };
 
   /* ================================================================== */
@@ -1729,6 +1778,7 @@ window.G = window.G || {};
       scr[id] = s;
     });
     buildHud();
+    buildChrome();
   }
 
   /** DUEL §8.5: G.GACHA.screens (loom, collection, loadout) join the screen list as dim menu screens. */
@@ -1753,11 +1803,19 @@ window.G = window.G || {};
     curParams = params;
     // a toast from the last screen would cover this one's footer (DESIGN §12.15)
     if (prev !== id && fxEl) fxEl.querySelectorAll('.toast').forEach((t) => t.remove());
+    // PLAYTEST1 §2.5: a tutorial closes on a screen change (its flag is not set)
+    if (tut.open && (prev !== id || tut.screen !== id)) tutClose('skipped', false);
+    if (id !== 'run') aimTip.hide();
+    chromeFor(id, params);
+    if (params.hub && HUB_OF[id]) hubState.from = params.from === 'results' ? 'results' : (params.from === 'title' ? 'title' : hubState.from);
+    else if (HUB_OF[id] && (params.from === 'title' || params.from === 'results')) hubState.from = params.from;
     for (const k in scr) scr[k].classList.toggle('on', k === id);
     if (appEl) appEl.setAttribute('data-screen', id);
     appEl.classList.toggle('in-run', !!RUN_SCREENS[id] || (id === 'settings' && !!params.inRun));
     if (builders[id]) {
       try { builders[id](scr[id], params); } catch (e) { warn('screen ' + id, e); }
+      // PLAYTEST1 §2.3: every hub screen carries the shared header (a screen that did not add its own gets a plain one)
+      if (HUB_OF[id] && !scr[id].querySelector('.hub-head')) { try { hubHeader(scr[id], { hub: HUB_OF[id], active: id }); } catch (e) { warn('hub header ' + id, e); } }
       scr[id].scrollTop = 0;
     }
     screenMusic(id, params);
@@ -1825,70 +1883,455 @@ window.G = window.G || {};
   }
 
   /* ================================================================== */
+  /* PLAYTEST1 §2.1-§2.5: menu chrome (settings circle, Back, info), the  */
+  /* hub header with its tabs, and the reusable pointer tutorial         */
+  /* ================================================================== */
+  const HUBS = {
+    character: { tabs: ['loadout', 'collection', 'sky'], labels: ['Runners', 'Collection', 'Sky'] },
+    upgrade: { tabs: ['train', 'temple'], labels: ['Training', 'Temple'] },
+  };
+  const HUB_OF = { loadout: 'character', collection: 'character', sky: 'character', train: 'upgrade', temple: 'upgrade', loom: 'loom' };
+  const CHROME_SCREENS = { title: 1, loadout: 1, collection: 1, sky: 1, loom: 1, train: 1, temple: 1 };
+  const hubState = { from: 'title', upgradeTab: 'train', characterTab: 'loadout' };
+  const chrome = { root: null, set: null, back: null, info: null, onBack: null, onInfo: null };
+  function hubTabs(hub) {
+    const H = HUBS[hub];
+    if (!H) return [];
+    const T = UIT();
+    const ids = (T.hubTabs && Array.isArray(T.hubTabs[hub]) ? T.hubTabs[hub] : H.tabs);
+    const labels = (T.hubs && Array.isArray(T.hubs[hub]) ? T.hubs[hub] : H.labels);
+    const out = [];
+    ids.forEach((id, i) => { if (builders[id]) out.push({ id, label: labels[i] || H.labels[i] || capWord(id) }); });
+    return out;
+  }
+  /** Opens a hub from the title or the results: CHARACTER on Runners, UPGRADE on its last-used tab. */
+  function openHub(hub, from) {
+    hubState.from = from || 'title';
+    const tabs = hubTabs(hub);
+    if (!tabs.length) return;
+    let id = hub === 'upgrade' ? hubState.upgradeTab : tabs[0].id;
+    if (!tabs.some((t) => t.id === id)) id = tabs[0].id;
+    const p = { hub, from: hubState.from };
+    if (id === 'train' && from === 'results' && run.lastResults && run.lastResults.chain) p.runner = run.lastResults.chain[0];
+    show(id, p);
+  }
+  /** Back from a hub: to where it was entered from (the title, or the results). */
+  function hubBack() {
+    if (hubState.from === 'results' && run.lastResults) { show('results', run.lastResults); return; }
+    show('title');
+  }
+  function buildChrome() {
+    const ui = document.getElementById('ui');
+    if (!ui || chrome.root) return;
+    const c = el('div'); c.id = 'chrome';
+    const mk = (cls, icon, label, act, fn) => {
+      const b = el('button', 'chrome-c ' + cls + ' hidden');
+      b.type = 'button';
+      b.setAttribute('aria-label', label);
+      b.setAttribute('data-action', act);
+      b.appendChild(svgIcon(icon));
+      b.addEventListener('click', (e) => { e.stopPropagation(); click(); fn(); });
+      c.appendChild(b);
+      return b;
+    };
+    chrome.set = mk('set-circle', 'settings', 'Settings', 'settings', () => { if (tut.open) return; show('settings', { from: curScreen, fromParams: curParams }); });
+    chrome.back = mk('back-circle', 'back', 'Back', 'back', () => { if (tut.open) return; if (chrome.onBack) chrome.onBack(); else hubBack(); });
+    chrome.info = mk('info-circle', 'info', UIT().info || 'How this works', 'info', () => { if (tut.open) return; if (chrome.onInfo) chrome.onInfo(); });
+    ui.insertBefore(c, fxEl || null);
+    chrome.root = c;
+  }
+  /** Called by show() before a screen is built: the settings circle on the pre-run menus only; Back and (i) off until a hub header asks. */
+  function chromeFor(id, params) {
+    if (!chrome.root) return;
+    const runOn = !!RUN_SCREENS[id] || (id === 'settings' && !!(params && params.inRun));
+    chrome.set.classList.toggle('hidden', !CHROME_SCREENS[id] || runOn || !!run.active);
+    chrome.back.classList.add('hidden');
+    chrome.info.classList.add('hidden');
+    chrome.onBack = null; chrome.onInfo = null;
+  }
+  /**
+   * PLAYTEST1 §2.3: the shared header of every menu screen: a 44 px row (the fixed settings circle and Back circle on the
+   * left, the title centred, an (i) on the right when the screen has a tutorial) and the hub's segmented tabs.
+   * opts: {hub, title, active, onBack, info, extra (a node for a second line)}. Inserted at the top of root; returns it.
+   */
+  function hubHeader(root, opts) {
+    opts = opts || {};
+    const old = root && root.querySelector(':scope > .hub-head');
+    if (old) old.parentNode.removeChild(old);
+    const h = el('div', 'hub-head');
+    const hub = opts.hub || HUB_OF[opts.active] || null;
+    h.setAttribute('data-hub', hub || '');
+    const T = UIT();
+    const title = opts.title || (T.hubTitles && T.hubTitles[hub]) || (hub ? hub.toUpperCase() : '');
+    const row = el('div', 'hub-row');
+    row.appendChild(el('h2', 'hub-title', title));
+    h.appendChild(row);
+    if (opts.extra) { const x = el('div', 'hub-extra'); x.appendChild(opts.extra); h.appendChild(x); }
+    const tabs = hubTabs(hub);
+    if (tabs.length > 1) {
+      const bar = el('div', 'hub-tabs');
+      bar.setAttribute('role', 'tablist');
+      tabs.forEach((t) => {
+        const b = el('button', 'hub-tab' + (t.id === opts.active ? ' on' : ''), t.label);
+        b.type = 'button';
+        b.setAttribute('role', 'tab');
+        b.setAttribute('aria-selected', String(t.id === opts.active));
+        b.setAttribute('data-action', 'hub-tab');
+        b.setAttribute('data-tab', t.id);
+        b.addEventListener('click', () => {
+          if (t.id === opts.active || tut.open) return;
+          click();
+          if (hub === 'upgrade') hubState.upgradeTab = t.id;
+          show(t.id, { hub, from: hubState.from });
+        });
+        bar.appendChild(b);
+      });
+      h.appendChild(bar);
+    }
+    if (root) root.insertBefore(h, root.firstChild);
+    if (chrome.root && curScreen === (opts.active || curScreen)) {
+      chrome.back.classList.remove('hidden');
+      chrome.onBack = typeof opts.onBack === 'function' ? opts.onBack : null;
+      if (typeof opts.info === 'function') { chrome.info.classList.remove('hidden'); chrome.onInfo = opts.info; }
+    }
+    if (hub === 'upgrade' && opts.active) hubState.upgradeTab = opts.active;
+    return h;
+  }
+
+  /* ---------------------------------------------------------------- the pointer tutorial (§2.5) */
+  const tut = { open: false, id: null, step: 0, steps: [], node: null, svg: null, hand: null, bubble: null, txt: null, cnt: null, next: null, resolve: null, root: null, onEnd: null, geom: null, onResize: null, target: null };
+  const TS = () => D().TUTORIAL_STYLE || {};
+  function tutorialSeen(id) { return !!(save && isObj(save.tut) && save.tut[id] === true); }
+  function setTutSeen(id) {
+    if (!save || !id) return;
+    if (!isObj(save.tut)) save.tut = {};
+    if (save.tut[id] === true) return;
+    save.tut[id] = true;
+    commit(false);
+  }
+  function tutTarget(t, root) {
+    try {
+      if (typeof t === 'function') return t() || null;
+      if (typeof t !== 'string' || !t) return null;
+      const list = (root || document).querySelectorAll(t);
+      for (let i = 0; i < list.length; i++) { const r = list[i].getBoundingClientRect(); if (r.width > 0 && r.height > 0) return list[i]; }
+    } catch (e) { /* a bad selector: skipped */ }
+    return null;
+  }
+  /** The visible viewport (Safari's bars excluded when visualViewport is there), in client px. */
+  function viewBox() {
+    const vv = window.visualViewport;
+    const W = window.innerWidth || 390, H = window.innerHeight || 844;
+    if (vv && vv.width > 0 && vv.height > 0) return { l: vv.offsetLeft || 0, t: vv.offsetTop || 0, w: Math.min(W, vv.width), h: Math.min(H, vv.height) };
+    return { l: 0, t: 0, w: W, h: H };
+  }
+  function safeInsets() {
+    const out = { t: 0, b: 0, l: 0, r: 0 };
+    try {
+      const cs = getComputedStyle(document.documentElement);
+      const px = (v) => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
+      const probe = tut.probe || (tut.probe = (() => { const d = el('div'); d.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;padding:var(--sat) var(--sar) var(--sab) var(--sal)'; document.body.appendChild(d); return d; })());
+      const ps = getComputedStyle(probe);
+      out.t = px(ps.paddingTop); out.b = px(ps.paddingBottom); out.l = px(ps.paddingLeft); out.r = px(ps.paddingRight);
+      void cs;
+    } catch (e) { /* zeros */ }
+    return out;
+  }
+  const HAND_SVG = '<svg viewBox="0 0 44 44" aria-hidden="true"><path d="M19 3.5c2.2 0 3.6 1.6 3.6 3.8v11.2l1.1-.3c.6-1.6 1.9-2.5 3.5-2.4 1.5.1 2.6 1 3 2.3 1-.8 2.4-1 3.7-.4 1.2.6 1.8 1.7 1.9 2.9 1.2-.4 2.6-.1 3.4.9.9 1 1 2.2 1 3.4v7.2c0 6.6-5.2 11.2-11.6 11.2h-3.3c-4.3 0-7.4-1.8-9.6-5.4l-6.1-9.9c-.9-1.5-.6-3.3.8-4.2 1.4-.9 3.2-.5 4.2.8l2.5 3.3V7.3c0-2.2 1.5-3.8 3.6-3.8z" fill="#FFFFFF" stroke="#1A1020" stroke-width="2.6" stroke-linejoin="round"/><path d="M22.6 18.6v6M28.2 19.2v5.4M33.6 21v4.2" fill="none" stroke="#1A1020" stroke-width="2" stroke-linecap="round"/><path d="M15.4 33.4c1.4 3 3.6 4.6 7 4.6" fill="none" stroke="#D9CBB8" stroke-width="2" stroke-linecap="round"/></svg>';
+  /**
+   * G.UI.tutorial(id, steps, opts) -> Promise<'done'|'skipped'>. steps: [{target: selector | () => Element, text, alt?: {target, text},
+   * place?}]; opts: {force, root, onEnd}. Shown once per id (save.tut[id]); never during a run; a step whose target is missing is skipped.
+   */
+  function tutorial(id, steps, opts) {
+    opts = opts || {};
+    if (tut.open) tutClose('skipped', false);
+    return new Promise((resolve) => {
+      if (!id || (!opts.force && tutorialSeen(id)) || run.active || !Array.isArray(steps)) { resolve(tutorialSeen(id) ? 'done' : 'skipped'); return; }
+      const root = opts.root || scr[curScreen] || document.body;
+      tut.id = id; tut.root = root; tut.onEnd = typeof opts.onEnd === 'function' ? opts.onEnd : null; tut.resolve = resolve;
+      tut.screen = curScreen;
+      tut.raw = steps.slice();
+      tut.steps = tutResolve(steps, root);
+      if (!tut.steps.length) { setTutSeen(id); tut.resolve = null; resolve('done'); return; }
+      tutOpen();
+      tutStep(0);
+    });
+  }
+  function tutResolve(steps, root) {
+    const out = [];
+    steps.forEach((s) => {
+      if (!s) return;
+      let target = s.target, text = s.text;
+      let node = tutTarget(target, root);
+      if (!node && s.alt) { target = s.alt.target; text = s.alt.text || text; node = tutTarget(target, root); }
+      if (node && text) out.push({ target, text: String(text), place: s.place || 'auto' });
+    });
+    return out;
+  }
+  function tutOpen() {
+    const S = TS();
+    const n = el('div'); n.id = 'tut';
+    n.setAttribute('role', 'dialog'); n.setAttribute('aria-modal', 'true'); n.setAttribute('aria-label', 'How this works');
+    n.style.setProperty('--tut-slide', num(S.slideMs, 280) + 'ms');
+    n.style.setProperty('--tut-bob', num(S.bobPx, 6) + 'px');
+    n.style.setProperty('--tut-bobs', (1 / Math.max(0.2, num(S.bobHz, 1.4))).toFixed(3) + 's');
+    n.style.setProperty('--tut-ring', num(S.ringSec, 1.2) + 's');
+    n.style.setProperty('--tut-ringc', S.ringColor || '#FFC83D');
+    const svg = document.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('class', 'tut-dim'); svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(SVGNS, 'path');
+    path.setAttribute('fill', S.dim || 'rgba(16,10,24,0.62)');
+    path.setAttribute('fill-rule', 'evenodd');
+    svg.appendChild(path);
+    n.appendChild(svg);
+    const hand = el('div', 'tut-hand');
+    const rings = el('div', 'tut-rings');
+    for (let i = 0; i < Math.max(0, Math.min(3, num(S.rings, 2))); i++) { const r = el('i'); r.style.animationDelay = (i * num(S.ringSec, 1.2) / 2).toFixed(2) + 's'; rings.appendChild(r); }
+    hand.appendChild(rings);
+    const g = el('div', 'tut-glove');
+    g.innerHTML = HAND_SVG;
+    hand.appendChild(g);
+    n.appendChild(hand);
+    const bub = el('div', 'tut-bubble');
+    bub.setAttribute('tabindex', '-1');
+    const txt = el('p', 'tut-text');
+    txt.setAttribute('aria-live', 'polite');
+    bub.appendChild(txt);
+    const foot = el('div', 'tut-foot');
+    const cnt = el('span', 'tut-count');
+    foot.appendChild(cnt);
+    const btns = el('div', 'tut-btns');
+    const TT2 = UIT().tut || {};
+    const next = el('button', 'btn primary small', TT2.next || 'Next');
+    next.type = 'button'; next.setAttribute('data-action', 'tut-next');
+    next.addEventListener('click', (e) => { e.stopPropagation(); tutAdvance(); });
+    const skip = el('button', 'btn ghost small', TT2.skip || 'Skip');
+    skip.type = 'button'; skip.setAttribute('data-action', 'tut-skip');
+    skip.addEventListener('click', (e) => { e.stopPropagation(); click(); tutClose('skipped', true); });
+    btns.appendChild(next); btns.appendChild(skip);
+    foot.appendChild(btns);
+    bub.appendChild(foot);
+    n.appendChild(bub);
+    n.addEventListener('click', (e) => {
+      if (e.target.closest && e.target.closest('.tut-bubble')) return;
+      const g2 = tut.geom;
+      const last = tut.step >= tut.steps.length - 1;
+      if (g2 && g2.hole && e.clientX >= g2.hole.l && e.clientX <= g2.hole.r && e.clientY >= g2.hole.t && e.clientY <= g2.hole.b) {
+        if (last) { const t = tut.target; tutClose('done', true); try { if (t && t.isConnected && typeof t.click === 'function') t.click(); } catch (x) { /* ignore */ } }
+        return;
+      }
+      tutAdvance();
+    });
+    n.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); tutClose('skipped', true); } });
+    (fxEl || document.body).appendChild(n);
+    tut.node = n; tut.svg = svg; tut.path = path; tut.hand = hand; tut.bubble = bub; tut.txt = txt; tut.cnt = cnt; tut.next = next; tut.skip = skip;
+    tut.open = true;
+    tut.onResize = () => { if (!tut.open) return; clearTimeout(tut.rt); tut.rt = setTimeout(() => { if (tut.open) tutLayout(true); }, 60); };
+    window.addEventListener('resize', tut.onResize);
+    window.addEventListener('orientationchange', tut.onResize);
+    try { if (window.visualViewport) window.visualViewport.addEventListener('resize', tut.onResize); } catch (e) { /* ignore */ }
+  }
+  function tutAdvance() {
+    if (!tut.open) return;
+    if (tut.step >= tut.steps.length - 1) { click(); tutClose('done', true); return; }
+    tutStep(tut.step + 1);
+  }
+  function tutStep(i) {
+    tut.step = i;
+    const s = tut.steps[i];
+    const node = tutTarget(s.target, tut.root);
+    if (!node) {
+      // the target went away meanwhile: skip it, never point at nothing
+      tut.steps.splice(i, 1);
+      if (!tut.steps.length) { tutClose('done', true); return; }
+      tutStep(Math.min(i, tut.steps.length - 1));
+      return;
+    }
+    tut.target = node;
+    try { node.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) { /* old browsers */ }
+    // fixer: a step that wants its bubble below, on a short screen, scrolls its target toward the middle to make room
+    if (s.place === 'below') {
+      try { const rr = node.getBoundingClientRect(), vh = window.innerHeight || 0; if (vh && vh - rr.bottom < 220) node.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) { /* ignore */ }
+    }
+    const TT2 = UIT().tut || {};
+    tut.txt.textContent = s.text;
+    tut.cnt.textContent = fmtD(TT2.step || '{n} / {of}', { n: i + 1, of: tut.steps.length });
+    tut.next.textContent = i >= tut.steps.length - 1 ? (TT2.done || 'Got it') : (TT2.next || 'Next');
+    sfx(TS().sound || 'tut_step');
+    tutLayout(i === 0);
+    try { tut.bubble.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+  }
+  /** Places the hole, the hand (fingertip on the target's nearest edge centre) and the bubble, inside the visible viewport. */
+  function tutLayout(jump) {
+    if (!tut.open || !tut.target) return;
+    const S = TS(), B = S.bubble || {};
+    const pad = num(S.holePad, 8), rad = num(S.holeR, 14), hp = num(S.handPx, 44);
+    const v = viewBox();
+    const si = safeInsets();
+    const W = window.innerWidth || v.w, H = window.innerHeight || v.h;
+    const top = v.t + Math.max(si.t, 0), bot = v.t + v.h - Math.max(si.b, 0);
+    const lft = v.l + si.l, rgt = v.l + v.w - si.r;
+    const r = tut.target.getBoundingClientRect();
+    const hole = { l: r.left - pad, t: r.top - pad, r: r.right + pad, b: r.bottom + pad };
+    // the dim with its round-rect hole (one even-odd path)
+    tut.svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    tut.svg.setAttribute('width', W); tut.svg.setAttribute('height', H);
+    const rr = Math.min(rad, (hole.r - hole.l) / 2, (hole.b - hole.t) / 2);
+    const d = 'M0 0H' + W + 'V' + H + 'H0Z M' + (hole.l + rr) + ' ' + hole.t + 'H' + (hole.r - rr) + 'A' + rr + ' ' + rr + ' 0 0 1 ' + hole.r + ' ' + (hole.t + rr) +
+      'V' + (hole.b - rr) + 'A' + rr + ' ' + rr + ' 0 0 1 ' + (hole.r - rr) + ' ' + hole.b + 'H' + (hole.l + rr) + 'A' + rr + ' ' + rr + ' 0 0 1 ' + hole.l + ' ' + (hole.b - rr) +
+      'V' + (hole.t + rr) + 'A' + rr + ' ' + rr + ' 0 0 1 ' + (hole.l + rr) + ' ' + hole.t + 'Z';
+    tut.path.setAttribute('d', d);
+    // the bubble above or below the hole, whichever side has more room (hand room included)
+    const bw = Math.min(num(B.maxW, 320), (rgt - lft) - 2 * num(B.sideGap, 16));
+    tut.bubble.style.width = Math.round(bw) + 'px';
+    const bh = tut.bubble.offsetHeight || 120;
+    const inset = num(B.safeInset, 12);
+    const roomAbove = hole.t - top, roomBelow = bot - hole.b;
+    // a step's place is a preference, kept only when the bubble and the hand fit on that side (fixer: else it covered the target)
+    const need = bh + hp + 6 + inset, pl = tut.steps[tut.step].place;
+    const below = pl === 'below' ? (roomBelow >= need || roomBelow >= roomAbove) : pl === 'above' ? !(roomAbove >= need || roomAbove >= roomBelow) : roomBelow >= roomAbove;
+    const cx = clamp((r.left + r.right) / 2, lft + 8, rgt - 8);
+    let tip, by;
+    if (below) {
+      tip = [cx, clamp(r.bottom, top + 4, bot - hp - 8)];
+      by = tip[1] + hp + 6;
+      if (by + bh > bot - inset) by = Math.max(top + inset, bot - inset - bh);
+    } else {
+      tip = [cx, clamp(r.top, top + hp + 8, bot - 4)];
+      by = tip[1] - hp - 6 - bh;
+      if (by < top + inset) by = Math.min(bot - inset - bh, top + inset);
+    }
+    let bx = clamp(cx - bw / 2, lft + inset, rgt - inset - bw);
+    tut.bubble.style.left = Math.round(bx) + 'px';
+    tut.bubble.style.top = Math.round(by) + 'px';
+    // the hand: its fingertip (the top centre of the glove box, rotated for "pointing down") sits on tip
+    tut.hand.classList.toggle('down', !below);
+    tut.hand.style.width = hp + 'px'; tut.hand.style.height = hp + 'px';
+    // the glove's index fingertip is at (43%, 8%) of its box; rotated 180deg (pointing down) it is at (57%, 92%)
+    const hx = tip[0] - hp * (below ? 0.43 : 0.57), hy = below ? tip[1] - hp * 0.08 : tip[1] - hp * 0.92;
+    if (jump || reducedMotion()) { tut.hand.classList.add('jump'); void tut.hand.offsetWidth; }
+    tut.hand.style.left = Math.round(hx) + 'px';
+    tut.hand.style.top = Math.round(hy) + 'px';
+    if (jump || reducedMotion()) { void tut.hand.offsetWidth; tut.hand.classList.remove('jump'); }
+    tut.geom = { tip: [Math.round(tip[0]), Math.round(tip[1])], hole, target: { l: r.left, t: r.top, r: r.right, b: r.bottom }, bubble: { l: bx, t: by, r: bx + bw, b: by + bh }, below, view: { l: lft, t: top, r: rgt, b: bot } };
+  }
+  function tutClose(how, mark) {
+    if (!tut.open) return;
+    const id = tut.id;
+    tut.open = false;
+    clearTimeout(tut.rt);
+    try { window.removeEventListener('resize', tut.onResize); window.removeEventListener('orientationchange', tut.onResize); if (window.visualViewport) window.visualViewport.removeEventListener('resize', tut.onResize); } catch (e) { /* ignore */ }
+    if (tut.node && tut.node.parentNode) tut.node.parentNode.removeChild(tut.node);
+    tut.node = null; tut.target = null; tut.geom = null;
+    if (mark) setTutSeen(id);
+    const res = tut.resolve; tut.resolve = null;
+    const end = tut.onEnd; tut.onEnd = null;
+    if (end) { try { end(how); } catch (e) { /* ignore */ } }
+    if (res) res(how);
+  }
+  /** The data's steps for a tutorial id (G.DATA.TUTORIALS), else the built-in copy. */
+  function tutSteps(id) {
+    const T = D().TUTORIALS;
+    return T && Array.isArray(T[id]) ? T[id] : (TUT_DEF[id] || []);
+  }
+  const TUT_DEF = {
+    sky: [
+      { target: '.sky-intro', text: 'This is the Sky of the Fallen. Every runner who joins your relay is remembered here.' },
+      { target: '.const:not(.unmet):not(.loom)', text: 'Each star picture is a runner you have met. Tap it to see their weapons, their ultimate and their best runs.' },
+      { target: '.const.unmet:not(.loom)', text: 'Faint stars are runners still in the thrall down the road. Beat them as a boss to free them, and their stars light up.', alt: { target: '.const.loom', text: 'These are woven at the Loom with Fate Threads.' } },
+      { target: '.records', text: 'Your longest chain and farthest run live here. Your fallen also fill the Offering Bowl while you are away.' },
+    ],
+    loom: [
+      { target: '[data-action="pull1"]', text: 'Weave to summon a new runner or a relic. Your first weave is free.' },
+      { target: '.g-pill[data-cur="thread"]', text: 'Fate Threads drop on the road and from every boss. 50 is one weave, 200 buys five.' },
+      { target: '[data-action="odds"]', text: 'Every item\u2019s chance is listed here.' },
+    ],
+    upgrade: [
+      { target: '[data-action="train-atk"]', text: 'Spend drachmae to train this runner\u2019s ATTACK, SPECIAL and ULTIMATE.', place: 'below' },
+      { target: '.tr-strip', text: 'Every runner trains separately. Pick one here.' },
+      { target: '[data-action="hub-tab"][data-tab="temple"]', text: 'The Temple holds upgrades for every runner.' },
+    ],
+  };
+  /** First open of a screen with a tutorial: after layout settles (the grid painted), unless already seen. */
+  /** First-open tutorials are off under automation (navigator.webdriver) so the older UI tests can click through screens,
+   *  unless a test opts in with window.__TUT_AUTO = true or G.UI.debug.autoTutorials(true). (i) replays always work. */
+  const tutAuto = { on: null };
+  function tutAutoOn() {
+    if (tutAuto.on !== null) return tutAuto.on;
+    try { if (window.__TUT_AUTO === true) return true; if (navigator.webdriver) return false; } catch (e) { /* ignore */ }
+    return true;
+  }
+  function tutFirstOpen(id, screenId) {
+    if (tutorialSeen(id) || run.active || !tutAutoOn()) return;
+    setTimeout(() => { if (curScreen === screenId && !tut.open && !run.active && !skyCardOpen()) tutorial(id, tutSteps(id), {}); }, 320);
+  }
+  function tutReplay(id) { tutorial(id, tutSteps(id), { force: true }); }
+
+  /* ================================================================== */
   /* Title                                                               */
   /* ================================================================== */
   const titleArt = { cv: null, raf: 0, last: 0, t0: now(), cw: 0, ch: 0, badge: null, dot: null, badgeCv: null };
 
+  const UIT = () => D().UI_TEXT || {};
+  /** PLAYTEST1 §2.1: the cleaner title: h1, one sub line, the selected runner on core's idle road, RUN, and exactly three
+   *  buttons below it (CHARACTER, SUMMON, UPGRADE). Settings is the round chrome button top left; the bowl a chip top right. */
   builders.title = (root) => {
     clear(root);
     const cv = el('canvas'); cv.id = 'title-art'; cv.setAttribute('aria-hidden', 'true');
     titleArt.cv = cv; titleArt.cw = 0;
     root.appendChild(cv);
-    const col = el('div', 'title-col');
+    const col = el('div', 'title-col pt1');
     const head = el('div', 'title-head');
     head.appendChild(el('h1', '', D().TITLE || "Betrayer's Road"));
     head.appendChild(el('div', 'sub', D().SUBTITLE || 'Every rescue is a relay.'));
-    head.appendChild(el('div', 'tag', D().TAGLINE || 'Run. Free them. Be betrayed. The thread goes on.'));
     col.appendChild(head);
     const foot = el('div', 'title-foot');
-    const hint = a2hsHint();
-    if (hint) foot.appendChild(hint);
-    const badge = el('button', 'bowl-badge');
+    // the Offering Bowl chip, top right (only with at least one whole drachma in it)
+    const badge = el('button', 'bowl-chip hidden');
     badge.type = 'button';
-    const bcv = makeCanvas(34, 34);
+    badge.setAttribute('data-action', 'bowl');
+    const bcv = makeCanvas(28, 28);
     badge.appendChild(bcv);
     const bt = el('span');
     badge.appendChild(bt);
     badge.addEventListener('click', () => collectBowl(badge));
     titleArt.badge = badge; titleArt.badgeCv = bcv;
-    foot.appendChild(badge);
-    const ride = button(save && save.runsPlayed >= 1 ? 'Run Again' : 'RUN', 'primary ride', () => rideFromTitle());
+    root.appendChild(badge);
+    const T = UIT();
+    const ride = button(T.run || 'RUN', 'primary ride', () => rideFromTitle());
     ride.setAttribute('data-action', 'ride');
     foot.appendChild(ride);
-    const row = el('div', 'title-row');
-    const mk = (icon, short, long, fn, act) => {
-      const b = button([svgIcon(icon)], '', fn);
-      const s1 = el('span', 'lbl-short', short), s2 = el('span', 'lbl-long', long);
-      const lab = el('span'); lab.appendChild(s1); lab.appendChild(s2);
-      b.appendChild(lab);
-      b.setAttribute('aria-label', long);
+    const row = el('div', 'title-row three');
+    const mk = (icon, label, aria, fn, act) => {
+      const b = button([], 'tbtn', fn);
+      const ic = el('span', 'ic');
+      if (icon) ic.appendChild(svgIcon(icon));
+      b.appendChild(ic);
+      b.appendChild(el('span', 'lbl', label));
+      b.setAttribute('aria-label', aria);
       b.setAttribute('data-action', act);
       return b;
     };
-    const tb = mk('temple', 'Temple', 'Temple', () => show('temple'), 'temple');
-    const dot = el('i', 'dot hidden'); tb.appendChild(dot); titleArt.dot = dot;
-    row.appendChild(tb);
-    // ECONOMY §7.2: the Training Grounds (a plain dot when the loadout runner's cheapest next level is affordable)
-    const trb = mk('train', TT().short || 'Train', TT().title || 'Training Grounds', () => show('train', { from: 'title' }), 'train');
-    const trd = el('i', 'dot tdot hidden'); trd.setAttribute('data-dot', 'train'); trb.appendChild(trd); titleArt.trainDot = trd;
-    row.appendChild(trb);
-    if (GACHA_OK()) {
-      row.classList.add('six');
-      const GT = (D().GACHA && D().GACHA.text) || {};
-      const lb = mk('loom', GT.loom || 'Loom', GT.loomLong || 'The Loom of the Fates', () => show('loom', { from: 'title' }), 'loom');
-      const ld = el('i', 'dot gold hidden'); ld.setAttribute('data-dot', 'loom'); lb.appendChild(ld); titleArt.loomDot = ld;
-      row.appendChild(lb);
-      row.appendChild(mk('collection', GT.collection || 'Collection', GT.collectionLong || 'Collection', () => show('collection', { from: 'title' }), 'collection'));
-    }
-    row.appendChild(mk('sky', 'Sky', 'Sky of the Fallen', () => show('sky'), 'sky'));
-    row.appendChild(mk('settings', 'Settings', 'Settings', () => show('settings', {}), 'settings'));
+    const cb = mk('runner', T.character || 'CHARACTER', 'Change character', () => openHub('character', 'title'), 'character');
+    titleArt.charIc = cb.querySelector('.ic');
+    row.appendChild(cb);
+    const lb = mk('loom', T.summon || 'SUMMON', 'Summon at the Loom of the Fates', () => { if (GACHA_OK()) show('loom', { from: 'title' }); }, 'loom');
+    const ld = el('i', 'dot gold hidden'); ld.setAttribute('data-dot', 'loom'); lb.appendChild(ld); titleArt.loomDot = ld;
+    if (!GACHA_OK()) lb.classList.add('off');
+    row.appendChild(lb);
+    const ub = mk('upgrade', T.upgrade || 'UPGRADE', 'Upgrade: Training Grounds and Temple', () => openHub('upgrade', 'title'), 'upgrade');
+    const ud = el('i', 'dot hidden'); ud.setAttribute('data-dot', 'upgrade'); ub.appendChild(ud); titleArt.dot = ud;
+    titleArt.trainDot = null;
+    row.appendChild(ub);
     foot.appendChild(row);
+    foot.appendChild(noSaveLine());
     col.appendChild(foot);
     root.appendChild(col);
-    col.appendChild(noSaveLine());
-    root.appendChild(el('div', 'version', 'v1'));
+    titleArt.charKey = '';
     updateTitleBits();
     startTitleLoop();
+    try { if (G.Game && typeof G.Game.setIdleRunner === 'function') G.Game.setIdleRunner(titleRunner()); } catch (e) { /* the idle scene keeps its runner */ }
+    titleVisit();
   };
   leavers.title = () => { if (titleArt.raf) cancelAnimationFrame(titleArt.raf); titleArt.raf = 0; };
 
@@ -1899,26 +2342,48 @@ window.G = window.G || {};
     if (!rid && save && isObj(save.loadout)) rid = save.loadout.runner;
     return rid && runnerOf(rid) ? rid : FIRST();
   }
+  /** PLAYTEST1 §2.1: a Temple upgrade (or an Oath) is affordable now. */
+  function templeDot() { return !!save && anyAffordable(); }
   function updateTitleBits() {
     if (!save || !titleArt.badge) return;
     const n = bowlWhole();
     titleArt.badge.classList.toggle('hidden', n < 1);
     titleArt.badge.classList.toggle('full', bowlFull());
     const span = titleArt.badge.querySelector('span');
-    if (span) {
-      clear(span);
-      span.appendChild(el('b', '', fmtInt(n)));
-      span.appendChild(document.createTextNode(' in the Offering Bowl'));
-    }
+    if (span) setText(span, fmtInt(n));
     titleArt.badge.setAttribute('aria-label', 'Collect ' + fmtInt(n) + ' drachmae from the Offering Bowl');
-    paintBowl(titleArt.badgeCv, 34, bowlCap() > 0 ? save.bowl.pending / bowlCap() : 0);
-    if (titleArt.dot) titleArt.dot.classList.toggle('hidden', !anyAffordable());
-    if (titleArt.trainDot) titleArt.trainDot.classList.toggle('hidden', !trainDot(titleRunner()));
+    if (n >= 1) paintBowl(titleArt.badgeCv, 28, bowlCap() > 0 ? save.bowl.pending / bowlCap() : 0);
+    const rid = titleRunner();
+    if (titleArt.dot) titleArt.dot.classList.toggle('hidden', !(trainDot(rid) || templeDot()));
     if (titleArt.loomDot) {
       let on = false;
       try { on = !!(G.GACHA && typeof G.GACHA.titleDot === 'function' && G.GACHA.titleDot(save)); } catch (e) { on = false; }
       titleArt.loomDot.classList.toggle('hidden', !on);
     }
+    // CHARACTER shows the selected runner's mini-portrait once anyone other than the first runner is owned
+    if (titleArt.charIc) {
+      const many = RUNNER_IDS().some((id) => id !== FIRST() && ownsRunner(id));
+      const key = many ? rid : '';
+      if (titleArt.charKey !== key) {
+        titleArt.charKey = key;
+        clear(titleArt.charIc);
+        titleArt.charIc.appendChild(many ? portraitCanvas(rid, 26, 26, null, 'mini') : svgIcon('runner'));
+      }
+    }
+  }
+  /** PLAYTEST1 §2.1: the "Add to Home Screen" hint is a once-only toast, 2 s after the third title visit (iOS Safari). */
+  const A2HS_VISITS_KEY = 'myth_chase_title_visits_v1';
+  function titleVisit() {
+    let n = 0;
+    try { n = Math.floor(num(Number(window.localStorage.getItem(A2HS_VISITS_KEY)), 0)) + 1; window.localStorage.setItem(A2HS_VISITS_KEY, String(n)); } catch (e) { titleVisit.mem = (titleVisit.mem || 0) + 1; n = titleVisit.mem; }
+    const after = Math.max(1, Math.floor(num(UIT().a2hsAfterVisits, 3)));
+    if (n < after || !a2hsWanted()) return;
+    setTimeout(() => {
+      if (curScreen !== 'title' || !a2hsWanted() || tut.open) return;
+      toast(UIT().a2hsToast || 'Tip: Share \u2192 Add to Home Screen to play full screen.');
+      a2hsDismissed = true;
+      try { window.localStorage.setItem(A2HS_KEY, '1'); } catch (e) { /* memory only */ }
+    }, 1000 * num(UIT().a2hsDelaySec, 2));
   }
 
   function startTitleLoop() {
@@ -2057,8 +2522,9 @@ window.G = window.G || {};
     rideNow();
   }
   function rideNow() {
+    // PLAYTEST1 §2.1: RUN always starts the run directly with the selected runner (the picker is CHARACTER)
     if (save && !save.story.introSeen) show('story', { then: 'run' });
-    else runOrPick('title');
+    else startRun({});
   }
   const rideWait = { on: false, poll: 0, node: null };
   /** 'Fetching your save...' with 'Play anyway' under RIDE, for up to 4 s; the title itself never waits. */
@@ -2136,6 +2602,8 @@ window.G = window.G || {};
     cv.style.animation = 'none'; void cv.offsetWidth; cv.style.animation = '';
     const line = intro[i] ? intro[i].line : '';
     story.text.textContent = line;
+    // PLAYTEST1 §2.1: the title's old second tagline is the last panel's caption now
+    if (i === count - 1 && D().TAGLINE) { const tg = el('span', 'story-tag', D().TAGLINE); story.text.appendChild(tg); }
     story.text.classList.remove('speak');
     cv.setAttribute('aria-label', line);
     story.dots.forEach((d, k) => d.classList.toggle('on', k === i));
@@ -2274,6 +2742,7 @@ window.G = window.G || {};
       b.setAttribute('role', 'switch');
       b.setAttribute('aria-checked', String(!!s[key]));
       b.setAttribute('aria-label', label);
+      b.setAttribute('data-setting', key);
       b.addEventListener('click', () => {
         click();
         const v = !settings()[key];
@@ -2295,8 +2764,20 @@ window.G = window.G || {};
     tog('Swipe to dash', 'swipeDash', 'A quick swipe that starts a new touch dashes; a double-tap and Shift always do');
     range('Touch sensitivity', 'touchSens', 100, 160, 5, (v) => Math.round(v) / 100, (v) => Math.round(v * 100), (v) => '\u00d7' + v.toFixed(2));
     tog('Damage numbers', 'damageNumbers');
+    const SR = UIT().settingsRows || {};
+    tog(SR.ultAnim || 'Ultimate animations', 'ultAnim', 'A short pose and cut-in before each ULTIMATE');
     const acts = el('div', 'acts');
     if (!inRun) {
+      // PLAYTEST1 §6.4: "Replay tips" clears the tutorial and tip flags (stamped, so the merge does not bring them back)
+      const rt = button(SR.replayTips || 'Replay tips', '', () => {
+        if (!save) return;
+        save.tut = {}; save.tips = {}; save.tipsResetAt = now();
+        commit(true);
+        aimTip.shownRun = null;
+        rt.textContent = SR.replayTipsDone || 'Tips will show again';
+      });
+      rt.setAttribute('data-action', 'replay-tips');
+      acts.appendChild(rt);
       acts.appendChild(button('Replay intro', '', () => show('story', { then: 'settings' })));
       const reset = el('button', 'btn danger', 'Reset save');
       reset.type = 'button';
@@ -2304,14 +2785,32 @@ window.G = window.G || {};
       twoStep(reset, 'Reset save', STORYT('resetConfirm', 'Tap again to erase everything'), resetSave);
       acts.appendChild(reset);
     }
-    const back = button('Back', 'primary', () => { if (inRun) show('pause'); else show('title'); });
+    const back = button('Back', 'primary', () => settingsBack(p));
     back.setAttribute('data-action', 'back');
     acts.appendChild(back);
     card.appendChild(noSaveLine());
     card.appendChild(acts);
+    if (!inRun) {
+      // PLAYTEST1 §2.1: the permanent "Add to Home Screen" help and the version line (moved off the title)
+      const a2 = el('p', 'st-help', UIT().a2hsHelp || 'Add to Home Screen: in Safari tap Share, then \u201CAdd to Home Screen\u201D.');
+      a2.setAttribute('data-row', 'a2hs');
+      card.appendChild(a2);
+    }
+    const ver = el('p', 'st-ver', fmtD(SR.version || 'Version {v}', { v: APP_VERSION() }));
+    ver.setAttribute('data-row', 'version');
+    card.appendChild(ver);
     w.appendChild(card);
   };
 
+  /** Settings' Back: the pause screen in a run, else the menu screen it was opened from (the title by default). */
+  function settingsBack(p) {
+    p = p || curParams || {};
+    if (p.inRun) { show('pause'); return; }
+    const from = p.from;
+    if (from && from !== 'settings' && CHROME_SCREENS[from] && builders[from]) { show(from, Object.assign({}, p.fromParams || {})); return; }
+    show('title');
+  }
+  const APP_VERSION = () => (D().VERSION || D().APP_VERSION || (swUp && swUp.version) || 'v1');
   function resetSave() {
     const fresh = normalize(null);
     fresh.savedAt = Math.max(now(), num(save && save.savedAt, 0) + 1);
@@ -2336,13 +2835,10 @@ window.G = window.G || {};
     clear(root);
     const w = wrapIn(root);
     const card = panel('tp');
-    const top = el('div', 'tp-top');
-    top.appendChild(el('h2', '', 'Temple of the Road'));
+    // PLAYTEST1 §2.3: the UPGRADE hub header (title, tabs, the chrome Back); the bank on the header's second line
     const bank = el('div', 'bank');
     bank.setAttribute('aria-label', 'Drachmae');
     temple.bank = bank;
-    top.appendChild(bank);
-    card.appendChild(top);
     // the Offering Bowl
     const bowl = el('div', 'bowl');
     const bcv = makeCanvas(56, 56);
@@ -2379,12 +2875,8 @@ window.G = window.G || {};
     card.appendChild(tabs);
     temple.body = el('div');
     card.appendChild(temple.body);
-    const back = el('div', 'back-row');
-    const bb = button('Back', '', () => show('title'));
-    bb.setAttribute('data-action', 'back');
-    back.appendChild(bb);
-    card.appendChild(back);
     w.appendChild(card);
+    hubHeader(root, { hub: 'upgrade', active: 'temple', title: UIT().hubTitles && UIT().hubTitles.upgrade, info: () => { show('train', { hub: 'upgrade', from: hubState.from }); setTimeout(() => { if (curScreen === 'train') tutReplay('upgrade'); }, 350); }, extra: bank });
     renderTemple(false);
   };
   function renderTemple(keepScroll) {
@@ -2575,6 +3067,7 @@ window.G = window.G || {};
     trs.root = root;
     trs.pop = null;
     renderTrain(false);
+    tutFirstOpen('upgrade', 'train');
   };
   leavers.train = () => { trs.root = null; };
   function trainBack() {
@@ -2601,20 +3094,12 @@ window.G = window.G || {};
     const T = TT();
     const card = panel('tr');
     card.setAttribute('data-runner', rid);
-    // header: back, title, the bank
-    const head = el('div', 'tr-head');
-    const bb = button([svgIcon('back')], 'small tr-back', () => trainBack());
-    bb.setAttribute('data-action', 'back');
-    bb.setAttribute('aria-label', 'Back');
-    head.appendChild(bb);
-    head.appendChild(el('h2', '', T.title || 'Training Grounds'));
-    const bank = el('div', 'bank');
+    // PLAYTEST1 §2.3: the shared UPGRADE header (Back is the chrome circle); the bank sits on the hero line
+    const bank = el('div', 'bank tr-bank');
     bank.setAttribute('aria-label', fmtInt(save.bank) + ' drachmae');
     bank.appendChild(coinIcon());
     bank.appendChild(el('span', '', fmtInt(save.bank)));
     trs.bank = bank;
-    head.appendChild(bank);
-    card.appendChild(head);
     const body = el('div', 'tr-body');
     // the runner strip
     const strip = el('div', 'tr-strip');
@@ -2731,7 +3216,15 @@ window.G = window.G || {};
     const oid = 'oath_' + rid;
     const ou = upgradeOf(oid);
     const levels = D().OATH_LEVELS || [];
+    let moreBox = null;
     if (ou || levels.length) {
+      // PLAYTEST1 §2.3: the Oath block sits under a "More" disclosure (open state kept while the screen re-renders)
+      moreBox = el('details', 'tr-more');
+      if (trs.moreOpen) moreBox.open = true;
+      moreBox.addEventListener('toggle', () => { trs.moreOpen = moreBox.open; });
+      const sm = el('summary', '', UIT().more || 'More');
+      sm.setAttribute('data-action', 'more');
+      moreBox.appendChild(sm);
       const orow = el('div', 'tr-oath' + (can ? '' : ' locked'));
       orow.setAttribute('data-track', 'oath');
       const ol = el('div', 'ol');
@@ -2756,7 +3249,8 @@ window.G = window.G || {};
       ob.type = 'button';
       ob.setAttribute('data-action', 'swear');
       orow.appendChild(ob);
-      main.appendChild(orow);
+      moreBox.appendChild(orow);
+      main.appendChild(moreBox);
     }
     if (!can) main.appendChild(el('p', 'tr-note', T.lockedNote || 'Meet them on the road or weave them at the Loom to train them.'));
     body.appendChild(main);
@@ -2764,6 +3258,7 @@ window.G = window.G || {};
     const w = el('div', 'wrap tr-wrap');
     w.appendChild(card);
     root.appendChild(w);
+    hubHeader(root, { hub: 'upgrade', active: 'train', title: UIT().hubTitles && UIT().hubTitles.upgrade, onBack: () => trainBack(), info: () => tutReplay('upgrade'), extra: bank });
     trs.pop = null;
     if (keep) {
       main.scrollTop = st; root.scrollTop = rst;
@@ -2829,7 +3324,15 @@ window.G = window.G || {};
     sky.bg = bg;
     root.appendChild(bg);
     const col = el('div', 'sky-col');
-    col.appendChild(el('h2', '', 'Sky of the Fallen'));
+    col.appendChild(el('h2', 'sky-h2', 'Sky of the Fallen'));
+    // PLAYTEST1 §2.4: one plain line, always visible, then the records as three chips; the curse only on tall screens
+    col.appendChild(el('p', 'sky-intro', UIT().skyIntro || 'Every runner you free rises here as stars. Tap one to see who they are.'));
+    const recs = el('div', 'records');
+    const rec = (v, k, key) => { const r = el('div', 'rec'); r.setAttribute('data-rec', key); r.appendChild(el('div', 'v', v)); r.appendChild(el('div', 'k', k)); recs.appendChild(r); };
+    rec(fmtInt(save.stats.longestChain), 'Longest chain', 'chain');
+    rec(fmtInt(save.stats.bestDistance) + ' m', 'Farthest', 'far');
+    rec(fmtInt(save.stats.mostTurnings), 'Most Turnings', 'turnings');
+    col.appendChild(recs);
     const curse = el('p', 'sky-curse');
     curse.appendChild(document.createTextNode('\u201C' + STORYT('curse', '') + '\u201D'));
     curse.appendChild(el('span', '', ' \u2014 ' + STORYT('curseBy', 'Atropos')));
@@ -2852,12 +3355,6 @@ window.G = window.G || {};
       sky.consts.push({ cv, rid, met, loom });
     });
     col.appendChild(grid);
-    const recs = el('div', 'records');
-    const rec = (v, k) => { const r = el('div', 'rec'); r.appendChild(el('div', 'v', v)); r.appendChild(el('div', 'k', k)); recs.appendChild(r); };
-    rec(fmtInt(save.stats.longestChain), 'Longest chain');
-    rec(fmtInt(save.stats.bestDistance) + ' m', 'Farthest');
-    rec(fmtInt(save.stats.mostTurnings), 'Most Turnings');
-    col.appendChild(recs);
     const best = el('div', 'bestchain');
     best.appendChild(el('span', 'k', 'Best run'));
     const chain = save.bestRun && save.bestRun.chain && save.bestRun.chain.length ? save.bestRun.chain : null;
@@ -2871,14 +3368,11 @@ window.G = window.G || {};
       best.appendChild(el('span', 'muted', '\u00a0' + fmtInt(save.bestRun.distance) + ' m'));
     } else best.appendChild(el('span', 'muted', 'No run yet. The road is waiting.'));
     col.appendChild(best);
-    const back = el('div', 'back-row');
-    const bb = button('Back', '', () => show('title'));
-    bb.setAttribute('data-action', 'back');
-    back.appendChild(bb);
-    col.appendChild(back);
     root.appendChild(col);
+    hubHeader(col, { hub: 'character', active: 'sky', title: UIT().hubTitles && UIT().hubTitles.character, info: () => { closeRunnerCard(); tutReplay('sky'); } });
+    if (!(p && p.runner)) tutFirstOpen('sky', 'sky');
     requestAnimationFrame(() => { drawSkyBg(); drawConstellations(); });
-    if (p && p.runner) openRunnerCard(p.runner);
+    if (p && p.runner) openRunnerCard(p.runner, p.cardFrom);
   };
   function drawSkyBg() {
     const bg = sky.bg;
@@ -2948,9 +3442,19 @@ window.G = window.G || {};
         x.fillStyle = 'rgba(230, 226, 255, 0.55)';
         P.forEach((p) => { x.beginPath(); x.arc(p[0], p[1], 1.6, 0, TAU); x.fill(); });
       } else {
-        P.forEach((p, i) => {
-          x.fillStyle = 'rgba(200, 196, 255, ' + (0.22 + 0.12 * (i % 3)) + ')';
-          x.beginPath(); x.arc(p[0] + ((i * 5) % 7) - 3, p[1] + ((i * 3) % 5) - 2, 1.3, 0, TAU); x.fill();
+        // fixer: a runner still in the thrall: faint stars on a dotted outline (visible, so the Sky tutorial's
+        // "faint stars" step points at something; the shape stays jittered until they are freed)
+        const J = P.map((p, i) => [p[0] + ((i * 5) % 7) - 3, p[1] + ((i * 3) % 5) - 2]);
+        x.save();
+        x.strokeStyle = 'rgba(200, 196, 255, 0.34)'; x.lineWidth = 1; x.setLineDash([2, 4]);
+        x.beginPath(); J.forEach((p, i) => (i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1]))); x.closePath(); x.stroke();
+        x.restore();
+        J.forEach((p, i) => {
+          const g = x.createRadialGradient(p[0], p[1], 0, p[0], p[1], 5);
+          g.addColorStop(0, 'rgba(210, 206, 255, 0.35)'); g.addColorStop(1, 'rgba(210, 206, 255, 0)');
+          x.fillStyle = g; x.beginPath(); x.arc(p[0], p[1], 5, 0, TAU); x.fill();
+          x.fillStyle = 'rgba(222, 218, 255, ' + (0.5 + 0.12 * (i % 3)) + ')';
+          x.beginPath(); x.arc(p[0], p[1], 1.7, 0, TAU); x.fill();
         });
       }
     });
@@ -3264,9 +3768,23 @@ window.G = window.G || {};
       if (e.button !== undefined && e.button > 0) return;
       e.preventDefault();
       try { b.setPointerCapture(e.pointerId); } catch (x) { /* capture is optional */ }
+      if (name === 'attack') { aimG.id = e.pointerId; aimG.x0 = e.clientX; aimG.y0 = e.clientY; aimG.on = false; }
       buttonPress(name);
     });
-    const up = () => buttonRelease(name);
+    // PLAYTEST1 §6.1: hold ATTACK and drag to aim (a tap, or a hold inside the dead zone, keeps the auto-aim)
+    if (name === 'attack') {
+      b.addEventListener('pointermove', (e) => {
+        if (aimG.id !== e.pointerId || !held.attack) return;
+        const dx = e.clientX - aimG.x0, dy = e.clientY - aimG.y0;
+        if (!aimG.on && Math.hypot(dx, dy) < AIM_DEAD()) return;
+        if (!aimG.on) { aimG.on = true; b.classList.add('aiming'); aimUsed(); }
+        gameCall('aimMove', dx, dy);
+      });
+    }
+    const up = (e) => {
+      if (name === 'attack' && (!e || e.pointerId === undefined || aimG.id === e.pointerId || aimG.id === null)) aimStop();
+      buttonRelease(name);
+    };
     b.addEventListener('pointerup', up);
     b.addEventListener('pointercancel', up);
     b.addEventListener('lostpointercapture', up);
@@ -3277,6 +3795,75 @@ window.G = window.G || {};
       setTimeout(() => buttonRelease(name), 80);
     });
   }
+  /* ---------------------------------------------------------------- PLAYTEST1 §6: the aim gesture and its one-time tip */
+  const aimG = { id: null, x0: 0, y0: 0, on: false };
+  const AIM_DEAD = () => Math.max(4, num(D().CONTROLS && D().CONTROLS.aim && D().CONTROLS.aim.deadPx, 14));
+  function aimStop() {
+    const was = aimG.on;
+    aimG.on = false; aimG.id = null;
+    const B = hud.btn && hud.btn.attack;
+    if (B) B.node.classList.remove('aiming');
+    if (was) gameCall('aimEnd');
+  }
+  /** The player aimed: the tip is done for good. */
+  function aimUsed() {
+    aimTip.hide();
+    if (!save) return;
+    if (!isObj(save.tips)) save.tips = {};
+    if (save.tips.aim !== true) { save.tips.aim = true; commit(false); }
+  }
+  const aimTip = {
+    node: null, timer: 0, shownRun: null, lastCheck: 0,
+    hide() { clearTimeout(this.timer); if (this.node && this.node.parentNode) this.node.parentNode.removeChild(this.node); this.node = null; },
+    /** Polled by hudTick: 20 s into a run, at least 5 foes on screen, never aimed, shown at most twice in all (once a run). */
+    check(h) {
+      if (!save || this.node || !run.active || curScreen !== 'run' || !h || h.paused) return;
+      const tips = isObj(save.tips) ? save.tips : {};
+      if (tips.aim === true || num(tips.aimShows, 0) >= 2 || this.shownRun === run.id) return;
+      if (num(h.timeSec, 0) < 20) return;
+      const t = now();
+      if (t - this.lastCheck < 1000) return;
+      this.lastCheck = t;
+      let n = 0;
+      try { const st = G.Game && typeof G.Game.getState === 'function' ? G.Game.getState() : null; n = st ? num(st.enemies, 0) : 0; } catch (e) { n = 0; }
+      if (n < 5) return;
+      this.show();
+    },
+    show() {
+      const B = hud.btn && hud.btn.attack;
+      if (!B || !fxEl) return;
+      const r = B.node.getBoundingClientRect();
+      if (!(r.width > 0)) return;
+      this.shownRun = run.id || 'run';
+      save.tips = isObj(save.tips) ? save.tips : {};
+      save.tips.aimShows = num(save.tips.aimShows, 0) + 1;
+      if (save.tips.aimShows >= 2) save.tips.aim = true;
+      commit(false);
+      const n = el('div', 'aim-tip');
+      n.setAttribute('role', 'status');
+      n.setAttribute('data-tip', 'aim');
+      n.appendChild(el('span', '', UIT().aimTip || 'Hold ATTACK and drag to aim.'));
+      fxEl.appendChild(n);
+      const W = window.innerWidth || 390;
+      // fixer (verify6): never over the ULTIMATE button or its READY! label: the tip sits left of the button column,
+      // above SPECIAL, with its tail at the right end (toward ATTACK); taps pass through it (pointer-events: none)
+      const U = hud.btn.ultimate && hud.btn.ultimate.node, Sp = hud.btn.special && hud.btn.special.node;
+      const ur = U ? U.getBoundingClientRect() : null, sr = Sp ? Sp.getBoundingClientRect() : null;
+      let colL = Math.min(r.left, ur && ur.width > 0 ? ur.left : r.left);
+      if (U) { const rd = U.querySelector('.rdy'); const q = rd ? rd.getBoundingClientRect() : null; if (q && q.width > 0) colL = Math.min(colL, q.left); }
+      const maxW = Math.max(150, colL - 18);
+      if (n.offsetWidth > maxW) n.style.maxWidth = Math.round(maxW) + 'px';
+      const bw = n.offsetWidth || 220, bh = n.offsetHeight || 48;
+      const left = clamp(colL - 12 - bw, 10, Math.max(10, W - bw - 10));
+      const baseTop = sr && sr.width > 0 ? Math.min(sr.top, r.top) : r.top;
+      n.style.left = Math.round(left) + 'px';
+      n.style.top = Math.round(Math.max(10, baseTop - bh - 18)) + 'px';
+      n.style.setProperty('--ax', Math.round(bw - 22) + 'px');
+      this.node = n;
+      this.timer = setTimeout(() => this.hide(), 4000);
+    },
+  };
+
   /** The first of the candidate labels that fits the node's width (the progress label on a narrow phone drops the
    *  mount, then the run number), measured with a canvas in the node's own font; cached per width and text set. */
   const fitCv = typeof document !== 'undefined' ? document.createElement('canvas') : null;
@@ -3346,7 +3933,7 @@ window.G = window.G || {};
     if (B) B.node.classList.remove('down');
     if (G.Game && typeof G.Game.buttonUp === 'function') gameCall('buttonUp', name);
   }
-  function releaseAllButtons() { BTN_DEF.forEach(([name]) => buttonRelease(name)); }
+  function releaseAllButtons() { aimStop(); BTN_DEF.forEach(([name]) => buttonRelease(name)); }
 
   function setText(node, v) { v = String(v); if (node._v !== v) { node._v = v; node.textContent = v; } }
   function setW(node, f) { const v = (clamp(num(f, 0), 0, 1) * 100).toFixed(1) + '%'; if (node._w !== v) { node._w = v; node.style.width = v; } }
@@ -3683,7 +4270,7 @@ window.G = window.G || {};
   function hudBanner(text, cls, ms) {
     if (!hudEl || !text) return;
     hudEl.querySelectorAll('.hud-banner').forEach((n) => n.remove());
-    const b = el('div', 'hud-banner' + (cls ? ' ' + cls : ''), text);
+    const b = el('div', 'hud-banner' + (cls ? ' ' + cls : '') + (hud.ultSeqOn ? ' under-ult' : ''), text);
     b.setAttribute('role', 'status');
     hudEl.appendChild(b);
     setTimeout(() => { if (b.parentNode) b.parentNode.removeChild(b); }, ms || 2500);
@@ -4272,6 +4859,9 @@ window.G = window.G || {};
     const h = pollHud();
     if (!h) return;
     renderHud(h);
+    aimTip.check(h);
+    // core ended the aim by itself (a modal, the run's end): drop the crosshair glyph
+    if (aimG.on && h.buttons && h.buttons.attack && h.buttons.attack.aiming === false && !held.attack) aimStop();
     if (curScreen === 'pause') {
       if (h.paused === false) { if (++run.unpausedPolls >= 3) { run.unpausedPolls = 0; show('run'); } }
       else run.unpausedPolls = 0;
@@ -4470,8 +5060,17 @@ window.G = window.G || {};
         if (B) { B.node.classList.remove('fired'); void B.node.offsetWidth; B.node.classList.add('fired'); }
         break;
       }
+      case 'ult_seq':
+        // PLAYTEST1 §5: core draws the ultimate's cut-in band on the canvas; remember it so the old DOM plate is not stacked on it
+        if (evt.phase === 'start') hud.ultSeqAt = performance.now();
+        // fixer (verify6): a DOM banner (the leg name) must not cover the cut-in band; hidden while the sequence plays
+        hud.ultSeqOn = evt.phase !== 'end';
+        if (hudEl) hudEl.querySelectorAll('.hud-banner').forEach((n) => n.classList.toggle('under-ult', hud.ultSeqOn));
+        clearTimeout(hud.ultSeqT);
+        if (hud.ultSeqOn) hud.ultSeqT = setTimeout(() => { hud.ultSeqOn = false; if (hudEl) hudEl.querySelectorAll('.hud-banner.under-ult').forEach((n) => n.classList.remove('under-ult')); }, 1200);
+        break;
       case 'ultimate':
-        if (run.active && curScreen === 'run') ultCutIn(evt.runnerId);
+        if (run.active && curScreen === 'run' && !(performance.now() - num(hud.ultSeqAt, -1e9) < 1500)) ultCutIn(evt.runnerId);
         break;
       case 'boss_hit_big':
         if (hud.bBar && !reducedMotion()) { hud.bBar.classList.remove('big'); void hud.bBar.offsetWidth; hud.bBar.classList.add('big'); }
@@ -5601,27 +6200,24 @@ window.G = window.G || {};
     if (GACHA_OK()) card.appendChild(threadsBlock(r));
     const foot = STORYT('runOver', []);
     if (Array.isArray(foot) && foot.length) card.appendChild(el('p', 'footer-line', foot[(save.stats.runs - 1 + foot.length) % foot.length]));
-    const acts = el('div', 'acts-row');
-    const ride = button('Run Again', 'primary', () => runOrPick('results'));
+    // PLAYTEST1 §2.3: Run Again, then the title's three: CHARACTER, SUMMON, UPGRADE
+    const acts = el('div', 'acts-row pt1');
+    const T = UIT();
+    const ride = button(T.runAgain || 'Run Again', 'primary', () => runOrPick('results'));
     ride.setAttribute('data-action', 'ride');
     acts.appendChild(ride);
+    const chb = button(T.character || 'CHARACTER', '', () => openHub('character', 'results'));
+    chb.setAttribute('data-action', 'character');
+    acts.appendChild(chb);
     if (GACHA_OK()) {
-      const lb = button((D().GACHA && D().GACHA.text && D().GACHA.text.loom) || 'Loom', '', () => show('loom', { from: 'results' }));
+      const lb = button(T.summon || 'SUMMON', '', () => show('loom', { from: 'results' }));
       lb.setAttribute('data-action', 'loom');
       acts.appendChild(lb);
     }
-    // ECONOMY §7.2: Train the runner who started this run
-    const trb = button(TT().short || 'Train', '', () => show('train', { runner: r.chain[0] || FIRST(), from: 'results' }));
-    trb.setAttribute('data-action', 'train');
-    if (trainDot(r.chain[0] || FIRST())) trb.appendChild(el('i', 'dot tdot'));
-    acts.appendChild(trb);
-    const tb = button('Temple', '', () => show('temple'));
-    tb.setAttribute('data-action', 'temple');
-    if (anyAffordable()) tb.appendChild(el('i', 'dot'));
-    acts.appendChild(tb);
-    const sb = button('Sky', '', () => show('sky'));
-    sb.setAttribute('data-action', 'sky');
-    acts.appendChild(sb);
+    const ub = button(T.upgrade || 'UPGRADE', '', () => openHub('upgrade', 'results'));
+    ub.setAttribute('data-action', 'upgrade');
+    if (trainDot(r.chain[0] || FIRST()) || templeDot()) ub.appendChild(el('i', 'dot'));
+    acts.appendChild(ub);
     card.appendChild(acts);
     w.appendChild(card);
     countUp(num1, r.coins + distPay);
@@ -5784,13 +6380,16 @@ window.G = window.G || {};
         }
         return;
       case 'settings':
-        if (k === 'Escape') { if (curParams.inRun) show('pause'); else show('title'); }
+        if (k === 'Escape') settingsBack(curParams);
         return;
       case 'temple':
-        if (k === 'Escape') show('title');
+        if (k === 'Escape' && !tut.open) hubBack();
         return;
       case 'sky':
-        if (k === 'Escape') { if (skyCardOpen()) closeRunnerCard(); else show('title'); }
+        if (k === 'Escape' && !tut.open) { if (skyCardOpen()) closeRunnerCard(); else hubBack(); }
+        return;
+      case 'train':
+        if (k === 'Escape' && !tut.open) trainBack();
         return;
       case 'loom':
       case 'collection':
@@ -6284,7 +6883,20 @@ window.G = window.G || {};
     getSave: () => clone(save),
     getSettings: () => clone(settings()),
     layout: () => layoutMode,
+    // PLAYTEST1 §2.5
+    tutorial: (id, steps, opts) => tutorial(id, Array.isArray(steps) ? steps : tutSteps(id), opts || {}),
+    tutorialSeen: (id) => tutorialSeen(id),
     debug: {
+      tutorial: () => ({ open: tut.open, id: tut.open ? tut.id : null, step: tut.open ? tut.step : -1, of: tut.open ? tut.steps.length : 0, text: tut.open && tut.txt ? tut.txt.textContent : '',
+        geom: tut.open && tut.geom ? clone(tut.geom) : null }),
+      tutorialNext: () => { if (tut.open) tutAdvance(); return tut.open; },
+      tutorialSkip: () => { if (tut.open) tutClose('skipped', true); return true; },
+      autoTutorials: (on) => { tutAuto.on = on === undefined ? null : !!on; return tutAutoOn(); },
+      hub: () => ({ from: hubState.from, upgradeTab: hubState.upgradeTab, back: !!(chrome.back && !chrome.back.classList.contains('hidden')), info: !!(chrome.info && !chrome.info.classList.contains('hidden')), settings: !!(chrome.set && !chrome.set.classList.contains('hidden')) }),
+      aimTip: () => ({ shown: !!aimTip.node, tips: clone(save && save.tips) || {} }),
+      showAimTip: () => { aimTip.show(); return !!aimTip.node; },
+      // runs the real once-a-run check as if 99 s into the run (the foe count is core's own)
+      aimTipCheck: () => { aimTip.lastCheck = 0; aimTip.check({ timeSec: 99, paused: false }); return !!aimTip.node; },
       addBank(n) {
         if (!save) return 0;
         save.bank = Math.max(0, Math.floor(save.bank + num(n, 0)));

@@ -417,7 +417,10 @@ window.G = window.G || {};
       if (touchedNow) m.lastTouch = e.touchedRunnerT;
       const close = dist(e.x, e.y, r.x, r.y) <= N(e.radius, 12) + N(r.radius, 16) + 1;
       if ((touchedNow || close) && m.bounceCd <= 0) {
-        const a = angTo(r.x, r.y, e.x, e.y);
+        let a = angTo(r.x, r.y, e.x, e.y);
+        // PLAYTEST1 §1.4: it bounces back UP the road (at most 60 deg off +x), so its turn back toward the runner loops ahead of
+        // the runner, never behind it
+        if (Math.cos(a) < 0.5) a = (Math.sin(a) < 0 ? -1 : 1) * Math.PI / 3;
         m.bounceT = 0.25; m.bounceCd = 0.5;
         const sp = N(P.bounceBack, 55) / 0.25;
         m.bvx = Math.cos(a) * sp; m.bvy = Math.sin(a) * sp * 0.6;
@@ -431,7 +434,16 @@ window.G = window.G || {};
       }
       // lane steering: the heading turns toward the chariot at turnRate rad/s
       const want = angTo(e.x, e.y, r.x, r.y), turn = N(P.turnRate, 2) * dt;
-      m.heading = angNorm(m.heading + clamp(angNorm(want - m.heading), -turn, turn));
+      let dh = angNorm(want - m.heading);
+      // PLAYTEST1 §1.4: near the runner a wide turn back (after a bounce) swings through +x (up the road), so the loop stays
+      // ahead of the runner instead of curling round behind it
+      // (the turn's direction is latched until it has come round, so it cannot dither either side of +x)
+      if (!m.turnWay && Math.abs(dh) > 1.75 && e.x < r.x + 160) m.turnWay = Math.sin(m.heading) < 0 ? 1 : -1;
+      if (m.turnWay) {
+        if (Math.abs(dh) < 0.5) m.turnWay = 0;
+        else if (sgn(dh) !== m.turnWay) dh -= sgn(dh) * TAU;
+      }
+      m.heading = angNorm(m.heading + clamp(dh, -turn, turn));
       const sp = N(e.speed, 160);
       e.vx = Math.cos(m.heading) * sp; e.vy = Math.sin(m.heading) * sp;
       setAnim(e, 'run');
@@ -696,12 +708,13 @@ window.G = window.G || {};
       }
       if (m.dodgeT > 0) {
         m.dodgeT -= dt;
-        steer(e, 0, (m.dodgeY - e.y) / Math.max(dt, m.dodgeT + dt), 1, dt);
+        steer(e, 0, (m.dodgeY - e.y) / Math.max(dt, m.dodgeT + dt), -1, dt);
         setAnim(e, 'hurt');
       } else {
-        const hx = clampX(world, r.x - N(P.holdBehind, 215) * holdScale(world), N(e.radius, 18));
+        // PLAYTEST1 §1.4: it holds AHEAD (holdAhead 300), strafing in front of the runner and shooting back down the road
+        const hx = clampX(world, r.x + N(P.holdAhead, 300) * holdScale(world), N(e.radius, 18));
         const hy = clampRoadY(world, r.y + Math.sin(m.t * 1.3 + m.ph) * N(P.wobble, 20), 14);
-        steer(e, clamp((hx - e.x) * 3, -sp, sp), clamp((hy - e.y) * 3, -sp, sp), 1, dt);
+        steer(e, clamp((hx - e.x) * 3, -sp, sp), clamp((hy - e.y) * 3, -sp, sp), -1, dt);
       }
       // every 2.2 s: a 0.4 s aim line, then an arrow
       m.shotT -= dt;
@@ -760,7 +773,8 @@ window.G = window.G || {};
           break;
         }
         default: {
-          const hx = r.x - N(P.trail, 160) * holdScale(world) + m.slot * 28;
+          // PLAYTEST1 §1.4: the pack paces AHEAD of the runner (lead 210) and lunges back at it
+          const hx = clampX(world, r.x + N(P.lead, 210) * holdScale(world) + m.slot * 28, N(e.radius, 14));
           const hy = clampRoadY(world, r.y + m.slot * 36, 12);
           e.vx = clamp((hx - e.x) * 3, -sp, sp); e.vy = clamp((hy - e.y) * 3, -sp, sp);
           setAnim(e, 'run');
@@ -854,6 +868,9 @@ window.G = window.G || {};
       m.stateT += dt;
       const sp = N(e.speed, 240);
       const highAlt = Math.max(80, e.y - (skyTop(world) + 30));
+      // PLAYTEST1 §1.4: passDir D = -1: it waits ahead, dives from ahead toward the camera and climbs out past it (every vx sign
+      // of the pass is multiplied by D; D = +1 is the old behind-to-ahead loop)
+      const D = N(P.passDir, -1) < 0 ? -1 : 1;
       e.telegraph = Math.max(tgProg(m.tg), tgProg(m.ltg));
       // the rider throws a lance down once per pass (0.5 s red line)
       if (!m.lanced && (m.state === 'enter' || m.state === 'aim') && m.stateT > 0.5 && onScreen(e, world, -20) && !tgLive(m.ltg)) {
@@ -872,7 +889,7 @@ window.G = window.G || {};
       }
       switch (m.state) {
         case 'enter': case 'return': {
-          const hx = clampX(world, r.x - 130 * holdScale(world), N(e.radius, 20));
+          const hx = clampX(world, r.x - D * 130 * holdScale(world), N(e.radius, 20));
           const dx = hx - e.x;
           e.vx = clamp(dx * 3, -sp * 1.3, sp * 1.3); e.vy = clamp((r.y - e.y) * 3, -150, 150);
           e.alt = approach(e.alt, highAlt, 160 * dt);
@@ -912,19 +929,24 @@ window.G = window.G || {};
           if (m.s >= L) { m.state = 'climb'; m.stateT = 0; e.diving = false; }
           break;
         }
-        case 'climb': { // climbs out to the right
+        case 'climb': { // climbs out past the dive's far side: toward the camera (left) when D = -1
           e.diving = false;
-          e.vx = sp * 1.5; e.vy = 0;
+          e.vx = D * sp * 1.5; e.vy = 0;
           e.alt = Math.min(e.alt + 240 * dt, highAlt + 40);
           setAnim(e, 'climb');
-          if (e.x > w + 60) {
+          if (D > 0 ? e.x > w + 60 : e.x < -60) {
             m.pass++;
-            if (m.pass >= 3) { e.keepOffscreen = false; e.vx = sp; m.state = 'gone'; }
-            else { m.state = 'return'; m.stateT = 0; m.lanced = false; e.alt = highAlt + 30; }
+            // it never comes back from behind: a passed rider (core's one-way flag) just leaves; otherwise the next pass starts
+            // again from up the road (re-entering off screen ahead, at sky spawn x)
+            if (m.pass >= 3 || (D < 0 && e.passed)) { e.keepOffscreen = false; e.vx = D * sp; m.state = 'gone'; }
+            else {
+              m.state = 'return'; m.stateT = 0; m.lanced = false; e.alt = highAlt + 30;
+              if (D < 0) { e.x = w + N(dget('SPAWN.sides.sky_ahead.xOffset', 160), 160); e.px = e.x; e.kx = 0; }
+            }
           }
           break;
         }
-        default: { e.vx = sp; e.vy = 0; setAnim(e, 'climb'); }
+        default: { e.vx = D * sp; e.vy = 0; setAnim(e, 'climb'); }
       }
     },
   };
@@ -1071,13 +1093,14 @@ window.G = window.G || {};
       const m = e.mem, P = prm(e), r = runnerOf(world);
       m.ramT = N(P.ramEvery, 4) * 0.6; m.spearT = N(P.spearEvery, 3) * 0.5; m.side = e.y < r.y ? -1 : 1;
       setAnim(e, 'run');
-      // its horde: a pack of Restless Dead runs behind it, free of budget (DESIGN §6.2)
+      // its horde: a pack of Restless Dead runs with it, free of budget (DESIGN §6.2); PLAYTEST1 §1.4: they spawn further up the
+      // road (ahead of it), so the column comes down the road toward the runner
       const H = P.horde || {};
       if (typeof world.spawnEnemy === 'function' && H.id && !m.hordeDone) {
         m.hordeDone = true;
         for (let i = 0; i < N(H.count, 5); i++) {
           const y = clampRoadY(world, e.y + ((i % 2) ? -1 : 1) * Math.ceil(i / 2) * 20, 10);
-          world.spawnEnemy(H.id, e.x - 40 - (i % 3) * 22, y, { noBudget: true, force: true, side: 'behind' });
+          world.spawnEnemy(H.id, Math.max(e.x + 40, r.x + 220) + (i % 3) * 22, y, { noBudget: true, force: true, side: 'ahead' });   // fixer: never on top of the runner
         }
       }
     },
@@ -1085,18 +1108,18 @@ window.G = window.G || {};
       const m = pre(e, world, dt), P = prm(e), r = runnerOf(world);
       if (m.ramT == null) FOES.bone_chariot.spawn(e, world);
       const sp = N(e.speed, 200);
-      // pulls alongside in an adjacent stripe 60 u above or below, at runner x - 40
+      // pulls alongside in an adjacent stripe 60 u above or below, at runner x + offsetX (PLAYTEST1 §1.4: +90, ahead-beside)
       const off = N(P.offsetY, 60);
       if (r.y - off < roadTop(world) + 20) m.side = 1;
       else if (r.y + off > roadBot(world) - 10) m.side = -1;
-      let ty = r.y + m.side * off, tx = r.x + N(P.offsetX, -40);
+      let ty = r.y + m.side * off, tx = clampX(world, r.x + N(P.offsetX, 90), N(e.radius, 30));
       if (m.ram) {
         m.ram.t += dt;
         const u = m.ram.t < 0.2 ? m.ram.t / 0.2 : m.ram.t < 0.5 ? 1 - (m.ram.t - 0.2) / 0.3 : 0;
         ty = m.ram.y0 - m.side * N(P.ramSwerve, 70) * smooth(u);
         if (m.ram.t >= 0.5) m.ram = null;
       }
-      steer(e, clamp((tx - e.x) * 3, -sp * 1.4, sp * 1.4), clamp((ty - e.y) * (m.ram ? 14 : 3), -500, 500), 1, dt);
+      steer(e, clamp((tx - e.x) * 3, -sp * 1.4, sp * 1.4), clamp((ty - e.y) * (m.ram ? 14 : 3), -500, 500), -1, dt);
       const ramming = !!m.ram;
       e.telegraph = Math.max(tgProg(m.rtg), tgProg(m.stg));
       if (ramming) setAnim(e, 'atk');
@@ -1215,10 +1238,10 @@ window.G = window.G || {};
       }
       if (m.bodyHp <= 0) { m.bodyHp = 0; hydraSync(e, m); e.hp = Math.min(e.hp, 0); if (typeof world.damage === 'function' && !e.dead) world.damage(e, 1, { source: (lh && lh.source) || null, crit: false, noNumber: true }); return; }
       hydraSync(e, m);
-      // holds 250 u behind
+      // PLAYTEST1 §1.4: holds 340 u AHEAD (holdAhead), facing the runner
       const sp = N(e.speed, 190);
-      const hx = clampX(world, r.x - N(P.holdBehind, 250) * holdScale(world), N(e.radius, 40));
-      steer(e, clamp((hx - e.x) * 2.5, -sp, sp), clamp((r.y - e.y) * 2, -sp * 0.6, sp * 0.6), 1, dt);
+      const hx = clampX(world, r.x + N(P.holdAhead, 340) * holdScale(world), N(e.radius, 40));
+      steer(e, clamp((hx - e.x) * 2.5, -sp, sp), clamp((r.y - e.y) * 2, -sp * 0.6, sp * 0.6), -1, dt);
       // each head: a 3-shot burst every 3 s after a 0.5 s aim line (450 u/s)
       let anyAim = 0, anyFire = false;
       const live = m.heads.filter(h => h.state === 'alive');
@@ -1317,9 +1340,10 @@ window.G = window.G || {};
             const rr = N(e.radius, 22), bd = N(P.blinkDist, 150);
             let best = null, bestS = -1e9;
             for (let k = 0; k < 8; k++) {
-              const a = rnd(world, 0, TAU);
+              // PLAYTEST1 §1.4: it blinks to a point up the road (the forward half circle), never behind the runner
+              const a = rnd(world, -Math.PI / 2, Math.PI / 2);
               const bx = clampX(world, r.x + Math.cos(a) * bd, rr), by = clampRoadY(world, r.y + Math.sin(a) * bd * 0.7, 12);
-              const s = -Math.abs(dist(bx, by, r.x, r.y) - bd) + (bx < r.x ? 10 : 0) + rng(world) * 5;
+              const s = -Math.abs(dist(bx, by, r.x, r.y) - bd) + (bx > r.x ? 10 : 0) + rng(world) * 5;
               if (s > bestS) { bestS = s; best = { x: bx, y: by }; }
             }
             m.bx = best.x; m.by = best.y; m.bt = 0; m.moved = false; m.state = 'blink';
@@ -1332,8 +1356,10 @@ window.G = window.G || {};
   };
 
   /* ---------------------------------------------------------------- teumessian_fox: the heart runner (GODS §4.4)
-   * Spawned by core's heart-runner scheduler at x -60 behind the runner. Five phases, in order:
-   *   enter  -> passes the runner on the lane farthest from it, weaving, until x >= look1X × w;
+   * Spawned by core's heart-runner scheduler AHEAD, at HEART_RUNNER.spawnX (1080; PLAYTEST1 §1.7, was -60 behind). Five phases:
+   *   enter  -> doubles back toward the runner on the lane farthest from it, weaving, at screen speed -enterApproach (260 u/s,
+   *             easing in over the last enterDecel.within u), until x <= the look1 band's far edge (bandX[0][1] × w);
+   *             a fox placed behind the band's near edge (old data, debug x) still sprints forward into the band as before;
    *   look1  -> keeps pace with the chariot (vx 0), looks back, yips, for lookSec[0];
    *   dash   -> switches lane once (away from the lane it was last hit from, else random) until x >= look2X × w;
    *   look2  -> keeps pace again for lookSec[1];
@@ -1344,6 +1370,7 @@ window.G = window.G || {};
    * escapeSpeed × its spawn speed scale, the fastest vx of any foe. It never touches the runner (noContact). */
   const FOX_PHASES = ['enter', 'look1', 'dash', 'look2', 'escape'];
   const FOX_REF_SCROLL = 150;
+  const FOX_ENTER_REF = 0.5;   // s: the old from-behind enter sprint, the reach time the look budget was tuned with
   function foxScroll(world) { return clamp(Math.max(FOX_REF_SCROLL, N(scrollSpeed(world), FOX_REF_SCROLL)), 0, 400); }
   function foxGround(speed, world) { return Math.max(speed * 0.4, speed - foxScroll(world)); }
   function farLane(world, y) {
@@ -1351,6 +1378,12 @@ window.G = window.G || {};
     let best = L[0], bd = -1;
     for (let i = 0; i < L.length; i++) { const d = Math.abs(L[i] - y); if (d > bd + 0.5) { bd = d; best = L[i]; } }
     return best;
+  }
+  /** The look band [x0, x1] (screen u) of look phase i (0: look1, 1: look2), from params.bandX (fractions of w). */
+  function foxBand(P, i, w) {
+    const bands = Array.isArray(P.bandX) ? P.bandX : [[0.40, 0.56], [0.48, 0.64]];
+    const bd = Array.isArray(bands[i]) ? bands[i] : (i ? [0.48, 0.64] : [0.40, 0.56]);
+    return [N(bd[0], 0.45) * w, N(bd[1], 0.6) * w];
   }
   function foxPhase(e, world, phase) {
     const m = e.mem;
@@ -1406,12 +1439,26 @@ window.G = window.G || {};
       let anim = 'run';
       switch (m.phase) {
         case 'enter': {
-          // while it is still behind or beside the runner it keeps to the lane farthest from the runner's y
-          if (e.x < r.x + 60) m.laneY = farLane(world, r.y);
           const weave = N(P.weaveAmp, 60) * 0.5 * Math.sin(m.ph + TAU * N(P.weaveHz, 0.9) * m.t);
-          e.vx = foxGround(N(P.enterSpeed, 340), world);
+          const b1 = foxBand(P, 0, w);
+          if (m.fromBehind == null) m.fromBehind = e.x < b1[0];
+          if (m.fromBehind) {
+            // legacy path (a fox placed behind the band): sprints forward past the runner as before
+            if (e.x < r.x + 60) m.laneY = farLane(world, r.y);
+            e.vx = foxGround(N(P.enterSpeed, 340), world);
+            e.vy = laneSteer(m.laneY + weave, 6);
+            if (e.x >= N(P.look1X, 0.5) * w) foxPhase(e, world, 'look1');
+            break;
+          }
+          // PLAYTEST1 §1.7: from up the road it runs back toward the band, keeping to the lane farthest from the runner while it
+          // is still far off, and eases in over the last enterDecel.within u (speed (x - (band edge - 30)) x rate, capped)
+          if (e.x > b1[1] + 120) m.laneY = farLane(world, r.y);
+          const HR = dget('HEART_RUNNER', null) || EMPTY, dec = HR.enterDecel || EMPTY;
+          const vmax = Math.max(40, N(HR.enterApproach, 260)), within = Math.max(1, N(dec.within, 80)), rate = Math.max(0.5, N(dec.rate, 4));
+          const v = e.x - b1[1] > within ? vmax : Math.max(vmax * 0.35, Math.min(vmax, (e.x - (b1[1] - 30)) * rate));
+          e.vx = -v;
           e.vy = laneSteer(m.laneY + weave, 6);
-          if (e.x >= N(P.look1X, 0.5) * w) foxPhase(e, world, 'look1');
+          if (e.x <= b1[1]) { m.enterSec = m.phaseT; foxPhase(e, world, 'look1'); }
           break;
         }
         case 'look1':
@@ -1450,7 +1497,11 @@ window.G = window.G || {};
           const landed = Math.abs(dx) < 14 && Math.abs(clampRoadY(world, m.laneY, 14) - e.y) < 10;
           if (landed) m.glanceT = N(m.glanceT, 0) + dt;
           anim = landed && m.glanceT > 0.04 && m.glanceT < 0.04 + N(P.glanceSec, 0.22) ? 'look' : 'run';
-          if (m.phaseT >= N(two ? look[1] : look[0], 0.45) * N(m.lookK, 1)) { m.dartT = 0; foxPhase(e, world, two ? 'escape' : 'dash'); }
+          // PLAYTEST1 §1.7: the walk back down the road is in reach too, so its time past the old sprint's (~0.5 s) comes off the
+          // first dodge (catchability unchanged, §4.8 asserts), never below 30 % of it
+          let lookDur = N(two ? look[1] : look[0], 0.45) * N(m.lookK, 1);
+          if (!two) lookDur = Math.max(lookDur * 0.3, lookDur - Math.max(0, N(m.enterSec, 0) - FOX_ENTER_REF));
+          if (m.phaseT >= lookDur) { m.dartT = 0; foxPhase(e, world, two ? 'escape' : 'dash'); }
           break;
         }
         case 'dash': {
@@ -1469,7 +1520,11 @@ window.G = window.G || {};
         }
       }
       e.kx = 0; e.ky = 0;                       // mass 1: never knocked about
-      e.facing = 1;
+      // PLAYTEST1 §1.7: it faces the camera while it comes back down the road (enter) and on its glance-backs, and shows its back
+      // on the dash and the escape (art reads s.view from core; e.foxView is the hint, facing follows it for older readers)
+      const front = (m.phase === 'enter' && !m.fromBehind) || anim === 'look';
+      e.foxView = front ? 'front' : 'back';
+      e.facing = front ? -1 : 1;
       setAnim(e, m.hurtT > 0 ? 'hurt' : anim);
     },
   };
@@ -2781,7 +2836,10 @@ window.G = window.G || {};
         if (!run.edgeShown && run.t >= run.pre) {
           run.edgeShown = true;
           const L = lanes(world);
-          for (let i = 0; i < 3; i++) bInfo(b, world, run, { shape: 'edge', x: 8, y: L[i], dir: 1, delay: run.T - run.pre, side: 'behind' });
+          // PLAYTEST1 §1.3/§1.4: the pack comes from AHEAD: a spawn point marker per lane up the road (x = VW + 100)
+          const w = VW(world);
+          const mx = w + N(dget('SPAWN.approach.summonMarkerDx', 100), 100);
+          for (let i = 0; i < 3; i++) bInfo(b, world, run, { shape: 'spawn', x: mx, y: L[i], r: 26, dir: -1, delay: run.T - run.pre, side: 'ahead' });
         }
         if (opt.during) opt.during(b, run, dt, world);
         run.tel = 0;
@@ -2790,7 +2848,7 @@ window.G = window.G || {};
           run.spawned = true;
           for (let i = 0; i < run.n; i++) {
             if (typeof world.spawnEnemy === 'function') {
-              try { world.spawnEnemy(opt.enemy || run.a.summon, -40 - i * 34, run.ys[i], { side: 'behind', summonedBy: b.id, noBudget: true }); } catch (err) { /* ignore */ }
+              try { world.spawnEnemy(opt.enemy || run.a.summon, VW(world) + N(dget('SPAWN.approach.summonSpawnDx', 220), 220) + i * N(dget('SPAWN.approach.summonGap', 34), 34), run.ys[i], { side: 'ahead', summonedBy: b.id, noBudget: true }); } catch (err) { /* ignore */ }
             }
           }
         }

@@ -7003,6 +7003,7 @@ window.G = window.G || {};
   // once (width = height = 0). The current scale's sprites stay; anything else is rebuilt on its next draw.
   function freeCv(c) { if (c && c.width) { c.width = 0; c.height = 0; } }
   function trimFxCaches() {
+    dropCutFace();
     for (const k in SPR) {
       const e = SPR[k];
       if (!e) continue;
@@ -7031,6 +7032,292 @@ window.G = window.G || {};
     for (const e of RAYS.values()) if (e) freeCv(e.c);
     RAYS.clear();
   }
+  // ================================================================ PLAYTEST1 §5.2, §6.3: the ultimate cut-in, its scene
+  // bursts and the aim reticle. None of them allocates per frame after the first (the face close-up is rendered once per
+  // runner and size into one offscreen canvas, kept only while the sequence plays; fonts and label fits are cached).
+  function ultCut() { return (G.DATA && G.DATA.ULT_ANIM && G.DATA.ULT_ANIM.cutIn) || EMPTY; }
+  function ultSec() { return num(G.DATA && G.DATA.ULT_ANIM && G.DATA.ULT_ANIM.sec, 0.7); }
+  // ease-out-back with an overshoot of `os` (0.06 = 6%)
+  function eBack(t, os) {
+    const c1 = 1.70158 * (os / 0.1), c3 = c1 + 1, u = t - 1;
+    return 1 + c3 * u * u * u + c1 * u * u;
+  }
+  function eIn2(t) { return t * t; }
+  const CUT = { key: '', cv: null, nameKey: '', font: '', fontPx: 0, faceKey: '', drawn: 0 };
+  function cutFace(o, d, scale) {
+    const id = String(o.runnerId || '');
+    const px = Math.max(8, Math.round(d * scale));
+    const key = id + '@' + px;
+    if (CUT.faceKey === key && CUT.cv) return CUT.cv;
+    if (!CUT.cv) CUT.cv = mk(px, px);
+    if (!CUT.cv) return null;
+    if (CUT.cv.width !== px || CUT.cv.height !== px) { CUT.cv.width = px; CUT.cv.height = px; }
+    const g = CUT.cv.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, px, px);
+    g.setTransform(px / d, 0, 0, px / d, 0, 0);
+    try {
+      if (typeof o.face === 'function') o.face(g, d, d);
+      else if (G.ART && typeof G.ART.drawFaceCloseup === 'function') G.ART.drawFaceCloseup(g, id, d, d, { expr: 'shout' });
+      else throw new Error('no face');
+    } catch (e) {
+      g.setTransform(px / d, 0, 0, px / d, 0, 0);
+      g.fillStyle = o.color2 || '#3A2A4A'; g.fillRect(0, 0, d, d);
+      g.fillStyle = WHITE; g.font = '900 ' + Math.round(d * 0.5) + 'px "Trebuchet MS", Arial, sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText((id[0] || '?').toUpperCase(), d / 2, d / 2);
+    }
+    CUT.faceKey = key;
+    return CUT.cv;
+  }
+  function dropCutFace() { if (CUT.cv) freeCv(CUT.cv); CUT.cv = null; CUT.faceKey = ''; }
+  // the band's x offset (CSS px; + = to the right) and its alpha at u (0..1 of the sequence)
+  function cutSlide(u, W, C, reduced) {
+    const uIn = num(C.in, 0.14), uOut = num(C.out, 0.64), uGone = num(C.gone, 0.86);
+    const span = W * 1.45;
+    if (reduced) {
+      const f = num(C.reducedFadeSec, 0.12) / ultSec();
+      return [0, clamp01(Math.min(u / f, (uGone - u) / f))];
+    }
+    if (u < uIn) return [span * (1 - eBack(clamp01(u / uIn), num(C.overshoot, 0.06))), 1];
+    if (u < uOut) return [0, 1];
+    return [-span * eIn2(clamp01((u - uOut) / Math.max(0.01, uGone - uOut))), 1];
+  }
+  /** G.ART.drawUltCutIn(ctx, W, H, u, o): the ultimate's banner in screen space (CSS px; core draws it over the scene, under
+   *  the HUD). u = seq t / T. o = {runnerId, name, color, color2, reduced, face(ctx, w, h)}. */
+  function drawUltCutIn(ctx, W, H, u, o) {
+    if (!ctx || !(W > 0) || !(H > 0)) return;
+    o = o || EMPTY;
+    u = num(u, 0);
+    const C = ultCut();
+    const uGone = num(C.gone, 0.86);
+    if (u >= uGone || u < 0) { if (u >= uGone) dropCutFace(); return; }
+    const reduced = !!o.reduced;
+    const sl = cutSlide(u, W, C, reduced);
+    if (sl[1] <= 0.003) return;
+    const by = C.bandY || [0.2, 0.36];
+    const y0 = H * num(by[0], 0.2), y1 = H * num(by[1], 0.36);
+    const bh = y1 - y0, yc = (y0 + y1) / 2;
+    const tilt = num(C.tiltDeg, -8) * PI / 180;
+    const L = W * 1.6 + bh * 2;
+    const col = typeof o.color === 'string' ? o.color : '#E8453C';
+    const col2 = typeof o.color2 === 'string' ? o.color2 : '#7A1E28';
+    const inkW = num(C.inkPx, 4);
+    const ga = ctx.globalAlpha;
+    ctx.save();
+    ctx.globalAlpha = ga * sl[1];
+    ctx.translate(W / 2 + sl[0], yc);
+    ctx.rotate(tilt);
+    // the band, its darker inner stripe and the ink edges
+    ctx.fillStyle = col; ctx.fillRect(-L / 2, -bh / 2, L, bh);
+    ctx.fillStyle = col2; ctx.fillRect(-L / 2, -bh * 0.2, L, bh * 0.4);
+    ctx.fillStyle = INK; ctx.fillRect(-L / 2, -bh / 2 - inkW, L, inkW); ctx.fillRect(-L / 2, bh / 2, L, inkW);
+    // speed lines streaming left inside it
+    const n = num(C.speedLines, 12);
+    const tt = u * ultSec();
+    ctx.strokeStyle = WHITE; ctx.lineCap = 'round';
+    ctx.globalAlpha = ga * sl[1] * 0.5;
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const yy = -bh / 2 + bh * (0.08 + 0.84 * hashi(i * 7919 + 13));
+      const len = W * (0.12 + 0.18 * hashi(i * 131 + 7));
+      let x = (hashi(i * 31 + 3) * L - tt * W * (1.6 + hashi(i * 17) * 1.2)) % L;
+      if (x < 0) x += L;
+      x -= L / 2;
+      ctx.moveTo(x, yy); ctx.lineTo(x + len, yy);
+    }
+    ctx.lineWidth = Math.max(1.5, bh * 0.025); ctx.stroke();
+    ctx.globalAlpha = ga * sl[1];
+    // the face window at the band's left third, popping 0.85 -> 1.05 -> 1.0
+    const fp = C.facePop || [0.85, 1.05, 1.0], fu = C.facePopU || [0.05, 0.25];
+    let pop = num(fp[2], 1);
+    if (!reduced) {
+      const q = clamp01((u - num(fu[0], 0.05)) / Math.max(0.01, num(fu[1], 0.25) - num(fu[0], 0.05)));
+      pop = q < 0.6 ? lerp(num(fp[0], 0.85), num(fp[1], 1.05), eOut(q / 0.6)) : lerp(num(fp[1], 1.05), num(fp[2], 1), (q - 0.6) / 0.4);
+    }
+    const d = Math.min(bh * num(C.faceMult, 1.25), W * 0.4);
+    const fx = -W * 0.5 + d * 0.56 + 10, fy = 0;
+    const m = ctx.getTransform ? ctx.getTransform() : null;
+    const scale = m ? Math.hypot(m.a, m.b) : 1;
+    const face = cutFace(o, d, scale);
+    ctx.save();
+    ctx.translate(fx, fy); ctx.rotate(-tilt * 0.5); ctx.scale(pop, pop);
+    const r = d / 2, rr = d * 0.22;
+    const win = () => {   // a rounded square window ("circle-ish")
+      ctx.beginPath();
+      ctx.moveTo(-r + rr, -r); ctx.lineTo(r - rr, -r); ctx.quadraticCurveTo(r, -r, r, -r + rr); ctx.lineTo(r, r - rr);
+      ctx.quadraticCurveTo(r, r, r - rr, r); ctx.lineTo(-r + rr, r); ctx.quadraticCurveTo(-r, r, -r, r - rr); ctx.lineTo(-r, -r + rr);
+      ctx.quadraticCurveTo(-r, -r, -r + rr, -r); ctx.closePath();
+    };
+    win(); ctx.fillStyle = col2; ctx.fill();
+    if (face) { ctx.save(); win(); ctx.clip(); ctx.drawImage(face, -r, -r, d, d); ctx.restore(); }
+    win(); ctx.lineWidth = inkW * 1.25; ctx.strokeStyle = INK; ctx.lineJoin = 'round'; ctx.stroke();
+    ctx.restore();
+    // the ultimate's name on the right two-thirds, ink-stroked
+    const name = String(o.name || '');
+    if (name) {
+      const fr = C.nameFontPx || [26, 34];
+      const left = fx + d * 0.56 + 10, right = W * 0.5 - 12;
+      const maxW = Math.max(60, right - left);
+      const nk = name + '|' + Math.round(W) + '|' + Math.round(bh);
+      if (CUT.nameKey !== nk) {
+        let px = clamp(Math.round(bh * 0.36), num(fr[0], 26), num(fr[1], 34));
+        const fontOf = (p) => '900 ' + p + 'px "Trebuchet MS", "Arial Rounded MT Bold", Arial, sans-serif';
+        ctx.font = fontOf(px);
+        try { ctx.letterSpacing = num(C.letterSpacingEm, 0.06) + 'em'; } catch (e) { /* older canvas: no letter spacing */ }
+        const w0 = ctx.measureText(name).width;
+        if (w0 > maxW) px = Math.max(14, Math.floor(px * maxW / w0));
+        CUT.font = fontOf(px); CUT.fontPx = px; CUT.nameKey = nk;
+      }
+      ctx.font = CUT.font;
+      try { ctx.letterSpacing = num(C.letterSpacingEm, 0.06) + 'em'; } catch (e) { /* older canvas */ }
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const tx = (left + right) / 2, ty = -bh * 0.02;
+      ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(4, CUT.fontPx * 0.22); ctx.strokeStyle = INK;
+      ctx.strokeText(name, tx, ty);
+      ctx.fillStyle = WHITE; ctx.fillText(name, tx, ty);
+      try { ctx.letterSpacing = '0px'; } catch (e) { /* older canvas */ }
+    }
+    ctx.restore();
+    ctx.globalAlpha = ga;
+    CUT.drawn++;
+  }
+
+  // the scene effects at the runner (world units at the ground point; core scales by k): 14 rays behind the runner growing
+  // 0 -> 1 over the wind-up and flashing at release ('ult_burst'), and the release ring r 0 -> 140 u ('ult_release')
+  const UB = { cols: new Map() };
+  function lightOf(col) { let c = UB.cols.get(col); if (!c) { if (UB.cols.size > 40) UB.cols.clear(); const q = hexRgb(col); c = 'rgb(' + Math.min(255, q[0] + 90) + ',' + Math.min(255, q[1] + 90) + ',' + Math.min(255, q[2] + 90) + ')'; UB.cols.set(col, c); } return c; }
+  FX.ult_burst = function (ctx, x, y, s, p, sd) {
+    if (s.reduced) return;
+    const B = (G.DATA && G.DATA.ULT_ANIM && G.DATA.ULT_ANIM.burst) || EMPTY;
+    const n = num(B.rays, 14);
+    const rel = clamp(num(s.release, 1), 0.2, 1);   // the fraction of the effect's life at which the ultimate releases
+    const g = clamp01(p / rel);
+    const after = p > rel ? clamp01((p - rel) / Math.max(0.05, 1 - rel)) : 0;
+    const flash = g > 0.86 ? (g - 0.86) / 0.14 : 0;
+    const R = num(s.r, 170) * (0.15 + 0.85 * eOut3(g)) * (1 + after * 0.25);
+    const cy = y - num(s.lift, 52);
+    const col = typeof s.color === 'string' ? s.color : '#FFC83D';
+    const ga = ctx.globalAlpha;
+    const a = (0.35 + 0.35 * g) * (1 - after);
+    if (a <= 0.003) return;
+    const spin = p * 0.9 + sd * 0.01;
+    for (let pass = 0; pass < 2; pass++) {
+      ctx.globalAlpha = ga * a * (pass ? 0.9 : 0.75);
+      ctx.fillStyle = pass ? lightOf(col) : col;
+      ctx.beginPath();
+      for (let i = pass; i < n; i += 2) {
+        const an = spin + i * TAU / n, w = TAU / n * 0.32, L = R * (0.85 + 0.3 * rnd(sd, i));
+        ctx.moveTo(x, cy); ctx.lineTo(x + Math.cos(an - w) * L, cy + Math.sin(an - w) * L * 0.9); ctx.lineTo(x + Math.cos(an + w) * L, cy + Math.sin(an + w) * L * 0.9); ctx.closePath();
+      }
+      ctx.fill();
+    }
+    ctx.globalAlpha = ga * a * 0.8; blit(ctx, blobS(col), x, cy, R * 0.55 * (1 + flash * 0.4));
+    if (flash > 0 || (after > 0 && after < 0.4)) {
+      const f = flash > 0 ? flash : 1 - after / 0.4;
+      ctx.globalAlpha = ga * f * 0.9; blit(ctx, blobS('#FFFFFF'), x, cy, R * 0.45);
+    }
+    ctx.globalAlpha = ga;
+  };
+  FX.ult_release = function (ctx, x, y, s, p, sd) {
+    const RG = (G.DATA && G.DATA.ULT_ANIM && G.DATA.ULT_ANIM.ring) || EMPTY;
+    const col = typeof s.color === 'string' ? s.color : '#FFC83D';
+    const r = num(s.r, num(RG.r, 140)) * eOut3(p);
+    const a = 1 - p;
+    if (a <= 0.003) return;
+    const ga = ctx.globalAlpha;
+    if (!s.reduced && p < 0.35) { ctx.globalAlpha = ga * (1 - p / 0.35) * 0.5; blit(ctx, blobS('#FFFFFF'), x, y - 46, 60 + p * 90); }
+    // a flat ring on the ground (ink, colour, white core) plus a fainter upright ring around the body
+    ctx.lineJoin = 'round';
+    for (let pass = 0; pass < 3; pass++) {
+      ctx.globalAlpha = ga * a * (pass === 0 ? 0.8 : 1);
+      ctx.strokeStyle = pass === 0 ? INK : pass === 1 ? col : WHITE;
+      ctx.lineWidth = (pass === 0 ? 11 : pass === 1 ? 7 : 2.5) * (1 - p * 0.5);
+      ctx.beginPath(); ctx.ellipse(x, y, Math.max(0.1, r), Math.max(0.1, r * 0.34), 0, 0, TAU); ctx.stroke();
+    }
+    if (!s.reduced) {
+      ctx.globalAlpha = ga * a * 0.45; ctx.strokeStyle = col; ctx.lineWidth = 5 * (1 - p);
+      ctx.beginPath(); ctx.ellipse(x, y - 50, Math.max(0.1, r * 0.7), Math.max(0.1, r * 0.7), 0, 0, TAU); ctx.stroke();
+    }
+    ctx.globalAlpha = ga;
+  };
+
+  /** G.ART.drawAimReticle(ctx, o): the hold-to-aim line and end ring in screen space (CSS px), drawn by core after the ground
+   *  pass and before the entities. o = {pts: [[sx, sy] x N] from the runner out, end: {cx, cy, rx, ry}, lock: bool, color, t, alpha}. */
+  const AIM = { lock: false, lockT: -1, lastT: 0, dash: [12, 7], none: [], drawn: 0 };
+  function drawAimReticle(ctx, o) {
+    if (!ctx || !o) return;
+    const pts = o.pts;
+    const alpha = clamp01(num(o.alpha, 1));
+    if (alpha <= 0.003) return;
+    const t = num(o.t, 0);
+    const lock = !!o.lock;
+    if (lock && !AIM.lock) AIM.lockT = t;
+    if (t < AIM.lastT - 0.5) AIM.lockT = lock ? t : -1;   // the clock went back (a new run): restart the lock tween
+    AIM.lock = lock; AIM.lastT = t;
+    const col = lock ? '#FFC83D' : (typeof o.color === 'string' ? o.color : '#FF7A2E');
+    const ga = ctx.globalAlpha;
+    ctx.save();
+    ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
+    // the dashed line: ink edge, white body, orange core; dashes flow outward at 120 px/s; alpha 0.9 -> 0.5 along it
+    if (pts && pts.length >= 2) {
+      const N = pts.length;
+      let total = 0;
+      for (let i = 1; i < N; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      const flow = (t * 120) % 14;
+      ctx.setLineDash(AIM.dash);
+      for (let pass = 0; pass < 3; pass++) {
+        ctx.strokeStyle = pass === 0 ? INK : pass === 1 ? WHITE : col;
+        ctx.lineWidth = pass === 0 ? 9 : pass === 1 ? 6 : 3.2;   // fixer: thicker, reads on a phone
+        let acc = 0;
+        for (let i = 1; i < N; i++) {
+          const ax = pts[i - 1][0], ay = pts[i - 1][1], bx = pts[i][0], by = pts[i][1];
+          const len = Math.hypot(bx - ax, by - ay);
+          const f = total > 0 ? (acc + len * 0.5) / total : 0;
+          ctx.globalAlpha = ga * alpha * (pass === 0 ? 0.9 : 1) * (1 - 0.25 * f);
+          ctx.lineDashOffset = -flow + acc;   // continuous dashes across the segments
+          ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+          acc += len;
+        }
+      }
+      ctx.setLineDash(AIM.none);
+    }
+    // the end ring with 4 ticks; on a lock it is gold and the ticks swing 45 degrees and point inward over 0.1 s
+    const e = o.end;
+    if (e && e.rx > 0 && e.ry > 0) {
+      const k = lock ? clamp01((t - AIM.lockT) / 0.1) : 0;
+      const kk = eOut(k);
+      const cx = e.cx, cy = e.cy, rx = e.rx, ry = e.ry;
+      ctx.globalAlpha = ga * alpha * 0.18; ctx.fillStyle = col;
+      ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, TAU); ctx.fill();
+      for (let pass = 0; pass < 2; pass++) {
+        ctx.globalAlpha = ga * alpha * 0.95;
+        ctx.strokeStyle = pass ? col : INK; ctx.lineWidth = pass ? 2.6 : 5.2;
+        ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, TAU); ctx.stroke();
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        for (let i = 0; i < 4; i++) {
+          const an = PI / 4 + i * PI / 2 - kk * PI / 4;
+          const c = Math.cos(an), sn = Math.sin(an);
+          const o1 = lerp(1.05, 0.55, kk), o2 = lerp(1.45, 0.95, kk);
+          ctx.moveTo(cx + c * rx * o1, cy + sn * ry * o1); ctx.lineTo(cx + c * rx * o2, cy + sn * ry * o2);
+        }
+        ctx.stroke();
+        ctx.lineCap = 'butt';
+      }
+    }
+    ctx.restore();
+    ctx.globalAlpha = ga;
+    if (!o.over) AIM.drawn++;   // verify6: the over-the-crowd second pass is not a new reticle draw
+  }
+  ART.drawUltCutIn = function (ctx, W, H, u, o) {
+    if (!ctx) return;
+    const ga = ctx.globalAlpha;
+    ctx.save();
+    try { drawUltCutIn(ctx, W, H, u, o); } catch (e) { warnOnce('drawUltCutIn', e); }
+    ctx.restore();
+    ctx.globalAlpha = ga;
+  };
+  ART.drawAimReticle = function (ctx, o) { try { drawAimReticle(ctx, o); } catch (e) { warnOnce('drawAimReticle', e); } };
+  ART._pt1FxStats = () => ({ cutInDrawn: CUT.drawn, aimDrawn: AIM.drawn, faceCached: !!CUT.cv, faceKey: CUT.faceKey });
   ART.initFx = initFx;
   ART.trimFxCaches = trimFxCaches;
   ART.drawProjectile = drawProjectile;

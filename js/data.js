@@ -68,10 +68,10 @@ window.G = window.G || {};
   /* RESTYLE §1.1: the third-person chase camera (js/cam.js, G.CAM, reads these). World units unless stated. */
   const CAMERA = {
     back: 260,            // world units from the camera's depth anchor to the runner (z of the runner when anchored)
-    height: 140,          // camera height above the ground (world units)
+    height: 165,          // camera height above the ground (world units). PLAYTEST1 §1.2: was 140; higher so the road ahead (where the horde now comes from) gets more screen
     latMul: 1.15,         // lateral widening (world y -> screen x)
     aheadStretch: 0.85,   // world x ahead of the anchor -> depth (1 = true depth)
-    rearCompress: 0.55,   // world x behind the anchor -> depth (squashes the pursuer zone)
+    rearCompress: 0.55,   // world x behind the anchor -> depth (squashes the zone behind the runner; PLAYTEST1: only passed enemies go there)
     zMinFrac: 0.45,       // nearest drawable depth = back x 0.45 (117); anchor - 260 maps to zMin
     fadeLen: 40,          // raw z in [zMin - fadeLen, zMin] fades vis to 0; below that, culled -> rear chevron
     far: 2400,            // z beyond this: vis = 0
@@ -80,7 +80,7 @@ window.G = window.G || {};
     latFollow: 0.35,      // camY = lerp(405, runner.y, 0.35)
     latRate: 3,           // 1/s exponential smoothing of camY
     laneCentre: 405,
-    runnerYFrac: { portrait: 0.60, landscape: 0.64 },   // screen y of the runner's feet (ground point) as a fraction of H
+    runnerYFrac: { portrait: 0.68, landscape: 0.70 },   // screen y of the runner's feet (ground point) as a fraction of H (PLAYTEST1 §1.2: was 0.60 / 0.64)
     roadFillW: { portrait: 0.48, landscape: 0.30 },     // road half-width at the runner's depth as a fraction of W
     runnerMaxFracH: 0.0025,                             // f <= H x 0.0025 x back
     horizonClamp: [0.18, 0.50],                         // horizon y as a fraction of H
@@ -89,7 +89,7 @@ window.G = window.G || {};
     bossHudGapPx: 10,     // core lowers the boost so the boss's head stays this far under the top HUD band...
     bossBoostMin: 1.3,    // ...but never below this (short landscape screens)
     zoomSpring: { k: 180, d: 27 },   // critically damped zoom punch spring; Z is also clamped >= 1
-    spawnFadeSec: 0.35,   // a new enemy's vis ramps 0 -> 1 over its first 0.35 s
+    spawnFadeSec: 0.35,   // a new enemy's vis ramps 0 -> 1 over its first 0.35 s (PLAYTEST1: director spawns use SPAWN.approach.fadeInSec instead)
     shotFadeBand: 100,    // player shots fade out over the last 100 world x before core culls them at vw + 300
     bossIntroPush: 600,   // boss intro: drawn this many world x farther out, lerped to 0 over 1 s (visual only)
     overscan: 16,         // CSS px: sky and ground are drawn this far past every edge and never shaken
@@ -98,8 +98,11 @@ window.G = window.G || {};
     shadowAltMin: 4,      // anything with alt > 4 gets a ground shadow at project(x, lat, 0)
     shadowAlpha: 0.28, shadowRadiusMul: 1.1,            // contact shadows: ink ellipse groundEllipse(x, y, radius x 1.1)
     cullMarginPx: 220,    // DRAW items with sx < -220 or sx > W + 220 are culled
-    rearKCap: { portrait: 1.2 },    // portrait: a non-boss enemy behind the runner draws at most 1.2 x the runner's k
-    rearAlpha: 0.55,      // a pursuer overlapping the runner draws at this alpha (outline at full alpha)
+    rearKCap: { portrait: 1.2 },    // portrait: a non-boss enemy behind the runner draws at most 1.2 x the runner's k (PLAYTEST1: only passed enemies)
+    rearAlpha: 0.55,      // an enemy behind the runner overlapping it draws at this alpha (outline at full alpha; PLAYTEST1: only passed enemies)
+    // PLAYTEST1 §1.9: core's drawn view for a non-boss enemy, with per-enemy hysteresis. 'front' when e.x >= runner.x - 10, unless
+    // it has moved away (vx > +awayVx) for >= holdSec; 'back' when e.passed or moving away for >= holdSec.
+    enemyView: { awayVx: 60, holdSec: 0.25, frontFromDx: -10 },
     chevron: { max: 3, mergePx: 60, hz: 4, yFrac: { portrait: 0.62, landscape: 0.66 }, edgePx: 40 },
     tgSubdiv: 6,          // G.CAM.tgShape: every world polygon edge is split into 6 segments
     coneSteps: 12,        // G.CAM.tgShape: cone arc steps
@@ -178,7 +181,7 @@ window.G = window.G || {};
     random: { range: 520 },
     strongest: { range: 0 },        // 0 = anywhere on screen
     ahead: { range: 560 },
-    behind: { range: 560 },
+    behind: { range: 560 },        // PLAYTEST1 §1.6: kept as a key; no weapon uses it any more (the horde comes from ahead)
     self: { range: 0 },
     holdWhenNoTarget: true,         // a targeted weapon's timer holds at 0 until a target appears
   };
@@ -245,11 +248,16 @@ window.G = window.G || {};
   /** Enemy damage scale Dm(D) = min(3.5, 1 + 0.02D). Balance pass: the slope was 0.10, but the runner's max HP does
    *  not grow with D, so road hits outgrew every runner by leg 3 (DESIGN §15.2, §18). Bosses get their own per-leg
    *  multiplier on top (bossDamageMult, BOSS_FAIR). */
-  function Dm(Dkm) { const d = Math.max(0, num(Dkm, 0)); return Math.min(3.5, 1 + 0.02 * d); }
+  // Fixer (verify6): x 1.25, as enemies now come from ahead and more are killed before they touch the runner; this brings
+  //  the road damage and the boss-2/3 win rates back toward the pre-PLAYTEST1 gate (polish_balance_sim, 24 seeds).
+  const ENEMY_DMG_MULT = 1.25;
+  function Dm(Dkm) { const d = Math.max(0, num(Dkm, 0)); return ENEMY_DMG_MULT * Math.min(3.5, 1 + 0.02 * d); }
   /** Enemy speed scale Sp(D). */
   function Sp(Dkm) { const d = Math.max(0, num(Dkm, 0)); return Math.min(1.4, 1 + 0.02 * d); }
   /** Drachma value scale, 1 + 0.1D (was 0.2D until the run-10 economy pass, DESIGN §11.7). */
-  function coinScale(Dkm) { return 1 + 0.1 * Math.max(0, num(Dkm, 0)); }
+  //  PLAYTEST1 §1.10 (integrator): x 0.82, as more of the drops ahead are now picked up.
+  //  Fixer (verify6): x 0.80, as runs now last longer (econ assert 7: 3 x trainCostTotal / income >= 6).
+  function coinScale(Dkm) { return 0.80 * (1 + 0.1 * Math.max(0, num(Dkm, 0))); }
   /** XP value scale, 1 + 0.1D. */
   //  Balance pass: 1 + 0.16D (was 0.1D), so the thinner horde of the lower budget slope still pays the same XP.
   function xpScale(Dkm) { return 1 + 0.16 * Math.max(0, num(Dkm, 0)); }
@@ -940,7 +948,7 @@ window.G = window.G || {};
     labrys_bonk: { id: 'labrys_bonk', runner: 'penthesilea', name: 'A Fair Duel', desc: '"A fair duel!" She bonks the liberator with the flat of the labrys and they spin away into the sky like a pinwheel.', leaves: 'none' },
     thread_door: { id: 'thread_door', runner: 'ariadne', name: 'Follow the Thread', desc: 'She hands the liberator the end of the thread: "Follow it out." They follow it in loops into a labyrinth door on the verge, which shuts with a plink.', leaves: 'none' },
     jar_fwoop: { id: 'jar_fwoop', runner: 'pandora', name: 'What\u2019s Inside', desc: '"Want to see what\u2019s inside?" She opens the jar; the liberator is sucked in with a fwoop, the lid clamps shut, and the jar burps out a star.', leaves: 'none' },
-    dont_look_back: { id: 'dont_look_back', runner: 'orpheus', name: "Don't Look Back", desc: 'He strums a soft chord and murmurs "Behind you." The liberator turns to look, fades to translucent grey and sinks gently into the sand.', leaves: 'none' },
+    dont_look_back: { id: 'dont_look_back', runner: 'orpheus', name: "Don't Look Back", desc: 'He strums a soft chord and murmurs "Behind you." The liberator turns to look, fades to translucent grey and sinks gently into the sand.', leaves: 'none' },   // PLAYTEST1: "Behind you" kept on purpose (Orpheus' trick line, not an enemy side)
   };
 
   const RUNNERS = {
@@ -1590,17 +1598,17 @@ window.G = window.G || {};
         stats: {}, params: { moonEvery: 5, moonArrows: 7, moonMult: 3, moonSpread: 42 } } },
     { id: 'boar_tusk_spear', name: 'Boar-Tusk Spear', owner: 'atalanta', slot: 'B', archetype: 'straight', targeting: 'ahead',
       desc: 'A boar-tusk spear thrown ahead; it flies 350 u through everything, then drops.',
-      notes: 'behind 1 = a second spear is thrown behind (toward the left).',
+      notes: 'behind 1 = a second spear is thrown (PLAYTEST1 \u00a71.6: at the second-nearest enemy ahead, or +25\u00b0 from the first; the param name is kept for saves).',
       base: { damage: 30, cooldown: 2.6, speed: 950, pierce: PIERCE_ALL, radius: 8, count: 1, range: 350, behind: 0 },
       ups: [
         { text: '+10 damage', set: { damage: 40 } },
-        { text: 'Also thrown behind', set: { behind: 1 } },
+        { text: 'A second throw', set: { behind: 1 } },
         { text: 'Cooldown \u221220%', set: { cooldown: 2.08 } },
         { text: '+5 damage, knockback 160', set: { damage: 45, knock: 160 } },
       ] },
-    { id: 'golden_apples', name: 'Golden Apples', owner: 'atalanta', slot: 'C', archetype: 'special', targeting: 'behind', areaBoss: true,
-      desc: 'A golden apple rolls back along the road from the runner\u2019s y and bursts on the first enemy it touches (or after 700 u): r 55, slow 50% for 2 s. With a boss ahead within 700 u, it is bowled forward at the boss instead.',
-      notes: 'speed = roll speed leftward. offsetY = the second apple\u2019s offset up or down. coinBonus = extra drachmae dropped by enemies hit. bossApples = how many apples of a throw are bowled forward along the boss\u2019s ground line while a boss is ahead within range (DESIGN \u00a74.3).',
+    { id: 'golden_apples', name: 'Golden Apples', owner: 'atalanta', slot: 'C', archetype: 'special', targeting: 'ahead', areaBoss: true,
+      desc: 'A golden apple rolls up the road from the runner\u2019s y and bursts on the first enemy it touches (or after 700 u): r 55, slow 50% for 2 s. With a boss ahead within 700 u, it is bowled at the boss first.',
+      notes: 'PLAYTEST1 \u00a71.6: every apple rolls forward (+x). speed = roll speed. offsetY = the second apple\u2019s offset up or down. coinBonus = extra drachmae dropped by enemies hit. bossApples = how many apples of a throw are bowled forward along the boss\u2019s ground line while a boss is ahead within range (DESIGN \u00a74.3).',
       base: { damage: 20, cooldown: 3.0, speed: 350, pierce: 0, area: 55, radius: 10, count: 1, range: 700, duration: 2, slow: 0.5, slowSec: 2, offsetY: 45, coinBonus: 0, bossApples: 2 },
       ups: [
         { text: '+1 apple (45 u up or down), damage \u00d70.65', set: { count: 2, damage: 13 } },
@@ -1688,10 +1696,10 @@ window.G = window.G || {};
         { text: 'Cooldown \u221220%', set: { cooldown: 2.8 } },
         { text: 'Charmed enemies deal double damage to their kin', set: { kinMult: 4 } },
       ] },
-    { id: 'loom_threads', name: 'Loom Threads', owner: 'circe', slot: 'C', archetype: 'strip', targeting: 'behind',
-      desc: 'A sticky woven strip (190 \u00d7 40 u) on the road 60 u behind the runner, or across the densest pack within 520 u when no one is behind: 6 dps and slow 50% for 4 s.',
-      notes: 'length \u00d7 width strip fixed to the road (scrolls left). behindOffset = gap behind the runner. stuck = s an entering enemy is held. aimRange = reach of the densest-pack fallback when no pursuer is in the stretch behind (DESIGN \u00a74.5).',
-      base: { dps: 6, tick: 0.5, cooldown: 4.0, speed: 0, pierce: PIERCE_ALL, count: 1, duration: 4, length: 190, width: 40, slow: 0.5, behindOffset: 60, stuck: 0, aimRange: 520 },
+    { id: 'loom_threads', name: 'Loom Threads', owner: 'circe', slot: 'C', archetype: 'strip', targeting: 'ahead',
+      desc: 'A sticky woven strip (190 \u00d7 40 u) on the road 120 u ahead of the runner, or across the densest pack within 520 u when no one is in that stretch: 6 dps and slow 50% for 4 s.',
+      notes: 'length \u00d7 width strip fixed to the road (scrolls left). PLAYTEST1 \u00a71.6: aheadOffset = gap ahead of the runner to the strip\u2019s near end (behindOffset removed). stuck = s an entering enemy is held. aimRange = reach of the densest-pack fallback when no enemy is in the stretch ahead (DESIGN \u00a74.5).',
+      base: { dps: 6, tick: 0.5, cooldown: 4.0, speed: 0, pierce: PIERCE_ALL, count: 1, duration: 4, length: 190, width: 40, slow: 0.5, aheadOffset: 120, stuck: 0, aimRange: 520 },
       ups: [
         { text: '+1 strip (the next-densest pack, or the adjacent lane), dps \u00d70.67', set: { count: 2, dps: 4 } },
         { text: 'Strip damage +25%', set: { dps: 5 } },
@@ -1725,11 +1733,11 @@ window.G = window.G || {};
         stats: {}, params: { flingEvery: 4, flingR: 230, flingSec: 1, flingMult: 1.5 } } },
     { id: 'pelta_rush', name: 'Pelta Rush', owner: 'penthesilea', slot: 'B', archetype: 'boomerang', targeting: 'ahead',
       desc: 'The crescent pelta flies 350 u ahead and returns, stunning for 0.8 s.',
-      notes: 'behind 1 = a second shield is thrown behind. stun in s.',
+      notes: 'behind 1 = a second shield is thrown (PLAYTEST1 \u00a71.6: at the second-nearest enemy ahead, or +25\u00b0 from the first; the param name is kept for saves). stun in s.',
       base: { damage: 22, cooldown: 2.4, speed: 680, pierce: PIERCE_ALL, area: 20, radius: 20, count: 1, range: 350, tick: 0.4, stun: 0.8, behind: 0 },
       ups: [
         { text: '+10 damage', set: { damage: 32 } },
-        { text: 'Also thrown behind, damage \u00d70.8', set: { behind: 1, damage: 26 } },
+        { text: 'A second throw, damage \u00d70.8', set: { behind: 1, damage: 26 } },
         { text: 'Cooldown \u221220%', set: { cooldown: 1.92 } },
         { text: 'Stun 1.4 s', set: { stun: 1.4 } },
       ] },
@@ -1743,8 +1751,8 @@ window.G = window.G || {};
         { text: 'Cooldown \u221220%', set: { cooldown: 5.6 } },
         { text: 'Riders also sweep back right to left, damage \u00d70.62', set: { bothWays: 1, damage: 23 } },
       ] },
-    { id: 'war_cry', name: 'War Cry', owner: 'penthesilea', slot: 'D', archetype: 'cone', targeting: 'behind',
-      desc: 'A 120\u00b0 cone toward the pursuers (or the densest pack in reach when no one is behind) pushes them back 220 u; enemies hit take +20% damage for 3 s.',
+    { id: 'war_cry', name: 'War Cry', owner: 'penthesilea', slot: 'D', archetype: 'cone', targeting: 'ahead',
+      desc: 'A 120\u00b0 cone up the road (or toward the densest pack in reach when no one is ahead) pushes the horde back 220 u; enemies hit take +20% damage for 3 s.',
       notes: 'range/area = cone length; spread = cone angle, degrees; vuln = vulnerability for vulnSec.',
       base: { damage: 15, cooldown: 5.0, speed: 0, pierce: PIERCE_ALL, area: 240, count: 1, duration: 3, range: 240, knock: 220, spread: 120, vuln: 0.2, vulnSec: 3, stun: 0 },
       ups: [
@@ -2184,7 +2192,9 @@ window.G = window.G || {};
   };
 
   const XP = {
-    curve: { a: 4, b: 3.5, c: 0.25 },    // xpToNext(L) = round(a + bL + cL²)
+    // PLAYTEST1 §1.10 (integrator): drops now land ahead and drift into the runner, so about 1.7x the XP is picked up;
+    // the curve is 1.67x (was a 4, b 3.5, c 0.25) so runners reach each boss near the old levels (8 / 12 / 18 / 25)
+    curve: { a: 6.7, b: 5.8, c: 0.42 },    // xpToNext(L) = round(a + bL + cL²)
     shards: {
       small:  { id: 'small',  xp: 1,  color: '#4DA3FF', rim: '#4DA3FF', size: 8 },
       medium: { id: 'medium', xp: 5,  color: '#9CCBFF', rim: '#4DA3FF', size: 11 },
@@ -2203,14 +2213,20 @@ window.G = window.G || {};
    * Fields: hp, speed (u/s), damage (main contact/attack damage, base before Dm(D)), radius (hit),
    * size (drawn height/length, u), coins (drachmae per drop) with coinChance, xp, minDist (m), cost (budget),
    * weight (spawn weight at unlock) and spawn {weight, perKm, limit} (limit = floor if perKm < 0, else cap),
-   * pack (members per spawn), side ('behind' | 'ahead' | 'sky_ahead' | 'sky_behind'), flying, mass
+   * pack (members per spawn), side ('ahead' | 'sky_ahead'; PLAYTEST1 §1.1: the horde comes from up the road toward the runner. The
+   * 'behind' / 'sky_behind' code paths stay for a possible telegraphed flanker, but no data uses them), flying, mass
    * (knockback × (1 − mass)), kind ('regular' | 'elite'), behaviour (FOES_IMPL tag = the id), killerName,
    * shots {sub: hostile projectile kind}, params (behaviour numbers), heavy (cost ≥ 10).
    */
+  /* PLAYTEST1 §1.4 param changes (foes.js reads each with a default equal to these values):
+   * centaur.holdAhead 300 (holdBehind removed: it strafes in front and shoots back down the road); hellhound.lead 210 (trail
+   * removed: the pack paces ahead and lunges back); hydra_spawn.holdAhead 340 (holdBehind removed); bone_chariot.offsetX +90
+   * (was -40: it drives ahead-beside the runner); pegasos passDir -1 (its passes run from ahead toward the camera) and exitSide
+   * 'left' (out past the camera); harpy exitSide 'left' (unchanged). */
   const ENEMY_DEFS = [
     { id: 'spartos', name: 'Spartoi Skeleton', killerName: 'a Spartoi skeleton', kind: 'regular',
       hp: 20, speed: 160, damage: 8, radius: 12, size: 34, coins: 1, coinChance: 0.1, xp: 1,
-      minDist: 0, cost: 1, pack: 4, side: 'behind', flying: false, mass: 0, deathPop: 'bones',
+      minDist: 0, cost: 1, pack: 4, side: 'ahead', flying: false, mass: 0, deathPop: 'bones',
       spawn: { weight: 10, perKm: -0.5, limit: 3 },
       params: { turnRate: 2, bounceBack: 55, aheadChance: 0.2, aheadFromRoadSpeed: 15 },
       colors: { bone: '#D9D2BC', helmet: '#6E5238', shield: '#8A5A2E', eyes: '#5CF2D6' } },
@@ -2222,7 +2238,7 @@ window.G = window.G || {};
       colors: { wings: '#4B3F5C', body: '#8C8794', talons: '#D9B44A', hair: '#1A1A1A', eyes: '#5CF2D6' } },
     { id: 'vrykolakas', name: 'Restless Dead', killerName: 'the Restless Dead', kind: 'regular',
       hp: 6, speed: 200, damage: 5, radius: 10, size: 30, coins: 1, coinChance: 0.4, xp: 1,
-      minDist: 300, cost: 2.5, pack: 5, side: 'behind', flying: false, mass: 0, deathPop: 'dust',
+      minDist: 300, cost: 2.5, pack: 5, side: 'ahead', flying: false, mass: 0, deathPop: 'dust',
       spawn: { weight: 5, perKm: 0, limit: 5 },
       params: { slowSpeed: 80, fastSpeed: 200, gaitSec: 0.5, separation: 18, riseChance: 0.2, riseDelay: 1, riseHpFrac: 0.5, riseOnce: 1, noRiseDamageTypes: ['burn', 'poison'] },
       colors: { skin: '#7A8C6E', cloth: '#B9B29A', eyes: '#5CF2D6', coin: '#FFD54A' } },
@@ -2234,16 +2250,16 @@ window.G = window.G || {};
       colors: { coat: '#C9C3D6', mane: '#6E6488', hooves: '#1A1A1A', horn: '#5CF2D6', eyes: '#5CF2D6' } },
     { id: 'centaur', name: 'Centaur Raider', killerName: 'a centaur raider', kind: 'regular',
       hp: 45, speed: 200, damage: 10, radius: 18, size: 56, coins: 3, coinChance: 1, xp: 5,
-      minDist: 1100, cost: 5, pack: 1, side: 'behind', flying: false, mass: 0.3, deathPop: 'tufts',
+      minDist: 1100, cost: 5, pack: 1, side: 'ahead', flying: false, mass: 0.3, deathPop: 'tufts',
       spawn: { weight: 3, perKm: 0.2, limit: 5 },
       shots: { arrow: 'centaur_arrow' },
-      params: { holdBehind: 215, wobble: 20, shotEvery: 2.2, aimSec: 0.4, arrowSpeed: 510, arrowDamage: 9, arrowR: 5, dodge: 70, dodgeHits: 2, dodgeWindow: 1 },
+      params: { holdAhead: 300, wobble: 20, shotEvery: 2.2, aimSec: 0.4, arrowSpeed: 510, arrowDamage: 9, arrowR: 5, dodge: 70, dodgeHits: 2, dodgeWindow: 1 },
       colors: { horse: '#8C6A4A', ribs: '#D9D2BC', torso: '#7A8C6E', cuirass: '#6E5238', beard: '#1A1A1A', eyes: '#5CF2D6' } },
     { id: 'hellhound', name: 'Hellhound', killerName: 'a hellhound', kind: 'regular',
       hp: 22, speed: 270, damage: 12, radius: 13, size: 40, coins: 1, coinChance: 0.6, xp: 2,
-      minDist: 1400, cost: 4.5, pack: 3, side: 'behind', flying: false, mass: 0.1, deathPop: 'tufts',
+      minDist: 1400, cost: 4.5, pack: 3, side: 'ahead', flying: false, mass: 0.1, deathPop: 'tufts',
       spawn: { weight: 3, perKm: 0.15, limit: 4.5 },
-      params: { trail: 160, lungeEvery: 2.5, crouchSec: 0.45, landR: 22, lungeSpeed: 540, lungeSec: 0.5, lungeDamage: 12 },
+      params: { lead: 210, lungeEvery: 2.5, crouchSec: 0.45, landR: 22, lungeSpeed: 540, lungeSec: 0.5, lungeDamage: 12 },
       colors: { body: '#1E1A22', eyes: '#5CF2D6', collar: '#B8862E' } },
     { id: 'gorgon', name: 'Gorgon Sister', killerName: 'a gorgon sister', kind: 'regular',
       hp: 30, speed: 120, damage: 6, radius: 16, size: 44, coins: 2, coinChance: 1, xp: 3,
@@ -2253,10 +2269,10 @@ window.G = window.G || {};
       colors: { wings: '#B8862E', body: '#3E5A3A', snakes: '#2E4A2A', eyes: '#5CF2D6' } },
     { id: 'pegasos', name: 'Pegasus Rider', killerName: 'a pegasus rider', kind: 'regular',
       hp: 40, speed: 240, damage: 16, radius: 20, size: 64, coins: 3, coinChance: 1, xp: 4,
-      minDist: 900, cost: 4, pack: 1, side: 'sky_behind', flying: true, mass: 0.4, deathPop: 'feathers',
+      minDist: 900, cost: 4, pack: 1, side: 'sky_ahead', flying: true, mass: 0.4, deathPop: 'feathers',
       spawn: { weight: 1.5, perKm: 0.15, limit: 3.5 },
       shots: { lance: 'pegasos_lance' },
-      params: { arcSec: 0.9, overshoot: 40, diveSpeed: 510, diveDamage: 16, lanceDamage: 9, lanceSec: 0.5, lanceSpeed: 400, lancesPerPass: 1, exitSide: 'right' },
+      params: { arcSec: 0.9, overshoot: 40, diveSpeed: 510, diveDamage: 16, lanceDamage: 9, lanceSec: 0.5, lanceSpeed: 400, lancesPerPass: 1, exitSide: 'left', passDir: -1 },
       colors: { coat: '#2A2433', wings: '#3A3050', tips: '#D9D2BC', mane: '#D9D2BC', rider: '#D9D2BC', eyes: '#5CF2D6' } },
     { id: 'stymphalian', name: 'Stymphalian Bird', killerName: 'a Stymphalian bird', kind: 'regular',
       hp: 8, speed: 270, damage: 7, radius: 9, size: 22, coins: 1, coinChance: 0.3, xp: 1,
@@ -2280,22 +2296,22 @@ window.G = window.G || {};
       colors: { bronze: '#4F8A7A', highlight: '#B8862E', slit: '#5CF2D6', vein: '#5CF2D6' } },
     { id: 'bone_chariot', name: 'Bone Cart', killerName: 'a bone cart', kind: 'elite',   // DUEL E8: id kept, shown as the Bone Cart
       hp: 260, speed: 200, damage: 6, radius: 40, size: 110, coins: 15, coinChance: 1, xp: 25,
-      minDist: 7500, cost: 20, pack: 1, side: 'behind', flying: false, mass: 0.8, deathPop: 'bones', heavyElite: true,
+      minDist: 7500, cost: 20, pack: 1, side: 'ahead', flying: false, mass: 0.8, deathPop: 'bones', heavyElite: true,
       spawn: { weight: 0.8, perKm: 0.05, limit: 1.5 },
       shots: { spear: 'bone_chariot_spear' },
       body: { w: 110, h: 50 },
-      params: { offsetY: 60, offsetX: -40, ramEvery: 4, ramSec: 0.8, ramSwerve: 70, ramDamage: 20, spearEvery: 3, spearAim: 0.5, spearSpeed: 560, spearDamage: 10, wheelDamage: 6, wheelTick: 0.5, horde: { id: 'vrykolakas', count: 5 }, maxAlive: 1, maxAliveLate: 2, lateFrom: 10000 },
+      params: { offsetY: 60, offsetX: 90, ramEvery: 4, ramSec: 0.8, ramSwerve: 70, ramDamage: 20, spearEvery: 3, spearAim: 0.5, spearSpeed: 560, spearDamage: 10, wheelDamage: 6, wheelTick: 0.5, horde: { id: 'vrykolakas', count: 5 }, maxAlive: 1, maxAliveLate: 2, lateFrom: 10000 },
       colors: { bone: '#D9D2BC', manes: '#5CF2D6', scythe: '#9AA0A6' } },
     { id: 'hydra_spawn', name: 'Young Hydra', killerName: 'a young hydra', kind: 'elite',
       hp: 240, speed: 190, damage: 20, radius: 40, size: 120, coins: 30, coinChance: 1, xp: 60,
-      minDist: 9500, cost: 30, pack: 1, side: 'behind', flying: false, mass: 0.9, deathPop: 'scales', heavyElite: true,
+      minDist: 9500, cost: 30, pack: 1, side: 'ahead', flying: false, mass: 0.9, deathPop: 'scales', heavyElite: true,
       spawn: { weight: 0.6, perKm: 0.05, limit: 1.5 },
       shots: { burst: 'hydra_spawn_shot' },
-      params: { holdBehind: 250, heads: 3, headHp: 80, regrowSec: 6, regrowAs: 2, smallHeadHp: 30, maxHeads: 5, sealHits: 3, sealWindow: 3, burstEvery: 3, burstShots: 3, aimSec: 0.5, shotSpeed: 450, shotDamage: 8, bodyHittableWhenHeadless: 1 },
+      params: { holdAhead: 340, heads: 3, headHp: 80, regrowSec: 6, regrowAs: 2, smallHeadHp: 30, maxHeads: 5, sealHits: 3, sealWindow: 3, burstEvery: 3, burstShots: 3, aimSec: 0.5, shotSpeed: 450, shotDamage: 8, bodyHittableWhenHeadless: 1 },
       colors: { body: '#2E4A2A', frills: '#5CF2D6', mouths: '#FF3D7F', cap: '#7A7A7A' } },
     { id: 'ker_reaper', name: 'Ker Reaper', killerName: 'a Ker reaper', kind: 'elite',
       hp: 300, speed: 215, damage: 22, radius: 22, size: 70, coins: 25, coinChance: 1, xp: 50,
-      minDist: 11000, cost: 25, pack: 1, side: 'behind', flying: false, floats: true, mass: 0.5, deathPop: 'dust', heavyElite: true,
+      minDist: 11000, cost: 25, pack: 1, side: 'ahead', flying: false, floats: true, mass: 0.5, deathPop: 'dust', heavyElite: true,
       spawn: { weight: 0.6, perKm: 0.05, limit: 1.5 },
       params: { blinkEvery: 3, blinkSec: 0.4, blinkDist: 150, sweepAngle: 120, sweepSec: 0.7, sweepR: 120, sweepR0: 20, sweepDamage: 22, lowHpFrac: 0.5, lowHpSpeedMult: 1.3, lowHpBlinkEvery: 2 },
       colors: { robe: '#1A1420', skull: '#D9D2BC', eyes: '#5CF2D6', wings: '#1A1420', sickle: '#B8862E' } },
@@ -2304,7 +2320,7 @@ window.G = window.G || {};
     // fraction of its max HP (also per DoT tick). immune: applyStatus kinds it ignores; slowResist scales slow strength and time.
     { id: 'teumessian_fox', name: 'Teumessian Fox', killerName: 'a fox', kind: 'elite',
       heartRunner: true, hp: 360, speed: 640, damage: 0, radius: 32, size: 64, coins: 20, coinChance: 1, xp: 20,
-      minDist: 0, cost: 0, pack: 1, side: 'behind', flying: false, mass: 1, deathPop: 'tufts',
+      minDist: 0, cost: 0, pack: 1, side: 'ahead', flying: false, mass: 1, deathPop: 'tufts',
       noContact: true, noExecute: true, immune: ['stun', 'charm', 'pig', 'petrify', 'root'], slowResist: 0.5,
       maxHitFrac: 0.08,
       // FIX round: per-runner fairness. minHitFrac: a direct (non-DoT) hit takes at least this share of its max HP, so a weak
@@ -2312,8 +2328,8 @@ window.G = window.G || {};
       // burst = one second's worth), so a crowd-clearing kit cannot shred it. Together: catching it is about staying on it.
       minHitFrac: 0.075, maxLossPerSec: 0.098, lossBurstSec: 2.5,
       spawn: { weight: 0, perKm: 0, limit: 0 },
-      // FIX round (verifiers): it never parks. enter: a sprint past the runner (enterSpeed over the ground, faster on screen than a
-      // unicorn charge); look1 / look2 are now DODGE phases (names kept for the tests and the sim): inside the mid-screen band
+      // FIX round (verifiers): it never parks. enter: PLAYTEST1 §1.7: from HEART_RUNNER.spawnX (1080, ahead) it runs back toward
+      // the look1 band at HEART_RUNNER.enterApproach screen u/s (enterSpeed is the old from-behind sprint, kept for old readers); look1 / look2 are now DODGE phases (names kept for the tests and the sim): inside the mid-screen band
       // (bandX, fractions of w, look1 then look2) it darts to a new spot and a new lane every dartEvery s at dartSpeed / laneSpeed
       // (screen px/s), glancing back for glanceSec when it lands; dash: a sprint up to the look2 band; escape: the fastest |vx|
       // of any foe. Catchability comes from staying in reach (band 0.40-0.64 w, inside every runner's ATTACK reach) and the
@@ -2345,7 +2361,11 @@ window.G = window.G || {};
     hpMult: 1,
     hpMultRange: [0.6, 1.6],
     warnSec: 0.7, warnColor: '#FFC83D',
-    lanesY: [335, 405, 475], spawnX: -60,
+    lanesY: [335, 405, 475],
+    // PLAYTEST1 §1.7: it enters from AHEAD (absolute sim x 1080; was -60, behind the camera) and runs back toward the look1 band at
+    // enterApproach screen u/s, easing in with (bandX - x) x enterDecel.rate over the last enterDecel.within u, on the far lane.
+    // It faces the camera (view 'front') during enter and its glance-backs, and shows its back during dash and escape.
+    spawnX: 1080, enterApproach: 260, enterDecel: { within: 80, rate: 4 },
     firstTip: 'A heart! Catch the Teumessian Fox before it escapes!',
     tipText: 'The Teumessian Fox was fated never to be caught. Prove the Fates wrong.',
     caughtText: 'HEART RESTORED!', escapedText: 'IT GOT AWAY...',
@@ -2392,12 +2412,26 @@ window.G = window.G || {};
   const SPAWN = {
     table: ENEMY_DEFS.filter(e => !e.heartRunner).map(e => e.id),   // GODS §4: the heart runner is never in the director's table
     heavyElites: ['bone_chariot', 'hydra_spawn', 'ker_reaper'],
+    // PLAYTEST1 §1.1: every director spawn enters AHEAD (x >= runner.x + approach.minAhead) and comes toward the runner.
+    // xOffset is from the view's right edge (960): ahead 220 -> x 1180 (= approach.spawnX), sky_ahead 160 -> x 1120 (= skyX).
+    // behind / sky_behind are kept as code paths (a telegraphed flanker later); no ENEMY_DEFS side uses them.
     sides: {
-      behind: { xOffset: -40, nearChariotRange: 80, nearChariotChance: 0.6 },
-      ahead: { xOffset: 40 },
-      sky_ahead: { xOffset: 40 },
-      sky_behind: { xOffset: -40, high: true },
+      behind: { xOffset: -40, nearChariotRange: 80, nearChariotChance: 0.6, unused: true },
+      ahead: { xOffset: 220 },
+      sky_ahead: { xOffset: 160 },
+      sky_behind: { xOffset: -40, high: true, unused: true },
     },
+    // PLAYTEST1 §1.1-§1.3: the approach. spawnX / skyX: absolute sim x of ground / flying entries. minAhead: no director spawn
+    // closer than runner.x + 420. laneBias: share of packs aimed at the runner's lane ± laneBiasRange (the rest uniform over the
+    // road band laneBand). fadeInSec: vis 0 -> 1 for director spawns. passGap: an enemy with x < runner.x - 70 is flagged
+    // e.passed (one-way, core-owned) and then moves at vx = -(scroll + retreatSpeed), vy x passVyMult, noContact after
+    // noContactAfterPassSec. aheadCountFrom / behindCountFrom: R.spawnStats thresholds. packSpreadV: +x spacing per V row.
+    // budgetMult: P6's balance knob (0.85..1.40, budgetMultRange).
+    approach: { spawnX: 1180, skyX: 1120, minAhead: 420, laneBias: 0.35, laneBiasRange: 60, laneBand: [314, 500], fadeInSec: 0.6,
+                passGap: 70, retreatSpeed: 60, passVyMult: 0.5, noContactAfterPassSec: 0.3, cullX: -320,
+                aheadCountFrom: 200, behindCountFrom: -40, packSpreadV: 26, packSpreadMult: 1.2,
+                ambush: { from: 200, to: 620 }, contactGraceSec: 0.5, summonSpawnDx: 220, summonGap: 34, summonMarkerDx: 100,
+                budgetMult: 1.0, budgetMultRange: [0.85, 1.40] },
     warnRampSec: 5, warnMult: 0.3,
     bossMult: 0.3, bossFullAfter: 120,
     turningRampFrom: 0.3, turningRampSec: 8,
@@ -2460,7 +2494,7 @@ window.G = window.G || {};
         atk('robe_toss', 'Robe Toss', 'robe_of_nessus', 'rider', 5, { tele: { shape: 'circle', r: 60, sec: 1.0 }, count: 2, spread: 90, damage: 12, zone: { shape: 'circle', r: 60, life: 3, dps: 8, tick: 0.5 }, star1: 'zone' }),
         atk('nessus_trample', 'Trample', 'nessus', 'mount', 8, { moving: true, tele: { shape: 'stripe', width: 50, sec: 1.0 }, speed: 650, damage: 20, returnSec: 2 }),
         atk('black_blood', 'Black Blood', 'centaur_blood', 'rider', 6, { tele: { shape: 'circle', r: 40, sec: 1.0 }, count: 3, spread: 90, damage: 10, zone: { shape: 'circle', r: 40, life: 4, dps: 10, tick: 0.5 }, star1: 'zone' }),
-        atk('dead_pack', 'Dead Pack', 'nessus', 'mount', 8, { summon: 'vrykolakas', count: 5, side: 'behind', star1: 'summon', sound: 'atk_dead_pack' }),
+        atk('dead_pack', 'Dead Pack', 'nessus', 'mount', 8, { summon: 'vrykolakas', count: 5, side: 'ahead', star1: 'summon', sound: 'atk_dead_pack' }),
         // DUEL §3.8 duel-only moves
         atk('hoof_flurry', 'Hoof Flurry', 'nessus', 'mount', 3, { duel: true, tele: { shape: 'arc', sec: 0.7, r: 170, r0: 30, spread: 100 }, damage: 9, active: 0.15, recover: 0.9, knock: 0, lastKnock: 60, hits: 3, followTele: 0.6, clash: true, dodge: 'side', sound: 'atk_nessus_trample' }),
         atk('rear_stomp', 'Rearing Stomp', 'nessus', 'mount', 5, { duel: true, tele: { shape: 'circle', sec: 0.9, r: 110, at: 'runner' }, damage: 20, active: 0.15, recover: 1.1, knock: 160, armor: true, dodge: 'any', sound: 'atk_nessus_trample' }),
@@ -2565,7 +2599,7 @@ window.G = window.G || {};
       ] },
 
     { runner: 'ariadne', mountId: 'minotaur', hpMult: 1.00, size: 200, freed: 'flee', saddle: '#D9A441',
-      freedText: 'The thread slips off his horns; the Minotaur blinks, lows softly and lumbers off the near verge through a labyrinth door that shuts behind him.',
+      freedText: 'The thread slips off his horns; the Minotaur blinks, lows softly and lumbers off the near verge through a labyrinth door that shuts behind him.',   // PLAYTEST1: 'behind him' kept on purpose (a door, not an enemy side)
       attacks: [
         atk('horn_charge', 'Horn Charge', 'minotaur', 'mount', 6, { moving: true, tele: { shape: 'stripe', width: 50, sec: 1.0 }, speed: 680, damage: 28, knock: 240, returnSec: 1.5 }),
         atk('thread_snare', 'Thread Snare', 'red_thread', 'rider', 5, { tele: { shape: 'line', sec: 0.8 }, bindSec: 1.5, leash: 90, dps: 6, tick: 0.5, knotR: 10, knotHp: 30 }),
@@ -2615,7 +2649,7 @@ window.G = window.G || {};
         atk('triple_bite', 'Triple Bite', 'cerberus', 'mount', 6, { moving: true, tele: { shape: 'circle', r: 45, sec: 0.9 }, offsets: [-70, 0, 70], snapGap: 0.2, damage: 20, returnSec: 1.5 }),
         atk('skipping_note', 'Skipping Note', 'skipping_song', 'rider', 5, { tele: { shape: 'stripe', width: 50, sec: 0.8 }, blastR: 50, every: 120, speed: 600, damage: 14 }),
         atk('dirge_cone', 'Dirge', 'lament', 'rider', 10, { tele: { shape: 'cone', spread: 26, r: 420, sec: 1.0 }, zone: { shape: 'cone', r: 420, spread: 26, life: 4, tickDamage: 8, tick: 0.5, slow: 0.3, sweepDegPerSec: 30 }, star1: 'zone' }),
-        atk('gate_howl', 'Gate Howl', 'cerberus', 'mount', 12, { howls: 3, summon: 'hellhound', count: 3, side: 'behind', star1: 'summon' }),
+        atk('gate_howl', 'Gate Howl', 'cerberus', 'mount', 12, { howls: 3, summon: 'hellhound', count: 3, side: 'ahead', star1: 'summon' }),
         // DUEL §3.8 duel-only moves
         atk('head_slam', 'Three-Head Slam', 'cerberus', 'mount', 5, { duel: true, tele: { shape: 'arc', sec: 0.8, r: 200, r0: 30, spread: 140 }, damage: 20, active: 0.15, recover: 1.1, knock: 180, armor: true, dodge: 'back', sound: 'atk_triple_bite' }),
         atk('hounds_frenzy', "Hounds' Frenzy", 'cerberus', 'mount', 9, { duel: true, chain: ['triple_bite', 'triple_bite', 'head_slam'], sound: 'atk_triple_bite' }),
@@ -2659,7 +2693,8 @@ window.G = window.G || {};
 
   // temple: boss HP × min(templeCap, 1 + templePerLevel × (sum of the templeRows' Temple levels)), so a run-10 Temple
   // (Whetstone 7 + Bronze Heart 7) meets bosses at × 1.6 and late-leg fights do not melt (DESIGN §7.1, §11.7)
-  const BOSS_HP = { base: 1400, perLeg: 250, cap: 2400, perStar: 0.10, templeRows: ['whetstone', 'bronze_heart', 'laurels_of_olympus'], templePerLevel: 0.06, templeKnee: 10, templePerLevelPastKnee: 0.045, templeCap: 2.6 };
+  const BOSS_HP = { base: 1540, perLeg: 250,   // fixer (verify6): base 1400 -> 1540 (boss 1 fell in 19 s, floor 20)
+    cap: 2400, perStar: 0.10, templeRows: ['whetstone', 'bronze_heart', 'laurels_of_olympus'], templePerLevel: 0.06, templeKnee: 10, templePerLevelPastKnee: 0.045, templeCap: 2.6 };
 
   // Balance pass (DESIGN §7.1 "Fair fights", §18): boss damage = attack damage × Dm(D) × damageByLeg[leg] ×
   // damageByBoss[id] (leg 1 × 1.5 makes up for the flatter Dm; later legs ramp 0.7 → 0.95, tuned by test/polish_balance_sim.js
@@ -3253,7 +3288,7 @@ window.G = window.G || {};
         image: 'gates_burst', sec: 3 },
       { who: 'narrator', line: 'Eurynomos the Bone-Eater stole the shears of Atropos. Now every thread is cut the wrong way.',
         image: 'stolen_shears', sec: 3 },
-      { who: 'narrator', line: 'With the stolen shears he bound the great dead heroes in his thrall. They ride at the head of the horde.',
+      { who: 'narrator', line: 'With the stolen shears he bound the great dead heroes in his thrall, each tied to him by a golden thread.',
         image: 'heroes_in_thrall', sec: 3 },
       { who: 'narrator', line: 'One hero was still alive. Alkaios ran, and has not stopped since.',
         image: 'alkaios_runs', sec: 3 },
@@ -3279,6 +3314,9 @@ window.G = window.G || {};
     chainArrow: ' \u2192 ',
     chainFallen: ' \u271D',
     tagline: TAGLINE,
+    // PLAYTEST1 §2.1: the title shows only SUBTITLE; TAGLINE becomes the last story panel's caption (panel 4 shows Alkaios alone,
+    // no horde: §3). introCaptions[i] is shown under panel i when set.
+    introCaptions: [null, null, null, TAGLINE],
     title: TITLE,
     subtitle: SUBTITLE,
     bossTitle: '{NAME} ON {MOUNTNAME}',
@@ -3340,7 +3378,7 @@ window.G = window.G || {};
     },
     areaShapes: ['circle', 'cone', 'arc'],
     lineShapes: ['stripe', 'column', 'lane', 'line', 'bracket', 'path'],
-    home: { xFrac: 0.30, y: 405 },
+    home: { xFrac: 0.26, y: 405 },   // PLAYTEST1 §1.2: was 0.30 (a little more reaction distance to the horde ahead)
     bossHome: { xFrac: 0.50, y: 405 },
     manualMix: 0.7, manualHoldSec: 1.5,
     pickSec: 2.5, confirmSec: 2.5, rerolls: false,
@@ -3383,6 +3421,145 @@ window.G = window.G || {};
     // settings.swipeDash = false turns the flick off (double-tap and keys still work). Flicks snap to `dirs` directions.
     dash: { flickPx: 100, flickMs: 100, flickFromDownMs: 150, flickSpeedMult: 3, doubleTapMs: 280, doubleTapPx: 24,
             keys: ['ShiftLeft', 'ShiftRight'], doubleKeyMs: 250, tapMaxMs: 200, dragHistoryMs: 300, dirs: 8 },
+    // PLAYTEST1 §6.1: hold ATTACK and drag to aim. ui.js calls G.Game.aimMove(dx, dy) once the captured ATTACK pointer has moved
+    // >= deadPx CSS px from its down point (a tap or a hold inside the dead zone keeps auto-aim). Core: fwd = -dy x fwdMult,
+    // lat = dx, ang = atan2(lat, fwd) clamped to ±coneDeg about +x (a drag straight back with |dx| < backDeadPx -> 0), smoothed
+    // at smoothRate (1 - e^(-rate·dt)); an enemy within ±lockDeg of the ray and inside the weapon's range becomes the lock.
+    // aimEnd keeps the aim graceSec, then clears it. rangeDefault: the reticle length when the weapon has no range stat.
+    // duelBossDeg: with no lock, an aim within ±20° of the boss sends duel combo shots to the boss. tipKey: save.tips flag.
+    aim: { deadPx: 14, fwdMult: 1.6, coneDeg: 80, lockDeg: 14, smoothRate: 25, graceSec: 0.12, rangeDefault: 520, tipKey: 'aim',
+           backDeadPx: 6, duelBossDeg: 20, reticle: { points: 10, endR: 26, lockRMult: 1.3, color: '#FF7A2E', lockColor: '#FFC83D',
+           dashPx: [8, 6], flowPxPerSec: 120, alpha: [0.9, 0.5], lockTickSec: 0.1 },
+           tip: { afterSec: 20, minEnemies: 5, hideSec: 4, maxShows: 2 } },
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* PLAYTEST1 (the first iPhone playtest): run cycle, ultimate sequence, */
+  /* tutorials and menu text. PLAYTEST1.md §4, §5, §2.4-§2.5, §7.1.      */
+  /* ------------------------------------------------------------------ */
+  /* §4.1: the 16-frame run cycle. Core advances r.runPhase by strideHz x sdt with strideHz = clamp(strideRef x speed / speedRef,
+   * strideHz[0], strideHz[1]); art draws frame floor(runPhase x frames) (Shades: shadeFrames, k & ~1). hipAmp: the hip amplitude
+   * scale x(hipAmpBase + hipAmpPerSpeed x speed / speedRef), capped hipAmpMax. legTable: the right leg's phases (the left is
+   * offset by 0.5): [phi, hip deg (+ forward), knee flex deg, foot height u]. bob: [phi, body y u] (+ = down). armSwingDeg about
+   * armBackDeg; elbowDeg ± elbowVarDeg; heavyArmAmp: two-handed / hold-1 props. dashPhase: the flight frame the dash shows.
+   * secondary: cape/hair/hem spring (lag in cycles, overshoot, amplitude u, hem flare u at flight). warmGapMs: one sprite per
+   * >= 8 ms when pre-warming. */
+  const RUN_ANIM = {
+    frames: 16, strideRef: 2.6, speedRef: 200, strideHz: [2.0, 3.2], shadeFrames: 8,
+    hipAmpBase: 0.9, hipAmpPerSpeed: 0.1, hipAmpMax: 1.1,
+    legTable: [
+      [0.00, 26, 18, 0], [0.0625, 18, 38, 0], [0.125, 4, 30, 0], [0.25, -12, 18, 0], [0.3125, -22, 14, 2],
+      [0.375, -18, 55, 9], [0.50, -6, 95, 18], [0.625, 12, 110, 16], [0.75, 24, 70, 8], [0.875, 30, 30, 2],
+    ],
+    bob: [[0.0625, 2.5], [0.4375, -3.5], [0.5625, 2.5], [0.9375, -3.5]],
+    swayU: 1.5, leanDeg: 8, leanSy: 0.97, headDropU: 2, twistRad: 0.035, shoulderOffU: 1, headStab: 0.5,
+    armSwingDeg: 40, armBackDeg: -5, elbowDeg: 90, elbowVarDeg: 10, heavyArmAmp: 0.6, heavyPropMaxDeg: 15,
+    depthYPerU: -0.12, depthScalePerU: -0.002, latSwayU: 1,
+    squash: { contactSy: 0.97, contactSec: 0.06, flightSy: 1.02 },
+    secondary: { lag: 0.12, overshoot: 0.2, ampU: 3, hemFlareU: 2 },
+    drawRot: 0.5,               // draw-time rotation = twist(runPhase) x 0.5
+    dashPhase: 0.375,
+    warmGapMs: 8, trimAfterSec: 10,
+  };
+
+  /* §5.1-§5.4: the ULTIMATE sequence. Real step seconds (dt not slowed): press -> keys[0] wind-up, keys[1] peak, release at
+   * releaseAt (impl.use runs then), keys[3] follow-through, end at sec (blendSec back into the run). slow: sim x mult for sec at the
+   * press. zoom: [peak Z, rise s, hold until s]. iframeSec: invulnerability at the press (whole sequence + 0.15 s). cutIn: the
+   * banner's timeline as fractions u of sec (in = slide-in end, out = slide-out start, gone = off screen), band from bandY[0] to
+   * bandY[1] x H, tilted tiltDeg; facePop scale keys over facePopU; reducedFadeSec. burst / ring: the scene effects 'ult_burst'
+   * (rays) and 'ult_release' (ring r 0 -> ringR u over ringSec). runners: the cut-in label and the ult_windup sound tag.
+   * soundTags: tag -> runners (the same table, by tag). */
+  const ULT_ANIM = {
+    sec: 0.70, releaseAt: 0.28, keys: [0, 0.12, 0.28, 0.45], blendSec: 0.1, settleU: 2,
+    slow: { mult: 0.35, sec: 0.28 },
+    zoom: [1.15, 0.12, 0.42],
+    iframeSec: 0.85,
+    cutIn: { in: 0.14, out: 0.64, gone: 0.86, bandY: [0.20, 0.36], tiltDeg: -8, overshoot: 0.06, speedLines: 12, inkPx: 4,
+             facePop: [0.85, 1.05, 1.0], facePopU: [0.05, 0.25], faceMult: 1.25, nameFontPx: [26, 34], letterSpacingEm: 0.06,
+             reducedFadeSec: 0.12 },
+    burst: { rays: 14, growSec: 0.28 },
+    ring: { r: 140, sec: 0.25 },
+    soundDb: -6,
+    runners: {
+      alkaios: { label: 'NEMEAN ROAR', sound: 'roar' },
+      deianira: { label: 'POISONED GIFT', sound: 'metal' },
+      atalanta: { label: 'SWIFT FOOT', sound: 'wind' },
+      medea: { label: 'HELIOS\u2019 SERPENTS', sound: 'magic' },
+      circe: { label: 'SWINEFALL', sound: 'magic' },
+      penthesilea: { label: 'CHARGE OF THE AMAZONS', sound: 'wind' },
+      ariadne: { label: 'LABYRINTH GATE', sound: 'magic' },
+      pandora: { label: 'OPEN THE LID', sound: 'magic' },
+      orpheus: { label: 'SONG OF STILLNESS', sound: 'string' },
+      hermes: { label: 'WINGED SPRINT', sound: 'wind' },
+      artemis: { label: 'MOONFALL', sound: 'string' },
+      perseus: { label: 'GORGON\u2019S GAZE', sound: 'metal' },
+      medusa: { label: 'GORGON\u2019S SHRIEK', sound: 'roar' },
+      athena: { label: 'OWL\u2019S COUNSEL', sound: 'metal' },
+      ares: { label: 'BLOODLUST', sound: 'roar' },
+      apollo: { label: 'HIGH NOON', sound: 'magic' },
+      achilles: { label: 'WRATH OF ACHILLES', sound: 'metal' },
+      hades: { label: 'GATES OF HADES', sound: 'magic' },
+      poseidon: { label: 'EARTHSHAKER', sound: 'storm' },
+      zeus: { label: 'WRATH OF OLYMPUS', sound: 'storm' },
+    },
+    soundTags: ['roar', 'magic', 'wind', 'string', 'metal', 'storm'],
+  };
+
+  /* §2.4-§2.5: the first-open pointer tutorials (G.UI.tutorial renders them). Each step: {target: CSS selector inside the screen,
+   * text (<= 2 short sentences, <= 160 characters), alt?: {target, text} used when target matches nothing}. A step whose target
+   * (and alt) matches nothing is skipped. Flags: save.tut[id] (true wins on merge). */
+  const TUTORIALS = {
+    sky: [
+      { target: '.sky-intro', text: 'This is the Sky of the Fallen. Every runner who joins your relay is remembered here.' },
+      { target: '.const:not(.unmet):not(.loom)', text: 'Each star picture is a runner you have met. Tap it to see their weapons, their ultimate and their best runs.' },
+      { target: '.const.unmet:not(.loom)', text: 'Faint stars are runners still in the thrall down the road. Beat them as a boss to free them, and their stars light up.',
+        alt: { target: '.const.loom', text: 'These are woven at the Loom with Fate Threads.' } },
+      { target: '.records', text: 'Your longest chain and farthest run live here. Your fallen also fill the Offering Bowl while you are away.' },
+    ],
+    loom: [
+      { target: '[data-action="pull1"]', text: 'Weave to summon a new runner or a relic. Your first weave is free.' },
+      { target: '.g-pill[data-cur="thread"]', text: 'Fate Threads drop on the road and from every boss. 50 is one weave, 200 buys five.' },
+      { target: '[data-action="odds"]', text: 'Every item\u2019s chance is listed here.' },
+    ],
+    upgrade: [
+      { target: '[data-action="train-atk"]', text: 'Spend drachmae to train this runner\u2019s ATTACK, SPECIAL and ULTIMATE.', place: 'below' },
+      { target: '.tr-strip', text: 'Every runner trains separately. Pick one here.' },
+      { target: '[data-action="hub-tab"][data-tab="temple"]', text: 'The Temple holds upgrades for every runner.' },
+    ],
+  };
+  // §2.5: which screen opens each tutorial the first time it is shown (the hub's (i) replays it with force: true)
+  const TUTORIAL_SCREENS = { sky: 'sky', loom: 'loom', upgrade: 'train' };
+  /* §2.5 overlay look (ui.js): dim, hole padding/radius, hand size, bob, slide, ring pulse, bubble. */
+  const TUTORIAL_STYLE = {
+    dim: 'rgba(16,10,24,0.62)', holePad: 8, holeR: 14,
+    handPx: 44, bobPx: 6, bobHz: 1.4, slideMs: 280, rings: 2, ringSec: 1.2, ringColor: '#FFC83D', tipNearPx: 24,
+    bubble: { bg: '#FFF7E6', borderPx: 3, radius: 16, maxW: 320, sideGap: 16, safeInset: 12, fontPx: 16, lineH: 1.3, counterPx: 13 },
+    sound: 'tut_step',
+  };
+
+  /* §2.1-§2.4, §6.4: interface text for the cleaner title, the hubs, the Sky and the aim tip. */
+  const UI_TEXT = {
+    run: 'RUN', runAgain: 'Run Again',
+    character: 'CHARACTER', summon: 'SUMMON', upgrade: 'UPGRADE', settings: 'Settings', back: 'Back', info: 'How this works',
+    hubs: { character: ['Runners', 'Collection', 'Sky'], upgrade: ['Training', 'Temple'] },
+    hubTabs: { character: ['loadout', 'collection', 'sky'], upgrade: ['train', 'temple'] },
+    hubTitles: { character: 'CHARACTER', upgrade: 'UPGRADE', loom: 'SUMMON' },
+    skyIntro: 'Every runner you free rises here as stars. Tap one to see who they are.',
+    aimTip: 'Hold ATTACK and drag to aim.',
+    tut: { next: 'Next', done: 'Got it', skip: 'Skip', step: '{n} / {of}' },
+    loomNews: 'New: {names} + {n} more',
+    loomFooter: 'Fate Threads drop on the road: 50 a weave',
+    collectionLink: 'Collection \u203A',
+    more: 'More',
+    a2hsToast: 'Tip: Share \u2192 Add to Home Screen to play full screen.',
+    a2hsHelp: 'Add to Home Screen: in Safari tap Share, then \u201CAdd to Home Screen\u201D. The game opens full screen, like an app.',
+    a2hsAfterVisits: 3, a2hsDelaySec: 2,
+    settingsRows: { ultAnim: 'Ultimate animations', replayTips: 'Replay tips', replayTipsDone: 'Tips will show again', version: 'Version {v}' },
+    titleLayout: { h1TopPx: 72, runH: 64, runMaxW: 366, rowH: 64, rowGap: 10, iconPx: 26, labelPx: 14, bottomGap: 16, minGapPx: 6 },
+    setCircle: { sizePx: 44, insetPx: 12, bg: 'rgba(26,16,32,0.45)', bgPressed: 'rgba(26,16,32,0.65)', border: 'rgba(255,255,255,0.35)',
+                 gearPx: 22, gearOpacity: 0.9, pressScale: 0.92, backLeftPx: 64,
+                 screens: ['title', 'loadout', 'collection', 'sky', 'loom', 'train', 'temple'] },
+    menu: { columnMax: 420, sidePad: 16, cardR: 18, cardBorder: 3, btnH: 52, primaryH: 60, minTextPx: 13, tabH: 40 },
   };
 
   /* ------------------------------------------------------------------ */
@@ -3449,8 +3626,11 @@ window.G = window.G || {};
   const HEART_RUNNER_SOUNDS = ['fox_appear', 'fox_yip', 'fox_escape', 'heart_regain'];
   /* ECONOMY §1.3, §7.1: thread pickups (fate_pickup takes a `pitch` option), the boss skein, a training level, a mastered track */
   const ECON_SOUNDS = ['fate_pickup', 'fate_skein', 'hero_train', 'hero_max'];
+  /* PLAYTEST1 §7.4: the ultimate wind-up (G.SFX.play('ult_windup', {runnerId}) picks ULT_ANIM.runners[id].sound as its tag), the
+   * aim lock tick, the aim-on click and the tutorial step (an alias of ui_click; PLAYTEST1's "ui_tick" means ui_click). */
+  const PT1_SOUNDS = ['ult_windup', 'aim_lock', 'aim_on', 'tut_step'];
   const SOUNDS = (function buildSounds() {
-    const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS, RESTYLE_SOUNDS, DUEL_SOUNDS, GACHA_SOUNDS, HEART_RUNNER_SOUNDS, ECON_SOUNDS);
+    const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS, RESTYLE_SOUNDS, DUEL_SOUNDS, GACHA_SOUNDS, HEART_RUNNER_SOUNDS, ECON_SOUNDS, PT1_SOUNDS);
     for (const id of WEAPON_ORDER) s.push('fire_' + id);
     for (const id of RUNNER_ORDER) s.push('ability_' + id);
     for (const id of RUNNER_ORDER) if (id !== FIRST_RUNNER && RUNNERS[id].betrayMove) s.push('betray_' + id);   // GODS §1.1: none for gacha-only
@@ -3520,6 +3700,7 @@ window.G = window.G || {};
     sfx: 0.8, music: 0.7, shake: 'on', flashes: 'on', shortTurnings: false, autopilot: false, touchSens: 1.25, damageNumbers: true,
     autoFire: false,                // RESTYLE §3.2: "Auto-attack" (manual ATTACK/SPECIAL fire by themselves when a target is in range)
     swipeDash: true,                // DUEL §3.5: "Swipe to dash" (off: the flick never dashes; double-tap and keys still do)
+    ultAnim: true,                  // PLAYTEST1 §5.1: "Ultimate animations" (off: the instant ULTIMATE, as before)
   };
   const SETTINGS_OPTIONS = { shake: ['on', 'reduced', 'off'], flashes: ['on', 'reduced'] };
 
@@ -3614,6 +3795,16 @@ window.G = window.G || {};
   };
 
   const PERF = {
+    // PLAYTEST1 §4.3: on phones the DPR is picked once per session from a dprProbeSec probe on the title idle scene (median frame
+    // cost <= dprProbeMs[0] -> dprProbeSteps[0], <= [1] -> [1], else [2]), saved in settings.perf.dpr (re-probed when VERSION
+    // changes). In a run it may step down at most one notch, only at a leg boundary under a modal; never up mid-run.
+    // Integrator: the top phone step is 1.5, not 2: at 2 the duel's sprite set (and the road's, near it) outgrows the 11 M px
+    // phone sprite budget and the cache re-renders sprites all fight long; 1.5 also about halves the fill cost.
+    // duelPhoneDprCap guards a phone still at 2 (an older saved choice): the duel is drawn at 1.5, set at the stare-down.
+    // Fixer (verify6): in a run a slow phone steps down at once (two slow windows, or one > 2x phoneFrameMs), up to
+    // maxRunStepDowns notches of phoneDprSteps; duels are drawn at duelPhoneDprCap 1 on phones.
+    phoneDprFixed: true, duelPhoneDprCap: 1.5, dprProbeSec: 2.5, dprProbeMs: [9, 14], dprProbeSteps: [1.5, 1.5, 1], maxRunStepDowns: 2,
+    frameCostRing: 1200,
     dprCap: 2, phoneDpr: 1.5, phoneFrameMs: 18, phoneFrameWindowSec: 2,
     phoneDprSteps: [1.5, 1, 0.75],   // a slow phone steps down this ladder in a run (core perfTrack); [0] = phoneDpr
     fixedStep: 1 / 60, maxSteps: 5,
@@ -3669,6 +3860,8 @@ window.G = window.G || {};
       },
       loadout: { runner: FIRST_RUNNER, variants: {}, charm: null, at: 0 },
       seenDuelTip: false,                                       // OR
+      tut: {},                                                  // PLAYTEST1 §2.5: {sky, loom, upgrade: true} once seen (true wins on merge)
+      tips: {},                                                 // PLAYTEST1 §6.4: {aim: true}, aimShows: n (true wins / max on merge)
     };
   }
 
@@ -3848,6 +4041,7 @@ window.G = window.G || {};
     HANDOFF, SHADES,
     UPGRADES, TEMPLE_ORDER, OATH_ORDER, OATH, OATH_LEVELS,
     STORY, OFFLINE, AUTOPILOT, CONTROLS,
+    RUN_ANIM, ULT_ANIM, TUTORIALS, TUTORIAL_SCREENS, TUTORIAL_STYLE, UI_TEXT, PT1_SOUNDS,   // PLAYTEST1 §7.1
     HERO_TRAINING, DISTANCE_PAY, ECON_SOUNDS,
     DUEL, STAREDOWN, GACHA, VARIANTS: GACHA.variants, CHARMS: GACHA.charms, VARIANT_ON_HIT_KINDS,
     AUDIO, MUSIC, SOUNDS,

@@ -1310,6 +1310,61 @@ window.G = window.G || {};
   }, { vol: 0.6, prio: 2, dens: 'p', gap: 0.04 });
   def('storm', (b) => b.ln({ c: 'w', g: 0.9, filt: LP(600), am: [0.2, 0.7] }), { loop: true, hold: 12.0, vol: 0.4, prio: 3 });
 
+  // ------------------------------------------------------------------ PLAYTEST1 §5.4, §7.4: the ultimate wind-up, aiming, tutorials
+  // ult_windup: a 0.28 s rising whoosh plus one tag per archetype, picked by opts.runnerId through ULT_ANIM.runners[id].sound
+  // (or the table below when data is missing). It sits 6 dB under ult_cast (vol 0.45 vs 0.9); ult_cast still plays at release.
+  const ULT_TAG_OF = {
+    alkaios: 'roar', ares: 'roar', medusa: 'roar', medea: 'magic', circe: 'magic', ariadne: 'magic', pandora: 'magic', apollo: 'magic',
+    hades: 'magic', atalanta: 'wind', hermes: 'wind', penthesilea: 'wind', orpheus: 'string', artemis: 'string', athena: 'metal',
+    achilles: 'metal', perseus: 'metal', deianira: 'metal', zeus: 'storm', poseidon: 'storm',
+  };
+  function ultTag(opts) {
+    if (opts && typeof opts.tag === 'string' && ULT_TAGS[opts.tag]) return opts.tag;
+    const id = opts && (opts.runnerId || opts.runner || opts.id);
+    const UA = G.DATA && G.DATA.ULT_ANIM;
+    const fromData = id && UA && UA.runners && UA.runners[id] && UA.runners[id].sound;
+    if (fromData && ULT_TAGS[fromData]) return fromData;
+    return (id && ULT_TAG_OF[id]) || 'magic';
+  }
+  const ULT_TAGS = {
+    roar: (b) => { // a short growl swelling into the release
+      b.tone({ t: 0.06, type: 'sawtooth', f: 95, f1: 150, d: 0.22, g: 0.32, a: 0.05, sh: 'lin', vib: [7, 0.06], filt: BP(500, 1.1) });
+      b.noise({ t: 0.06, d: 0.22, g: 0.35, a: 0.05, sh: 'lin', filt: BP(420, 1.3) });
+    },
+    magic: (b) => { // a rising shimmer of three sine partials
+      [880, 1320, 1760].forEach((f, i) => b.tone({ t: 0.04 + i * 0.04, f, f1: f * 1.5, d: 0.2 - i * 0.03, g: 0.12, a: 0.02, sh: 'lin', vib: [12, 0.01] }));
+    },
+    wind: (b) => b.noise({ t: 0.02, d: 0.26, g: 0.5, sh: 'swell', filt: BP(900, 1.4, 3400) }),
+    string: (b) => { // a drawn string (bow or lyre): a plucked note bending up
+      b.pluck({ t: 0.03, f: 392, dec: 0.3, g: 0.28 });
+      b.tone({ t: 0.03, type: 'triangle', f: 392, f1: 587.33, d: 0.24, g: 0.12, a: 0.01, sh: 'lin' });
+    },
+    metal: (b) => { // a blade or shield ring
+      L5.bell(b, 0.05, 880, [[1, 0.18, 1], [2.41, 0.1, 0.7], [3.9, 0.05, 0.5]], 0.24, 1);
+      b.noise({ t: 0.05, d: 0.01, g: 0.3, a: 0.0005, filt: HP(3500) });
+    },
+    storm: (b) => { // a building rumble with a crackle
+      b.noise({ c: 'b', d: 0.28, g: 0.6, sh: 'swell', filt: LP(500) });
+      b.noise({ t: 0.18, d: 0.06, g: 0.4, a: 0.001, sh: 'lin', filt: HP(2600) });
+    },
+  };
+  def('ult_windup', (b, o) => {
+    b.noise({ d: 0.28, g: 0.55, sh: 'swell', filt: BP(400, 1.2, 3200) });   // the rising whoosh
+    b.tone({ type: 'triangle', f: 220, f1: 440, d: 0.28, g: 0.12, a: 0.03, sh: 'lin', filt: LP(2400) });
+    ULT_TAGS[ultTag(o)](b);
+  }, { vol: 0.45, prio: 5, gap: 0.3 });
+  // aim_on: a soft click at the first aimMove; aim_lock: a soft tick once per new lock
+  def('aim_on', (b) => {
+    b.tone({ type: 'triangle', f: 1400, d: 0.02, g: 0.3, a: 0.001 });
+    b.noise({ d: 0.012, g: 0.25, a: 0.0005, filt: BP(3000, 2) });
+  }, { vol: 0.65, prio: 2, gap: 0.12 });
+  def('aim_lock', (b) => {
+    b.tone({ type: 'triangle', f: 1760, d: 0.03, g: 0.22, a: 0.001 });
+    b.tone({ t: 0.035, type: 'triangle', f: 2349, d: 0.04, g: 0.16, a: 0.001 });
+  }, { vol: 0.65, prio: 2, gap: 0.08 });
+  // tut_step: the tutorial's step sound, an alias of ui_click (PLAYTEST1's "ui_tick")
+  def('tut_step', (b, o) => { if (R.ui_click) R.ui_click.fn(b, o); else b.tone({ type: 'triangle', f: 1000, d: 0.015, g: 0.3, a: 0.001 }); }, { vol: 0.8, prio: 3, gap: 0.05 });
+
   // ------------------------------------------------------------------ DUEL §2.2, §3.10: stare-down and duel sounds
   // Every recipe is the DUEL.md table's; vol / prio / gap / dens as listed there. `pitch` opts scale every layer.
   const DUEL_SFX = {

@@ -431,17 +431,24 @@ window.G = window.G || {};
       hitE(hs, e, Math.max(1, num(e.maxHp, 100)), { crit: false });
     }
   }
-  function sideNearest(world, x, y, range, dir) {
+  function sideNearest(world, x, y, range, dir, skip) {
     const L = enemiesOf(world);
     let best = null, bd = range * range;
     for (let i = 0; i < L.length; i++) {
       const e = L[i];
-      if (!hittable(e)) continue;
+      if (!hittable(e) || (skip && (skip === e || (skip instanceof Set && skip.has(e))))) continue;
       if (dir > 0 ? !(e.x > x) : !(e.x < x)) continue;
       const dx = e.x - x, dy = e.y - y, d2 = dx * dx + dy * dy;
       if (d2 <= bd) { bd = d2; best = e; }
     }
     return best;
+  }
+  /** PLAYTEST1 §1.6: the second throw of a weapon whose param behind/backward > 0 (it used to go backward, at the
+   *  pursuers). Now it goes forward: at the second-nearest foe ahead (skipping the first throw's target), or 25 deg
+   *  off the first throw's angle when there is none. */
+  function secondThrowAngle(world, o, first, firstAng, my, sp) {
+    const t2 = sideNearest(world, o.x, o.y, 560, 1, first);
+    return t2 ? { t: t2, ang: aimAt(o, t2, my, sp) } : { t: null, ang: firstAng + 25 * DEG };
   }
   function randomIn(world, x, y, range, skip) {
     const L = enemiesOf(world);
@@ -724,7 +731,15 @@ window.G = window.G || {};
       tempo: traitOn(world, 'tempo') && !shade && !w.borrowed,
       src: base,
       hs: null,
+      aim: aimFor(w, world, shade),
     };
+  }
+  /** PLAYTEST1 §6.2: core's world.aim, for the runner's own ATTACK button weapon only (not a Shade's, not a borrowed one). */
+  function aimFor(w, world, shade) {
+    const a = world && world.aim;
+    if (!a || typeof a !== 'object' || a.on === false || shade || w.borrowed || w.manual !== 'attack') return null;
+    if (!(typeof a.ang === 'number' && isFinite(a.ang)) && !(isFinite(a.dirX) && isFinite(a.dirY) && (a.dirX || a.dirY))) return null;
+    return a;
   }
   /** Hit source carried by projectiles that do their own hits. */
   function hsrc(c, extra) {
@@ -861,6 +876,95 @@ window.G = window.G || {};
     }
     return Math.atan2(ty - myy, tx - mx);
   }
+
+  /* --- PLAYTEST1 §6.2: hold ATTACK to aim -------------------------------------------------------------------------
+   * aimPick(c, range, my, sp) is what every ATTACK-mapped weapon's fire() uses in place of its first nearest()/angle
+   * pick. Without c.aim it returns null and the weapon targets exactly as before (bit-identical; test/pt1_weapons.js).
+   * With c.aim: t = c.aim.lock (if still hittable) || the nearest foe inside +-CONTROLS.aim.lockDeg of the aim within
+   * range || (no lock, the aim within DUEL_BOSS_DEG of the boss) the boss; ang = t ? aimAt(o, t, my, sp) : the aim angle;
+   * (x, y) = t ? where t stands : the point min(range, c.aim.range) along the aim. An aimed press always fires (a miss
+   * along the line), so weapons that hold fire with no target do not hold while aimed (lock-only ones excepted).
+   *
+   * How each of the 20 ATTACK weapons (and its Apotheosis) uses it (AIM_CLASS):
+   *   shot      calydonian_bow, hecates_bolt, swine_wand, caduceus_bolt, silver_arrows, serpent_spit, sun_arrows,
+   *             thunderbolt_cast, owl_spear: fired along ang; the fan centred on it (tightened to +-AIM_FAN_HALF and
+   *             emitted centre first); homing turns toward the pick only (none: no homing, the shot flies straight);
+   *             Atalanta's hunter's-mark homing is off for an aimed shot
+   *   boomerang nemean_club, pelta_rush, trident_throw, harpe_slash: thrown along ang, the multi-throw spread centred
+   *             on it (spread kept, centre first)
+   *   melee     ares_sword, bident_strike (the cleave cone centred on ang), pelian_spear (the thrust along ang)
+   *   placed    robe_of_nessus (the first robe lands at (x, y), clamped to the road; the rest on the densest packs
+   *             as before), jar_of_ills (the wisps leave in a tight fan along ang and home on the pick only),
+   *             red_thread (the tether starts at the pick, else the foe nearest (x, y) within the hop; none: holds)
+   *   radial    lyre_pulse: centred on the runner, so the aim changes nothing in play; its rings carry p.aimAng
+   *             for a cone highlight
+   * (There is no lunge in weapons.js: duel lunges are core's, PLAYTEST1 §6.2 "Duels".)
+   */
+  const AIM_CLASS = {
+    calydonian_bow: 'shot', hecates_bolt: 'shot', swine_wand: 'shot', caduceus_bolt: 'shot', silver_arrows: 'shot',
+    serpent_spit: 'shot', sun_arrows: 'shot', thunderbolt_cast: 'shot', owl_spear: 'shot',
+    nemean_club: 'boomerang', pelta_rush: 'boomerang', trident_throw: 'boomerang', harpe_slash: 'boomerang',
+    ares_sword: 'melee', bident_strike: 'melee', pelian_spear: 'melee',
+    robe_of_nessus: 'placed', jar_of_ills: 'placed', red_thread: 'placed',
+    lyre_pulse: 'radial',
+  };
+  const AIM_FAN_HALF = 7 * DEG;     // an aimed volley keeps inside +-7 deg of the line (inside the 8 deg acceptance)
+  const DUEL_BOSS_DEG = 20;          // PLAYTEST1 §6.2: no lock and the aim within 20 deg of the boss -> the boss
+  function aimCfg() { const C = DATA().CONTROLS; return (C && C.aim) || {}; }
+  function aimAngOf(a) { return typeof a.ang === 'number' && isFinite(a.ang) ? a.ang : Math.atan2(num(a.dirY, 0), num(a.dirX, 1)); }
+  function aimPick(c, range, my, sp) {
+    const a = c && c.aim;
+    if (!a) return null;
+    const { o, world } = c;
+    const ang0 = aimAngOf(a);
+    const half = num(aimCfg().lockDeg, 14) * DEG;
+    let t = a.lock && hittable(a.lock) ? a.lock : null;
+    if (!t) {
+      const L = enemiesOf(world);
+      let bd = BIG;
+      for (let i = 0; i < L.length; i++) {
+        const e = L[i];
+        if (!hittable(e)) continue;
+        const dx = e.x - o.x, dy = e.y - o.y, d = Math.hypot(dx, dy);
+        if (d - eR(e) > range || d >= bd) continue;
+        if (d > 1 && Math.abs(angDiff(Math.atan2(dy, dx), ang0)) > half) continue;
+        bd = d; t = e;
+      }
+    }
+    if (!t) {
+      const b = world && world.boss;
+      if (b && hittable(b) && Math.abs(angDiff(Math.atan2(b.y - o.y, b.x - o.x), ang0)) <= DUEL_BOSS_DEG * DEG) t = b;
+    }
+    const ang = t ? aimAt(o, t, my || 0, sp || 0) : ang0;
+    // the aim point: along the line, at most range (and core's reticle range) out, and kept on the road band
+    let dist = Math.max(0, Math.min(range, num(a.range, range)));
+    const sy = Math.sin(ang0);
+    if (sy > 1e-6) dist = Math.min(dist, Math.max(0, roadBottom(world) - o.y) / sy);
+    else if (sy < -1e-6) dist = Math.min(dist, Math.max(0, o.y - roadTop(world)) / -sy);
+    return {
+      t, ang, aimAng: ang0,
+      x: t ? t.x : o.x + Math.cos(ang0) * dist,
+      y: t ? t.y : o.y + Math.sin(ang0) * dist,
+    };
+  }
+  /** An aimed homing shot whose pick died does not go looking for another foe: it flies on straight. */
+  function aimRetarget() { return null; }
+  /** Emission order of a fan of n while aimed: the most central first (so the first shot is on the line). */
+  function aimOrder(ap, k, n) {
+    if (!ap || n <= 1) return k;
+    const mid = (n - 1) / 2;
+    const lo = Math.floor(mid), hi = Math.ceil(mid);
+    if (lo === hi) return k === 0 ? mid : (k % 2 ? mid - (k + 1) / 2 : mid + k / 2);
+    return k % 2 ? hi + (k - 1) / 2 : lo - k / 2;
+  }
+  /** A straight-shot fan's gap while aimed: tightened so the whole volley stays within +-AIM_FAN_HALF. */
+  function aimGap(ap, gap, n) { return ap && n > 1 ? Math.min(gap, (2 * AIM_FAN_HALF) / (n - 1)) : gap; }
+  /** A boomerang fan's gap while aimed: the spread is kept, except that an even count (no throw on the line) keeps its
+   *  inner pair within +-AIM_FAN_HALF of the line. */
+  function aimBoomGap(ap, gap, n) { return ap && n > 1 && n % 2 === 0 ? Math.min(gap, 2 * AIM_FAN_HALF) : gap; }
+  /** The road band for placed things. */
+  function clampRoad(world, y, pad) { return clamp(y, roadTop(world) + (pad || 0), roadBottom(world) - (pad || 0)); }
+
   function shotUpdate(p, dt, world) {
     if (p.markHome) {
       const m = markTarget(world);
@@ -1273,13 +1377,15 @@ window.G = window.G || {};
   SPEC.nemean_club = {
     fire(c) {
       const { S: Sx, P, o, world } = c;
-      const t = nearest(world, o.x, o.y, 560);
-      const ang = t ? aimAt(o, t, 8, num(Sx.speed, 490) * c.ps) : 0;
+      const ap = aimPick(c, 560, 8, num(Sx.speed, 490) * c.ps);
+      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
+      const ang = ap ? ap.ang : t ? aimAt(o, t, 8, num(Sx.speed, 490) * c.ps) : 0;
       const n = (c.ev ? Math.max(num(P.clubs, 3), num(Sx.count, 3)) : num(Sx.count, 1)) + c.ca;
-      const spread = num(Sx.spread, 15) * DEG;
+      const spread = aimBoomGap(ap, num(Sx.spread, 15) * DEG, n);
       const shock = c.ev && P.returnShock ? P.returnShock : null;
       const hs = hsrc(c);
-      for (let i = 0; i < n; i++) {
+      for (let k = 0; k < n; k++) {
+        const i = aimOrder(ap, k, n);
         const a = ang + (i - (n - 1) / 2) * spread;
         boomerang(c, {
           x: o.x, y: o.y - 8, ang: a, speed: num(Sx.speed, 490) * c.ps, range: num(Sx.range, 300),
@@ -1389,8 +1495,13 @@ window.G = window.G || {};
     fire(c) {
       const { S: Sx, P, o, world } = c;
       const n = num(Sx.count, 1) + c.ca;
-      const cells = densestCells(world, o.x, o.y, 520, n);
-      if (!cells.length || !cells[0].n) return false;
+      const ap = aimPick(c, 520, 0, 0);
+      let cells = densestCells(world, o.x, o.y, 520, n);
+      if (ap) {
+        // aimed: the first robe lands on the aim point (the pick, else the point along the line), the rest as before
+        const first = { x: ap.x, y: clampRoad(world, ap.y, 8), n: 1 };
+        cells = [first].concat(cells.filter((q) => q && q.n > 0)).slice(0, Math.max(1, n));
+      } else if (!cells.length || !cells[0].n) return false;
       const r = num(Sx.area, 100) * c.am;
       const burn = c.ev && (P.burn || c.ev);
       const eb = c.ev && P.expireBurst ? { r: num(P.expireBurst.r, 120) * c.am, damage: num(P.expireBurst.damage, 60), color: '#FF7A2A' } : null;
@@ -1506,16 +1617,19 @@ window.G = window.G || {};
   SPEC.calydonian_bow = {
     fire(c) {
       const { S: Sx, P, o, w, world } = c;
-      const home = atalantaHome(c);
-      const mk = home ? markTarget(world) : null;
-      const t = (mk && Math.hypot(mk.x - o.x, mk.y - o.y) <= 560) ? mk : nearest(world, o.x, o.y, 560);
-      if (!t) return false;
-      const n = num(Sx.count, 1) + c.ca;
       const sp = num(Sx.speed, 1200) * c.ps;
-      const base = aimAt(o, t, 12, sp);
-      const spread = num(Sx.spread, 6) * DEG;
+      const ap = aimPick(c, 560, 12, sp);
+      // an aimed arrow flies the aim line: the hunter's-mark homing is off for it
+      const home = atalantaHome(c) && !ap;
+      const mk = home ? markTarget(world) : null;
+      const t = ap ? ap.t : (mk && Math.hypot(mk.x - o.x, mk.y - o.y) <= 560) ? mk : nearest(world, o.x, o.y, 560);
+      if (!t && !ap) return false;
+      const n = num(Sx.count, 1) + c.ca;
+      const base = ap ? ap.ang : aimAt(o, t, 12, sp);
+      const spread = aimGap(ap, num(Sx.spread, 6) * DEG, n);
       const common = { speed: sp, radius: num(Sx.radius, 5), pierce: num(Sx.pierce, 1) + c.pa, life: 0.62, critAdd: num(Sx.critAdd, 0), markHome: home, markTurn: markTurnRate() };
-      for (let i = 0; i < n; i++) {
+      for (let k = 0; k < n; k++) {
+        const i = aimOrder(ap, k, n);
         shot(c, Object.assign({ x: o.x, y: o.y - 12, ang: base + (i - (n - 1) / 2) * spread, damage: num(Sx.damage, 9) }, common));
       }
       if (c.ev) {
@@ -1542,17 +1656,21 @@ window.G = window.G || {};
     fire(c) {
       const { S: Sx, o, world } = c;
       const home = atalantaHome(c);
-      const dirs = num(Sx.behind, 0) > 0 ? [1, -1] : [1];
+      // param `behind` (name kept for saves and data): a second throw, now forward too (PLAYTEST1 §1.6)
+      const throws = num(Sx.behind, 0) > 0 ? 2 : 1;
       const sp = num(Sx.speed, 950) * c.ps;
       const range = num(Sx.range, 350);
-      for (const dir of dirs) {
-        const t = sideNearest(world, o.x, o.y, 560, dir);
-        const a = t ? aimAt(o, t, 12, sp) : (dir > 0 ? 0 : Math.PI);
+      let first = null, firstAng = 0;
+      for (let k = 0; k < throws; k++) {
+        const dir = 1;
+        let a;
+        if (k === 0) { first = sideNearest(world, o.x, o.y, 560, 1); a = firstAng = first ? aimAt(o, first, 12, sp) : 0; }
+        else a = secondThrowAngle(world, o, first, firstAng, 12, sp).ang;
         const kn = num(Sx.knock, 0) * c.km;
         shot(c, {
           x: o.x, y: o.y - 12, ang: a, speed: sp, radius: num(Sx.radius, 8), damage: num(Sx.damage, 30),
           pierce: Infinity, life: range / sp, knock: kn > 0 ? { x: Math.cos(a) * kn, y: Math.sin(a) * kn } : 0,
-          markHome: home && dir > 0, markTurn: markTurnRate(),
+          markHome: home && dir > 0 && k === 0, markTurn: markTurnRate(),
           onExpire: (p, w2) => fxAdd(w2, 'dust', p.x, p.y + 6, { r: 14, life: 0.35 }),
         });
       }
@@ -1600,8 +1718,7 @@ window.G = window.G || {};
       const sp = num(Sx.speed, 350) * c.ps;
       const range = num(Sx.range, 700);
       const br = num(Sx.area, 55) * c.am;
-      // with a boss ahead in reach, the first bossApples apples of the throw are bowled forward along its ground line
-      // instead (it never comes up behind the chariot, so the apples would otherwise never touch it)
+      // with a boss ahead in reach, the first bossApples apples of the throw are bowled along its ground line
       const boss = world.boss;
       const fwd = boss && hittable(boss) && boss.x > o.x && boss.x - o.x <= range ? Math.min(n, Math.max(0, Math.round(num(Sx.bossApples, 0)))) : 0;
       const roll = (y, dir) => {
@@ -1618,10 +1735,12 @@ window.G = window.G || {};
         const k = Math.ceil(i / 2), sgn = i % 2 === 1 ? 1 : -1;
         roll(clamp(boss.y + (i === 0 ? 0 : sgn * k * Math.min(off, eR(boss) * 0.6)), top, bot), 1);
       }
+      // PLAYTEST1 §1.6: the horde comes from ahead, so every apple rolls forward up the road (it rolled back at the
+      // pursuers before); the boss apples above still go first
       for (let i = 0; i < n - fwd; i++) {
         const k = Math.ceil(i / 2);
         const sgn = i % 2 === 1 ? firstDir : -firstDir;
-        roll(clamp(o.y + (i === 0 ? 0 : sgn * k * off), top, bot), -1);
+        roll(clamp(o.y + (i === 0 ? 0 : sgn * k * off), top, bot), 1);
       }
       csfx(c, 'fire_' + c.kind);
       return true;
@@ -1831,17 +1950,21 @@ window.G = window.G || {};
   SPEC.hecates_bolt = {
     fire(c) {
       const { S: Sx, o, world } = c;
-      const t = nearest(world, o.x, o.y, 560);
-      if (!t) return false;
       const n = num(Sx.count, 2) + c.ca;
       const sp = num(Sx.speed, 460) * c.ps;
-      const base = aimAt(o, t, 16, sp);
-      const spread = num(Sx.spread, 30) * DEG;
-      for (let i = 0; i < n; i++) {
+      const ap = aimPick(c, 560, 16, sp);
+      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
+      if (!t && !ap) return false;
+      const base = ap ? ap.ang : aimAt(o, t, 16, sp);
+      // the fan's full width is 2 x spread; aimed, it tightens to +-AIM_FAN_HALF
+      const spread = ap ? Math.min(num(Sx.spread, 30) * DEG, AIM_FAN_HALF) : num(Sx.spread, 30) * DEG;
+      for (let k = 0; k < n; k++) {
+        const i = aimOrder(ap, k, n);
         shot(c, {
           x: o.x, y: o.y - 16, ang: base + (n > 1 ? (i / (n - 1) - 0.5) * spread * 2 : 0), speed: sp,
           radius: num(Sx.radius, 7), damage: num(Sx.damage, 14), pierce: num(Sx.pierce, 0) + c.pa, life: 2.4,
-          turn: num(Sx.homing, 4), target: t, hitCooldown: 0.5,
+          // aimed: it homes on the pick only, and with none it flies straight along the aim
+          turn: ap && !t ? 0 : num(Sx.homing, 4), target: t, hitCooldown: 0.5, retarget: ap ? aimRetarget : undefined,
         });
       }
       csfx(c, 'fire_' + c.kind);
@@ -1964,12 +2087,14 @@ window.G = window.G || {};
   SPEC.swine_wand = {
     fire(c) {
       const { S: Sx, P, o, world } = c;
-      const t = nearest(world, o.x, o.y, 560);
-      if (!t) return false;
+      const ap = aimPick(c, 560, 18, num(Sx.speed, 700) * c.ps);
+      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
+      if (!t && !ap) return false;
       const n = num(Sx.count, 1) + c.ca;
-      const base = aimAt(o, t, 18, num(Sx.speed, 700) * c.ps);
-      const spread = num(Sx.spread, 10) * DEG;
-      for (let i = 0; i < n; i++) {
+      const base = ap ? ap.ang : aimAt(o, t, 18, num(Sx.speed, 700) * c.ps);
+      const spread = aimGap(ap, num(Sx.spread, 10) * DEG, n);
+      for (let k = 0; k < n; k++) {
+        const i = aimOrder(ap, k, n);
         const p = shot(c, {
           x: o.x, y: o.y - 18, ang: base + (i - (n - 1) / 2) * spread, speed: num(Sx.speed, 700) * c.ps,
           radius: num(Sx.radius, 6), damage: num(Sx.damage, 10), pierce: num(Sx.pierce, 0) + c.pa, life: 0.95,
@@ -2026,11 +2151,11 @@ window.G = window.G || {};
       const len = num(Sx.length, 190) * c.am;
       const wid = num(Sx.width, 40) * c.am;
       const top = roadTop(world), bot = roadBottom(world);
-      let right = o.x - num(Sx.behindOffset, 60), y0 = o.y;
-      // DESIGN §4.5: behind the chariot when a pursuer is in that stretch (one lane either side); most of the horde comes
-      // from ahead, so otherwise each strip is laid across one of the densest packs on the road within aimRange (the
-      // densest first; extra strips without a pack of their own take the adjacent lanes), and with no one in reach it
-      // holds and is laid the moment someone comes (DESIGN §4.0)
+      // PLAYTEST1 §1.6: the first strip is laid ahead, starting aheadOffset in front of the runner, when a foe is in that
+      // stretch (one lane either side); otherwise each strip is laid across one of the densest packs on the road within
+      // aimRange (the densest first; extra strips without a pack of their own take the adjacent lanes), and with no one
+      // in reach it holds and is laid the moment someone comes (DESIGN §4.0)
+      let right = o.x + num(Sx.aheadOffset, 120) + len, y0 = o.y;
       let cells = null;
       if (!inRect(world, right - len / 2, o.y, len / 2 + 30, wid / 2 + 70).length) {
         const onRoad = (e) => e.y >= top - 10 && (!e.flying || e.isBoss || e.diving);
@@ -2113,15 +2238,22 @@ window.G = window.G || {};
   SPEC.pelta_rush = {
     fire(c) {
       const { S: Sx, o, world } = c;
-      const dirs = num(Sx.behind, 0) > 0 ? [1, -1] : [1];
+      // param `behind` (name kept for saves and data): a second throw, now forward too (PLAYTEST1 §1.6)
+      const throws = num(Sx.behind, 0) > 0 ? 2 : 1;
       const n = num(Sx.count, 1) + c.ca;
       const sp = num(Sx.speed, 680) * c.ps;
-      for (const dir of dirs) {
-        const t = sideNearest(world, o.x, o.y, 560, dir);
-        const base = t ? aimAt(o, t, 10, sp) : (dir > 0 ? 0 : Math.PI);
-        for (let i = 0; i < n; i++) {
+      const ap = aimPick(c, 560, 10, sp);
+      let first = null, firstAng = 0;
+      for (let k = 0; k < throws; k++) {
+        let base;
+        if (k === 0) {
+          first = ap ? ap.t : sideNearest(world, o.x, o.y, 560, 1);
+          base = firstAng = ap ? ap.ang : first ? aimAt(o, first, 10, sp) : 0;
+        } else base = secondThrowAngle(world, o, first, firstAng, 10, sp).ang;
+        for (let j = 0; j < n; j++) {
+          const i = k === 0 ? aimOrder(ap, j, n) : j;
           boomerang(c, {
-            x: o.x, y: o.y - 10, ang: base + (i - (n - 1) / 2) * 12 * DEG, speed: sp, range: num(Sx.range, 350),
+            x: o.x, y: o.y - 10, ang: base + (i - (n - 1) / 2) * aimBoomGap(k === 0 && ap, 12 * DEG, n), speed: sp, range: num(Sx.range, 350),
             radius: num(Sx.radius, 20) * c.am, damage: num(Sx.damage, 22), tick: num(Sx.tick, 0.4), spin: 10,
             status: num(Sx.stun, 0) > 0 ? { stun: { sec: num(Sx.stun, 0.8) * c.dm } } : null,
           });
@@ -2179,9 +2311,10 @@ window.G = window.G || {};
       const { S: Sx, o, world } = c;
       const len = num(Sx.range, num(Sx.area, 240)) * c.am;
       const half = (num(Sx.spread, 120) / 2) * DEG;
-      // DESIGN §4.6: toward the pursuers behind; with no one in that cone it turns on the densest pack in reach
-      // (a boss included), and with no one in reach it holds and cries the moment someone comes (DESIGN §4.0)
-      let ang = Math.PI;
+      // PLAYTEST1 §1.6: straight ahead, at the horde coming down the road (it faced the pursuers behind before); with no
+      // one in that cone it turns on the densest pack in reach (a boss included), and with no one in reach it holds and
+      // cries the moment someone comes (DESIGN §4.0)
+      let ang = 0;
       if (!inCone(world, o.x, o.y, ang, half, len).length) {
         const cell = densestCells(world, o.x, o.y, len + 80, 1)[0];
         if (!cell) return false;
@@ -2253,10 +2386,12 @@ window.G = window.G || {};
   SPEC.red_thread = {
     fire(c) {
       const { S: Sx, P, o, w, world } = c;
-      const first = nearest(world, o.x, o.y, num(Sx.range, 560));
+      const hop = num(Sx.area, 200) * c.am;
+      const ap = aimPick(c, num(Sx.range, 560), 0, 0);
+      // aimed: the tether starts at the pick, else at the foe nearest the aim point within one hop (none: it holds)
+      const first = ap ? (ap.t || nearest(world, ap.x, ap.y, hop)) : nearest(world, o.x, o.y, num(Sx.range, 560));
       if (!first) return false;
       const n = Math.max(1, num(Sx.count, 3));
-      const hop = num(Sx.area, 200) * c.am;
       const chain = [first];
       const used = new Set(chain);
       while (chain.length < n) {
@@ -2392,7 +2527,7 @@ window.G = window.G || {};
       else watchKill(W, e, 0.1, (ee) => spawnFrom(ee.x, ee.y));
     }
   }
-  function launchWisp(c, x, y, ang, gen) {
+  function launchWisp(c, x, y, ang, gen, ap) {
     const { S: Sx, P, world } = c;
     const kinds = c.ev ? GIFTS : ILLS;
     const ill = kinds[Math.floor(rnd(world) * kinds.length) % kinds.length];
@@ -2404,13 +2539,14 @@ window.G = window.G || {};
     if (ill === 'burn') st = { burn: { dps: num(Sx.burnDps, 4), sec: num(Sx.burnSec, 3) * c.dm } };
     else if (ill === 'frost') st = { slow: stSlow(num(Sx.slow, 0.4), num(Sx.slowSec, 2) * c.dm) };
     const sp = num(Sx.speed, 380) * c.ps;
-    const tgt = randomIn(world, x, y, num(Sx.range, 520)) || nearest(world, x, y, 700);
+    // aimed (ap): the wisp homes on the pick only; with none it flies straight along its launch angle
+    const tgt = ap ? ap.t : randomIn(world, x, y, num(Sx.range, 520)) || nearest(world, x, y, 700);
     const m = c.w.mem;
     m.liveWisps = num(m.liveWisps, 0) + 1;
     const p = shot(c, {
       kind: c.kind + '_' + ill, x, y, ang, speed: sp, radius: num(Sx.radius, 6), damage: dmg,
-      pierce: num(Sx.pierce, 0) + c.pa, life: 3.2, status: st, turn: num(Sx.homing, 5), target: tgt,
-      retarget: (pp, w2) => randomIn(w2, pp.x, pp.y, 520) || nearest(w2, pp.x, pp.y, 700),
+      pierce: num(Sx.pierce, 0) + c.pa, life: 3.2, status: st, turn: ap && !tgt ? 0 : num(Sx.homing, 5), target: tgt,
+      retarget: ap ? aimRetarget : (pp, w2) => randomIn(w2, pp.x, pp.y, 520) || nearest(w2, pp.x, pp.y, 700),
       onHit: wispHit,
       onExpire: () => { m.liveWisps = Math.max(0, num(m.liveWisps, 1) - 1); },
     });
@@ -2430,11 +2566,20 @@ window.G = window.G || {};
   SPEC.jar_of_ills = {
     fire(c) {
       const { S: Sx, o, world } = c;
-      if (!randomIn(world, o.x, o.y, num(Sx.range, 520))) return false;
+      const ap = aimPick(c, num(Sx.range, 520), 22, num(Sx.speed, 380) * c.ps);
+      if (!ap && !randomIn(world, o.x, o.y, num(Sx.range, 520))) return false;
       const n = num(Sx.count, 3) + c.ca;
-      for (let i = 0; i < n; i++) {
-        const a = -Math.PI / 2 + (n > 1 ? (i / (n - 1) - 0.5) * 2.2 : 0);
-        launchWisp(c, o.x, o.y - 22, a, 0);
+      if (ap) {
+        // aimed: the lid tips toward the aim and the wisps leave in a tight fan along it, centre first
+        for (let k = 0; k < n; k++) {
+          const i = aimOrder(ap, k, n);
+          launchWisp(c, o.x, o.y - 22, ap.ang + fanA(i, n, aimGap(ap, 12 * DEG, n)), 0, ap);
+        }
+      } else {
+        for (let i = 0; i < n; i++) {
+          const a = -Math.PI / 2 + (n > 1 ? (i / (n - 1) - 0.5) * 2.2 : 0);
+          launchWisp(c, o.x, o.y - 22, a, 0);
+        }
       }
       csfx(c, 'fire_' + c.kind);
       return true;
@@ -2618,11 +2763,17 @@ window.G = window.G || {};
     fire(c) {
       const { S: Sx, P } = c;
       const r = num(Sx.area, 200) * c.am;
-      const ring = () => pulse(c, {
-        r, speed: num(Sx.speed, 400), damage: num(Sx.damage, 16), eraseShots: !!(c.ev && num(P.eraseShots, 1)),
-        slow: c.ev ? { frac: num(P.slow, 0.3), sec: num(P.slowSec, 1) * c.dm } : null, follow: true,
-        scale: r / (l1Size(c.base, 'area') || 200),
-      });
+      // radial: the aim changes nothing in play; aimed rings carry aimAng (the drawn cone highlight)
+      const aimAng = c.aim ? aimAngOf(c.aim) : undefined;
+      const ring = () => {
+        const p = pulse(c, {
+          r, speed: num(Sx.speed, 400), damage: num(Sx.damage, 16), eraseShots: !!(c.ev && num(P.eraseShots, 1)),
+          slow: c.ev ? { frac: num(P.slow, 0.3), sec: num(P.slowSec, 1) * c.dm } : null, follow: true,
+          scale: r / (l1Size(c.base, 'area') || 200),
+        });
+        if (p && aimAng !== undefined) p.aimAng = aimAng;
+        return p;
+      };
       ring();
       const n = Math.max(1, num(Sx.count, 1));
       for (let i = 1; i < n; i++) enqueue(c, num(Sx.ringDelay, 0.3) * i, () => { ring(); csfx(c, 'fire_' + c.kind, { pitch: 1.12 }); });
@@ -2647,18 +2798,20 @@ window.G = window.G || {};
   SPEC.skipping_song = {
     fire(c) {
       const { S: Sx, o, world } = c;
-      const dirs = num(Sx.backward, 0) > 0 ? [1, -1] : [1];
+      // param `backward` (name kept for saves and data): a second song, now forward too (PLAYTEST1 §1.6)
+      const songs = num(Sx.backward, 0) > 0 ? 2 : 1;
       const n = Math.max(1, num(Sx.count, 1) + c.ca);
       const sp = num(Sx.speed, 650) * c.ps;
       const gap = num(Sx.bounceGap, 120);
       const bounces = Math.max(1, Math.round(num(Sx.bounces, 3)));
-      for (const dir of dirs) {
-        const t = sideNearest(world, o.x, o.y, 560, dir);
-        let a = t ? aimAt(o, t, 0, sp) : (dir > 0 ? 0 : Math.PI);
+      let first = null, firstAng = 0;
+      for (let k = 0; k < songs; k++) {
+        let a;
+        if (k === 0) { first = sideNearest(world, o.x, o.y, 560, 1); a = firstAng = first ? aimAt(o, first, 0, sp) : 0; }
+        else a = secondThrowAngle(world, o, first, firstAng, 0, sp).ang;
         // "bounces along the road": keep the line mostly horizontal
         const lim = 35 * DEG;
-        if (dir > 0) a = clamp(a, -lim, lim);
-        else a = a > 0 ? clamp(a, Math.PI - lim, Math.PI) : clamp(a, -Math.PI, -Math.PI + lim);
+        a = clamp(a, -lim, lim);
         for (let i = 0; i < n; i++) {
           const aa = a + (i - (n - 1) / 2) * 10 * DEG;
           const p = carrier(c, {
@@ -2702,6 +2855,7 @@ window.G = window.G || {};
           p = m.cones[k] = carrier(c, { kind: c.kind, x: o.x, y: o.y, radius: len, len, life: 0.25, phase: 'cone' });
         }
         if (!p) continue;
+        // the second cone (k = 1) is the deliberate back-to-back twin of the evolved shape, not a default angle
         p.x = o.x; p.y = o.y; p.len = len; p.radius = len; p.angle = m.ang + k * Math.PI; p.spread = half * 2;
         p.life = 0.25; p.active = !!m.hasT; p.seenT = nowT(world); p.scale = len / (l1Size(c.base, 'length') || 300);
       }
@@ -2861,9 +3015,11 @@ window.G = window.G || {};
   function coneStrike(c, def) {
     const { S: Sx, o, world } = c;
     const len = num(Sx.range, num(Sx.area, def.len)) * c.am;
-    const t = nearest(world, o.x, o.y, len + 12);
-    if (!t) return null;
-    const ang = Math.atan2(t.y - o.y, t.x - o.x);
+    // aimed: the cleave is centred on the aim (on the pick when there is one) and swings even at nothing
+    const ap = aimPick(c, len + 12, 0, 0);
+    const t = ap ? ap.t : nearest(world, o.x, o.y, len + 12);
+    if (!t && !ap) return null;
+    const ang = ap ? ap.ang : Math.atan2(t.y - o.y, t.x - o.x);
     const half = (num(Sx.spread, def.spread) / 2) * DEG;
     const hs = hsrc(c);
     const ca = num(Sx.critAdd, 0);
@@ -2880,11 +3036,13 @@ window.G = window.G || {};
     fire(c) {
       const { S: Sx, P, o, w, world } = c;
       const range = num(Sx.range, 600);
-      const t = nearest(world, o.x, o.y, range);
-      if (!t) return false;
       const sp = num(Sx.speed, 1400) * c.ps;
+      const ap = aimPick(c, range, 16, sp);
+      const t = ap ? ap.t : nearest(world, o.x, o.y, range);
+      if (!t && !ap) return false;
       const n = Math.max(1, num(Sx.count, 1) + c.ca);
-      const base = aimAt(o, t, 16, sp);
+      const base = ap ? ap.ang : aimAt(o, t, 16, sp);
+      const boltGap = aimGap(ap, 8 * DEG, n);
       const hs = hsrc(c);
       const arcN = Math.max(0, Math.round(num(Sx.arcCount, 1)));
       const arcD = num(Sx.arcDamage, 8), arcR = num(Sx.arcRange, 90) * c.am;
@@ -2898,9 +3056,10 @@ window.G = window.G || {};
           if (hitE(hs, nx, arcD, {})) fxAdd(w2, 'lightning', e.x, e.y - 10, { x2: nx.x, y2: nx.y - 10, life: 0.16, color: '#9FE3FF' });
         }
       } : null;
-      for (let i = 0; i < n; i++) {
+      for (let k = 0; k < n; k++) {
+        const i = aimOrder(ap, k, n);
         shot(c, {
-          kind: hintOf(c, 'projectile', 'bolt'), x: o.x, y: o.y - 16, ang: base + fanA(i, n, 8 * DEG), speed: sp,
+          kind: hintOf(c, 'projectile', 'bolt'), x: o.x, y: o.y - 16, ang: base + fanA(i, n, boltGap), speed: sp,
           radius: num(Sx.radius, 7), damage: num(Sx.damage, 20), pierce: num(Sx.pierce, 1) + c.pa, life: range / sp + 0.05,
           critAdd: num(Sx.critAdd, 0), onHit,
         });
@@ -2911,9 +3070,10 @@ window.G = window.G || {};
         if (w.mem.bolts % Math.max(1, Math.round(num(P.strikeEvery, 4))) === 0) {
           const r = num(P.strikeR, 70) * c.am;
           const dmg = num(Sx.damage, 20) * num(P.strikeMult, 3);
-          let lx = t.x, ly = t.y;
+          // aimed with no pick: the sky strike falls on the aim point
+          let lx = t ? t.x : ap.x, ly = t ? t.y : ap.y;
           enqueue(c, 0.12, (w2) => {
-            if (alive(t)) { lx = t.x; ly = t.y; }
+            if (t && alive(t)) { lx = t.x; ly = t.y; }
             burstAt(hs, w2, lx, ly, r, dmg, { fx: 'lightning_strike', fxLife: 0.35 });
             csfx(c, 'fire_' + c.kind, { pitch: 0.6 });
           });
@@ -2960,15 +3120,17 @@ window.G = window.G || {};
     fire(c) {
       const { S: Sx, P, o, world } = c;
       const range = num(Sx.range, 340);
-      const t = nearest(world, o.x, o.y, 560);
       const sp = num(Sx.speed, 900) * c.ps;
-      const ang = t ? aimAt(o, t, 12, sp) : 0;
+      const ap = aimPick(c, 560, 12, sp);
+      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
+      const ang = ap ? ap.ang : t ? aimAt(o, t, 12, sp) : 0;
       const n = Math.max(1, num(Sx.count, 1) + c.ca);
-      const gap = num(Sx.spread, 10) * DEG;
+      const gap = aimBoomGap(ap, num(Sx.spread, 10) * DEG, n);
       const slow = num(Sx.slow, 0);
       const st = slow > 0 ? { slow: stSlow(slow, num(Sx.slowSec, 1) * c.dm) } : null;
       const r = num(Sx.radius, 10) * c.am;
-      for (let i = 0; i < n; i++) {
+      for (let k = 0; k < n; k++) {
+        const i = aimOrder(ap, k, n);
         const p = boomerang(c, {
           kind: hintOf(c, 'projectile', 'trident'), x: o.x, y: o.y - 12, ang: ang + fanA(i, n, gap), speed: sp, range,
           radius: r, damage: num(Sx.damage, 22), tick: num(Sx.tick, 0.4), status: st, scale: r / (l1Size(c.base, 'radius') || 10),
@@ -3092,19 +3254,21 @@ window.G = window.G || {};
     fire(c) {
       const { S: Sx, P, o, w, world } = c;
       const range = num(Sx.range, 420);
-      const t = nearest(world, o.x, o.y, range + 40);
-      if (!t) return false;
       const sp = num(Sx.speed, 1100) * c.ps;
+      const ap = aimPick(c, range + 40, 14, sp);
+      const t = ap ? ap.t : nearest(world, o.x, o.y, range + 40);
+      if (!t && !ap) return false;
       const n = Math.max(1, num(Sx.count, 1) + c.ca);
-      const base = aimAt(o, t, 14, sp);
+      const base = ap ? ap.ang : aimAt(o, t, 14, sp);
       let split = false;
       if (c.ev) {
         w.mem.spears = num(w.mem.spears, 0) + 1;
         split = w.mem.spears % Math.max(1, Math.round(num(P.splitEvery, 5))) === 0;
       }
-      for (let i = 0; i < n; i++) {
+      for (let k = 0; k < n; k++) {
+        const i = aimOrder(ap, k, n);
         const p = shot(c, {
-          kind: hintOf(c, 'projectile', 'owl_spear'), x: o.x, y: o.y - 14, ang: base + fanA(i, n, num(Sx.spread, 8) * DEG), speed: sp,
+          kind: hintOf(c, 'projectile', 'owl_spear'), x: o.x, y: o.y - 14, ang: base + fanA(i, n, aimGap(ap, num(Sx.spread, 8) * DEG, n)), speed: sp,
           radius: num(Sx.radius, 6), damage: num(Sx.damage, 16), pierce: num(Sx.pierce, 2) + c.pa, life: range / sp + 0.05,
           onHit: split ? owlSplit : null,
         });
@@ -3226,11 +3390,12 @@ window.G = window.G || {};
   SPEC.sun_arrows = {
     fire(c) {
       const { S: Sx, P, o, w, world } = c;
-      const t = nearest(world, o.x, o.y, 560);
-      if (!t) return false;
       const sp = num(Sx.speed, 1300) * c.ps;
+      const ap = aimPick(c, 560, 14, sp);
+      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
+      if (!t && !ap) return false;
       const n = Math.max(1, num(Sx.count, 1) + c.ca);
-      const base = aimAt(o, t, 14, sp);
+      const base = ap ? ap.ang : aimAt(o, t, 14, sp);
       const burnSec = num(Sx.burnSec, 2) * c.dm;
       const st = { burn: { dps: num(Sx.burnDps, 4), sec: burnSec } };
       let onHit = null;
@@ -3245,9 +3410,10 @@ window.G = window.G || {};
           m.burnT.set(e, nowT(w2));
         };
       }
-      for (let i = 0; i < n; i++) {
+      for (let k = 0; k < n; k++) {
+        const i = aimOrder(ap, k, n);
         shot(c, {
-          kind: hintOf(c, 'projectile', 'sun_arrow'), x: o.x, y: o.y - 14, ang: base + fanA(i, n, num(Sx.spread, 8) * DEG), speed: sp,
+          kind: hintOf(c, 'projectile', 'sun_arrow'), x: o.x, y: o.y - 14, ang: base + fanA(i, n, aimGap(ap, num(Sx.spread, 8) * DEG, n)), speed: sp,
           radius: num(Sx.radius, 5), damage: num(Sx.damage, 12), pierce: num(Sx.pierce, 1) + c.pa, life: 0.62, status: st, onHit,
         });
       }
@@ -3307,9 +3473,11 @@ window.G = window.G || {};
       const { S: Sx, P, o, world } = c;
       const len = num(Sx.length, 200) * c.am;
       const wid = num(Sx.width, 40) * c.am;
-      const t = nearest(world, o.x, o.y, len + 20);
-      if (!t) return false;
-      const ang = Math.atan2(t.y - o.y, t.x - o.x);
+      // aimed: the thrust goes along the aim (at the pick when there is one), even at nothing
+      const ap = aimPick(c, len + 20, 0, 0);
+      const t = ap ? ap.t : nearest(world, o.x, o.y, len + 20);
+      if (!t && !ap) return false;
+      const ang = ap ? ap.ang : Math.atan2(t.y - o.y, t.x - o.x);
       const x2 = o.x + Math.cos(ang) * len, y2 = o.y + Math.sin(ang) * len;
       const hs = hsrc(c);
       const ca = num(Sx.critAdd, 0);
@@ -3374,18 +3542,21 @@ window.G = window.G || {};
   SPEC.caduceus_bolt = {
     fire(c) {
       const { S: Sx, P, o, world } = c;
-      const t = nearest(world, o.x, o.y, 600);
-      if (!t) return false;
       const sp = num(Sx.speed, 700) * c.ps * (c.ev ? num(P.speedMult, 1.5) : 1);
+      const ap = aimPick(c, 600, 18, sp);
+      const t = ap ? ap.t : nearest(world, o.x, o.y, 600);
+      if (!t && !ap) return false;
       const n = Math.max(1, num(Sx.count, 2) + c.ca);
       const ric = c.ev ? Math.max(0, Math.round(num(P.ricochet, 1))) : 0;
-      const gap = fanGap(c, 20);
-      const base = aimAt(o, t, 18, sp);
-      for (let i = 0; i < n; i++) {
+      const gap = aimGap(ap, fanGap(c, 20), n);
+      const base = ap ? ap.ang : aimAt(o, t, 18, sp);
+      for (let k = 0; k < n; k++) {
+        const i = aimOrder(ap, k, n);
         const p = shot(c, {
           kind: hintOf(c, 'projectile', 'caduceus'), x: o.x, y: o.y - 18, ang: base + fanA(i, n, gap), speed: sp,
           radius: num(Sx.radius, 6), damage: num(Sx.damage, 7), pierce: num(Sx.pierce, 0) + c.pa + ric, life: 1.6,
-          turn: num(Sx.homing, 8), target: t, hitCooldown: 0.5, onHit: ric > 0 ? cadRicochet : null,
+          turn: ap && !t ? 0 : num(Sx.homing, 8), target: t, hitCooldown: 0.5, onHit: ric > 0 ? cadRicochet : null,
+          retarget: ap ? aimRetarget : undefined,
         });
         if (p) { p.ricLeft = ric; p.hitSet = new Set(); }
       }
@@ -3436,14 +3607,16 @@ window.G = window.G || {};
   SPEC.silver_arrows = {
     fire(c) {
       const { S: Sx, P, o, world } = c;
-      const t = nearest(world, o.x, o.y, 560);
-      if (!t) return false;
       const sp = num(Sx.speed, 1300) * c.ps;
+      const ap = aimPick(c, 560, 14, sp);
+      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
+      if (!t && !ap) return false;
       const n = Math.max(1, num(Sx.count, 3) + c.ca);
-      const gap = fanGap(c, 14);
-      const base = aimAt(o, t, 14, sp);
+      const gap = aimGap(ap, fanGap(c, 14), n);
+      const base = ap ? ap.ang : aimAt(o, t, 14, sp);
       const volley = { n: 0 };
-      for (let i = 0; i < n; i++) {
+      for (let k = 0; k < n; k++) {
+        const i = aimOrder(ap, k, n);
         const p = shot(c, {
           kind: hintOf(c, 'projectile', 'silver_arrow'), x: o.x, y: o.y - 14, ang: base + fanA(i, n, gap), speed: sp,
           radius: num(Sx.radius, 5), damage: num(Sx.damage, 7), pierce: num(Sx.pierce, 1) + c.pa, life: 0.62,
@@ -3481,11 +3654,12 @@ window.G = window.G || {};
     fire(c) {
       const { S: Sx, P, o, world } = c;
       const range = num(Sx.range, 220);
-      const t = nearest(world, o.x, o.y, 560);
       const sp = num(Sx.speed, 800) * c.ps;
-      const ang = t ? aimAt(o, t, 10, sp) : 0;
+      const ap = aimPick(c, 560, 10, sp);
+      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
+      const ang = ap ? ap.ang : t ? aimAt(o, t, 10, sp) : 0;
       const n = Math.max(1, num(Sx.count, 1) + c.ca);
-      const gap = num(Sx.spread, 15) * DEG;
+      const gap = aimBoomGap(ap, num(Sx.spread, 15) * DEG, n);
       const r = num(Sx.radius, 16) * c.am;
       const ca = num(Sx.critAdd, 0);
       const twice = !!(c.ev && P.doubleReturn);
@@ -3499,7 +3673,7 @@ window.G = window.G || {};
         if (p) p.wCritAdd = ca;
         return p;
       };
-      for (let i = 0; i < n; i++) throwOne(o.x, o.y - 10, ang + fanA(i, n, gap), false);
+      for (let k = 0; k < n; k++) throwOne(o.x, o.y - 10, ang + fanA(aimOrder(ap, k, n), n, gap), false);
       csfx(c, 'fire_' + c.kind);
       return true;
     },
@@ -3543,12 +3717,13 @@ window.G = window.G || {};
   SPEC.serpent_spit = {
     fire(c) {
       const { S: Sx, P, o, w, world } = c;
-      const t = nearest(world, o.x, o.y, 560);
-      if (!t) return false;
       const sp = num(Sx.speed, 900) * c.ps;
+      const ap = aimPick(c, 560, 18, sp);
+      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
+      if (!t && !ap) return false;
       const n = Math.max(1, num(Sx.count, 3) + c.ca);
-      const gap = fanGap(c, 18);
-      const base = aimAt(o, t, 18, sp);
+      const gap = aimGap(ap, fanGap(c, 18), n);
+      const base = ap ? ap.ang : aimAt(o, t, 18, sp);
       const psec = num(Sx.poisonSec, 3) * c.dm;
       const st = { poison: { dps: num(Sx.poisonDps, 2), sec: psec } };
       let onHit = null;
@@ -3567,7 +3742,8 @@ window.G = window.G || {};
           if (isDead(e)) go(e, w2); else watchKill(w2, e, psec, go);
         };
       }
-      for (let i = 0; i < n; i++) {
+      for (let k = 0; k < n; k++) {
+        const i = aimOrder(ap, k, n);
         shot(c, {
           kind: hintOf(c, 'projectile', 'spit'), x: o.x, y: o.y - 18, ang: base + fanA(i, n, gap), speed: sp,
           radius: num(Sx.radius, 5), damage: num(Sx.damage, 5), pierce: num(Sx.pierce, 0) + c.pa, life: 0.7, status: st, onHit,
@@ -4830,7 +5006,7 @@ window.G = window.G || {};
     boomerang(world, o) {
       return guard('helpers.boomerang', () => {
         const sp = num(o.speed, 600);
-        const a = num(o.angle, Math.PI);
+        const a = num(o.angle, 0);   // PLAYTEST1 §1.6: no angle -> forward (+x); callers pass their own
         const p = wrapHooks(Object.assign({
           kind: 'boomerang', vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, ax: 0, ay: 0, radius: 16, damage: 10, pierce: Infinity,
           life: (2 * num(o.range, 350)) / sp + 1.6, hostile: false, homing: 0, returns: false, boomerang: true, bounce: 0, hitCooldown: 0.4,
@@ -4874,6 +5050,16 @@ window.G = window.G || {};
     'shriek', 'shriek_shatter', 'shade_rise', 'bite', 'sweep', 'cleave', 'aegis', 'venom_cloud', 'shockwave', 'lightning', 'shield', 'soul', 'dash', 'smoke'];
   HELPERS.godEffects = () => GOD_EFFECTS.slice();
   HELPERS.isHeartRunner = (e) => isHeartRunner(e);
+  // PLAYTEST1 §6.2: the aim helper and how each ATTACK weapon uses the aim ('shot' | 'boomerang' | 'melee' | 'placed' |
+  // 'radial'), for core (reticle, tests) and tests. aimPick(world, w, range) answers for weapon w in that world.
+  HELPERS.AIM_CLASS = Object.assign({}, AIM_CLASS);
+  for (const e in EVO_BASE) if (AIM_CLASS[EVO_BASE[e]]) HELPERS.AIM_CLASS[e] = AIM_CLASS[EVO_BASE[e]];
+  HELPERS.aimPick = (world, w, range) => guard('helpers.aimPick', () => {
+    if (!world || !w) return null;
+    if (!w.mem || typeof w.mem !== 'object') w.mem = {};
+    const c = ctx(w, world);
+    return aimPick(c, num(range, num(c.S.range, num(aimCfg().rangeDefault, 520))), 0, 0);
+  }, null);
 
   const defineHidden = (obj, k, v) => { try { Object.defineProperty(obj, k, { value: v, enumerable: false, configurable: true, writable: true }); } catch (e) { /* ignore */ } };
   defineHidden(IMPL, 'helpers', HELPERS);
