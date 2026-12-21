@@ -2,6 +2,8 @@
  * Procedural canvas art for projectiles (every weapon, Apotheosis, enemy shot and boss attack),
  * effects, telegraphs, pickups, allies (summons) and icons. CONTRACT.md: G.ART (art_fx part).
  * DUEL §3.10, §4.4 and §4.7 add the duel FX kinds, relic tints and decals, and the Loom art (urn, shards, spindle, thread, icons).
+ * ECONOMY §1.2, §9.5 add the Fate Thread pickups (fate_thread, fate_skein), their effects (fate_collect, fate_skein_burst),
+ * the training icons (drawIcon 'train' atk|spc|ult|oath, 'ui' train) and the optional train_up / train_max effects.
  * Plain browser JS, no modules. Static parts are pre-rendered to small offscreen canvases.
  */
 window.G = window.G || {};
@@ -2445,6 +2447,113 @@ window.G = window.G || {};
       form(g, (q) => { q.moveTo(-5.4, -22); q.quadraticCurveTo(0, -26.6, 5.4, -22); q.closePath(); }, '#FFD54A', '#B8860B', '#FFF3B0', 1.1, 1, 0.5);
       form(g, (q) => pC(q, 0, -25.4, 1.6), '#FFD54A', '#B8860B', '#FFF3B0', 0.9, 0.6, 0.3);
     }, HOST, { halo: '#FFD54A', hy: -12, hr: 16, hry: 18, ha: 0.35 });
+    defineFateSprites(P0);
+  }
+
+  // ---------------------------------------------------------------- ECONOMY §1.2: Fate Thread pickups
+  // The thread: an upright spindle 16 x 22 u standing over its ground point, gold wound body, brown end caps and a loose
+  // pale tail curling out of the top (FATE_TAIL_F baked frames of its 2 Hz wave). The skein: a wound gold ball 30 x 30 u
+  // with three loops and two loose ends. Flat fills and ink; the halos are the shared pre-baked soft sprites.
+  const FATE = { cap: '#8B5A2B', capD: '#5E3A18', capL: '#B88350', gold: '#FFC83D', goldD: '#D99A1E', goldL: '#FFF0B0', wind: '#B4620A', tail: '#FFE9A8', ink: INK };
+  const FATE_TAIL_F = 6;
+  function fateTail(g, x0, y0, sway, len, w) {
+    // a loose thread: up from (x0, y0), curling over to the right, its end swaying by `sway`
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    g.beginPath(); g.moveTo(x0, y0);
+    g.bezierCurveTo(x0 - 1 + sway * 0.3, y0 - len * 0.45, x0 + 5 + sway * 0.7, y0 - len * 0.95, x0 + 7 + sway, y0 - len * 0.62);
+    g.strokeStyle = FATE.ink; g.lineWidth = w + 2; g.stroke();
+    g.strokeStyle = FATE.tail; g.lineWidth = w; g.stroke();
+  }
+  function defineFateSprites(P0) {
+    def('fate_spindle', 26, 44, 11, 40, FATE_TAIL_F, (g, P, f) => {
+      const sway = Math.sin((f / FATE_TAIL_F) * TAU) * 4;
+      // the tail first: it leaves the shaft's tip and curls over to the right
+      fateTail(g, 0.6, -28.5, sway, 10, 2);
+      // the shaft: a pointed tip above the top whorl, a short foot below the bottom one
+      const shaft = (q) => { q.moveTo(-1.5, -24); q.lineTo(-0.5, -30); q.lineTo(0.5, -30); q.lineTo(1.5, -24); q.closePath(); q.moveTo(-1.5, -6); q.lineTo(1.5, -6); q.lineTo(0.4, -1); q.lineTo(-0.4, -1); q.closePath(); };
+      form(g, shaft, FATE.cap, FATE.capD, FATE.capL, 1.8, 0.5, 0.3);
+      // the wound body: a barrel 16 u wide between the whorls
+      const body = (q) => { q.moveTo(-4.6, -22); q.bezierCurveTo(-8.6, -19, -8.6, -10.5, -4.6, -7.4); q.lineTo(4.6, -7.4); q.bezierCurveTo(8.6, -10.5, 8.6, -19, 4.6, -22); q.closePath(); };
+      form(g, body, FATE.gold, FATE.goldD, FATE.goldL, 2, 1.6, 0.9);
+      g.save(); g.beginPath(); body(g); g.clip();
+      g.strokeStyle = FATE.wind; g.lineWidth = 1.3; g.beginPath();
+      for (let i = 0; i < 4; i++) { const yy = -18.8 + i * 3.4; g.moveTo(-8, yy + 1.8); g.quadraticCurveTo(0, yy + 0.6, 8, yy - 1.8); }
+      g.stroke(); g.restore();
+      g.beginPath(); body(g); g.lineWidth = 2; g.strokeStyle = FATE.ink; g.stroke();
+      // brown whorls (end caps) seen at a slight angle
+      form(g, (q) => pE(q, 0, -22.6, 5.6, 2.2, 0), FATE.cap, FATE.capD, FATE.capL, 2, 0.8, 0.5);
+      form(g, (q) => pE(q, 0, -6.6, 6.2, 2.4, 0), FATE.cap, FATE.capD, FATE.capL, 2, 0.8, 0.5);
+      // a light glint on the wound thread
+      g.fillStyle = '#FFFBE6'; g.beginPath(); pE(g, -3.4, -16.4, 1.1, 2.8, 0.25); g.fill();
+    }, HOST, P0);
+    def('fate_skein', 44, 44, 22, 40, 1, (g) => {
+      const cy = -18, R = 14.5;
+      // the two loose ends: one out of the lower left, one curling off the top right
+      g.lineCap = 'round';
+      const end = (x0, y0, c1x, c1y, c2x, c2y, x1, y1) => {
+        g.beginPath(); g.moveTo(x0, y0); g.bezierCurveTo(c1x, c1y, c2x, c2y, x1, y1);
+        g.strokeStyle = FATE.ink; g.lineWidth = 4.2; g.stroke(); g.strokeStyle = FATE.tail; g.lineWidth = 2.2; g.stroke();
+      };
+      end(-9, cy + 10, -14, cy + 16, -19, cy + 12, -19.5, cy + 17);
+      end(9, cy - 11, 13, cy - 18, 19, cy - 16, 17, cy - 21);
+      form(g, (q) => pC(q, 0, cy, R), FATE.gold, FATE.goldD, FATE.goldL, 2.2, 2.4, 1.2);
+      // three visible loops of wound thread
+      g.save(); g.beginPath(); pC(g, 0, cy, R - 0.6); g.clip();
+      g.strokeStyle = FATE.wind; g.lineWidth = 1.5;
+      g.beginPath(); pE(g, 0, cy, R * 0.95, R * 0.42, 0.55); g.stroke();
+      g.beginPath(); pE(g, 0, cy, R * 0.95, R * 0.38, -0.75); g.stroke();
+      g.beginPath(); pE(g, 0, cy, R * 0.42, R * 0.98, 0.15); g.stroke();
+      g.strokeStyle = FATE.goldL; g.lineWidth = 0.9;
+      g.beginPath(); pE(g, -1, cy - 1, R * 0.8, R * 0.3, 0.55); g.stroke();
+      g.restore();
+      g.beginPath(); pC(g, 0, cy, R); g.lineWidth = 2.2; g.strokeStyle = FATE.ink; g.stroke();
+      g.fillStyle = '#FFFBE6'; g.beginPath(); pE(g, -5.4, cy - 6, 2.6, 1.6, -0.6); g.fill();
+    }, HOST, P0);
+    def('fate_rays', 56, 56, 28, 28, 1, (g) => {
+      // six soft rays, drawn rotated live (never rebuilt)
+      for (let i = 0; i < 6; i++) {
+        const a = i * TAU / 6;
+        g.fillStyle = i & 1 ? 'rgba(255,233,168,0.42)' : 'rgba(255,214,110,0.55)';
+        g.beginPath();
+        g.moveTo(Math.cos(a - 0.2) * 8, Math.sin(a - 0.2) * 8);
+        g.lineTo(Math.cos(a - 0.09) * 27, Math.sin(a - 0.09) * 27);
+        g.lineTo(Math.cos(a + 0.09) * 27, Math.sin(a + 0.09) * 27);
+        g.lineTo(Math.cos(a + 0.2) * 8, Math.sin(a + 0.2) * 8);
+        g.closePath(); g.fill();
+      }
+    }, HOST, P0);
+  }
+  // the pickups themselves (drawPickup k 7 thread, k 8 skein); timings per ECONOMY §1.2
+  function drawFateThread(ctx, x, y, T, ph, VW) {
+    const bob = Math.sin((T * 3 + ph) * TAU) * 2;
+    if (!VW) shadowEll(ctx, x, y - 1, 6, 0.25);
+    const ga = ctx.globalAlpha;
+    // a pre-baked soft halo, alpha pulsing 0.25-0.45 at 2 Hz
+    ctx.globalAlpha = ga * (0.35 + 0.1 * Math.sin((T * 2 + ph) * TAU));
+    blit(ctx, blobS(FATE.tail), x, y - 16 + bob, 14);
+    ctx.globalAlpha = ga;
+    const f = ((((T * 2 + ph) % 1) + 1) % 1 * FATE_TAIL_F) | 0;
+    blit(ctx, spr('fate_spindle', false, f % FATE_TAIL_F), x, y + bob, 1);
+    // a white glint every 0.9 s
+    const gl = (((T + ph) % 0.9) + 0.9) % 0.9;
+    if (gl < 0.22) { ctx.globalAlpha = ga * Math.sin(gl / 0.22 * PI); blit(ctx, spr('spk_white', false, 0), x - 3, y - 19 + bob, 0.9); ctx.globalAlpha = ga; }
+  }
+  function drawFateSkein(ctx, x, y, T, ph, VW) {
+    const bob = Math.sin((T * 1.5 + ph) * TAU) * 3, cy = y - 18 + bob;
+    if (!VW) shadowEll(ctx, x, y - 1, 12, 0.28);
+    const ga = ctx.globalAlpha;
+    ctx.globalAlpha = ga * (0.38 + 0.1 * Math.sin((T * 2 + ph) * TAU));
+    blit(ctx, blobS(FATE.tail), x, cy, 26);
+    // six rays turning slowly (0.6 rad/s): the one sprite, rotated at draw time
+    const ry = spr('fate_rays', false, 0);
+    if (ry && ry.c) {
+      ctx.globalAlpha = ga * 0.85;
+      ctx.save(); ctx.translate(x, cy); ctx.rotate(T * 0.6); ctx.drawImage(ry.c, -ry.ax, -ry.ay, ry.w, ry.h); ctx.restore();
+    }
+    ctx.globalAlpha = ga;
+    blit(ctx, spr('fate_skein', false, 0), x, y + bob, 1);
+    const gl = (((T * 0.8 + ph) % 1.4) + 1.4) % 1.4;
+    if (gl < 0.3) { ctx.globalAlpha = ga * Math.sin(gl / 0.3 * PI); blit(ctx, spr('spk_gold', false, 0), x + 6, cy - 9, 1.1); ctx.globalAlpha = ga; }
   }
 
   // ---------------------------------------------------------------- effect helpers
@@ -3010,6 +3119,61 @@ window.G = window.G || {};
     ringStroke(ctx, x, y, 50 * eOut(p), 3 * (1 - p) + 1, '#FFD54A', 1 - p);
     parts(ctx, x, y - 20, p, sd, withSpr(Q_SPARK, 'spk_blue'), 1.4);
   };
+  // ECONOMY §1.2: a Fate Thread collected (0.35 s): a gold thread ring tightening 24 -> 6 u, 2 u stroke, 4 sparkle dots
+  FX.fate_collect = function (ctx, x, y, s, p, sd) {
+    const k = num(s.scale, 1), r = (24 - 18 * eOut(p)) * k, a = 1 - p * p;
+    ringStroke(ctx, x, y, r, 4 * k, INK, a * 0.55);
+    ringStroke(ctx, x, y, r, 2 * k, '#FFC83D', a);
+    flashDisc(ctx, x, y, 10 * k, (1 - p / 0.3) * 0.7, '#FFE9A8');
+    const sp = spr('spk_gold', false, 0), ga = ctx.globalAlpha;
+    ctx.globalAlpha = ga * (1 - p);
+    for (let i = 0; i < 4; i++) {
+      const an = PI / 4 + i * PI / 2 + p * 1.6 + (rnd(sd, i) - 0.5) * 0.3, d = (6 + 18 * eOut(p)) * k;
+      blit(ctx, sp, x + Math.cos(an) * d, y + Math.sin(an) * d, 0.8 * k);
+    }
+    ctx.globalAlpha = ga;
+  };
+  FX.collect_fate = FX.fate_collect; FX.collect_fate_thread = FX.fate_collect; FX.collect_fate_skein = FX.fate_collect;
+  // ECONOMY §1.2: the boss skein appears (0.5 s): a gold ring 0 -> 60 u and 8 sparkle dots flying out
+  FX.fate_skein_burst = function (ctx, x, y, s, p, sd) {
+    const k = num(s.scale, 1), R = num(s.r, 60) * k;
+    flashDisc(ctx, x, y, 26 * k * (0.6 + p), (1 - p / 0.3) * 0.9, '#FFF3C0');
+    ringStroke(ctx, x, y, R * eOut3(p), 3.5 * (1 - p) + 1, '#FFC83D', 1 - p);
+    ringStroke(ctx, x, y, R * 0.62 * eOut3(p), 1.6, '#FFE9A8', (1 - p) * 0.8);
+    QB_FATE.v0 = 90 * k; QB_FATE.v1 = 60 * k;
+    parts(ctx, x, y, p, sd, QB_FATE, 1);
+  };
+  const QB_FATE = { n: 8, spr: 'spk_gold', host: false, v0: 90, v1: 60, ang: 0, spread: TAU, grav: 0, dur: 0.5, k0: 0.8, k1: 0.5, spin: 6, fadeAt: 0.45 };
+  // ECONOMY §7.1 (optional, for ui canvases): a training level gained. s.color = the track colour, s.r = size (40)
+  FX.train_up = function (ctx, x, y, s, p, sd) {
+    const col = typeof s.color === 'string' ? s.color : '#FFC83D', R = num(s.r, 40), ga = ctx.globalAlpha;
+    flashDisc(ctx, x, y, R * 0.7 * (0.6 + p), (1 - p / 0.3) * 0.6, col);
+    ringStroke(ctx, x, y, R * eOut3(p), 3 * (1 - p) + 1, col, 1 - p);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (let i = 0; i < 3; i++) {
+      const q = clamp01(p * 1.5 - i * 0.18);
+      if (q <= 0 || q >= 1) continue;
+      const cy = y + R * 0.35 - q * R * 1.2, w = R * 0.32;
+      ctx.globalAlpha = ga * Math.sin(q * PI);
+      ctx.beginPath(); ctx.moveTo(x - w, cy + w * 0.6); ctx.lineTo(x, cy); ctx.lineTo(x + w, cy + w * 0.6);
+      ctx.strokeStyle = INK; ctx.lineWidth = R * 0.16; ctx.stroke();
+      ctx.strokeStyle = col; ctx.lineWidth = R * 0.09; ctx.stroke();
+    }
+    ctx.globalAlpha = ga;
+    parts(ctx, x, y, p, sd, withSpr(Q_SPARK, 'spk_gold'), R / 40);
+  };
+  FX.hero_train = FX.train_up; FX.train_level = FX.train_up;
+  // a track reaching level 10: gold flash, a double ring and a star popping in
+  FX.train_max = function (ctx, x, y, s, p, sd) {
+    const R = num(s.r, 40), ga = ctx.globalAlpha;
+    FX.train_up(ctx, x, y, s.color ? s : COL_GOLD, p, sd);
+    ringStroke(ctx, x, y, R * 1.3 * eOut3(p), 2, '#FFE9A8', (1 - p) * 0.9);
+    const q = clamp01(p / 0.35), k = (R / 24) * (q < 1 ? eOut3(q) * 1.15 : 1.15 - 0.15 * clamp01((p - 0.35) / 0.3));
+    ctx.globalAlpha = ga * (p < 0.7 ? 1 : (1 - p) / 0.3);
+    blitR(ctx, spr('star_gold', false, 0), x, y, (1 - q) * 0.8, k, k);
+    ctx.globalAlpha = ga;
+  };
+  FX.hero_max = FX.train_max;
   FX.revive = function (ctx, x, y, s, p, sd) {
     const ga = ctx.globalAlpha, a = p < 0.1 ? p / 0.1 : (1 - p) / 0.9;
     flashDisc(ctx, x, y - 20, 50 * (0.5 + p), a, '#FFF3C0');
@@ -3709,7 +3873,7 @@ window.G = window.G || {};
     ctx.beginPath(); ctx.ellipse(x, y, rx, rx * 0.32, 0, 0, TAU); ctx.fill();
     ctx.globalAlpha = ga;
   }
-  const PK = { coin: 0, drachma: 0, coins: 0, gold: 0, coin_big: 1, coin_silver: 1, coin5: 1, merged_coin: 1, big_coin: 1, xp: 2, xp_small: 2, xp_s: 2, xp1: 2, xp_med: 3, xp_medium: 3, xp_mid: 3, xp_m: 3, xp5: 3, xp_big: 4, xp_large: 4, xp_l: 4, xp20: 4, heal: 5, health: 5, honey: 5, honey_cake: 5, hp: 5, chest: 6, urn: 6, burial_urn: 6, treasure: 6 };
+  const PK = { coin: 0, drachma: 0, coins: 0, gold: 0, coin_big: 1, coin_silver: 1, coin5: 1, merged_coin: 1, big_coin: 1, xp: 2, xp_small: 2, xp_s: 2, xp1: 2, xp_med: 3, xp_medium: 3, xp_mid: 3, xp_m: 3, xp5: 3, xp_big: 4, xp_large: 4, xp_l: 4, xp20: 4, heal: 5, health: 5, honey: 5, honey_cake: 5, hp: 5, chest: 6, urn: 6, burial_urn: 6, treasure: 6, fate_thread: 7, fate: 7, thread: 7, fate_skein: 8, skein: 8 };
   function drawPickup(ctx, kind, x, y, t, s) {
     if (!ctx) return;
     if (!inited) initFx();
@@ -3723,7 +3887,9 @@ window.G = window.G || {};
     const ph = x * 0.037 + y * 0.051;
     ctx.save();
     try {
-      if (k <= 1) {
+      if (k === 7) drawFateThread(ctx, x, y, T, ph * 0.159, VW);
+      else if (k === 8) drawFateSkein(ctx, x, y, T, ph * 0.159, VW);
+      else if (k <= 1) {
         const bob = Math.sin(T * 3.4 + ph) * 1.4;
         if (!VW) shadowEll(ctx, x, y + (k ? 9 : 7), k ? 6.5 : 5, 0.25);
         const f = ((T * 7 + ph * 3) | 0) & 3;
@@ -4520,6 +4686,14 @@ window.G = window.G || {};
     skull: (g) => { g.beginPath(); g.arc(50, 42, 30, PI * 0.8, PI * 2.2); g.lineTo(66, 78); g.lineTo(34, 78); g.closePath(); uiFill(g); g.fillStyle = INK; g.beginPath(); g.arc(39, 46, 7, 0, TAU); g.arc(61, 46, 7, 0, TAU); g.fill(); g.fillStyle = TEAL; g.beginPath(); g.arc(39, 46, 2.4, 0, TAU); g.arc(61, 46, 2.4, 0, TAU); g.fill(); },
     exit: null, restart: null, ok: null, cancel: null, mute: null, volume: null, gear: null, options: null, hamburger: null, help: null, question: null, deaths: null,
   };
+  // ECONOMY §7.2: the Training Grounds button, a sword over a rising chevron
+  UI.train = (g) => {
+    g.beginPath(); g.moveTo(18, 94); g.lineTo(50, 72); g.lineTo(82, 94); uiStroke(g, 9);
+    g.beginPath(); g.moveTo(45, 42); g.lineTo(45, 14); g.lineTo(50, 4); g.lineTo(55, 14); g.lineTo(55, 42); g.closePath(); uiFill(g);
+    g.beginPath(); pR(g, 33, 41, 34, 7, 3); uiFill(g);
+    g.beginPath(); pR(g, 46, 48, 8, 10, 2); uiFill(g);
+  };
+  UI.training = UI.train;
   UI.resume = UI.play; UI.hp = UI.heart; UI.exit = UI.back; UI.restart = UI.reroll; UI.ok = UI.check; UI.cancel = UI.close; UI.mute = UI.sound_off; UI.volume = UI.sound;
   UI.gear = UI.settings; UI.options = UI.settings; UI.hamburger = UI.menu; UI.help = UI.info; UI.question = UI.info; UI.deaths = UI.skull; UI.sfx = UI.sound; UI.audio = UI.sound;
   UI.coins = UI.coin; UI.drachma = UI.coin; UI.level = UI.xp; UI.auto = UI.autopilot; UI.next = UI.forward; UI.prev = UI.back; UI.gallery = UI.sky; UI.stars = UI.sky; UI.upgrades = UI.temple;
@@ -4676,10 +4850,11 @@ window.G = window.G || {};
       return;
     }
     if (k === 'pickup') {
-      const map = { coin: 'coin', coin_big: 'coin_big', xp: 'xp_s', xp_big: 'xp_l', heal: 'heal', chest: 'chest' };
+      const map = { coin: 'coin', coin_big: 'coin_big', xp: 'xp_s', xp_big: 'xp_l', heal: 'heal', chest: 'chest', fate_thread: 'fate_spindle', fate_skein: 'fate_skein' };
       emblem(g, map[id] || 'coin', 50, 50, 80, 0, 0, false);
       return;
     }
+    if (k === 'train') { paintTrainIcon(g, id); return; }
     if (k === 'status' || k === 'effect') {
       const sp = { burn: 'flame_fire', poison: 'bub_green', charm: 'heart', stun: 'stunstar', slow: 'snail', petrify: 'p_stone', mark: 'reticle', frost: 'shard_ice', vulnerable: 'shield_ic' }[id];
       emblem(g, sp || 'spk_white', 50, 50, 70, 0, 0, false);
@@ -4698,6 +4873,52 @@ window.G = window.G || {};
     if (typeof id === 'string' && id.indexOf('oath_') === 0) { iconPaint(g, 'oath', id); return; }
     // a plain medallion with a star: never blank
     discBack(g, '#5A4E44', 44); star5(g, 50, 52, 24, '#FFD54A');
+  }
+  // ECONOMY §9.5: drawIcon(ctx, 'train', 'atk' | 'spc' | 'ult', s): a round plaque in the track colour
+  // (HERO_TRAINING.tracks[t].color) with a white emblem: crossed swords, a swirl bolt, a four-point star burst.
+  const TRAIN_COL = { atk: '#FF7A2E', spc: '#2EA8FF', ult: '#B36BFF' };
+  const TRAIN_ALIAS = { attack: 'atk', special: 'spc', ultimate: 'ult', ability: 'ult', ult: 'ult', atk: 'atk', spc: 'spc' };
+  function trainCol(t) {
+    const H = G.DATA && G.DATA.HERO_TRAINING, tr = H && H.tracks && H.tracks[t];
+    return tr && typeof tr.color === 'string' && tr.color[0] === '#' ? tr.color : (TRAIN_COL[t] || '#C9862B');
+  }
+  function whiteForm(g, path, w) {
+    g.lineJoin = 'round'; g.lineCap = 'round';
+    g.beginPath(); path(g); g.strokeStyle = INK; g.lineWidth = w; g.stroke();
+    g.fillStyle = WHITE; g.fill();
+  }
+  function trainSword(g, a) {
+    // one white sword lying along angle a through (50, 50), point up-right before rotation
+    g.save(); g.translate(50, 50); g.rotate(a);
+    whiteForm(g, (q) => { q.moveTo(-4.2, 14); q.lineTo(-4.2, -24); q.lineTo(0, -33); q.lineTo(4.2, -24); q.lineTo(4.2, 14); q.closePath(); }, 5);
+    whiteForm(g, (q) => pR(q, -13, 13, 26, 6.4, 3), 5);
+    whiteForm(g, (q) => pR(q, -3.4, 19, 6.8, 11, 2.4), 4.4);
+    whiteForm(g, (q) => pC(q, 0, 33, 4.4), 4.4);
+    g.strokeStyle = 'rgba(26,16,32,0.35)'; g.lineWidth = 1.6; g.beginPath(); g.moveTo(0, -25); g.lineTo(0, 11); g.stroke();
+    g.restore();
+  }
+  function paintTrainIcon(g, id) {
+    const t = TRAIN_ALIAS[id] || (id === 'oath' ? 'oath' : 'atk');
+    if (t === 'oath') { shieldBack(g, '#C9862B'); laurel(g, 50, 48, 24, '#FFFFFF', 6); return; }
+    discBack(g, trainCol(t), 46);
+    if (t === 'atk') { trainSword(g, -PI / 4); trainSword(g, PI / 4); return; }
+    if (t === 'spc') {
+      // a swirl (an open spiral arc with a head) around a lightning bolt
+      g.lineCap = 'round';
+      g.beginPath(); g.arc(50, 50, 28, -PI * 0.15, PI * 1.25); g.strokeStyle = INK; g.lineWidth = 11; g.stroke();
+      g.strokeStyle = WHITE; g.lineWidth = 5.5; g.stroke();
+      const hx = 50 + Math.cos(PI * 1.25) * 28, hy = 50 + Math.sin(PI * 1.25) * 28, ha = PI * 1.25 + PI / 2;
+      whiteForm(g, (q) => { q.moveTo(hx + Math.cos(ha) * 11, hy + Math.sin(ha) * 11); q.lineTo(hx + Math.cos(ha + 2.2) * 9, hy + Math.sin(ha + 2.2) * 9); q.lineTo(hx + Math.cos(ha - 2.2) * 9, hy + Math.sin(ha - 2.2) * 9); q.closePath(); }, 5);
+      whiteForm(g, (q) => { q.moveTo(56, 26); q.lineTo(38, 54); q.lineTo(50, 54); q.lineTo(44, 76); q.lineTo(64, 46); q.lineTo(52, 46); q.closePath(); }, 5);
+      return;
+    }
+    // ult: a four-point star burst with four short rays between the points
+    g.lineCap = 'round';
+    g.beginPath();
+    for (let i = 0; i < 4; i++) { const a = PI / 4 + i * PI / 2; g.moveTo(50 + Math.cos(a) * 22, 50 + Math.sin(a) * 22); g.lineTo(50 + Math.cos(a) * 34, 50 + Math.sin(a) * 34); }
+    g.strokeStyle = INK; g.lineWidth = 9; g.stroke(); g.strokeStyle = WHITE; g.lineWidth = 4; g.stroke();
+    whiteForm(g, (q) => pStar(q, 50, 50, 36, 10, 0), 5);
+    g.fillStyle = trainCol('ult'); g.beginPath(); g.arc(50, 50, 5, 0, TAU); g.fill();
   }
   function buildIcon(kind, id, px) {
     const c = mk(px, px);

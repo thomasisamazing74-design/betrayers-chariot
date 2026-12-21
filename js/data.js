@@ -442,11 +442,6 @@ window.G = window.G || {};
     if (k >= p.hard) return 1;
     return base + (k - (p.softFrom - 1)) * (1 - base) / (p.hard - (p.softFrom - 1));
   }
-  /** DUEL §4.1: drachmae the next "Offer drachmae" thread takes: min(cap, base + step × exch). */
-  function threadOffer(exch) {
-    const e = GACHA.exchange;
-    return Math.min(e.cap, e.base + e.step * Math.max(0, Math.floor(num(exch, 0))));
-  }
   /** Twin Sweep: length of the second telegraph, s (DESIGN §7.5). */
   function twinSweepSecondTelegraph(runnerMove) {
     return Math.min(2.0, Math.max(1.0, 150 / Math.max(1, num(runnerMove, 200))));
@@ -2911,9 +2906,24 @@ window.G = window.G || {};
       favour: { id: 'favour', name: "Fates' Favour", short: 'Favour', icon: 'favour' },
       drachmae: { id: 'drachmae', name: 'drachmae', short: 'D', icon: 'coin' },
     },
-    weaveCost: 1, tenCost: 10, tenSize: 10,               // threads per weave; a ×10 takes 10
-    earn: { perTurning: 1, firstFree: 3, legMilestones: [2, 3, 4, 5, 6, 7, 8, 9, 10], legMilestone: 2, welcomeCap: 30 },
-    exchange: { base: 250, step: 25, cap: 1000, fleecePerThread: 25, epicPick: 120, legendaryPick: 300 },
+    // ECONOMY §2: a weave takes 50 Fate Threads, Weave ×5 takes 200 (at least one Rare or better); the ×10 is gone
+    weaveCost: 50, fiveCost: 200, fiveSize: 5,
+    // ECONOMY §3: one-off firsts at 10 threads each (no pay per Turning any more: the boss skein replaces it)
+    earn: { firstFree: 10, legMilestones: [2, 3, 4, 5, 6, 7, 8, 9, 10], legMilestone: 10, welcomeCap: 150 },
+    // ECONOMY §1.1: in-run thread pickups (E3 tunes enemyChance 0.004-0.016, eliteChance 0.04-0.15, perLegCap 3-8,
+    // dryKills 200-400, bossValue 3-8). Thread rolls use R.fateRng = makeRng((seed ^ rngSalt) >>> 0), never R.rng().
+    // magnetAfter / popAhead: a foe's thread pops popAhead u ahead of (and above) the death point and waits magnetAfter s
+    // before it homes in, so it is seen on the road for a moment.
+    drops: { enemyChance: 0.004, eliteChance: 0.04, perLegCap: 3, dryKills: 400, enemyValue: 1, bossValue: 5,
+      magnetMin: 200, magnetMult: 2, homeAfter: 1.5, driftHomeX: 60, magnetAfter: 0.6, popAhead: 75, rngSalt: 0x5F17 },
+    // ECONOMY §3: Fleece 25 -> 50 threads (one weave); the drachmae offer is removed (drachmae train heroes now)
+    exchange: { fleeceCost: 25, fleeceThreads: 50, epicPick: 120, legendaryPick: 300 },
+    // ECONOMY §4: save units. A copy with econ >= 1 holds its balance in gacha.fate; a legacy gacha.threads count is worth
+    // legacyThreadValue each, folded once; the marker gacha.copies._unknown[mark] = 1 survives old builds.
+    econ: { version: 1, legacyThreadValue: 50, mark: 'x:econ' },
+    // ECONOMY §8.2: the measured mean of threads picked up per run by an average player (fixer pass: the sim's sets A and B
+    // cut at 10 and 15 minutes, 17.79 and 22.98; uncapped 22-minute bot runs pick up 33.5). One weave per 2.45 runs.
+    pace: { perRunThreads: 20.38 },
     favour: { every: 50, rareEpicPick: 1, legendaryPick: 2 },
     rarities: {
       order: ['common', 'rare', 'epic', 'legendary'],
@@ -2940,15 +2950,15 @@ window.G = window.G || {};
     },
     // pity: an Epic-or-better at the latest on every `epic`-th pull (pityEpic reaches epic − 1 = 9), Legendary share epicLegShare;
     // the Legendary chance is the base until softFrom, then rises linearly to exactly 1 at `hard` (legendaryChance(n); the step
-    // is derived, never stored). A ×10 always holds a Rare-or-better. The free first weave does not count toward pity.
+    // is derived, never stored). A Weave ×5 always holds a Rare-or-better. The free first weave does not count toward pity.
     pity: { epic: 10, epicLegShare: 0.15, softFrom: 41, hard: 60 },
     firstPull: { rarity: 'rare', kind: 'runner', items: ['r:deianira', 'r:atalanta', 'r:circe', 'r:orpheus', 'r:hermes', 'r:artemis', 'r:perseus', 'r:medusa'] },
     // duplicates (§4.3): runners → hero stars (copies − 1, cap 5), relics → refine (copies − 1, cap R4), charms → charges (cap 3);
     // a copy beyond the cap becomes Fleece (by the item's rarity; charms chargeFleece each) and the count stays at the cap
     dupes: { starCap: 5, refineCap: 4, chargeCap: 3, chargeFleece: 2, fleece: { rare: 5, epic: 15, legendary: 50 }, starHp: 0.03, starDmg: 0.03, refineDmg: 0.04 },
-    pouch: 150, fleeceItem: 5,
+    pouch: 500, fleeceItem: 5,                           // ECONOMY §3: the drachmae pouch is worth about one early run
     starterBossDmgFloor: 1.4,                             // = Alkaios's bossDamageMult: leg 1 floor for every start runner (§4.6)
-    titleDotThreads: 10,                                  // the title's gold dot: free weave unused, or ≥ 10 threads
+    titleDotThreads: 200,                                 // the title's gold dot: free weave unused, or ≥ 200 threads (a ×5 ready)
     historyMax: 30, pityEpicMax: 9, pityLegMax: 59,
     backupKey: 'myth_chase_gacha_backup',                 // §4.9: the local backup (a new key; the save keys are untouched)
     decals: ['oak_leaf', 'wing', 'serpent_coil', 'star', 'flame', 'moon', 'bull_head', 'lyre_string', 'jar_spout', 'bolt', 'wave', 'helm', 'owl', 'gorgon'],
@@ -2959,10 +2969,19 @@ window.G = window.G || {};
         { id: 'road', title: 'Heroes of the Road', runners: RELAY_ORDER.slice() },
         { id: 'olympians', title: 'Olympians and Heroes', runners: ['zeus', 'poseidon', 'hades', 'athena', 'ares', 'apollo', 'achilles', 'hermes', 'artemis', 'perseus', 'medusa'] },
       ] },
-    // §4.5 wording. Never: buy, purchase, price, cost, store, shop, pay, sale, deal, spin (D2/D7 grep every Loom string).
+    // §4.5 wording. Never: buy, purchase, price, cost, store, shop, pay, sale, deal, spin, gems, diamonds, premium, cash,
+    // dollars, usd, eur or a money symbol (ECONOMY §7.1 regex; D2/D7/E1/E2/E5 grep every Loom string).
     text: {
-      loom: 'Loom', collection: 'Collection', weave: 'Weave', weaveTen: 'Weave \u00d710', free: 'FREE', oneThread: '1 thread', tenThreads: '10 threads',
-      odds: 'Odds', offerings: 'Offerings', offerDrachmae: 'Offer drachmae', spendFleece: 'Spend Fleece', favour: "Call on the Fates' Favour",
+      loom: 'Loom', collection: 'Collection', weave: 'Weave', weaveFive: 'Weave \u00d75', free: 'FREE', threadsN: '{n} threads',
+      odds: 'Odds', offerings: 'Offerings', spendFleece: 'Spend Fleece', favour: "Call on the Fates' Favour",
+      // ECONOMY §2 / §1.5 / §5: prices, sources, results lines ({w} = weaveCost, {f} = fiveCost; {foes} = 1 / enemyChance,
+      // {elites} = 1 / eliteChance, rounded; {cap} = perLegCap; {boss} = bossValue)
+      oddsPrices: 'A weave takes {w} Fate Threads. Weave \u00d75 takes {f} and holds at least one Rare or better.',
+      oddsSources: 'About 1 in {foes} foes and 1 in {elites} elites drop a thread (at most {cap} on each stretch of road between bosses, and one is certain after {dryKills} foes without one), and every boss leaves {boss}. Firsts: +{firstFree} for each hero freed for the first time, +{legMilestone} the first time you reach RUN 2 to RUN 10.',
+      fleeceToThreads: 'Spend {c} Fleece: +{t} Fate Threads',
+      threadsPicked: '{n} picked up on the road', threadsFirsts: '+{n} for firsts',
+      nextWeave: '{n} / {w} to the next weave', weavesReady: '{n} weaves ready at the Loom',
+      fiveSummary: 'Weave \u00d75 \u00b7 best: {rarity}',
       tapToContinue: 'Tap to continue', isNew: 'NEW!', locked: 'Weave at the Loom to unlock', startWith: 'Start with', equipped: 'Equipped',
       standard: 'Standard', none: 'None', run: 'RUN!', back: 'Back', threadsEarned: '+{n} Fate Threads', collected: 'Collected {n} / {total}',
       styles: { melee: 'Melee', mid: 'Mid', ranged: 'Ranged' }, tabs: { runners: 'Runners', relics: 'Relics', offerings: 'Offerings' },
@@ -3195,6 +3214,37 @@ window.G = window.G || {};
   const OATH_ORDER = RUNNER_ORDER.map(rid => 'oath_' + rid);
 
   /* ------------------------------------------------------------------ */
+  /* ECONOMY §6: hero training (per runner: ATTACK, SPECIAL, ULTIMATE)   */
+  /* ------------------------------------------------------------------ */
+  // Saved in save.runnerUpgrades[rid].atk|spc|ult (0..maxLevel, max on merge). Applies only while that runner is the one you
+  // control (never to their Shade). The Temple stays as it is; training multiplies the weapon's own numbers on top of it.
+  const HERO_TRAINING = {
+    maxLevel: 10,
+    order: ['atk', 'spc', 'ult'],
+    // next level from L: round(base × growth^L / 5) × 5. Growth 1.55 (fixer pass, was 1.40): 21,555 a track, 64,665 a
+    // runner, so a maxed runner takes >= 6 strong runs (ECONOMY §8.3 assert 7) and about 20 average 15-minute runs.
+    cost: { base: 150, growth: 1.55, roundTo: 5 },
+    tracks: {
+      atk: { id: 'atk', button: 'attack',   label: 'ATTACK',   color: '#FF7A2E', dmgPerLevel: 0.03, cdPerLevel: 0.01 },
+      spc: { id: 'spc', button: 'special',  label: 'SPECIAL',  color: '#2EA8FF', dmgPerLevel: 0.04, cdPerLevel: 0.02 },
+      ult: { id: 'ult', button: 'ultimate', label: 'ULTIMATE', color: '#B36BFF', dmgPerLevel: 0.04, chargePerLevel: 0.025 },
+    },
+    // boss HP × min(cap, 1 + fold × (ATTACK power − 1) + spcFold × (SPECIAL power − 1)) for the runner who fights. Fixer
+    // pass: SPECIAL's cooldown cut now lowers the 3.5 s SPECIAL floor too, so part of SPECIAL is folded in as well (sim
+    // --train=10 --seeds=1-24 --bosses=4: boss-1 median 20.3 s = 0.898x untrained; maxed boss 1 at L10: × 1.343).
+    bossHp: { fold: 0.4, spcFold: 0.22, cap: 1.40 },
+    text: { title: 'Training Grounds', short: 'Train', train: 'Train', mastered: 'Mastered', locked: 'Locked',
+      lockedNote: 'Meet them on the road or weave them at the Loom to train them.',
+      total: 'Training {n} / {max}', untrained: 'Untrained', now: 'Now', next: 'Next',
+      dmg: '+{n}% damage', cd: '\u2212{n}% cooldown', charge: '\u2212{n}% charge time',
+      aria: 'Train {runner}\u2019s {track} to level {level} for {n} drachmae', pauseTag: 'Trained {n}',
+      oathRow: 'Oath', oathNote: 'Each hero\u2019s Oaths can also be sworn on the Training Grounds.' },
+  };
+
+  /* ECONOMY §5: distance drachmae, paid for every banked run on top of the coins picked up (never multiplied) */
+  const DISTANCE_PAY = { perKm: 30, perKm2: 1.5, cap: 1500, text: { line: 'Distance bonus', detail: '{km} km run' } };
+
+  /* ------------------------------------------------------------------ */
   /* Story text (DESIGN §9)                                              */
   /* ------------------------------------------------------------------ */
   const STORY = {
@@ -3397,8 +3447,10 @@ window.G = window.G || {};
     'dupe_convert', 'ui_pull'];
   /* GODS §4.7: the heart runner's sounds (heart_fly already exists and is reused) */
   const HEART_RUNNER_SOUNDS = ['fox_appear', 'fox_yip', 'fox_escape', 'heart_regain'];
+  /* ECONOMY §1.3, §7.1: thread pickups (fate_pickup takes a `pitch` option), the boss skein, a training level, a mastered track */
+  const ECON_SOUNDS = ['fate_pickup', 'fate_skein', 'hero_train', 'hero_max'];
   const SOUNDS = (function buildSounds() {
-    const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS, RESTYLE_SOUNDS, DUEL_SOUNDS, GACHA_SOUNDS, HEART_RUNNER_SOUNDS);
+    const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS, RESTYLE_SOUNDS, DUEL_SOUNDS, GACHA_SOUNDS, HEART_RUNNER_SOUNDS, ECON_SOUNDS);
     for (const id of WEAPON_ORDER) s.push('fire_' + id);
     for (const id of RUNNER_ORDER) s.push('ability_' + id);
     for (const id of RUNNER_ORDER) if (id !== FIRST_RUNNER && RUNNERS[id].betrayMove) s.push('betray_' + id);   // GODS §1.1: none for gacha-only
@@ -3462,7 +3514,7 @@ window.G = window.G || {};
 
   // DUEL §4.5: + the Loom, the collection and the pre-run loadout picker (js/gacha.js builds them; boss_intro is now the stare-down)
   const SCREENS = ['title', 'story', 'run', 'levelup', 'boss_intro', 'handoff', 'pause', 'results', 'temple', 'sky', 'settings', 'offline',
-    'loom', 'collection', 'loadout'];
+    'loom', 'collection', 'loadout', 'train'];   // ECONOMY §7.1: + the Training Grounds
 
   const SETTINGS_DEFAULTS = {
     sfx: 0.8, music: 0.7, shake: 'on', flashes: 'on', shortTurnings: false, autopilot: false, touchSens: 1.25, damageNumbers: true,
@@ -3602,11 +3654,14 @@ window.G = window.G || {};
       bowl: { pending: 0 },
       // DUEL §4.9: the Loom (all optional in old saves; G.GACHA.normalize migrates a save without gacha)
       gacha: {
-        threads: 0, fleece: 0, favour: 0, pulls: 0, exch: 0,   // additive counters
+        fate: 0,                                                // ECONOMY §4: Fate Threads (50 a weave); additive
+        econ: 1,                                                // ECONOMY §4: 1 = balance in ECONOMY units; max on merge
+        threads: 0,                                             // LEGACY old-unit threads (1 = a weave); always 0 here
+        fleece: 0, favour: 0, pulls: 0, exch: 0,                // additive counters (exch is legacy: never grows)
         rev: 0,                                                 // +1 on every gacha change; max on merge
         pityEpic: 0, pityLeg: 0,                                // max on merge
         freeUsed: false,                                        // OR
-        copies: {},                                             // {itemId: n}, additive per key
+        copies: { _unknown: { 'x:econ': 1 } },                  // {itemId: n}, additive per key; _unknown['x:econ'] = the ECONOMY marker
         firsts: { freed: [], legs: [] },                        // one-off thread grants already paid: union
         history: [],                                            // last 30 {id, at, item, rarity}, joined by id
         migratedAt: 0,                                          // max on merge
@@ -3715,6 +3770,68 @@ window.G = window.G || {};
   }
 
   /* ------------------------------------------------------------------ */
+  /* ECONOMY §5, §6 helpers (pure)                                       */
+  /* ------------------------------------------------------------------ */
+  /** ECONOMY §5: drachmae for a run's distance in metres: min(cap, round(perKm × km + perKm2 × km²)); 0 for 0 or less. */
+  function distanceDrachmae(distanceM) {
+    const km = Math.max(0, num(distanceM, 0)) / 1000;
+    return Math.min(DISTANCE_PAY.cap, Math.round(DISTANCE_PAY.perKm * km + DISTANCE_PAY.perKm2 * km * km));
+  }
+  function trainLv(v) { return clamp(Math.floor(num(v, 0)), 0, HERO_TRAINING.maxLevel); }
+  /** ECONOMY §6.1: drachmae for the next training level from `level` (the same for every track and runner); Infinity at max. */
+  function trainCost(level) {
+    const L = Math.max(0, Math.floor(num(level, 0)));
+    if (L >= HERO_TRAINING.maxLevel) return Infinity;
+    const c = HERO_TRAINING.cost;
+    return Math.round(c.base * Math.pow(c.growth, L) / c.roundTo) * c.roundTo;
+  }
+  /** Drachmae from `fromLevel` to the max for one track (21,555 from 0). */
+  function trainCostTotal(fromLevel) {
+    let t = 0;
+    for (let L = trainLv(fromLevel); L < HERO_TRAINING.maxLevel; L++) t += trainCost(L);
+    return t;
+  }
+  /** {atk, spc, ult} integers clamped 0..maxLevel from a runnerUpgrades[rid] entry (missing or junk = 0). */
+  function trainLevels(entry) {
+    const e = entry && typeof entry === 'object' ? entry : {};
+    return { atk: trainLv(e.atk), spc: trainLv(e.spc), ult: trainLv(e.ult) };
+  }
+  /** One track's multipliers at a level: {damageMult, cooldownMult} for atk/spc, {damageMult, chargeMult} for ult. */
+  function trainEffect(track, level) {
+    const t = HERO_TRAINING.tracks[track];
+    const L = trainLv(level);
+    if (!t) return { damageMult: 1, cooldownMult: 1 };
+    if (track === 'ult') return { damageMult: 1 + t.dmgPerLevel * L, chargeMult: 1 - t.chargePerLevel * L };
+    return { damageMult: 1 + t.dmgPerLevel * L, cooldownMult: 1 - t.cdPerLevel * L };
+  }
+  /** All of a runner's training multipliers (all 1 when untrained). */
+  function trainFx(entry) {
+    const lv = trainLevels(entry);
+    const a = trainEffect('atk', lv.atk), s = trainEffect('spc', lv.spc), u = trainEffect('ult', lv.ult);
+    return { atkDamageMult: a.damageMult, atkCooldownMult: a.cooldownMult, spcDamageMult: s.damageMult, spcCooldownMult: s.cooldownMult,
+      ultDamageMult: u.damageMult, ultChargeMult: u.chargeMult };
+  }
+  /** ECONOMY §6.2: boss HP factor for the ATTACK and SPECIAL levels of the runner who will fight:
+   *  clamp(1 + fold × (pA − 1) + spcFold × (pS − 1), 1, cap), p = (1 + dmg × L) / (1 − cd × L) per track
+   *  (ATTACK 10: pA 1.444; SPECIAL 10: pS 1.75, its cooldown cut lowers the 3.5 s SPECIAL floor too). */
+  function trainHpMult(atkLevel, spcLevel) {
+    const a = trainEffect('atk', atkLevel), sp = trainEffect('spc', spcLevel);
+    const pA = a.damageMult / a.cooldownMult, pS = sp.damageMult / sp.cooldownMult;
+    const b = HERO_TRAINING.bossHp;
+    return clamp(1 + b.fold * (pA - 1) + num(b.spcFold, 0) * (pS - 1), 1, b.cap);
+  }
+  function pctText(v) { const r = Math.round(v * 1000) / 10; return String(Math.round(r) === r ? Math.round(r) : r); }
+  /** "+9% damage · −3% cooldown" (atk/spc), "+12% damage · −7.5% charge time" (ult); level 0 → text.untrained. */
+  function trainEffectText(track, level) {
+    const t = HERO_TRAINING.tracks[track], T = HERO_TRAINING.text;
+    const L = trainLv(level);
+    if (!t || L === 0) return T.untrained;
+    const dmg = fmt(T.dmg, { n: pctText(t.dmgPerLevel * L) });
+    const second = track === 'ult' ? fmt(T.charge, { n: pctText(t.chargePerLevel * L) }) : fmt(T.cd, { n: pctText(t.cdPerLevel * L) });
+    return dmg + ' \u00b7 ' + second;
+  }
+
+  /* ------------------------------------------------------------------ */
   /* G.DATA                                                              */
   /* ------------------------------------------------------------------ */
   G.DATA = {
@@ -3731,6 +3848,7 @@ window.G = window.G || {};
     HANDOFF, SHADES,
     UPGRADES, TEMPLE_ORDER, OATH_ORDER, OATH, OATH_LEVELS,
     STORY, OFFLINE, AUTOPILOT, CONTROLS,
+    HERO_TRAINING, DISTANCE_PAY, ECON_SOUNDS,
     DUEL, STAREDOWN, GACHA, VARIANTS: GACHA.variants, CHARMS: GACHA.charms, VARIANT_ON_HIT_KINDS,
     AUDIO, MUSIC, SOUNDS,
     FONTS, PALETTE, UI, TELEGRAPH, SCREENS, SETTINGS_DEFAULTS, SETTINGS_OPTIONS, JUICE, PERF, SAVE,
@@ -3749,7 +3867,9 @@ window.G = window.G || {};
     runBpm, biomeForLeg, biomeCycle, overlayForLeg, takeCoins, pouchCoins,
     makeRng, fmt, killerText, newSave,
     // DUEL.md helpers (pure)
-    duelHoldX, duelAirX, poiseMax, gachaPower, gachaHpMult, legendaryChance, threadOffer, chainLink, bossDuelAttack,
+    duelHoldX, duelAirX, poiseMax, gachaPower, gachaHpMult, legendaryChance, chainLink, bossDuelAttack,
+    // ECONOMY.md helpers (pure)
+    distanceDrachmae, trainCost, trainCostTotal, trainLevels, trainEffect, trainFx, trainHpMult, trainEffectText,
   };
   } catch (err) {
     if (typeof console !== 'undefined' && console.error) console.error('[data.js] failed to build G.DATA:', err);

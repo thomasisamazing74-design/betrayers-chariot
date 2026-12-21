@@ -939,6 +939,156 @@
   /* GODS §6: a gacha-only runner not yet owned in the sky */
   .const .cn.cn-loom { font-size: 12px; line-height: 1.15; letter-spacing: 0.02em; white-space: normal; text-align: center; padding: 0 4px 6px; color: #F4EEFF;
     text-shadow: -1px -1px 0 var(--cink), 1px -1px 0 var(--cink), -1px 1px 0 var(--cink), 1px 1px 0 var(--cink); }
+  /* ================================================================ ECONOMY §1.4, §5, §7: threads, distance money, training */
+  /* HUD: this run's Fate Threads, under the drachmae */
+  .hud-fate { grid-column: 1 / -1; position: relative; display: flex; align-items: center; gap: 5px; font-size: 15px; line-height: 1; white-space: nowrap; transform-origin: 8px 50%; }
+  .hud-fate.hidden { display: none; }
+  .thr-i { display: inline-block; flex: 0 0 auto; vertical-align: -3px; }
+  .thr-i.css { border-radius: 40% 40% 40% 40% / 22% 22% 22% 22%; background: linear-gradient(180deg, #8B5A2B 0 16%, #FFC83D 16% 84%, #8B5A2B 84%); box-shadow: 0 0 0 1.5px #1A1020; transform: scaleX(0.62); }
+  .hud-fate.pulse { animation: fatePulse 0.22s ease-out; }
+  .hud-fate.pulse-boss { animation: fatePulseBoss 0.36s ease-out; }
+  @keyframes fatePulse { 0% { transform: scale(1); } 45% { transform: scale(1.25); } 100% { transform: scale(1); } }
+  @keyframes fatePulseBoss { 0% { transform: scale(1); filter: none; } 45% { transform: scale(1.45); filter: drop-shadow(0 0 6px rgba(255, 200, 61, 0.95)); } 100% { transform: scale(1); filter: none; } }
+  .fate-float { position: absolute; left: calc(100% + 4px); top: 0; font-size: 14px; color: #FFE45E; pointer-events: none; animation: fateFloat 0.6s ease-out forwards; }
+  .fate-float.boss { font-size: 17px; }
+  .fate-float.rm { animation: fateFade 0.6s ease-out forwards; }
+  @keyframes fateFloat { 0% { transform: translateY(0); opacity: 1; } 100% { transform: translateY(-18px); opacity: 0; } }
+  @keyframes fateFade { 0% { opacity: 1; } 100% { opacity: 0; } }
+  /* HUD buttons: training chevrons at the bottom edge (1–3 one, 4–6 two, 7–9 three, 10 a gold star) */
+  .abtn .tch { position: absolute; left: 50%; bottom: -9px; transform: translateX(-50%); display: flex; gap: 1px; align-items: flex-end; pointer-events: none; z-index: 2;
+    font-family: var(--hud); font-size: 15px; line-height: 1; color: #FFC83D; text-shadow: -1.5px -1.5px 0 var(--cink), 1.5px -1.5px 0 var(--cink), -1.5px 1.5px 0 var(--cink), 1.5px 1.5px 0 var(--cink); }
+  .abtn .tch i { display: block; width: 10px; height: 10px; margin: 0 1px; border-top: 3px solid #FFC83D; border-left: 3px solid #FFC83D; transform: rotate(45deg) translate(2px, 2px);
+    filter: drop-shadow(1px 0 0 var(--cink)) drop-shadow(-1px 0 0 var(--cink)) drop-shadow(0 -1px 0 var(--cink)); }
+  .abtn.train-max .tch { font-size: 17px; bottom: -10px; }
+  /* pause: purse and threads lines, "Trained n" */
+  .pz-purse, .pz-fate { margin: 2px 0 0; text-align: center; font-size: 14px; color: var(--muted); }
+  .pz-fate .thr-i { margin-right: 2px; }
+  .tr-tag { margin-left: 8px; padding: 1px 7px; border-radius: 9px; background: #FFF0C2; border: 2px solid var(--cink); color: #B4620A; font-family: var(--hud); font-size: 13px; letter-spacing: 0.02em; }
+  /* results: distance bonus and threads */
+  .breakdown .bd-dist { color: #B4620A; font-weight: 800; }
+  .dist-line { margin: 2px auto 6px; text-align: center; font-size: 15px; color: var(--muted); }
+  .dist-line b { color: #B87800; font-family: var(--hud); font-weight: 400; font-size: 17px; }
+  .threads-box { margin: 4px auto 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .threads-line { display: flex; align-items: center; justify-content: center; gap: 4px; }
+  .threads-sub { font-size: 13px; color: var(--muted); text-align: center; }
+  .weave-line { font-size: 14px; font-weight: 800; color: #6B5A72; text-align: center; }
+  .weave-line.ready { color: #1E8E2C; }
+  .ho-train { margin-top: 4px; font-family: var(--hud); font-size: 14px; color: #B4620A; text-align: center; }
+  .rc-train { margin-top: 6px; font-family: var(--hud); font-size: 14px; color: #B4620A; }
+  .oath-note { font-size: 13px; }
+  .btn .dot.tdot { background: #2EA8FF; box-shadow: 0 0 0 2px #1A1020; }
+  /* the title row with six buttons: one row when there is room, else two rows of three */
+  .title-row.six { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .title-row.six .btn { padding: 0 2px; font-size: 12px; letter-spacing: 0.01em; }
+  @media (min-width: 600px) { .title-row.six { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+  @media (max-height: 480px) and (orientation: landscape) and (min-width: 560px) { .title-row.six { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+
+  /* ---------------------------------------------------------------- the Training Grounds (#scr-train) */
+  #scr-train { padding: calc(8px + var(--sat)) calc(8px + var(--sar)) calc(8px + var(--sab)) calc(8px + var(--sal)); }
+  #scr-train > .tr-wrap { margin: 0 auto; width: 100%; max-width: 980px; flex: 1 0 auto; }
+  .tr { width: 100%; padding: 10px 12px 14px; display: flex; flex-direction: column; min-width: 0; }
+  .tr-head { display: grid; grid-template-columns: 48px 1fr auto; align-items: center; gap: 8px; min-height: 52px; }
+  .tr-head h2 { font-size: 20px; text-align: center; line-height: 1.05; min-width: 0; }
+  .tr-head .bank { font-size: 18px; white-space: nowrap; }
+  .tr-back { width: 48px; min-width: 48px; padding: 0; justify-content: center; }
+  .tr-back svg { width: 22px; height: 22px; }
+  .tr-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .tr-strip { display: flex; gap: 6px; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; touch-action: pan-x; overscroll-behavior-x: contain;
+    padding: 6px 4px 8px; margin: 0 -4px; min-height: 60px; align-items: center; scrollbar-width: thin; }
+  .tr-chip { position: relative; flex: 0 0 auto; width: 48px; height: 48px; padding: 0; border-radius: 50%; border: 2.5px solid var(--cink); background: #CDEFFF; cursor: pointer; scroll-snap-align: center; touch-action: manipulation; }
+  .tr-chip canvas.hd { display: block; width: 44px; height: 44px; margin: -0.5px auto 0; border-radius: 50%; }
+  .tr-chip canvas.hd.grey { filter: grayscale(1) brightness(0.8); opacity: 0.7; }
+  .tr-chip.on { box-shadow: 0 0 0 3px #FFC83D, 0 0 0 5px var(--cink); }
+  .tr-chip.locked { background: #DCD6E2; }
+  .tr-chip .tb { position: absolute; right: -6px; bottom: -6px; min-width: 20px; height: 20px; padding: 0 4px; border-radius: 10px; border: 2px solid var(--cink); background: #FFFFFF; color: var(--cink); font-family: var(--hud); font-size: 13px; line-height: 16px; text-align: center; }
+  .tr-chip .tb.max { background: #FFC83D; }
+  .tr-chip .lk { position: absolute; right: -5px; bottom: -5px; font-size: 13px; line-height: 1; filter: grayscale(1); }
+  .tr-div { flex: 0 0 2px; align-self: stretch; margin: 4px 4px; background: rgba(26, 16, 32, 0.35); border-radius: 1px; }
+  .tr-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .tr-hero { display: grid; grid-template-columns: 88px 1fr; gap: 12px; align-items: center; min-height: 100px; }
+  .tr-hero canvas.p { width: 88px; height: 88px; border-radius: 50%; background: #CDEFFF; box-shadow: 0 0 0 3px var(--cink); }
+  .tr-hero .nm { font-family: var(--hud); font-size: 22px; line-height: 1.05; }
+  .tr-hero .ep { font-size: 14px; color: #4A3A52; font-style: italic; line-height: 1.2; }
+  .tr-hero .tt { margin-top: 4px; font-family: var(--hud); font-size: 15px; color: #B4620A; }
+  .tr-cards { display: grid; grid-template-columns: 1fr; gap: 8px; }
+  .tr-card { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px 10px; background: #FFFFFF; border: 2.5px solid var(--cink); border-left: 8px solid var(--tc, #C9862B); border-radius: 12px; box-shadow: 0 3px 0 rgba(26, 16, 32, 0.8); min-width: 0; }
+  .tr-card.maxed { background: linear-gradient(180deg, #FFFBEA, #FFF1C2); }
+  .tr-card.locked { opacity: 0.72; }
+  .tc-top { display: grid; grid-template-columns: 32px 1fr 28px; gap: 8px; align-items: center; min-width: 0; }
+  .tc-top canvas.wi { border-radius: 6px; background: #3B2A55; }
+  .tc-top .tx { display: flex; flex-direction: column; min-width: 0; }
+  .tc-top .tl { font-family: var(--hud); font-weight: 400; font-size: 17px; line-height: 1.05; color: var(--tc, #C9862B); -webkit-text-stroke: 0.6px var(--cink); }
+  .tc-top .wn { font-size: 13px; color: #4A3A52; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tc-pips { display: flex; gap: 4px; }
+  .tc-pips i { flex: 1 1 0; max-width: 22px; height: 9px; border-radius: 3px; background: rgba(26, 16, 32, 0.13); box-shadow: inset 0 0 0 1.5px rgba(26, 16, 32, 0.35); }
+  .tc-pips i.on { background: var(--tc, #C9862B); box-shadow: inset 0 0 0 1.5px var(--cink); }
+  .tc-pips.gold i.on { background: #FFC83D; }
+  .tc-pips i.pop { animation: pipPop 0.2s ease-out; }
+  @keyframes pipPop { 0% { transform: scale(1); } 50% { transform: scale(1.5, 1.7); } 100% { transform: scale(1); } }
+  .tc-eff { font-size: 13px; line-height: 1.3; color: #4A3A52; }
+  .tc-eff .k { color: var(--muted); }
+  .tc-eff b { color: #1E8E2C; }
+  .tc-eff .pt { white-space: nowrap; }
+  .tc-btn { width: 100%; min-height: 44px; gap: 4px; }
+  .tc-btn .c { font-weight: 800; }
+  .tc-btn.cant, .tr-oath .btn.cant { filter: grayscale(0.6) brightness(0.8); }
+  .tr-oath { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; padding: 8px 10px; background: #FFF8E6; border: 2.5px solid var(--cink); border-radius: 12px; box-shadow: 0 3px 0 rgba(26, 16, 32, 0.8); }
+  .tr-oath.locked { opacity: 0.72; }
+  .tr-oath .ol { min-width: 0; }
+  .tr-oath .ol b { font-family: var(--hud); font-weight: 400; font-size: 16px; }
+  .tr-oath .osteps { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+  .tr-oath .os { font-size: 13px; padding: 1px 6px; border-radius: 8px; background: #FFFFFF; border: 1.5px solid rgba(26, 16, 32, 0.35); color: #6B5A72; white-space: nowrap; }
+  .tr-oath .os.own { background: #E4F8DF; color: #1E6E28; border-color: #1E8E2C; }
+  .tr-oath .os.next { border-color: var(--cink); color: var(--cink); }
+  .tr-oath .btn { min-height: 44px; white-space: nowrap; }
+  .tr-note { margin: 0; font-size: 14px; color: #6B5A72; text-align: center; }
+  @media (max-width: 360px) { .tr-oath { grid-template-columns: 1fr; } .tr-head h2 { font-size: 17px; } }
+  /* landscape: the strip becomes a left column of 5 × 4 chips; the right column holds the hero, the cards side by side and the Oath row */
+  @media (min-aspect-ratio: 1/1) {
+    .tr { padding: 8px 12px 12px; }
+    .tr-head { min-height: 44px; }
+    .tr-head h2 { font-size: 19px; }
+    .tr-body { display: grid; grid-template-columns: minmax(0, 30%) minmax(0, 70%); gap: 10px; align-items: start; }
+    .tr-strip { display: grid; grid-template-columns: repeat(4, 48px); grid-auto-rows: auto; justify-content: center; align-content: start; gap: 8px 6px;
+      overflow-x: hidden; overflow-y: auto; touch-action: pan-y; scroll-snap-type: none; min-height: 0; margin: 0; padding: 6px; }
+    .tr-strip .tr-div { grid-column: 1 / -1; flex: none; height: 2px; margin: 0 6px; align-self: center; }
+    .tr-main { padding: 2px 4px 6px 2px; }
+    .tr-hero { grid-template-columns: 64px 1fr; min-height: 72px; gap: 10px; }
+    .tr-hero canvas.p { width: 64px; height: 64px; }
+    .tr-hero .nm { font-size: 19px; }
+    .tr-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .tc-top { grid-template-columns: 32px 1fr; }
+    .tc-top canvas.wi { display: none; }
+    .tc-top .wn { white-space: normal; overflow: hidden; text-overflow: clip; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+    .tc-eff .sep { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }   /* read out, not shown: each part sits on its own line */
+    .tc-eff .ev { display: inline; }
+    .tc-eff .pt { display: inline-block; margin-right: 6px; }
+    .tr-oath { min-height: 56px; }
+  }
+  /* a phone on its side: the panel fills the screen and each column scrolls inside itself */
+  @media (min-aspect-ratio: 1/1) and (max-height: 600px) {
+    #scr-train { overflow: hidden; }
+    #scr-train > .tr-wrap { height: 100%; flex: 1 1 auto; min-height: 0; }
+    .tr { height: 100%; min-height: 0; }
+    .tr-body { flex: 1 1 auto; min-height: 0; align-items: stretch; }
+    .tr-strip, .tr-main { min-height: 0; max-height: 100%; }
+    .tr-main { overflow-y: auto; overflow-x: hidden; touch-action: pan-y; }
+  }
+  @media (min-aspect-ratio: 1/1) and (max-height: 480px) {
+    .tr-hero .ep { display: none; }
+    .tc-eff { font-size: 13px; }
+  }
+  @media (min-aspect-ratio: 1/1) and (min-width: 1000px) {
+    .tc-top { grid-template-columns: 32px 1fr 28px; }
+    .tc-top canvas.wi { display: block; }
+  }
+  @media (min-width: 1000px) and (min-height: 601px) {
+    #scr-train > .tr-wrap { margin: auto; }
+    .tr-head h2 { font-size: 24px; }
+    .tc-eff, .tc-top .wn { font-size: 14px; }
+    .tr-hero .ep { font-size: 15px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .tc-pips i.pop, .hud-fate.pulse, .hud-fate.pulse-boss { animation: none; } }
 </style>
 </head>
 <body>

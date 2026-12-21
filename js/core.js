@@ -435,7 +435,10 @@ window.G = window.G || {};
     s.bossDamageMult = num(def.bossDamageMult, 1);
     // DUEL §4.6: leg-1 fairness for any start runner: boss 1 plays like the measured Alkaios start
     if (R.leg === 1 && !R.turnings) s.bossDamageMult = Math.max(s.bossDamageMult, starterFloor());
-    s.abilityChargeMult = num(oath.abilityChargeMult, 1);
+    // ECONOMY §6.2: the live runner's ULTIMATE training (charge time × ultChargeMult, damage × ultDamageMult in dealDamage)
+    const tfxT = trainFxOf(R.runnerId);
+    s.abilityChargeMult = num(oath.abilityChargeMult, 1) * num(tfxT.ultChargeMult, 1);
+    s.ultDamageMult = num(tfxT.ultDamageMult, 1);
     s.bossCoinMult = num(cs.bossCoinMult, 1);
     s.shadeMult = 1;
     s.fireRateMult = 1;
@@ -473,6 +476,50 @@ window.G = window.G || {};
       return D.gachaHpMult ? D.gachaHpMult(pw) : 1;
     } catch (err) { warn('gachaHp', err); return 1; }
   }
+  /* ECONOMY §6.2: hero training (per runner; the live runner only, never a Shade) */
+  const TRAIN0 = { atk: 0, spc: 0, ult: 0 };
+  const TRAINFX0 = { atkDamageMult: 1, atkCooldownMult: 1, spcDamageMult: 1, spcCooldownMult: 1, ultDamageMult: 1, ultChargeMult: 1 };
+  /** {atk, spc, ult} training levels of runner rid from the RunConfig's runnerUpgrades (all 0 without data). */
+  function trainOf(rid) {
+    const D = G.DATA;
+    if (!R || !rid || !D || typeof D.trainLevels !== 'function') return TRAIN0;
+    const ru = R.runnerUpgrades && R.runnerUpgrades[rid];
+    return safe('trainLevels', D.trainLevels, D, ru || null) || TRAIN0;
+  }
+  function trainFxOf(rid) {
+    const D = G.DATA;
+    if (!R || !rid || !D || typeof D.trainFx !== 'function') return TRAINFX0;
+    const ru = R.runnerUpgrades && R.runnerUpgrades[rid];
+    return safe('trainFx', D.trainFx, D, ru || null) || TRAINFX0;
+  }
+  /** Boss HP × trainHpMult(ATTACK level) of the runner who will fight (1 untrained). */
+  function trainHpFactor() {
+    if (!R || !G.DATA || typeof G.DATA.trainHpMult !== 'function') return 1;
+    const t = trainOf(R.runnerId);
+    if (!t.atk && !t.spc) return 1;
+    return num(safe('trainHpMult', G.DATA.trainHpMult, G.DATA, t.atk, t.spc), 1);
+  }
+  /** Training on a button weapon's freshly built stats (w.trainTrack 'atk' | 'spc', w.trainLv 1..10). Called after applyVariant. */
+  function applyTraining(w) {
+    if (!w || !w.stats || !w.trainTrack || !(w.trainLv > 0) || !G.DATA || typeof G.DATA.trainEffect !== 'function') return w;
+    const fx = safe('trainEffect', G.DATA.trainEffect, G.DATA, w.trainTrack, w.trainLv);
+    if (!fx) return w;
+    const st = w.stats, dm = num(fx.damageMult, 1), cm = num(fx.cooldownMult, 1);
+    for (let i = 0; i < TRAIN_DMG_KEYS.length; i++) { const k = TRAIN_DMG_KEYS[i]; if (typeof st[k] === 'number') st[k] *= dm; }
+    if (typeof st.cooldown === 'number') st.cooldown *= cm;
+    st.trainLv = w.trainLv;
+    st.trainDmgMult = dm;
+    return w;
+  }
+  /** The SPECIAL floor's training factor: SPECIAL training's cooldownMult on a trained runner's own SPECIAL weapon, else 1. */
+  function trainSpecialFloorMult(w, wrld) {
+    if (!w || (wrld && wrld.isShade) || w.trainTrack !== 'spc' || !(w.trainLv > 0) || !G.DATA || typeof G.DATA.trainEffect !== 'function') return 1;
+    const fx = safe('trainEffect', G.DATA.trainEffect, G.DATA, 'spc', w.trainLv);
+    return clamp(num(fx && fx.cooldownMult, 1), 0.5, 1);
+  }
+  // the damage keys of w.stats that training multiplies (ECONOMY §6.2 + the §10 E3 probe: besides damage and dps, the
+  // poison / burn / shock / chain / arc / spear / boss-hit amounts that some button weapons deal outside them)
+  const TRAIN_DMG_KEYS = ['damage', 'dps', 'poisonDps', 'burnDps', 'shockDamage', 'chainDamage', 'arcDamage', 'spearDamage', 'bossDamage'];
   function starterFloor() {
     const c = R && R.cfg ? R.cfg.starterBossDmgFloor : null;
     return num(c != null ? c : dget('GACHA.starterBossDmgFloor', 1.4), 1.4);
@@ -513,10 +560,14 @@ window.G = window.G || {};
     const def = runnerDef(rid);
     const BT = def && def.buttons;
     if (!BT) return;
+    const tl = trainOf(rid);
     ['attack', 'special'].forEach(b => {
       const vd = cfgVariant(rid, b);
       const w = BT[b] ? R.weapons.find(q => q.id === BT[b]) : null;
       if (!w) return;
+      // ECONOMY §6.2: the runner's ATTACK / SPECIAL training rides on the weapon object (re-applied by every refreshWeaponStats)
+      const tk = b === 'attack' ? 'atk' : 'spc';
+      w.trainTrack = tk; w.trainLv = num(tl[tk], 0);
       if (!vd) { w.variant = null; w.variantDef = null; w.refine = 0; refreshWeaponStats(w); return; }
       w.variant = vd.id; w.variantDef = vd; w.refine = clamp(Math.floor(num(vd.refine, 0)), 0, 4);
       refreshWeaponStats(w);
@@ -538,6 +589,12 @@ window.G = window.G || {};
     const w = { id, level: clamp(Math.floor(num(level, 1)), 1, def ? num(def.maxLevel, 5) : 5), evolved: !!(evolved && evoId), timer: 0.3, stats: null, mem: {}, slot, def, evoId, variant: null, refine: 0 };
     // DUEL §4.4: a Shade ({noVariant: true}) carries the plain weapon; the runner's relics are put on in takeReins
     if (opts && opts.variant && !opts.noVariant) { w.variant = opts.variant.id; w.variantDef = opts.variant; w.refine = num(opts.variant.refine, 0); }
+    // ECONOMY §6.2: a button weapon of the live runner carries its training (a Shade's {noVariant} copy never does)
+    if (!(opts && opts.noVariant) && R && rid && rid === R.runnerId) {
+      const BT = (runnerDef(rid) || EMPTY).buttons;
+      const tk = BT ? (BT.attack === id ? 'atk' : BT.special === id ? 'spc' : null) : null;
+      if (tk) { w.trainTrack = tk; w.trainLv = num(trainOf(rid)[tk], 0); }
+    }
     refreshWeaponStats(w);
     return w;
   }
@@ -547,6 +604,7 @@ window.G = window.G || {};
     w.stats = st || { damage: 10, cooldown: 1, speed: 600, pierce: 0, radius: 6, count: 1, area: 60, range: 520, tick: 0.5, duration: 2 };
     w.kind = w.evolved && w.evoId ? w.evoId : w.id;
     applyVariant(w);
+    applyTraining(w);   // ECONOMY §6.2: after the relic, on every rebuild (make, level-up, evolution, relic equip)
   }
   function weaponImpl(w) {
     const I = G.WEAPONS_IMPL;
@@ -710,6 +768,7 @@ window.G = window.G || {};
    */
   function retryLeg() {
     if (!R || R.ended) return false;
+    flushFate();   // ECONOMY §1.3: threads on the ground are kept (before the arrays are emptied)
     cleanupLoops();
     const arrs = [R.enemies, R.pshots, R.eshots, R.allies, R.zones, R.rings, R.tgs, R.fx, R.pickups, R.delayed, R.incoming, R.nums, R.banners, R.offers, R.tgLog];
     for (let i = 0; i < arrs.length; i++) arrs[i].length = 0;
@@ -849,6 +908,10 @@ window.G = window.G || {};
       btn: { attack: { held: false, queued: -1, fired: 0 }, special: { queued: -1, fired: 0 }, ultimate: { queued: -1 } }, special: null, fireLog: {}, shotLog: {},
       // DUEL §3.1 (the duel state machine) and §4.6 (the one-use offering of this run)
       duel: newDuel(), duelCam: null, offering: null,
+      // ECONOMY §1: Fate Thread pickups. Their own random stream (the main R.rng() stream is untouched by thread code);
+      // counters kept across retryLeg, reset only here
+      fateRng: DD.makeRng ? DD.makeRng((seed ^ num(dget('GACHA.drops.rngSalt', 0x5F17), 0x5F17)) >>> 0) : Math.random,
+      fate: 0, fateBy: { enemies: 0, bosses: 0 }, fateLeg: {}, fateDry: 0, fateSpawned: 0, fateFlushed: 0, fatePickT: [], trainHp: 1,
     };
     W.rng = R.rng;
     W.runner = R.runner;
@@ -1281,6 +1344,8 @@ window.G = window.G || {};
       let mult = num(rs.damageBase, 1) * (1 + sum) * num(rs.shadeMult, 1);
       // weapons.js already scales ability damage by character level (DESIGN §4.0); only an explicit request scales here
       if (opts.abilityScale) mult *= G.DATA && G.DATA.abilityDamageMult ? G.DATA.abilityDamageMult(R.level) : 1 + 0.05 * R.level;
+      // ECONOMY §6.2: ULTIMATE training (the live runner's own ability, never a Shade's world)
+      if (info.ability && !info.weapon && !wrld.isShade && R.ability && info.ability.id === R.ability.id) mult *= num(R.runner.stats.ultDamageMult, 1);
       if (e.isBoss) mult *= info.bossMult * num(rs.bossDamageMult, 1);
       mult *= vulnMult(e);
       const prm = e.def && e.def.params;
@@ -1543,6 +1608,7 @@ window.G = window.G || {};
     }
     if (e.def && e.def.heartRunner) heartRunnerCaught(e);
     if (!e.noDrops) drops(e, info);
+    if (!e.prop && !e.noCredit && !e.noDrops && !e.isBoss) fateRoll(e);
     if (!info.pig) {
       addEffect(def.deathPop || (e.prop ? 'dust' : 'death'), e.x, e.y, { life: 0.5, r: e.radius * 1.4, h: e.radius * 0.5 });
       if (!e.prop) addEffect('soul_wisp', e.x, e.y, { life: 0.6, r: num(dget('JUICE.soulWisp.r', 32), 32), h: e.radius });
@@ -1748,7 +1814,8 @@ window.G = window.G || {};
     if (!R) return null;
     const cap = num(dget('CAPS.pickups', 150), 150);
     const isXp = kind.indexOf('xp') === 0, isCoin = !isXp && kind.indexOf('coin') >= 0;
-    if (R.pickups.length >= cap && (isXp || isCoin)) {
+    // ECONOMY §1.3: thread pickups never merge and never count toward the cap (so the coin/XP merging is as without them)
+    if (R.pickups.length >= cap && (isXp || isCoin) && R.pickups.length - fateAlive() >= cap) {
       let best = null, bd = Infinity;
       for (let i = 0; i < R.pickups.length; i++) {
         const q = R.pickups[i];
@@ -1763,8 +1830,13 @@ window.G = window.G || {};
     }
     const road = V();
     const p = Object.assign({ kind, x, y, px: x, py: y, vx: 0, vy: 0, value: num(value, 0), xp: isXp, coin: isCoin, t: 0, gy: clamp(y, road.roadTop + 14, road.roadBottom - 6), bounced: false, magnetAfter: 0.2, mag: false, vac: false }, o || {});
-    if (p.pop) {
-      const a = R.rng() * TAU, d = num(dget('XP.popOut', 40), 40);
+    if (p.pop && p.fate && !p.skein) {
+      // a foe's thread pops up and ahead of the death point (it is seen on the road for a moment before it homes in)
+      const a = R.fateRng(), f = num(fateCfg().popAhead, 75);
+      p.popX = x + f * (0.8 + 0.4 * a); p.popY = clamp(y - 26 - 18 * a, road.roadTop + 14, road.roadBottom - 6);
+      p.popT = 0.25;
+    } else if (p.pop) {
+      const a = (p.fate ? R.fateRng() : R.rng()) * TAU, d = num(dget('XP.popOut', 40), 40);
       p.popX = x + Math.cos(a) * d; p.popY = clamp(y + Math.sin(a) * d * 0.5, road.roadTop + 14, road.roadBottom - 6);
       p.popT = 0.25;
     }
@@ -1814,7 +1886,15 @@ window.G = window.G || {};
         continue;
       }
       const d = dist(p.x, p.y, r.x, r.y - 8);
-      if (!R.runnerDead && (p.mag || (p.t >= p.magnetAfter && d < mag + 12))) {
+      // ECONOMY §1.3: a thread pickup has a wider magnet, homes in at any distance once homeAfter old, and at once when it
+      // drifts near the left edge (it is never lost to the drift)
+      let near = d < mag + 12;
+      if (p.fate) {
+        const FD = fateCfg();
+        near = d < Math.max(num(FD.magnetMin, 200), num(FD.magnetMult, 2) * mag) + 12 || p.t >= num(FD.homeAfter, 1.5);
+        if (p.x < num(FD.driftHomeX, 60) && !R.runnerDead && p.t >= p.magnetAfter) p.mag = true;
+      }
+      if (!R.runnerDead && (p.mag || (p.t >= p.magnetAfter && near))) {
         p.mag = true;
         const sp = Math.max(mspeed, d * 6);
         const mv = Math.min(d, sp * dt);
@@ -1835,14 +1915,81 @@ window.G = window.G || {};
         }
       }
       if (!p.phys || p.bounced) p.x -= drift * dt;
-      if (p.x < -40) p.dead = true;
+      if (p.x < -40) { if (p.fate) p.x = -40; else p.dead = true; }
     }
     compact(ps, p => !p.dead);
+  }
+  /* ================================================================== Fate Threads (ECONOMY §1) */
+  const FATE0 = { enemyChance: 0, eliteChance: 0, perLegCap: 0, dryKills: 300, enemyValue: 1, bossValue: 0, magnetMin: 200, magnetMult: 2, homeAfter: 1.5, driftHomeX: 60 };
+  function fateCfg() { const d = dget('GACHA.drops', null); return d && typeof d === 'object' ? d : FATE0; }
+  function fateAlive() { let n = 0; for (let i = 0; i < R.pickups.length; i++) if (R.pickups[i].fate && !R.pickups[i].dead) n++; return n; }
+  /** A credited kill of a foe (never a boss): an uncommon thread drop on R.fateRng (§1.1: chance, per-leg cap, bad-luck floor). */
+  function fateRoll(e) {
+    if (!R || typeof R.fateRng !== 'function') return null;
+    const FD = fateCfg();
+    R.fateDry = num(R.fateDry, 0) + 1;
+    const roll = R.fateRng();
+    const leg = R.leg, n = num(R.fateLeg[leg], 0);
+    if (n >= Math.floor(num(FD.perLegCap, 5))) return null;
+    const elite = !!(e.elite || e.heartRunner || (e.def && e.def.heartRunner));
+    const ch = num(elite ? FD.eliteChance : FD.enemyChance, 0);
+    if (!(roll < ch || R.fateDry > num(FD.dryKills, 300))) return null;
+    R.fateLeg[leg] = n + 1;
+    R.fateDry = 0;
+    const v = Math.max(1, Math.floor(num(FD.enemyValue, 1)));
+    R.fateSpawned += v;
+    return spawnPickup('fate_thread', e.x, e.y, v, { fate: true, pop: true, magnetAfter: num(FD.magnetAfter, 0.6) });
+  }
+  /** Every boss defeat: the skein of bossValue threads at the boss (collected by the Turning's vacuum at the latest). */
+  function fateSkein(b) {
+    if (!R || !b) return null;
+    const v = Math.max(0, Math.floor(num(fateCfg().bossValue, 5)));
+    if (!v) return null;
+    R.fateSpawned += v;
+    const p = spawnPickup('fate_skein', b.x, b.y, v, { fate: true, skein: true, magnetAfter: 0.6 });
+    fateEffect('fate_skein_burst', b.x, b.y, { life: 0.5, r: 60, h: 40 });
+    sfx('fate_skein', panOpts(b.x, b.y));
+    return p;
+  }
+  /** addEffect without moving R.uid (enemy uids, and with them every seeded fight, stay as without threads). */
+  function fateEffect(kind, x, y, s) { const u = R.uid; const e = addEffect(kind, x, y, s); R.uid = u; return e; }
+  function fateCredit(p, quiet) {
+    const v = Math.max(0, Math.floor(num(p.value, 0)));
+    R.fate += v;
+    R.fateBy[p.skein ? 'bosses' : 'enemies'] += v;
+    if (quiet) { R.fateFlushed += v; return v; }
+    // pitch rises with the pickups of the last 1.5 s
+    const now = R.t;
+    const pt = R.fatePickT;
+    while (pt.length && now - pt[0] > 1.5) pt.shift();
+    const k = pt.length;
+    pt.push(now);
+    fateEffect('fate_collect', p.x, p.y, { life: 0.35, r: 24, h: 10 });
+    sfx('fate_pickup', { pitch: Math.min(1.5, 1 + 0.06 * k) });
+    emit({ type: 'fate_pickup', n: v, total: R.fate, boss: !!p.skein });
+    return v;
+  }
+  /** Kept when the run is lost: every thread still on the ground is credited and removed (retryLeg, endRun, any clear). */
+  function flushFate(silent) {
+    if (!R || !R.pickups) return 0;
+    let got = 0;
+    for (let i = 0; i < R.pickups.length; i++) {
+      const p = R.pickups[i];
+      if (!p.fate || p.dead) continue;
+      p.dead = true;
+      got += fateCredit(p, true);
+    }
+    if (got > 0) {
+      compact(R.pickups, q => !q.dead);
+      if (!silent) emit({ type: 'fate_pickup', n: got, total: R.fate, boss: false, flushed: true });
+    }
+    return got;
   }
   function collect(p) {
     if (p.dead) return;
     p.dead = true;
     // GODS §1.5 coinMult (Wealth Below): every coin picked up (kills, events, boss shots); milestones never come as pickups
+    if (p.fate) { fateCredit(p, false); return; }   // ECONOMY §1.3: never multiplied by anything
     if (p.coin) { addCoins(p.value * Math.max(0, num(traitFx().coinMult, 1)), p.bucket || 'enemies'); sfx('coin'); }
     else if (p.xp) { addXp(p.value); sfx('xp'); }
     else if (p.urn) {
@@ -2548,6 +2695,10 @@ window.G = window.G || {};
     // DUEL §3.13 / §4.6: the duel's HP multiplier, and the gacha power of the runner who will fight
     if (duelEnabled()) hp *= num(DU('bossHpMult', 1), 1);
     hp *= gachaHpFactor();
+    // ECONOMY §6.2: half of the fighter's ATTACK training folded into the boss's HP (capped; 1 when untrained)
+    const thp = trainHpFactor();
+    hp *= thp;
+    R.trainHp = thp;
     const size = B ? num(B.size, 200) : 200;
     const radius = (B ? num(B.radius, 0.28 * size) : 56) * k;
     const b = {
@@ -3514,6 +3665,7 @@ window.G = window.G || {};
       sfx('finisher');
       sfx('boss_defeated');
     }
+    fateSkein(b);   // ECONOMY §1.1: the boss skein, at both boss_defeated sites above
     const impl = bossImpl(b);
     if (impl && impl.onDefeat) safe('boss.onDefeat:' + b.id, impl.onDefeat, impl, b, W);
     // player side fades out, deals no damage
@@ -4096,7 +4248,8 @@ window.G = window.G || {};
     const cd = weaponCooldown(w, rs);
     R.fireLog[w.id] = (R.fireLog[w.id] || 0) + 1;
     if (kind === 'special') {
-      w.timer = Math.max(cd, act('specialMinCd', 3.5));
+      // ECONOMY §6.1: SPECIAL training's cooldown cut lowers the 3.5 s SPECIAL floor too (so every runner feels it)
+      w.timer = Math.max(cd, act('specialMinCd', 3.5) * trainSpecialFloorMult(w, wrld));
       w.cd0 = w.timer;
       R.special = { weaponId: w.id, until: R.t + act('specialWindowSec', 1.5), first: true };
       for (let i = n0; i < R.pshots.length; i++) { const p = R.pshots[i]; p.scale = num(p.scale, 1) * 1.25; p.btn = 'special'; }
@@ -4262,7 +4415,7 @@ window.G = window.G || {};
     let n = 0;
     for (let i = 0; i < R.pickups.length; i++) {
       const p = R.pickups[i];
-      if (p.dead || p.mag) continue;
+      if (p.dead || p.mag || p.fate) continue;   // threads home in by themselves (ECONOMY §1.3)
       if (dist2(p.x, p.y, num(x, R.runner.x), num(y, R.runner.y)) <= rr * rr) {
         p.mag = true; p.popT = 0; p.phys = false;
         if (n++ < 10) addEffect('clew', p.x, p.y, { life: 0.4, x2: R.runner.x, y2: R.runner.y, color: '#D3242E' });
@@ -5137,6 +5290,7 @@ window.G = window.G || {};
     R.duel.camBlend = 0; R.duelCam = null;
     cleanupLoops();
     if (R.chainSpans.length) R.chainSpans[R.chainSpans.length - 1].to = R.distance;
+    flushFate(true);   // ECONOMY §1.3: no thread that dropped is ever lost
     const sv = getSave();
     const st = sv && sv.stats ? sv.stats : {};
     const legs = R.leg;
@@ -5150,6 +5304,8 @@ window.G = window.G || {};
       breakdown: by, reason: reason || 'death', turnings: R.turnings, chainSpans: R.chainSpans.map(s => ({ id: s.id, from: Math.floor(s.from), to: Math.floor(s.to == null ? R.distance : s.to) })),
       seenBetrayal: Object.assign({}, R.seenBetrayal), met: R.met.slice(), seed: R.seed,
       heartsLost: R.heartsLost, heartsGained: num(R.heartsGained, 0), hearts: R.hearts, heartsMax: R.heartsMax, retries: R.retries,
+      // ECONOMY §1.5: Fate Threads picked up this run (after the flush), by source
+      fate: Math.max(0, Math.floor(num(R.fate, 0))), fateBy: { enemies: Math.max(0, Math.floor(num(R.fateBy.enemies, 0))), bosses: Math.max(0, Math.floor(num(R.fateBy.bosses, 0))) },
     };
     R.result = result;
     music(reason === 'quit' ? 'results' : 'results');
@@ -5565,6 +5721,7 @@ window.G = window.G || {};
       let pull = 0;
       for (let i = 0; i < R.pickups.length; i++) {
         const p = R.pickups[i];
+        if (p.fate) continue;   // ECONOMY §1.1: threads home in by themselves; the path is as without them
         const d = dist(p.x, p.y, cx, cy);
         if (d < magR) pull += 1 / Math.max(8, d);
       }
@@ -5849,6 +6006,8 @@ window.G = window.G || {};
       shades: R.shades.map(s2 => s2.runnerId), lowHp: r.hp < r.maxHp * 0.3, surge: R.dir.surgeLeft > 0, ended: !!R.ended,
       // RESTYLE §6.6
       hearts: R.hearts, heartsMax: R.heartsMax, buttons: buttonsHud(), runLabel: 'RUN ' + R.leg, autoFire: !!S.autoFire,
+      // ECONOMY §1.4, §6.2: this run's Fate Threads and the live runner's training
+      fate: Math.max(0, Math.floor(num(R.fate, 0))), train: Object.assign({}, trainOf(R.runnerId)),
     };
   }
   /** HudState.buttons (RESTYLE §6.6): cd01 0 = ready, 1 = just fired. */
@@ -5862,10 +6021,11 @@ window.G = window.G || {};
     };
     const at = one('attack'), sp = one('special');
     const a = R.ability;
+    const tl = trainOf(R.runnerId);
     return {
-      attack: { id: at.id, ready: at.ready, cd01: at.cd01, held: !!(R.btn && R.btn.attack.held) },
-      special: { id: sp.id, ready: sp.ready, cd01: sp.cd01, cdSec: sp.cdSec },
-      ultimate: { id: a ? a.id : null, charge: a ? clamp01(a.charge) : 0, ready: !!a && a.charge >= 1 && !R.turning && !R.modal && !R.runnerDead, active: !!(a && a.active) },
+      attack: { id: at.id, ready: at.ready, cd01: at.cd01, held: !!(R.btn && R.btn.attack.held), trainLv: tl.atk },
+      special: { id: sp.id, ready: sp.ready, cd01: sp.cd01, cdSec: sp.cdSec, trainLv: tl.spc },
+      ultimate: { id: a ? a.id : null, charge: a ? clamp01(a.charge) : 0, ready: !!a && a.charge >= 1 && !R.turning && !R.modal && !R.runnerDead, active: !!(a && a.active), trainLv: tl.ult },
     };
   }
 
@@ -7271,6 +7431,14 @@ window.G = window.G || {};
     st.heartsLost = R ? R.heartsLost : 0; st.heartsGained = R ? num(R.heartsGained, 0) : 0;
     st.heartRunner = R ? { alive: foxAlive(), hp: foxAlive() ? Math.round(R.fox.hp) : 0, maxHp: foxAlive() ? Math.round(R.fox.maxHp) : 0, pending: !!R.foxPending, at: R.foxAt, warn: R.foxWarnT > 0, dryLegs: num(R.foxDryLegs, 0), spawns: num(R.foxSpawns, 0), catches: num(R.foxCatches, 0), escapes: num(R.foxEscapes, 0) } : null;
     st.retries = R ? R.retries : 0; st.autoFire = !!S.autoFire;
+    // ECONOMY §9.1
+    st.fate = R ? Math.max(0, Math.floor(num(R.fate, 0))) : 0;
+    st.fateBy = R ? { enemies: R.fateBy.enemies, bosses: R.fateBy.bosses } : { enemies: 0, bosses: 0 };
+    st.fateLeg = R ? Object.assign({}, R.fateLeg) : {};
+    st.fateSpawned = R ? num(R.fateSpawned, 0) : 0; st.fateFlushed = R ? num(R.fateFlushed, 0) : 0;
+    st.fateAlive = R ? fateAlive() : 0;
+    st.train = R ? Object.assign({}, trainOf(R.runnerId)) : { atk: 0, spc: 0, ult: 0 };
+    st.trainHp = R ? num(R.trainHp, 1) : 1;
     st.buttons = R && !R.ended ? buttonsHud() : null;
     let cam = null;
     try { const f = CAM().frame(); cam = {}; for (const k in f) if (typeof f[k] !== 'function') cam[k] = f[k]; } catch (err) { cam = null; }
@@ -7469,6 +7637,33 @@ window.G = window.G || {};
       return getState();
     },
     setSpeed(mult) { S.debugSpeed = clamp(num(mult, 1), 0.1, 10); S.acc = 0; return getState(); },
+    // ECONOMY §9.1: Fate Threads and training
+    addFate(n) {
+      if (!runOk('addFate')) return getState();
+      const v = Math.max(0, Math.floor(num(n, 1)));
+      if (v) { R.fate += v; R.fateBy.enemies += v; emit({ type: 'fate_pickup', n: v, total: R.fate, boss: false }); }
+      return getState();
+    },
+    dropFate(kind) {
+      if (!runOk('dropFate')) return getState();
+      const sk = kind === 'fate_skein';
+      const v = sk ? Math.max(1, Math.floor(num(fateCfg().bossValue, 5))) : Math.max(1, Math.floor(num(fateCfg().enemyValue, 1)));
+      R.fateSpawned += v;
+      spawnPickup(sk ? 'fate_skein' : 'fate_thread', R.runner.x + 120, R.runner.y, v, sk ? { fate: true, skein: true, magnetAfter: 0.6 } : { fate: true, pop: true, magnetAfter: num(fateCfg().magnetAfter, 0.6) });
+      return getState();
+    },
+    buttonStats(name) {
+      if (!R) return null;
+      if (name === 'ultimate') {
+        const a = R.ability;
+        return { id: a ? a.id : null, charge: a ? Math.round(a.charge * 1000) / 1000 : 0, chargeSec: a ? Math.round(chargeTime() * 1000) / 1000 : 0, trainLv: trainOf(R.runnerId).ult,
+          damageMult: num(R.runner.stats.ultDamageMult, 1) };
+      }
+      const w = btnWeapon(name === 'special' ? 'special' : 'attack');
+      if (!w || !w.stats) return null;
+      return { id: w.id, damage: typeof w.stats.damage === 'number' ? Math.round(w.stats.damage * 1000) / 1000 : null, dps: typeof w.stats.dps === 'number' ? Math.round(w.stats.dps * 1000) / 1000 : null,
+        cooldown: typeof w.stats.cooldown === 'number' ? Math.round(w.stats.cooldown * 1000) / 1000 : null, trainLv: num(w.trainLv, 0), level: w.level };
+    },
     // RESTYLE §6.7
     setHearts(n) {
       if (!runOk('setHearts')) return getState();

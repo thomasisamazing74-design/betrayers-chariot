@@ -2,6 +2,8 @@
  * Pure pool, odds, pity, duplicate, currency and save maths (normalize, merge, floor, migration, the local backup)
  * plus the three DOM screens `loom`, `collection` and `loadout`, built only through G.UI.ext, G.ART and G.SFX (guarded).
  * In-game currency only (Fate Threads, Golden Fleece, Fates' Favour, drachmae): no real money and no purchase UI.
+ * ECONOMY.md (package E2) wins on the Loom's currency and prices: Fate Threads are held in gacha.fate (50 a weave,
+ * 200 a Weave ×5); a legacy gacha.threads count (1 = one weave) is folded ×50 once; fateOf(save) is the only balance read.
  * Plain browser JS, one IIFE, no modules. Loads after core.js and before ui.js; the maths also runs in Node (vm) for
  * test/gacha_selftest.js, so nothing here touches the DOM until a screen is built.
  */
@@ -141,9 +143,85 @@ window.G = window.G || {};
   /* ================================================================== */
   /* Save helpers: ownership, stars, refines                             */
   /* ================================================================== */
+  /* ECONOMY §4: units of the balance. */
+  const ECON = () => (GD() && GD().econ) || { version: 1, legacyThreadValue: 50, mark: 'x:econ' };
+  const MARK = () => ECON().mark || 'x:econ';
+  const LEGACY = () => num(ECON().legacyThreadValue, 50);
+  /** Does this gacha object carry the ECONOMY marker (copies._unknown['x:econ'])? */
+  function hasMark(g) { return isObj(g) && isObj(g.copies) && isObj(g.copies._unknown) && int0(g.copies._unknown[MARK()]) >= 1; }
+  function setMark(g) {
+    if (!isObj(g.copies)) g.copies = {};
+    if (!isObj(g.copies._unknown)) g.copies._unknown = {};
+    g.copies._unknown[MARK()] = 1;
+  }
+  /** 'known' (ECONOMY units), 'stale' (an old build wrote it after an ECONOMY build: marker, no econ), 'pre' (no marker). */
+  function econKind(g) {
+    if (!isObj(g)) return 'pre';
+    if (!hasMark(g)) return 'pre';
+    return int0(g.econ) >= 1 ? 'known' : 'stale';
+  }
+  /** fateOf(save): the Fate Threads the player holds (the only balance read every screen uses). */
+  function fateOf(save) {
+    const g = save && isObj(save.gacha) ? save.gacha : (isObj(save) && ('fate' in save || 'threads' in save) ? save : null);
+    if (!g) return 0;
+    return int0(g.econ) >= 1 ? int0(g.fate) : int0(g.fate) + LEGACY() * int0(g.threads);
+  }
+  /** Folds a legacy old-unit count into fate (in place), marks the copy ECONOMY. */
+  function foldLegacy(g) {
+    g.fate = int0(g.fate) + LEGACY() * int0(g.threads);
+    g.threads = 0;
+    g.econ = Math.max(1, num(ECON().version, 1));
+    setMark(g);
+    return g;
+  }
+  /** The key of the second backup that only ECONOMY builds write (an old build cannot overwrite it): backupKey + ':econ'. */
+  function econBackupKey() { return GD() && GD().backupKey ? GD().backupKey + ':econ' : null; }
+  function readKey(k) {
+    try {
+      if (typeof localStorage === 'undefined' || !k) return null;
+      const raw = localStorage.getItem(k);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
+  /** The local backup; when an old build has rewritten it (not in ECONOMY units), the ECONOMY-only copy instead. */
+  function readLocalBackup() {
+    const b = readKey(GD() && GD().backupKey);
+    if (b && econKind(gacOf(b)) === 'known') return b;
+    const e = readKey(econBackupKey());
+    return e && econKind(gacOf(e)) === 'known' ? e : b;
+  }
+  /**
+   * resolveEcon(save, bk?): every spend and grant calls this first. A known copy only has any stray legacy count folded;
+   * a stale copy is resolved from the local backup when that backup is in ECONOMY units (restoreFromBackup), else folded
+   * (fate += 50 × threads). A copy with no marker is folded the same way. Returns the save's gacha object.
+   */
+  function resolveEcon(save, bk) {
+    if (!save) return null;
+    if (!isObj(save.gacha)) save.gacha = freshGacha();
+    let g = save.gacha;
+    const kind = econKind(g);
+    if (kind === 'known') { if (int0(g.threads) > 0) foldLegacy(g); return g; }
+    if (kind === 'stale') {
+      const b = bk === undefined ? readLocalBackup() : bk;
+      const bg = gacOf(b);
+      if (bg && econKind(bg) === 'known') {
+        try { restoreFromBackup(save, b); } catch (e) { warn('resolveEcon restore', e); }
+        g = save.gacha;
+        if (econKind(g) === 'known') { if (int0(g.threads) > 0) foldLegacy(g); return g; }
+      }
+    }
+    foldLegacy(g);
+    g.rev = int0(g.rev) + 1;
+    return g;
+  }
   function freshGacha() {
     const ns = typeof D().newSave === 'function' ? D().newSave() : null;
-    return (ns && clone(ns.gacha)) || { threads: 0, fleece: 0, favour: 0, pulls: 0, exch: 0, rev: 0, pityEpic: 0, pityLeg: 0, freeUsed: false, copies: {}, firsts: { freed: [], legs: [] }, history: [], migratedAt: 0 };
+    const g = (ns && clone(ns.gacha)) || { fate: 0, econ: 1, threads: 0, fleece: 0, favour: 0, pulls: 0, exch: 0, rev: 0, pityEpic: 0, pityLeg: 0, freeUsed: false, copies: {}, firsts: { freed: [], legs: [] }, history: [], migratedAt: 0 };
+    // ECONOMY §4.5: a fresh copy is in ECONOMY units (even when an older data.js's newSave lacks the fields)
+    if (!(int0(g.econ) >= 1)) g.econ = 1;
+    g.fate = int0(g.fate) + LEGACY() * int0(g.threads); g.threads = 0;
+    setMark(g);
+    return g;
   }
   function freshLoadout() { return { runner: FIRST(), variants: {}, charm: null, at: 0 }; }
   /** The live gacha object of a save, created (fresh) when missing. */
@@ -155,7 +233,7 @@ window.G = window.G || {};
     if (!Array.isArray(g.firsts.freed)) g.firsts.freed = [];
     if (!Array.isArray(g.firsts.legs)) g.firsts.legs = [];
     if (!Array.isArray(g.history)) g.history = [];
-    for (const k of ['threads', 'fleece', 'favour', 'pulls', 'exch', 'rev', 'pityEpic', 'pityLeg', 'migratedAt']) g[k] = int0(g[k]);
+    for (const k of ['fate', 'econ', 'threads', 'fleece', 'favour', 'pulls', 'exch', 'rev', 'pityEpic', 'pityLeg', 'migratedAt']) g[k] = int0(g[k]);
     return g;
   }
   function loadoutOf(save) {
@@ -225,16 +303,23 @@ window.G = window.G || {};
     idSeq = (idSeq + 1) % 1296;
     return 'p' + Date.now().toString(36) + Math.floor(Math.random() * 1679616).toString(36).padStart(4, '0') + idSeq.toString(36);
   }
+  const FIVE = () => int0(GD().fiveSize) || 5;
+  /** The weave sizes the Loom offers (ECONOMY §2): a single and the ×5; anything else (the old ×10 included) is refused. */
+  const validN = (n) => n === 1 || n === FIVE();
+  /** weaveCost(save, n): Fate Threads a weave of n takes: 0 for the unused free first single, weaveCost (50), fiveCost (200). */
   function weaveCost(save, n) {
     const gd = GD();
-    if (n === 1 && !gOf(save).freeUsed) return 0;
-    return n >= gd.tenSize ? gd.tenCost : gd.weaveCost * n;
+    if (!gd || !validN(n)) return Infinity;
+    if (n === 1) {
+      const freeLeft = !!save && !(isObj(save.gacha) && save.gacha.freeUsed === true);
+      return freeLeft ? 0 : num(gd.weaveCost, 50);
+    }
+    return num(gd.fiveCost, 200);
   }
-  /** canPull(save, n): the free weave or enough threads. */
+  /** canPull(save, n): n ∈ {1, 5}; the free weave or enough Fate Threads. */
   function canPull(save, n) {
-    if (!save || !GD()) return false;
-    n = n === GD().tenSize ? n : Math.max(1, Math.floor(num(n, 1)));
-    return gOf(save).threads >= weaveCost(save, n);
+    if (!save || !GD() || !validN(n)) return false;
+    return fateOf(save) >= weaveCost(save, n);
   }
   function pushHistory(g, item, rarity) {
     g.history.push({ id: pullId(), at: Date.now(), item, rarity });
@@ -244,17 +329,19 @@ window.G = window.G || {};
   /**
    * pull(save, n, rng = Math.random, opts): mutates save.gacha (and bank / fleece); returns
    * [{item, rarity, isNew, star, refine, charges, fleece, bank, name, kind}], or [] when it cannot weave.
-   * n = 1 (the free first weave when unused) or GACHA.tenSize (×10: at least one Rare-or-better).
+   * n = 1 (the free first weave when unused, else 50 Fate Threads) or GACHA.fiveSize (Weave ×5, 200 Fate Threads: at
+   * least one Rare-or-better). Any other n returns [] (the ×10 is gone).
    * opts.noPity (tests only): pity off, plain table odds.
    */
   function pull(save, n, rng, opts) {
     const gd = GD();
-    if (!save || !gd) return [];
+    if (!save || !gd || !validN(n)) return [];
     rng = typeof rng === 'function' ? rng : Math.random;
     opts = opts || {};
-    n = Math.max(1, Math.floor(num(n, 1)));
     if (!canPull(save, n)) return [];
+    resolveEcon(save);
     const g = gOf(save);
+    if (g.fate < weaveCost(save, n)) return [];
     const out = [];
     const favourBefore = Math.floor(g.pulls / gd.favour.every);
     if (n === 1 && !g.freeUsed) {
@@ -269,10 +356,11 @@ window.G = window.G || {};
       g.pulls += 1;
       pushHistory(g, item, res.rarity);
     } else {
-      g.threads -= weaveCost(save, n);
+      g.fate -= weaveCost(save, n);
       let allCommon = true;
       for (let i = 0; i < n; i++) {
-        const minRare = n >= gd.tenSize && i === n - 1 && allCommon;
+        // ECONOMY §2: a Weave ×5 whose first four are all Common re-rolls the fifth among Rare+ (normal ratios)
+        const minRare = n === FIVE() && i === n - 1 && allCommon;
         const r = roll(g, rng, { noPity: !!opts.noPity, minRare });
         g.pityEpic = r.state.pityEpic; g.pityLeg = r.state.pityLeg;
         if (r.rarity !== 'common') allCommon = false;
@@ -289,31 +377,23 @@ window.G = window.G || {};
   }
 
   /* ================================================================== */
-  /* Offerings: drachmae for threads, Fleece and Favour picks            */
+  /* Offerings: Fleece for threads, Fleece and Favour picks              */
   /* ================================================================== */
-  /** threadsForOffer(save): the drachmae the next "Offer drachmae" thread takes. */
-  function threadsForOffer(save) {
-    const e = int0(save && isObj(save.gacha) ? save.gacha.exch : 0);
-    if (typeof D().threadOffer === 'function') return D().threadOffer(e);
-    const x = GD().exchange;
-    return Math.min(x.cap, x.base + x.step * e);
-  }
-  /** exchange(save, what): 'drachmae' (offer drachmae for a thread) or 'fleece' (25 Fleece for a thread). -> {ok, threads, spent} */
+  /**
+   * exchange(save, what): 'fleece' (fleeceCost 25 Fleece for fleeceThreads 50 Fate Threads, one weave) -> {ok, threads, spent}.
+   * ECONOMY §3: 'drachmae' is gone (drachmae train heroes now) and always returns {ok: false}; gacha.exch never grows.
+   */
   function exchange(save, what) {
     const gd = GD();
     if (!save || !gd) return { ok: false };
-    const g = gOf(save);
-    if (what === 'drachmae') {
-      const c = threadsForOffer(save);
-      if (int0(save.bank) < c) return { ok: false, need: c };
-      save.bank = int0(save.bank) - c; g.threads += 1; g.exch += 1; g.rev += 1;
-      return { ok: true, threads: 1, spent: c, what };
-    }
     if (what === 'fleece') {
-      const c = gd.exchange.fleecePerThread;
-      if (g.fleece < c) return { ok: false, need: c };
-      g.fleece -= c; g.threads += 1; g.rev += 1;
-      return { ok: true, threads: 1, spent: c, what };
+      const x = gd.exchange || {};
+      const c = int0(x.fleeceCost) || 25, t = int0(x.fleeceThreads) || 50;
+      if (int0(save.gacha && save.gacha.fleece) < c) return { ok: false, need: c };
+      resolveEcon(save);
+      const g = gOf(save);
+      g.fleece -= c; g.fate += t; g.rev += 1;
+      return { ok: true, threads: t, spent: c, what };
     }
     return { ok: false };
   }
@@ -367,20 +447,23 @@ window.G = window.G || {};
   /* Earning (§4.1)                                                      */
   /* ================================================================== */
   /**
-   * earnFromRun(save, result, prevEntry): the run's threads = Turnings × perTurning + first-time frees (firstFree each)
-   * + first-time RUN n milestones (legMilestone each, n = 2..10). One-off grants are guarded by gacha.firsts; repeat calls
-   * for the same run id (a pendingRun re-bank, ui's `prev` path) grant only the difference over prevEntry.threads.
-   * The run's recentRuns entry (found by result.id, else prevEntry) stores `threads` and `threadFirsts`.
-   * -> {granted, total, turnings, firsts: {freed: [], legs: []}}
+   * earnFromRun(save, result, prevEntry): ECONOMY §1.5 / §3. The run's Fate Threads = the threads picked up on the road
+   * (result.fate, core's RunResult after flushFate) + first-time frees (firstFree each) + first-time RUN n milestones
+   * (legMilestone each, n = 2..10). Turnings no longer pay (the boss skein replaces it). One-off grants are guarded by
+   * gacha.firsts; repeat calls for the same run id (a pendingRun re-bank, ui's `prev` path) grant only the difference over
+   * prevEntry.fate (the old `threads` field of old entries is ignored). The run's recentRuns entry (found by result.id, else
+   * prevEntry) stores `fate` and `fateFirsts`.
+   * -> {granted, total, picked, firsts: {freed: [], legs: []}, firstThreads}
    */
   function earnFromRun(save, result, prevEntry) {
     const gd = GD();
-    const out = { granted: 0, total: 0, turnings: 0, firsts: { freed: [], legs: [] } };
+    const out = { granted: 0, total: 0, picked: 0, firsts: { freed: [], legs: [] }, firstThreads: 0 };
     if (!save || !gd || !result) return out;
+    resolveEcon(save);
     const g = gOf(save), E = gd.earn;
     const chain = Array.isArray(result.chain) ? result.chain : [];
-    const turnings = Math.max(0, int0(result.runsWon), int0(result.turnings), chain.length - 1);
-    out.turnings = turnings;
+    const picked = int0(result.fate);
+    out.picked = picked;
     const freedList = Array.isArray(result.freed) ? result.freed : chain.slice(1);
     let firstThreads = 0;
     for (const rid of freedList) {
@@ -394,14 +477,15 @@ window.G = window.G || {};
     }
     g.firsts.legs.sort((a, b) => a - b);
     const entry = (result.id && Array.isArray(save.recentRuns) ? save.recentRuns.find((e) => e && e.id === result.id) : null) || (isObj(prevEntry) ? prevEntry : null);
-    const prevThreads = int0(prevEntry && prevEntry.threads);
-    const prevFirsts = int0(prevEntry && prevEntry.threadFirsts);
-    const total = turnings * E.perTurning + firstThreads + prevFirsts;
-    const granted = Math.max(0, total - prevThreads);
-    out.total = Math.max(total, prevThreads);
+    const prevFate = int0(prevEntry && prevEntry.fate);
+    const prevFirsts = int0(prevEntry && prevEntry.fateFirsts);
+    const total = picked + firstThreads + prevFirsts;
+    const granted = Math.max(0, total - prevFate);
+    out.total = Math.max(total, prevFate);
     out.granted = granted;
-    if (granted > 0) { g.threads += granted; g.rev += 1; }
-    if (entry) { entry.threads = Math.max(prevThreads, total); entry.threadFirsts = prevFirsts + firstThreads; }
+    out.firstThreads = firstThreads;
+    if (granted > 0) { g.fate += granted; g.rev += 1; }
+    if (entry) { entry.fate = Math.max(prevFate, total); entry.fateFirsts = prevFirsts + firstThreads; }
     return out;
   }
 
@@ -440,11 +524,12 @@ window.G = window.G || {};
     }
     return false;
   }
-  /** The title's small gold dot: the free weave is unused, or threads ≥ GACHA.titleDotThreads (never for a single weave). */
+  /** The title's small gold dot: the free weave is unused, or fateOf ≥ GACHA.titleDotThreads (200: a Weave ×5 is ready;
+   *  never for a single weave). */
   function titleDot(save) {
     if (!save || !GD()) return false;
     const g = isObj(save.gacha) ? save.gacha : {};
-    return !g.freeUsed || int0(g.threads) >= GD().titleDotThreads;
+    return !g.freeUsed || fateOf(save) >= num(GD().titleDotThreads, 200);
   }
 
   /* ================================================================== */
@@ -470,6 +555,8 @@ window.G = window.G || {};
     }
     // promoted copies merge with the main map by Math.max (the merge() rule: stars and refines follow the copies)
     for (const k in promote) { const c = Math.min(Math.max(int0(out[k]), promote[k]), copyCap(k)); if (c > 0) out[k] = c; }
+    // ECONOMY §4.1: the marker stays parked, clamped to 1 (never promoted, never counted in the collection)
+    if (unk[MARK()]) unk[MARK()] = 1;
     if (Object.keys(unk).length) out._unknown = unk;
     return out;
   }
@@ -498,7 +585,7 @@ window.G = window.G || {};
     const gd = GD();
     const s = isObj(src) ? src : {};
     const g = freshGacha();
-    for (const k of ['threads', 'fleece', 'favour', 'pulls', 'exch', 'rev', 'migratedAt']) g[k] = int0(s[k]);
+    for (const k of ['fate', 'econ', 'threads', 'fleece', 'favour', 'pulls', 'exch', 'rev', 'migratedAt']) g[k] = int0(s[k]);
     g.pityEpic = clamp(int0(s.pityEpic), 0, gd.pityEpicMax);
     g.pityLeg = clamp(int0(s.pityLeg), 0, gd.pityLegMax);
     g.freeUsed = s.freeUsed === true;
@@ -506,6 +593,21 @@ window.G = window.G || {};
     g.firsts = normFirsts(s.firsts);
     g.history = normHistory(s.history);
     g.seenPoolNews = s.seenPoolNews === true;   // GODS §3.4 (normalize like seenDuelTip)
+    // ECONOMY §4.2: the three kinds of copy with a gacha (the copy with none is normalize's migration)
+    const kind = econKind(s);
+    if (kind === 'pre') {
+      // a DUEL/GODS-era copy: the one-off ×50 (fate = fate + 50 × threads, threads 0, econ 1, the marker)
+      foldLegacy(g);
+      g.rev += 1;
+    } else if (kind === 'known') {
+      g.econ = Math.max(1, g.econ);
+      if (g.threads > 0) foldLegacy(g);           // a stray legacy count, folded the same way
+    } else {
+      // stale (an old build wrote it after an ECONOMY build): fate 0, econ 0, its own old-unit threads kept unfolded;
+      // fateOf reads 50 × threads meanwhile; merge / restoreFromBackup / resolveEcon settle it
+      g.fate = 0; g.econ = 0;
+      setMark(g);
+    }
     return g;
   }
   function normLoadout(save, src) {
@@ -531,7 +633,8 @@ window.G = window.G || {};
   /**
    * normalize(out, src): ui's normalize calls this with its output save and the raw source. Coerces the gacha state,
    * loadout and seenDuelTip, and migrates an old save (src without `gacha`) once: firsts seeded from met and
-   * stats.bestLegs, a capped welcome of threads, migratedAt set. Returns out.
+   * stats.bestLegs, a capped welcome of Fate Threads, migratedAt set. ECONOMY §4.2: a DUEL/GODS-era gacha (no marker)
+   * has its threads ×50 into fate once; a stale copy is kept unfolded (see normGacha). Idempotent. Returns out.
    */
   function normalize(out, src) {
     const gd = GD();
@@ -548,7 +651,11 @@ window.G = window.G || {};
       const best = Math.min(10, int0(stats.bestLegs));
       for (let n = 2; n <= best; n++) if (gd.earn.legMilestones.indexOf(n) >= 0) firsts.legs.push(n);
       g.firsts = firsts;
-      g.threads = Math.min(gd.earn.welcomeCap, gd.earn.firstFree * firsts.freed.length + gd.earn.legMilestone * firsts.legs.length);
+      // ECONOMY §3: the welcome in new units at once (the same firsts a new player gets, capped), never ×50
+      g.fate = Math.min(gd.earn.welcomeCap, gd.earn.firstFree * firsts.freed.length + gd.earn.legMilestone * firsts.legs.length);
+      g.threads = 0;
+      g.econ = Math.max(1, num(ECON().version, 1));
+      setMark(g);
       g.migratedAt = Date.now();
       g.rev = 1;
       out.gacha = g;
@@ -558,29 +665,55 @@ window.G = window.G || {};
     return out;
   }
 
-  const ADDITIVE = ['threads', 'fleece', 'favour', 'pulls', 'exch'];
+  const ADDITIVE = ['fate', 'threads', 'fleece', 'favour', 'pulls', 'exch'];
   const MAXED = ['pityEpic', 'pityLeg', 'rev', 'migratedAt'];
   /** The gacha object inside a save-like argument (a save, a backup {gacha, loadout, ...}, or a bare gacha state). */
   function gacOf(x) {
     if (!isObj(x)) return null;
     if (isObj(x.gacha)) return x.gacha;
-    if ('copies' in x || 'pulls' in x || 'threads' in x) return x;
+    if ('copies' in x || 'pulls' in x || 'threads' in x || 'fate' in x) return x;
     return null;
   }
   function addMerge(r, l, b) { return Math.max(0, int0(r) + int0(l) - int0(b)); }
   /**
+   * ECONOMY §4.3 step 1: lifts clones of the gacha copies of a merge to ECONOMY units. A copy with no marker (it cannot
+   * normally reach merge unnormalized) is folded ×50 and counts as known; when any copy is known, a stale copy gets
+   * fate := (the base's fate when the base is known, else the highest known fate) + 50 × its threads, threads 0.
+   * When no copy is known every stale copy is left as it is. -> {sides: [clones or null], anyKnown, anyStale}
+   */
+  function liftSides(list, baseIdx) {
+    const sides = list.map((s) => (isObj(s) ? clone(s) : null));
+    const kinds = sides.map((s) => (s ? econKind(s) : null));
+    sides.forEach((s, i) => { if (s && kinds[i] === 'pre') { foldLegacy(s); kinds[i] = 'known'; } });
+    const anyKnown = kinds.indexOf('known') >= 0, anyStale = kinds.indexOf('stale') >= 0;
+    if (anyKnown && anyStale) {
+      let ref = 0;
+      if (baseIdx >= 0 && kinds[baseIdx] === 'known') ref = int0(sides[baseIdx].fate);
+      else sides.forEach((s, i) => { if (kinds[i] === 'known') ref = Math.max(ref, int0(s.fate)); });
+      sides.forEach((s, i) => {
+        if (kinds[i] !== 'stale') return;
+        s.fate = ref + LEGACY() * int0(s.threads); s.threads = 0; s.econ = Math.max(1, num(ECON().version, 1));
+        kinds[i] = 'known';
+      });
+    }
+    return { sides, anyKnown, anyStale: !anyKnown && anyStale };
+  }
+  /**
    * merge(O, B, L, R): ui's merge3 calls this after its own rules (O the output save; B base, L local, R remote).
    * Additive counters and copies: max(0, r + l − b); pity, rev, migratedAt: max; freeUsed, seenDuelTip: OR;
    * firsts: union; history: remote plus local entries whose id is not in base, last 30; loadout: the later `at`
-   * (local on a tie). Returns O.
+   * (local on a tie). ECONOMY §4.3: the copies are lifted first (liftSides); fate is additive, econ max, the marker
+   * kept at 1; when no copy is known the output stays stale (econ 0) for resolveEcon to settle later. Returns O.
    */
   function merge(O, B, L, R) {
     const gd = GD();
     if (!O || !gd) return O;
-    const b = gacOf(B) || {}, l = gacOf(L) || {}, r = gacOf(R) || {};
+    const lifted = liftSides([gacOf(B), gacOf(L), gacOf(R)], 0);
+    const b = lifted.sides[0] || {}, l = lifted.sides[1] || {}, r = lifted.sides[2] || {};
     const g = freshGacha();
     for (const k of ADDITIVE) g[k] = addMerge(r[k], l[k], b[k]);
     for (const k of MAXED) g[k] = Math.max(int0(r[k]), int0(l[k]));
+    g.econ = lifted.anyStale ? 0 : Math.max(1, int0(l.econ), int0(r.econ));
     g.pityEpic = clamp(g.pityEpic, 0, gd.pityEpicMax);
     g.pityLeg = clamp(g.pityLeg, 0, gd.pityLegMax);
     g.freeUsed = r.freeUsed === true || l.freeUsed === true;
@@ -596,6 +729,7 @@ window.G = window.G || {};
     const unk = {};
     for (const k in ukeys) { const v = addMerge(ur[k], ul[k], ub[k]); if (v > 0) unk[k] = v; }
     if (Object.keys(unk).length) g.copies._unknown = unk;
+    setMark(g);                                  // ECONOMY §4.3: the marker, clamped to 1
     // firsts: union
     const fr = normFirsts(r.firsts), fl = normFirsts(l.firsts);
     g.firsts = normFirsts({ freed: fr.freed.concat(fl.freed), legs: fr.legs.concat(fl.legs) });
@@ -616,8 +750,13 @@ window.G = window.G || {};
   }
   /** floor(b, r): ui's floorBase calls this: each additive gacha counter of the base = min(boot, remote). Returns b. */
   function floor(b, r) {
-    const gb = gacOf(b), gr = gacOf(r) || {};
+    const gb = gacOf(b);
     if (!gb) return b;
+    // ECONOMY §4.3: lift both like merge's step 1 first (the base's units follow the lift)
+    const lifted = liftSides([gb, gacOf(r)], 0);
+    const lb = lifted.sides[0], gr = lifted.sides[1] || {};
+    for (const k of ['fate', 'threads', 'econ']) gb[k] = lb[k];
+    if (hasMark(lb)) setMark(gb);
     for (const k of ADDITIVE) gb[k] = Math.min(int0(gb[k]), int0(gr[k]));
     const cb = isObj(gb.copies) ? gb.copies : (gb.copies = {}), cr = isObj(gr.copies) ? gr.copies : {};
     for (const k in cb) {
@@ -628,6 +767,7 @@ window.G = window.G || {};
       }
       cb[k] = Math.min(int0(cb[k]), int0(cr[k]));
     }
+    if (hasMark(lb)) setMark(gb);                // the marker is a unit flag, not a counter
     return b;
   }
   /** backup(save) -> {gacha, loadout, seenDuelTip, savedAt}: ui writes it to GACHA.backupKey after every gacha commit. */
@@ -637,8 +777,9 @@ window.G = window.G || {};
   }
   /**
    * restoreFromBackup(save, backup): the stale-client guard. When the adopted save has no gacha, or fewer pulls or a lower
-   * rev than the backup, re-merges with merge(save, base = the adopted gacha, L = backup, R = save). seenDuelTip is OR-ed.
-   * Returns true when the save changed (ui then commits).
+   * rev than the backup, or (ECONOMY §4.4) the adopted save is stale (marker, econ < 1) and the backup is in ECONOMY units,
+   * re-merges with merge(save, base = the adopted gacha, L = backup, R = save) (stale sides take the backup's fate).
+   * seenDuelTip is OR-ed. Returns true when the save changed (ui then commits).
    */
   function restoreFromBackup(save, bk) {
     if (!save || !isObj(bk) || !GD()) return false;
@@ -647,6 +788,18 @@ window.G = window.G || {};
     if (bk.seenDuelTip === true && save.seenDuelTip !== true) { save.seenDuelTip = true; changed = true; }
     if (!bg) return changed;
     const sg = isObj(save.gacha) ? save.gacha : null;
+    const staleFix = !!sg && econKind(sg) === 'stale' && econKind(bg) === 'known';
+    if (staleFix) {
+      // ECONOMY §4.4: an old build wrote the adopted copy after this device's ECONOMY backup. The common base is the
+      // backup floored to the adopted copy (min of each counter), so the old build's own gains (old-unit threads ×50,
+      // pulls, copies) are added on top of the backup's fate and nothing is counted twice.
+      const base = { gacha: clone(bg), loadout: isObj(bk.loadout) ? clone(bk.loadout) : null };
+      floor(base, { gacha: clone(sg) });
+      const R = { gacha: clone(sg) || {}, loadout: isObj(save.loadout) ? clone(save.loadout) : null, seenDuelTip: save.seenDuelTip === true };
+      merge(save, base, bk, R);
+      save.loadout = normLoadout(save, save.loadout);
+      return true;
+    }
     if (!sg || int0(sg.pulls) < int0(bg.pulls) || int0(sg.rev) < int0(bg.rev)) {
       const base = { gacha: clone(sg) || {}, loadout: isObj(save.loadout) ? clone(save.loadout) : null };
       const R = { gacha: clone(sg) || {}, loadout: isObj(save.loadout) ? clone(save.loadout) : null, seenDuelTip: save.seenDuelTip === true };
@@ -699,7 +852,7 @@ window.G = window.G || {};
     let epicSum = 0, epicMin = Infinity, legPlayers = 0, runnerSum = 0, relicSum = 0;
     for (let p = 0; p < players; p++) {
       const save = { bank: 0, runsPlayed: 1, gacha: freshGacha(), loadout: freshLoadout() };
-      save.gacha.threads = weaves;
+      save.gacha.fate = weaves * num(gd.weaveCost, 50);
       pull(save, 1, rng);                         // the free weave
       let ep = 0, leg = false;
       for (let i = 0; i < weaves; i++) {
@@ -732,6 +885,60 @@ window.G = window.G || {};
     return t;
   }
 
+  /**
+   * paceTable(seed, {runs = 20, perRun = GACHA.pace.perRunThreads, players = 5000, firsts, ramp}): ECONOMY §3.2 / §9.3.
+   * Monte Carlo of players who weave a single whenever they hold a weave's worth (the free weave after run 1), with
+   * per-run pickups ~ Poisson(perRun × ramp[run]) (early runs reach fewer bosses: ramp 0.5, 0.5, 0.75, then 1) plus the
+   * one-off firsts of a typical progression (`firsts[run]` threads, §3.2: freed + RUN 2 after run 1, freed + RUN 3 after
+   * run 3, then a first most runs until all 17 one-offs are paid). -> {players, runs, perRun, weavesBy: {3, 10, 20},
+   * threadsBy10, epicPlus, legendaryChance, rows}
+   */
+  function paceTable(seed, opts) {
+    const gd = GD();
+    opts = opts || {};
+    const runs = Math.max(1, Math.floor(num(opts.runs, 20)));
+    const perRun = Math.max(0, num(opts.perRun, num(gd.pace && gd.pace.perRunThreads, 20)));
+    const players = Math.max(1, Math.floor(num(opts.players, 5000)));
+    const E = gd.earn, ff = num(E.firstFree, 10), lm = num(E.legMilestone, 10);
+    // threads from one-offs after run i (index 0 = run 1): 17 one-offs in all (8 frees, 9 RUN milestones)
+    const firsts = Array.isArray(opts.firsts) ? opts.firsts : [ff + lm, 0, ff + lm, lm, ff, lm, ff, lm, 0, ff, 0, lm, ff, 0, lm, ff, 0, lm, ff, lm];
+    const ramp = Array.isArray(opts.ramp) ? opts.ramp : [0.5, 0.5, 0.75];
+    const rng = makeRng(num(seed, 1));
+    const poisson = (lam) => { if (lam <= 0) return 0; const L = Math.exp(-lam); let k = 0, p = 1; do { k++; p *= rng(); } while (p > L); return k - 1; };
+    const marks = [3, 10, 20].filter((n) => n <= runs);
+    const by = {}; for (const m of marks) by[m] = 0;
+    let threads10 = 0, epicSum = 0, legPlayers = 0;
+    const cost = num(gd.weaveCost, 50);
+    for (let p = 0; p < players; p++) {
+      const save = { bank: 0, runsPlayed: 1, gacha: freshGacha(), loadout: freshLoadout() };
+      let weaves = 0, ep = 0, leg = false, earned = 0;
+      for (let i = 0; i < runs; i++) {
+        const k = i < ramp.length ? num(ramp[i], 1) : 1;
+        const got = poisson(perRun * k) + int0(firsts[i]);
+        save.gacha.fate += got; earned += got;
+        if (i === 0) { pull(save, 1, rng); weaves++; }
+        while (save.gacha.fate >= cost) {
+          const r = pull(save, 1, rng)[0];
+          if (!r) break;
+          weaves++;
+          if (r.rarity === 'epic' || r.rarity === 'legendary') ep++;
+          if (r.rarity === 'legendary') leg = true;
+        }
+        if (by[i + 1] !== undefined) by[i + 1] += weaves;
+        if (i + 1 === 10) threads10 += earned;
+      }
+      epicSum += ep; if (leg) legPlayers++;
+    }
+    const t = { players, runs, perRun, weavesBy: {}, threadsBy10: threads10 / players, epicPlus: epicSum / players, legendaryChance: legPlayers / players };
+    for (const m of marks) t.weavesBy[m] = by[m] / players;
+    t.rows = [['Threads picked up a run (mean, from run 4)', perRun.toFixed(1)]];
+    for (const m of marks) t.rows.push(['Weaves by run ' + m + ' (free one included)', t.weavesBy[m].toFixed(2)]);
+    if (runs >= 10) t.rows.push(['Fate Threads earned by run 10', t.threadsBy10.toFixed(0)]);
+    t.rows.push(['Epic or better by run ' + runs + ' (mean)', t.epicPlus.toFixed(2)]);
+    t.rows.push(['P(a Legendary by run ' + runs + ')', t.legendaryChance.toFixed(3)]);
+    return t;
+  }
+
   /* ================================================================== */
   /* Wording (§4.1): every Loom, collection and loadout string           */
   /* ================================================================== */
@@ -745,8 +952,6 @@ window.G = window.G || {};
     close: 'Close',
     attackSlot: 'ATTACK relic', specialSlot: 'SPECIAL relic', charmSlot: 'Offering',
     attack: 'ATTACK', special: 'SPECIAL', ultimate: 'ULTIMATE',
-    offerLine: 'Offer {d} drachmae for 1 Fate Thread',
-    fleeceThread: '{n} Fleece for 1 Fate Thread',
     fleeceEpic: '{n} Fleece: an Epic gift you do not own',
     fleeceLegendary: '{n} Fleece: a Legendary gift you do not own',
     favourRareEpic: '{n} Favour: a Rare or Epic gift you do not own',
@@ -755,15 +960,19 @@ window.G = window.G || {};
     notEnough: 'Not enough yet',
     nothingLeft: 'You already hold every gift of that kind.',
     pityNow: 'Weaves since an Epic or better: {e} \u00b7 since a Legendary: {l}',
-    pityRule: 'An Epic or better comes within {n} weaves; a Legendary within {m}. A \u00d710 always holds a Rare or better.',
+    pityRule: 'An Epic or better comes within {n} weaves; a Legendary within {m}. A Weave \u00d7{f} always holds a Rare or better.',
+    pityFive: 'Pity counts every weave: a Weave \u00d7{f} moves it on by {f}.',
     freeRule: 'Your first weave is free and unlocks a new runner.',
     dupeRule: 'Copies of a runner add hero stars (\u2605 up to 5), copies of a relic refine it (up to R4); beyond that they become Golden Fleece.',
     noMoney: 'Fate Threads are earned on the road.',
+    fiveCount: '{n} results',
+    fleeceThreadsSmall: 'One weave\u2019s worth of Fate Threads',
+    train: 'Train', trainTotal: 'Training {n} / {max}', lvBadge: 'Lv {n}',
     kinds: { runner: 'Runner', variant: 'Relic', charm: 'Offering', pack: 'Gift' },
     fleeceTag: '+{n} Fleece', bankTag: '+{n} drachmae', chargeTag: '\u00d7{n}',
     starTag: '\u2605 {n}', refineTag: 'R {n}',
     unknown: '???',
-    lockedShort: 'Locked', use: 'Use', offerShort: 'Offer', spendShort: 'Spend', callShort: 'Call',
+    lockedShort: 'Locked', use: 'Use', spendShort: 'Spend', callShort: 'Call',
     threadsShort: '{n} threads',
   };
   function tx(key) {
@@ -1000,6 +1209,19 @@ window.G = window.G || {};
 .g-sum .g-card .nm{font-size:11px;word-break:break-word;hyphens:auto}
 .g-sum .g-card .st{font-size:10px;letter-spacing:0}
 .g-sum .g-card .tag{font-size:11px;line-height:17px;top:-9px;right:-4px;padding:0 4px}
+.g-five{display:flex;flex-wrap:wrap;justify-content:center;gap:14px 8px;width:100%;padding:12px 2px 0;cursor:pointer}
+.g-five .g-card{flex:0 0 calc((100% - 16px) / 3);min-width:0;padding:6px 3px 5px}
+.g-five.row .g-card{flex-basis:calc((100% - 32px) / 5)}
+.g-five .g-card .nm{font-size:12px;word-break:break-word;hyphens:auto}
+.g-five .g-card .st{font-size:11px;letter-spacing:0}
+.g-five .g-card .tag{font-size:11px;line-height:17px;top:-9px;right:-4px;padding:0 4px}
+.g-five-line{text-align:center;font-size:16px;margin-top:10px}
+.g-tapk{font-family:'Alegreya Sans',Arial,sans-serif;font-weight:800;font-size:14px;color:#6B5A72;cursor:pointer;min-height:44px;display:flex;align-items:center;justify-content:center;margin-top:2px}
+.g-panel.g-wide{width:min(700px,100%)}
+.g-train-line{font-family:'Alegreya Sans',Arial,sans-serif;font-weight:800;font-size:13px;color:#6B5A72}
+.g-lv{position:absolute;top:-10px;left:-6px;background:#FF7A2E;color:#fff;border:2px solid ${INK};border-radius:9px;padding:0 6px;font-size:12px;line-height:18px;text-shadow:0 1px 0 ${INK}}
+.g-train-row{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:4px;width:100%;flex-wrap:wrap}
+.g-carrow .g-card .g-train-b,.g-train-b{flex:0 0 auto;min-height:44px;min-width:44px;font-size:14px;padding:0 16px}
 .g-sheet{position:fixed;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;background:rgba(26,16,32,.55);padding:calc(12px + var(--sat,0px)) calc(12px + var(--sar,0px)) calc(12px + var(--sab,0px)) calc(12px + var(--sal,0px))}
 .g-panel{position:relative;background:#FFF4D6;border:4px solid ${INK};border-radius:18px;box-shadow:0 0 0 3px #FFC83D,0 8px 0 3px ${INK};width:min(560px,100%);max-height:100%;overflow-y:auto;overflow-x:hidden;padding:14px 14px 12px;color:${INK}}
 .g-panel h3{margin:0 0 8px;font-size:21px;font-weight:400;text-align:center}
@@ -1100,10 +1322,10 @@ window.G = window.G || {};
       row.appendChild(p);
     };
     const C = GD().currency;
-    pill('thread', int0(g.threads), C.threads.name);
+    // ECONOMY §2: threads (fateOf), Fleece and Favour; drachmae left the Loom header (nothing here takes them any more)
+    pill('thread', fateOf(s), C.threads.name);
     pill('fleece', int0(g.fleece), C.fleece.name);
     if (int0(g.favour) > 0) pill('favour', int0(g.favour), C.favour.name);
-    pill('coin', int0(s.bank), C.drachmae.name);
     return row;
   }
 
@@ -1450,47 +1672,49 @@ window.G = window.G || {};
       drawCardCanvas(g, cx, cy, S * 0.42 * sc, S * 0.56 * sc, -1 + 2 * p, r);
     }
   }
-  /** The ×10 timeline: pop-in 120 ms apart, wobble together, bursts 150 ms apart (+400 ms after an Epic+). */
-  function tenTimes(res) {
+  /** ECONOMY §2: the ×5 timeline: pop-in 0-600 ms (120 ms apart), all wobble 600-1100 ms, then bursts 180 ms apart
+   *  (an Epic+ burst holds the sequence 400 ms for its own flash). */
+  const T5 = { pop: 120, wobFrom: 600, wobTo: 1100, gap: 180, hold: 400, flip: 350 };
+  function fiveTimes(res) {
     const times = [];
-    let t = 1700;
-    for (let i = 0; i < res.length; i++) { times.push(t); t += 150; if (res[i].rarity === 'epic' || res[i].rarity === 'legendary') t += 400; }
+    let t = T5.wobTo;
+    for (let i = 0; i < res.length; i++) { times.push(t); t += T5.gap; if (res[i].rarity === 'epic' || res[i].rarity === 'legendary') t += T5.hold; }
     return { bursts: times, end: t + 250 };
   }
-  function tenCell(i, n) {
-    const S = loom.S, land = layoutOf() === 'landscape';
-    const cols = land ? 2 : 5, rows = land ? 5 : 2;
-    const cx = i % cols, cy = Math.floor(i / cols);
-    const cw = S / cols, ch = (S * 0.84) / rows;
-    return { x: cw * (cx + 0.5), y: S * 0.1 + ch * (cy + 0.5), s: Math.min(cw, ch) * 0.78 };
+  /** Five amphorae in one row (portrait and landscape alike), centred, each min(72, stage / 6) px tall. */
+  function fiveCell(i, n) {
+    const S = loom.S;
+    const s = Math.min(72, S / 6), gap = S / 5.4;
+    return { x: S / 2 + (i - (n - 1) / 2) * gap, y: S * 0.6, s };
   }
-  function drawTen(t, res) {
+  function drawFive(t, res) {
     const g = loom.g, S = loom.S;
     g.setTransform(loom.cv._r, 0, 0, loom.cv._r, 0, 0);
     g.clearRect(0, 0, S, S);
     if (loom.bg) g.drawImage(loom.bg, 0, 0, S, S);
     const ts = t / 1000;
-    const tm = loom.tenT;
+    drawSpindle(g, S / 2, S * 0.2, S * 0.2, ts * 4);
+    const tm = loom.fiveT;
     for (let i = 0; i < res.length; i++) {
-      const c = tenCell(i, res.length), r = res[i];
-      const t0 = i * 120;
+      const c = fiveCell(i, res.length), r = res[i];
+      const t0 = i * T5.pop;
       if (t < t0) continue;
       const bt = tm.bursts[i];
       if (t < bt) {
         const pop = clamp((t - t0) / 160, 0, 1);
         const sc = pop < 1 ? 1.15 * Math.sin(pop * Math.PI / 2) : 1;
         let wob = 0;
-        if (t >= 1200 && t < 1700) wob = Math.sin((t - 1200) / 500 * TAU * 2.5) * 8 * Math.PI / 180;
-        drawUrn(g, c.x, c.y, c.s * sc, { rarity: r.rarity, wobble: wob, crack: t >= 1200 ? clamp((t - 1200) / 500, 0, 1) : 0, seed: 11 + i });
+        if (t >= T5.wobFrom) wob = Math.sin((t - T5.wobFrom) / (T5.wobTo - T5.wobFrom) * TAU * 2.5) * 8 * Math.PI / 180;
+        drawUrn(g, c.x, c.y, c.s * sc, { rarity: r.rarity, wobble: wob, crack: t >= T5.wobFrom ? clamp((t - T5.wobFrom) / (T5.wobTo - T5.wobFrom), 0, 1) : 0, seed: 11 + i });
       } else {
-        const p = clamp((t - bt) / 350, 0, 1);
+        const p = clamp((t - bt) / T5.flip, 0, 1);
         if (r.rarity === 'epic' || r.rarity === 'legendary') {
           const rays = raysSprite(r.rarity, S * 0.25);
-          g.save(); g.translate(c.x, c.y); g.rotate(ts); g.globalAlpha = 1 - p * 0.5; g.drawImage(rays, -c.s, -c.s, c.s * 2, c.s * 2); g.restore();
+          g.save(); g.translate(c.x, c.y); g.rotate(ts); g.globalAlpha = 1 - p * 0.5; g.drawImage(rays, -c.s * 1.2, -c.s * 1.2, c.s * 2.4, c.s * 2.4); g.restore();
         }
         if (p < 0.6) { g.globalAlpha = 1 - p / 0.6; g.fillStyle = '#FFFFFF'; g.beginPath(); g.arc(c.x, c.y, c.s * (0.3 + p * 0.5), 0, TAU); g.fill(); g.globalAlpha = 1; }
         if (p < 1) drawShards(g, c.x, c.y, c.s, loom.shards, p, r.rarity);
-        drawCardCanvas(g, c.x, c.y, c.s * 0.62, c.s * 0.84, -1 + 2 * clamp(p * 1.6, 0, 1), r);
+        drawCardCanvas(g, c.x, c.y, c.s * 0.66, c.s * 0.9, -1 + 2 * clamp(p * 1.6, 0, 1), r);
       }
     }
   }
@@ -1513,11 +1737,11 @@ window.G = window.G || {};
       if (hit(T1.spin)) sfx('thread_drop');
       for (const ms of [700, 900, 1100]) if (hit(ms)) sfx('urn_shake');
       if (hit(T1.burst)) { sfx('urn_burst'); sfx('reveal_' + res[0].rarity); }
-    } else if (kind === 'ten') {
+    } else if (kind === 'five') {
       if (prev < 0 && t >= 0) sfx('loom_spin');
-      for (let i = 0; i < res.length; i++) if (hit(i * 120)) sfx('thread_drop', { pitch: 1 + i * 0.06 });
-      if (hit(1200)) sfx('urn_shake');
-      const tm = loom.tenT;
+      for (let i = 0; i < res.length; i++) if (hit(i * T5.pop)) sfx('thread_drop', { pitch: 1 + i * 0.08 });
+      if (hit(T5.wobFrom)) sfx('urn_shake');
+      const tm = loom.fiveT;
       for (let i = 0; i < res.length; i++) if (hit(tm.bursts[i])) { if (i === 0 || res[i].rarity !== 'common') sfx('urn_burst'); if (res[i].rarity === 'epic' || res[i].rarity === 'legendary') sfx('reveal_' + res[i].rarity); }
     }
   }
@@ -1527,9 +1751,9 @@ window.G = window.G || {};
     closeReveal();
     loom.results = res;
     loom.shards = shardsFor(res.length + int0(res[0] && res[0].item.length));
-    if (kind === 'ten') loom.tenT = tenTimes(res);
+    if (kind === 'five') loom.fiveT = fiveTimes(res);
     const rm = reduced();
-    const end = rm ? 200 : kind === 'ten' ? loom.tenT.end : T1.end;
+    const end = rm ? 200 : kind === 'five' ? loom.fiveT.end : T1.end;
     ANIM.playing = true; ANIM.kind = kind; ANIM.ms = 0; ANIM.skipped = false;
     if (rm) { sfx('loom_spin'); sfx('thread_drop'); sfx('urn_shake'); sfx('urn_burst'); const top = bestRarity(res); sfx('reveal_' + top); }
     const t0 = performance.now();
@@ -1543,7 +1767,7 @@ window.G = window.G || {};
       prev = t;
       if (t >= end) { finishAnim(); return; }
       if (rm) drawFade(t, res);
-      else if (kind === 'ten') drawTen(t, res);
+      else if (kind === 'five') drawFive(t, res);
       else drawSingle(t, res[0]);
       loom.raf = requestAnimationFrame(step);
     };
@@ -1588,12 +1812,24 @@ window.G = window.G || {};
       loom.stagebox.appendChild(rv);
       loom.reveal = rv;
     } else {
-      // the ×10 summary is DOM, in a sheet over the Loom
-      const p = sheet(loom.root, tx('weaveTen'), (panel) => {
-        const grid = el('div', 'g-sum');
-        grid.setAttribute('data-reveal', 'ten');
+      // ECONOMY §2: the ×5 summary is DOM, in a sheet over the Loom: the five cards in one row when there is room
+      // (≥ 560 px), else 3 + 2 rows; one line "Weave ×5 · best: <rarity>" and the tap hint
+      const wide = (window.innerWidth || 400) - 24 >= 560;
+      const best = bestRarity(res);
+      const done = () => { closeSheet(); loom.summary = null; refreshLoom(); };
+      const p = sheet(loom.root, tx('weaveFive'), (panel) => {
+        if (wide) panel.classList.add('g-wide');
+        const grid = el('div', 'g-five' + (wide ? ' row' : ''));
+        grid.setAttribute('data-reveal', 'five');
         res.forEach((r) => grid.appendChild(resultCard(r, false)));
+        grid.addEventListener('click', done);
         panel.appendChild(grid);
+        const line = el('div', 'g-five-line', fmt(tx('fiveSummary'), { rarity: RAR(best).label, n: res.length }));
+        line.setAttribute('data-best', best);
+        panel.appendChild(line);
+        const hint = el('div', 'g-five-line g-tapk', tx('tapToContinue'));
+        hint.addEventListener('click', done);
+        panel.appendChild(hint);
       }, 'summary');
       loom.summary = openSheetEl;
       const closeB = p.querySelector('[data-action=close]');
@@ -1619,7 +1855,7 @@ window.G = window.G || {};
     mutate((s) => { res = pull(s, n); }, true);
     if (!res.length) return;
     refreshLoom();
-    startAnim(res.length > 1 ? 'ten' : 'single', res);
+    startAnim(res.length > 1 ? 'five' : 'single', res);
   }
   function loomSide() {
     const save = getSave() || {};
@@ -1627,11 +1863,13 @@ window.G = window.G || {};
     const side = el('div', 'g-side');
     const row = el('div', 'g-btns');
     const free = !g.freeUsed;
-    const b1 = btn([tx('weave'), el('span', 'g-sub', free ? tx('free') : tx('oneThread'))], 'primary', () => doWeave(1), 'pull1');
-    const b10 = btn([tx('weaveTen'), el('span', 'g-sub', tx('tenThreads'))], '', () => doWeave(GD().tenSize), 'pull10');
+    // ECONOMY §2: "Weave" (FREE or 50 threads) and "Weave ×5" (200 threads); .off when fateOf is below the need
+    const gd = GD(), n5 = FIVE();
+    const b1 = btn([tx('weave'), el('span', 'g-sub', free ? tx('free') : fmt(tx('threadsN'), { n: num(gd.weaveCost, 50) }))], 'primary', () => doWeave(1), 'pull1');
+    const b5 = btn([tx('weaveFive'), el('span', 'g-sub', fmt(tx('threadsN'), { n: num(gd.fiveCost, 200) }))], '', () => doWeave(n5), 'pull5');
     if (!canPull(save, 1)) b1.classList.add('off');
-    if (!canPull(save, GD().tenSize)) b10.classList.add('off');
-    row.appendChild(b1); row.appendChild(b10);
+    if (!canPull(save, n5)) b5.classList.add('off');
+    row.appendChild(b1); row.appendChild(b5);
     side.appendChild(row);
     const r2 = el('div', 'g-row');
     r2.appendChild(btn(tx('odds'), '', () => openOdds(), 'odds'));
@@ -1644,12 +1882,27 @@ window.G = window.G || {};
     side.appendChild(el('div', 'g-note', TEXT.noMoney));
     return side;
   }
+  /** ECONOMY §2: "A weave takes 50 Fate Threads. Weave ×5 takes 200 and holds at least one Rare or better." (from data) */
+  function oddsPricesText() {
+    const gd = GD();
+    return fmt(tx('oddsPrices'), { w: num(gd.weaveCost, 50), f: num(gd.fiveCost, 200) });
+  }
+  /** ECONOMY §2: where threads come from (GACHA.drops / GACHA.earn), numbers rounded to whole numbers. */
+  function oddsSourcesText() {
+    const gd = GD(), dr = gd.drops || {}, E = gd.earn || {};
+    const inv = (c) => (num(c, 0) > 0 ? Math.round(1 / c) : 0);
+    return fmt(tx('oddsSources'), { foes: inv(dr.enemyChance), elites: inv(dr.eliteChance), cap: Math.round(num(dr.perLegCap, 0)), dryKills: Math.round(num(dr.dryKills, 0)), boss: Math.round(num(dr.bossValue, 0)), firstFree: Math.round(num(E.firstFree, 0)), legMilestone: Math.round(num(E.legMilestone, 0)) });
+  }
   function openOdds() {
     const save = getSave() || {};
     const g = isObj(save.gacha) ? save.gacha : {};
     sheet(loom.root || document.body, TEXT.oddsTitle, (p) => {
       const P = GD().pity;
-      p.appendChild(el('p', '', fmt(TEXT.pityRule, { n: P.epic, m: P.hard })));
+      // ECONOMY §2: the prices and where threads come from, derived from data (never hard-coded)
+      const pr = el('p', '', oddsPricesText()); pr.setAttribute('data-odds', 'prices'); p.appendChild(pr);
+      const so = el('p', '', oddsSourcesText()); so.setAttribute('data-odds', 'sources'); p.appendChild(so);
+      p.appendChild(el('p', '', fmt(TEXT.pityRule, { n: P.epic, m: P.hard, f: FIVE() })));
+      p.appendChild(el('p', '', fmt(TEXT.pityFive, { f: FIVE() })));
       p.appendChild(el('p', '', fmt(TEXT.pityNow, { e: int0(g.pityEpic), l: int0(g.pityLeg) })));
       p.appendChild(el('p', '', TEXT.dupeRule));
       const tb = el('table', 'g-odds');
@@ -1679,7 +1932,8 @@ window.G = window.G || {};
       const save = getSave() || {};
       const g = isObj(save.gacha) ? save.gacha : {};
       const gd = GD();
-      p.appendChild(el('p', '', TEXT.youHold + ': ' + int0(g.threads) + ' ' + gd.currency.threads.name + ', ' + int0(g.fleece) + ' ' + gd.currency.fleece.name + ', ' + int0(g.favour) + ' ' + gd.currency.favour.name + ', ' + int0(save.bank) + ' ' + gd.currency.drachmae.name + '.'));
+      // ECONOMY §3: Fate Threads (fateOf), Fleece and Favour; nothing here takes drachmae any more
+      p.appendChild(el('p', '', TEXT.youHold + ': ' + fateOf(save) + ' ' + gd.currency.threads.name + ', ' + int0(g.fleece) + ' ' + gd.currency.fleece.name + ', ' + int0(g.favour) + ' ' + gd.currency.favour.name + '.'));
       const opts = el('div', 'g-opts');
       const opt = (label, small, bLabel, enabled, action, fn) => {
         const o = el('div', 'g-opt');
@@ -1690,11 +1944,9 @@ window.G = window.G || {};
         o.appendChild(b);
         opts.appendChild(o);
       };
-      const offer = threadsForOffer(save);
-      opt(tx('offerDrachmae'), fmt(TEXT.offerLine, { d: offer }), TEXT.offerShort, int0(save.bank) >= offer, 'offer', () => {
-        mutate((s) => exchange(s, 'drachmae'), true); sfx('coin'); refreshLoom(); render();
-      });
-      opt(tx('spendFleece'), fmt(TEXT.fleeceThread, { n: gd.exchange.fleecePerThread }), TEXT.spendShort, int0(g.fleece) >= gd.exchange.fleecePerThread, 'fleece-thread', () => {
+      // ECONOMY §3: "Offer drachmae" is gone; 25 Fleece -> 50 Fate Threads (one weave)
+      const fx = gd.exchange || {}, fc = int0(fx.fleeceCost) || 25, ft = int0(fx.fleeceThreads) || 50;
+      opt(tx('spendFleece'), fmt(tx('fleeceToThreads'), { c: fc, t: ft }), TEXT.spendShort, int0(g.fleece) >= fc, 'fleece-thread', () => {
         mutate((s) => exchange(s, 'fleece'), true); refreshLoom(); render();
       });
       opt(tx('spendFleece'), fmt(TEXT.fleeceEpic, { n: gd.exchange.epicPick }), TEXT.spendShort, int0(g.fleece) >= gd.exchange.epicPick, 'fleece-epic', () => openPick('fleece', 'epic'));
@@ -1779,6 +2031,22 @@ window.G = window.G || {};
     RAYS.clear();
   }
 
+  /* ECONOMY §6 / §7.2: a runner's training (save.runnerUpgrades[rid].atk/spc/ult, data helpers when present). */
+  const HT = () => D().HERO_TRAINING || null;
+  function trainMax() { const h = HT(); return 3 * (h ? int0(h.maxLevel) || 10 : 10); }
+  function trainSum(save, rid) {
+    const e = save && isObj(save.runnerUpgrades) && isObj(save.runnerUpgrades[rid]) ? save.runnerUpgrades[rid] : {};
+    let L;
+    if (typeof D().trainLevels === 'function') L = D().trainLevels(e);
+    else { const m = HT() ? int0(HT().maxLevel) || 10 : 10; L = { atk: clamp(int0(e.atk), 0, m), spc: clamp(int0(e.spc), 0, m), ult: clamp(int0(e.ult), 0, m) }; }
+    return int0(L.atk) + int0(L.spc) + int0(L.ult);
+  }
+  function trainTotalText(save, rid) {
+    const h = HT();
+    return fmt((h && h.text && h.text.total) || TEXT.trainTotal, { n: trainSum(save, rid), max: trainMax() });
+  }
+  const trainLabel = () => { const h = HT(); return (h && h.text && (h.text.short || h.text.train)) || TEXT.train; };
+
   /* ================================================================== */
   /* The collection screen                                               */
   /* ================================================================== */
@@ -1836,6 +2104,14 @@ window.G = window.G || {};
         const c = itemCard(iid, { size: 96, lazy: true, button: true, silhouette: !own, cls: own ? '' : 'lock', kindText: runnerStyle(rid), tag: own && st ? fmt(TEXT.starTag, { n: st }) : '', badge: own ? tx('startWith') : TEXT.lockedShort });
         c.setAttribute('aria-label', (own ? runnerName(rid) : TEXT.lockedShort) + ', ' + RAR(it ? it.rarity : 'rare').label);
         c.setAttribute('data-runner', rid);
+        if (own) {
+          // ECONOMY §7.2: the runner's training sum (0..30) as a small "Lv n" badge
+          const ts = trainSum(save, rid);
+          const lv = el('span', 'g-lv', fmt(TEXT.lvBadge, { n: ts }));
+          lv.setAttribute('data-train', String(ts));
+          lv.setAttribute('aria-label', trainTotalText(save, rid));
+          c.appendChild(lv);
+        }
         c.addEventListener('click', () => {
           if (!own) { sfx('ui_deny'); const e = X(); if (e.toast) e.toast(tx('locked')); return; }
           sfx('ui_click');
@@ -1960,7 +2236,11 @@ window.G = window.G || {};
     for (const q of secs) for (const id of q.runners) if (ids.indexOf(id) < 0) ids.push(id);
     for (const id of RUNNER_IDS()) if (ids.indexOf(id) < 0) ids.push(id);
     const l = isObj(save.loadout) ? save.loadout : freshLoadout();
-    if (!(lo.idx >= 0 && lo.idx < ids.length) || lo.fresh !== false) lo.idx = Math.max(0, ids.indexOf(runnerOwned(save, l.runner) ? l.runner : FIRST()));
+    if (!(lo.idx >= 0 && lo.idx < ids.length) || lo.fresh !== false) {
+      // ECONOMY §7.2: params.runner (back from the Training Grounds) re-selects that runner
+      const want = lo.params && typeof lo.params.runner === 'string' && ids.indexOf(lo.params.runner) >= 0 ? lo.params.runner : null;
+      lo.idx = Math.max(0, ids.indexOf(want || (runnerOwned(save, l.runner) ? l.runner : FIRST())));
+    }
     lo.fresh = false;
     const land = layoutOf() === 'landscape';
     const wrap = el('div', 'g-root g-loadout' + (land ? ' g-land' : ''));
@@ -1998,6 +2278,18 @@ window.G = window.G || {};
       line(TEXT.ultimate, (r.ability && r.ability.name) || '');
       card.appendChild(kit);
     } else card.appendChild(el('span', 'g-badge', TEXT.lockedShort));
+    // ECONOMY §7.2: "Training n / 30" and a Train button that opens the Training Grounds on this runner
+    const trow = el('div', 'g-train-row');
+    const tl = el('div', 'g-train-line', trainTotalText(save, rid));
+    tl.setAttribute('data-train', String(trainSum(save, rid)));
+    trow.appendChild(tl);
+    const trB = btn(trainLabel(), 'small g-train-b', () => {
+      const e = X();
+      if (e.show) e.show('train', { runner: rid, from: 'loadout' });
+    }, 'train');
+    trB.setAttribute('aria-label', trainLabel() + ' ' + runnerName(rid));
+    trow.appendChild(trB);
+    card.appendChild(trow);
     rowc.appendChild(card);
     rowc.appendChild(btn('\u203A', '', () => go(1), 'next'));
     car.appendChild(rowc);
@@ -2151,7 +2443,8 @@ window.G = window.G || {};
   /* ================================================================== */
   G.GACHA = {
     get POOL() { return pool(); },
-    odds, roll, pull, canPull, threadsForOffer, exchange, pick, pickable, useCharm,
+    odds, roll, pull, canPull, weaveCost, exchange, pick, pickable, useCharm,
+    fateOf, resolveEcon, econKind, econBackupKey, oddsPricesText, oddsSourcesText, paceTable,
     earnFromRun, backup, restoreFromBackup, firstHourTable, exactLegendaryChance, exactFirstHour,
     owned, stars, refine, charges, runConfig, pickerNeeded, titleDot,
     normalize, merge, floor,

@@ -53,6 +53,8 @@ window.G = window.G || {};
       settings: ['M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6zm8.6 5.1-1.9-.3a7 7 0 0 1-.6 1.5l1.1 1.6-1.9 1.9-1.6-1.1a7 7 0 0 1-1.5.6l-.3 1.9h-2.7l-.3-1.9a7 7 0 0 1-1.5-.6l-1.6 1.1-1.9-1.9 1.1-1.6a7 7 0 0 1-.6-1.5l-1.9-.3v-2.7l1.9-.3c.1-.5.3-1 .6-1.5L5.1 6.7 7 4.8l1.6 1.1c.5-.3 1-.5 1.5-.6l.3-1.9h2.7l.3 1.9c.5.1 1 .3 1.5.6L16.5 4.8l1.9 1.9-1.1 1.6c.3.5.5 1 .6 1.5l1.9.3z', 'fill'],
       loom: ['M6 3h12v2.2H6zM6 18.8h12V21H6zM8 5.2h8l-1.2 3.3h-5.6zM8 18.8h8l-1.2-3.3h-5.6zM9.6 9.5h4.8v5H9.6zM3.5 11.2c2.6-1.6 4.4 1.6 6.1 0v1.6c-1.7 1.6-3.5-1.6-6.1 0z', 'fill'],
       collection: ['M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z', 'fill'],
+      // ECONOMY §7.2: the Training Grounds, a sword over a rising chevron
+      train: ['M17.6 2.4 21.6 2.4 21.6 6.4 12.6 15.4 10.9 13.7 9.5 15.1 8.1 13.7 9.5 12.3 7.8 10.6 9.2 9.2 10.9 10.9zM7.2 14.6 9.4 16.8 6.6 19.6 4.4 17.4zM3 21.6l9-5.6 9 5.6v2.2l-9-5.6-9 5.6z', 'fill'],
       back: ['M14.5 5 7.5 12l7 7', 'stroke'],
       close: ['M6 6l12 12M18 6 6 18', 'stroke'],
     };
@@ -965,6 +967,12 @@ window.G = window.G || {};
     for (const k in o) { const v = Math.floor(num(o[k], 0)); if (v > 0) out[k] = Math.min(9999, v); }
     return out;
   }
+  /** ECONOMY §4.1: a runner's training levels (atk, spc, ult) stay inside 0..maxLevel; Oath keys are left as they are. */
+  function clampTrain(l) {
+    const mx = num(D().HERO_TRAINING && D().HERO_TRAINING.maxLevel, 10);
+    ['atk', 'spc', 'ult'].forEach((k) => { if (k in l) l[k] = Math.min(mx, l[k]); });
+    return l;
+  }
   function normSettings(raw, isFresh) {
     const def = SETTINGS_DEF();
     const s = Object.assign({}, def, isObj(raw) ? raw : {});
@@ -993,7 +1001,7 @@ window.G = window.G || {};
     out.bank = Math.max(0, Math.floor(num(src.bank, 0)));
     out.upgrades = levelsOf(src.upgrades);
     out.runnerUpgrades = {};
-    if (isObj(src.runnerUpgrades)) for (const rid in src.runnerUpgrades) { const l = levelsOf(src.runnerUpgrades[rid]); if (Object.keys(l).length) out.runnerUpgrades[rid] = l; }
+    if (isObj(src.runnerUpgrades)) for (const rid in src.runnerUpgrades) { const l = clampTrain(levelsOf(src.runnerUpgrades[rid])); if (Object.keys(l).length) out.runnerUpgrades[rid] = l; }
     const known = D().RUNNERS || null;
     const met = [FIRST()];
     (Array.isArray(src.met) ? src.met : []).forEach((id) => { if (typeof id === 'string' && met.indexOf(id) < 0 && (!known || known[id])) met.push(id); });
@@ -1026,6 +1034,10 @@ window.G = window.G || {};
         // DUEL §4.1: the Fate Threads already granted for this run (earnFromRun pays only the difference)
         if (num(r.threads, 0) > 0) e.threads = Math.floor(num(r.threads, 0));
         if (num(r.threadFirsts, 0) > 0) e.threadFirsts = Math.floor(num(r.threadFirsts, 0));
+        // ECONOMY §1.5 / §5: the Fate Threads (new units) and the distance drachmae already banked for this run
+        if (num(r.fate, 0) > 0) e.fate = Math.floor(num(r.fate, 0));
+        if (num(r.fateFirsts, 0) > 0) e.fateFirsts = Math.floor(num(r.fateFirsts, 0));
+        if (num(r.distPay, 0) > 0) e.distPay = Math.floor(num(r.distPay, 0));
         return e;
       }).slice(-5);
     out.seenBetrayal = {};
@@ -1040,6 +1052,7 @@ window.G = window.G || {};
       id: pr.id, coins: Math.max(0, Math.floor(num(pr.coins, 0))), distance: Math.max(0, num(pr.distance, 0)), timeSec: Math.max(0, num(pr.timeSec, 0)),
       kills: Math.max(0, Math.floor(num(pr.kills, 0))), legs: Math.max(1, Math.floor(num(pr.legs, 1))), level: Math.max(1, Math.floor(num(pr.level, 1))),
       chain: Array.isArray(pr.chain) ? pr.chain.filter((x) => typeof x === 'string') : [], at: Math.max(0, num(pr.at, 0)),
+      fate: Math.max(0, Math.floor(num(pr.fate, 0))),
     } : null;
     if (out.pendingRun && typeof pr.startRunner === 'string' && (!known || known[pr.startRunner])) out.pendingRun.startRunner = pr.startRunner;
     // DUEL §4.9: the Loom's state, the loadout and seenDuelTip (coerced, and an old save migrated once, by G.GACHA)
@@ -1144,8 +1157,12 @@ window.G = window.G || {};
     const fin = (o) => { o.lastSeen = lastSeen; return o; };
     if (L.resetAt > B.resetAt || R.resetAt > B.resetAt) return fin(L.resetAt >= R.resetAt ? L : R);
     const lk = contentKey(L), bk = contentKey(B), rk = contentKey(R);
-    if (lk === bk) return fin(R);                 // nothing changed here since the last sync: take theirs as it is
-    if (rk === bk || rk === lk) return fin(L);    // nothing changed there: keep ours
+    // ECONOMY §4.3: when one copy is stale (an old build wrote it) and another is in ECONOMY units, never take a side as
+    // it is: the full merge below lifts the stale copy to the new units first (G.GACHA.merge)
+    const kinds = [B, L, R].map((x) => econKindOf(x.gacha));
+    const mixed = kinds.indexOf('stale') >= 0 && kinds.indexOf('known') >= 0;
+    if (!mixed && lk === bk) return fin(R);                 // nothing changed here since the last sync: take theirs as it is
+    if (!mixed && (rk === bk || rk === lk)) return fin(L);  // nothing changed there: keep ours
     const add = (r, l, b) => Math.max(0, num(r, 0) + num(l, 0) - num(b, 0));
     const O = clone(L.savedAt >= R.savedAt ? L : R);   // fields this version does not know: from the newer copy
     O.v = 1;
@@ -1486,7 +1503,9 @@ window.G = window.G || {};
   function ownsRunner(rid) {
     try { return !!(save && G.GACHA && typeof G.GACHA.owned === 'function' && G.GACHA.owned(save, 'r:' + rid)); } catch (e) { return false; }
   }
-  function metOrOwned(rid) { return !!save && (save.met.indexOf(rid) >= 0 || (isGachaOnly(rid) && ownsRunner(rid))); }
+  // met on the road, or owned through the Loom. A road hero woven before being met (the free first weave gives one) is
+  // runnable from the loadout, so the Training Grounds, the Oaths and the runner card treat them as known too
+  function metOrOwned(rid) { return !!save && (save.met.indexOf(rid) >= 0 || ownsRunner(rid)); }
   function canBuy(id) {
     const u = upgradeOf(id);
     if (!u || !save) return false;
@@ -1575,10 +1594,20 @@ window.G = window.G || {};
   /* ================================================================== */
   const GACHA_OK = () => !!(G.GACHA && G.GACHA.screens);
   const GACHA_BK_KEY = () => (D().GACHA && D().GACHA.backupKey) || 'myth_chase_gacha_backup';
-  let memGachaBk = null;
+  // ECONOMY §4.4: a second copy under GACHA_BK_KEY + ':econ', written only while the save is in ECONOMY units. A build
+  // from before the economy update rewrites the first key on every commit (without gacha.fate); it never knows this one.
+  const GACHA_ECON_KEY = () => GACHA_BK_KEY() + ':econ';
+  let memGachaBk = null, memEconBk = null;
+  function econKindOf(g) { try { return G.GACHA && typeof G.GACHA.econKind === 'function' ? G.GACHA.econKind(g) : 'known'; } catch (e) { return 'known'; } }
+  function readBkKey(k) {
+    try { const t = window.localStorage.getItem(k); if (t) { const d = JSON.parse(t); if (isObj(d)) return d; } } catch (e) { /* memory */ }
+    return null;
+  }
   function readGachaBackup() {
-    try { const t = window.localStorage.getItem(GACHA_BK_KEY()); if (t) { const d = JSON.parse(t); if (isObj(d)) return d; } } catch (e) { /* memory below */ }
-    return memGachaBk;
+    const b = readBkKey(GACHA_BK_KEY()) || memGachaBk;
+    if (b && econKindOf(b.gacha) === 'known') return b;
+    const e = readBkKey(GACHA_ECON_KEY()) || memEconBk;
+    return e && econKindOf(e.gacha) === 'known' ? e : b;
   }
   /** After every commit: {gacha, loadout, seenDuelTip, savedAt} under its own key (§4.9, the stale-client guard). */
   function writeGachaBackup() {
@@ -1588,10 +1617,14 @@ window.G = window.G || {};
     if (!isObj(b)) return;
     memGachaBk = b;
     try { window.localStorage.setItem(GACHA_BK_KEY(), JSON.stringify(b)); } catch (e) { /* kept in memory */ }
+    if (econKindOf(b.gacha) === 'known') {
+      memEconBk = b;
+      try { window.localStorage.setItem(GACHA_ECON_KEY(), JSON.stringify(b)); } catch (e) { /* kept in memory */ }
+    }
   }
   function dropGachaBackup() {
-    memGachaBk = null;
-    try { window.localStorage.removeItem(GACHA_BK_KEY()); } catch (e) { /* ignore */ }
+    memGachaBk = null; memEconBk = null;
+    try { window.localStorage.removeItem(GACHA_BK_KEY()); window.localStorage.removeItem(GACHA_ECON_KEY()); } catch (e) { /* ignore */ }
   }
   /**
    * On every load and after every merge: an adopted copy with no gacha, fewer pulls or a lower rev than the local
@@ -1639,7 +1672,7 @@ window.G = window.G || {};
     reducedMotion: () => reducedMotion(),
     layout: () => (applyLayout.orient || ((window.innerHeight || 800) > (window.innerWidth || 400) ? 'portrait' : 'landscape')),
     startRun: (opts) => startRun(opts || {}),
-    openRunnerCard: (rid) => { show('sky', {}); setTimeout(() => { try { openRunnerCard(rid); } catch (e) { /* the Sky alone */ } }, 0); },
+    openRunnerCard: (rid) => { const from = curScreen === 'collection' ? 'collection' : 'sky'; show('sky', {}); setTimeout(() => { try { openRunnerCard(rid, from); } catch (e) { /* the Sky alone */ } }, 0); },
   };
 
   /* ================================================================== */
@@ -1647,9 +1680,9 @@ window.G = window.G || {};
   /* ================================================================== */
   let appEl = null, canvasEl = null, hudEl = null, screensEl = null, fxEl = null;
   const scr = {};
-  const SCREEN_IDS = ['title', 'story', 'levelup', 'boss_intro', 'handoff', 'pause', 'results', 'temple', 'sky', 'settings', 'offline'];
-  const SCREEN_LOOK = { levelup: 'dim', handoff: 'dim', pause: 'dim', results: 'dark', temple: 'dark', settings: 'dark', offline: 'dark' };
-  const MENU = { title: 1, story: 1, temple: 1, sky: 1, settings: 1, offline: 1, results: 1 };
+  const SCREEN_IDS = ['title', 'story', 'levelup', 'boss_intro', 'handoff', 'pause', 'results', 'temple', 'sky', 'settings', 'offline', 'train'];
+  const SCREEN_LOOK = { levelup: 'dim', handoff: 'dim', pause: 'dim', results: 'dark', temple: 'dark', settings: 'dark', offline: 'dark', train: 'dim' };
+  const MENU = { title: 1, story: 1, temple: 1, sky: 1, settings: 1, offline: 1, results: 1, train: 1 };
   const RUN_SCREENS = { run: 1, levelup: 1, boss_intro: 1, handoff: 1, pause: 1 };
   let curScreen = 'title';
   let curParams = {};
@@ -1734,7 +1767,7 @@ window.G = window.G || {};
     if (id === 'title' && swUp.pending) setTimeout(applyUpdateIfSafe, 400);
   }
   function screenMusic(id, params) {
-    if (id === 'title' || id === 'story' || id === 'temple' || id === 'sky' || id === 'offline' || id === 'loom' || id === 'collection' || id === 'loadout') music('title');
+    if (id === 'title' || id === 'story' || id === 'temple' || id === 'sky' || id === 'offline' || id === 'loom' || id === 'collection' || id === 'loadout' || id === 'train') music('title');
     else if (id === 'settings' && !params.inRun) music('title');
     else if (id === 'results') music('results');
   }
@@ -1742,6 +1775,7 @@ window.G = window.G || {};
     if (curScreen === 'title') updateTitleBits();
     else if (curScreen === 'temple') renderTemple(true);
     else if (curScreen === 'sky' && !skyCardOpen()) builders.sky(scr.sky, {});
+    else if (curScreen === 'train') renderTrain(true);
   }
 
   /* ================================================================== */
@@ -1834,8 +1868,12 @@ window.G = window.G || {};
     const tb = mk('temple', 'Temple', 'Temple', () => show('temple'), 'temple');
     const dot = el('i', 'dot hidden'); tb.appendChild(dot); titleArt.dot = dot;
     row.appendChild(tb);
+    // ECONOMY §7.2: the Training Grounds (a plain dot when the loadout runner's cheapest next level is affordable)
+    const trb = mk('train', TT().short || 'Train', TT().title || 'Training Grounds', () => show('train', { from: 'title' }), 'train');
+    const trd = el('i', 'dot tdot hidden'); trd.setAttribute('data-dot', 'train'); trb.appendChild(trd); titleArt.trainDot = trd;
+    row.appendChild(trb);
     if (GACHA_OK()) {
-      row.classList.add('five');
+      row.classList.add('six');
       const GT = (D().GACHA && D().GACHA.text) || {};
       const lb = mk('loom', GT.loom || 'Loom', GT.loomLong || 'The Loom of the Fates', () => show('loom', { from: 'title' }), 'loom');
       const ld = el('i', 'dot gold hidden'); ld.setAttribute('data-dot', 'loom'); lb.appendChild(ld); titleArt.loomDot = ld;
@@ -1854,6 +1892,13 @@ window.G = window.G || {};
   };
   leavers.title = () => { if (titleArt.raf) cancelAnimationFrame(titleArt.raf); titleArt.raf = 0; };
 
+  /** The runner the next run starts with (the loadout runner when it can start, else the first runner). */
+  function titleRunner() {
+    let rid = null;
+    try { if (G.GACHA && typeof G.GACHA.runConfig === 'function') rid = G.GACHA.runConfig(save).startRunner; } catch (e) { rid = null; }
+    if (!rid && save && isObj(save.loadout)) rid = save.loadout.runner;
+    return rid && runnerOf(rid) ? rid : FIRST();
+  }
   function updateTitleBits() {
     if (!save || !titleArt.badge) return;
     const n = bowlWhole();
@@ -1868,6 +1913,7 @@ window.G = window.G || {};
     titleArt.badge.setAttribute('aria-label', 'Collect ' + fmtInt(n) + ' drachmae from the Offering Bowl');
     paintBowl(titleArt.badgeCv, 34, bowlCap() > 0 ? save.bowl.pending / bowlCap() : 0);
     if (titleArt.dot) titleArt.dot.classList.toggle('hidden', !anyAffordable());
+    if (titleArt.trainDot) titleArt.trainDot.classList.toggle('hidden', !trainDot(titleRunner()));
     if (titleArt.loomDot) {
       let on = false;
       try { on = !!(G.GACHA && typeof G.GACHA.titleDot === 'function' && G.GACHA.titleDot(save)); } catch (e) { on = false; }
@@ -2465,6 +2511,309 @@ window.G = window.G || {};
     });
     body.appendChild(list);
     if (RUNNER_IDS().some((rid) => !metOrOwned(rid))) body.appendChild(el('p', 'note', 'Free heroes from the thrall, or weave them at the Loom, to swear their Oaths.'));
+    body.appendChild(el('p', 'note oath-note', TT().oathNote || 'Each hero\u2019s Oaths can also be sworn on the Training Grounds.'));
+  }
+
+  /* ================================================================== */
+  /* Training Grounds (ECONOMY §6, §7): per-runner ATTACK/SPECIAL/ULT   */
+  /* ================================================================== */
+  const TRACKS = ['atk', 'spc', 'ult'];
+  const trackDef = (t) => (D().HERO_TRAINING && D().HERO_TRAINING.tracks && D().HERO_TRAINING.tracks[t]) || { id: t, label: t === 'atk' ? 'ATTACK' : t === 'spc' ? 'SPECIAL' : 'ULTIMATE', color: t === 'atk' ? '#FF7A2E' : t === 'spc' ? '#2EA8FF' : '#B36BFF' };
+  function trainCostOf(level) {
+    try { if (typeof D().trainCost === 'function') return num(D().trainCost(level), Infinity); } catch (e) { /* fallback */ }
+    if (level >= TRAIN_MAX()) return Infinity;
+    return Math.round(150 * Math.pow(1.4, level) / 5) * 5;
+  }
+  function trainEffText(track, level) {
+    try { if (typeof D().trainEffectText === 'function') return D().trainEffectText(track, level); } catch (e) { /* fallback */ }
+    return level > 0 ? 'Lv ' + level : (TT().untrained || 'Untrained');
+  }
+  /** The training order of the strip: the collection's sections (9 road heroes, then the 11 Olympians and heroes). */
+  function trainRunnerGroups() {
+    const secs = D().GACHA && D().GACHA.collection && Array.isArray(D().GACHA.collection.sections) ? D().GACHA.collection.sections : null;
+    const known = (id) => !!runnerOf(id);
+    if (secs && secs.length) {
+      const groups = secs.map((s) => (Array.isArray(s.runners) ? s.runners.filter(known) : []));
+      const seen = new Set([].concat.apply([], groups));
+      const rest = RUNNER_IDS().filter((id) => !seen.has(id));
+      if (rest.length) groups.push(rest);
+      return groups.filter((g) => g.length);
+    }
+    return [RUNNER_IDS().slice()];
+  }
+  /** The cheapest next training level of a runner the player can train is affordable now (the title and results dots). */
+  function trainDot(rid) {
+    if (!save || !rid || !metOrOwned(rid)) return false;
+    const l = trainLevelsOf(rid);
+    const c = Math.min.apply(null, TRACKS.map((t) => trainCostOf(l[t])));
+    return isFinite(c) && save.bank >= c;
+  }
+  const lastTrain = { key: null, at: 0 };
+  /** ECONOMY §7.1: one training level for rid's track, paid in drachmae. true / false (denied) / null (a double tap). */
+  function train(rid, track, ev) {
+    const key = rid + '|' + track;
+    const gap = performance.now() - lastTrain.at;
+    if (lastTrain.key === key && (gap < 250 || (ev && ev.detail >= 2 && gap < 450))) return null;
+    lastTrain.key = key; lastTrain.at = performance.now();
+    if (!save || TRACKS.indexOf(track) < 0 || !runnerOf(rid) || !metOrOwned(rid)) { sfx('ui_deny'); return false; }
+    const L = trainLevelsOf(rid)[track];
+    const cost = trainCostOf(L);
+    if (L >= TRAIN_MAX() || !isFinite(cost) || save.bank < cost) { sfx('ui_deny'); return false; }
+    save.bank -= cost;
+    const e = save.runnerUpgrades[rid] || (save.runnerUpgrades[rid] = {});
+    e[track] = L + 1;
+    commit(true);
+    sfx(L + 1 >= TRAIN_MAX() ? 'hero_max' : 'hero_train');
+    return true;
+  }
+  const trs = { rid: null, from: 'title', root: null, bank: null, pop: null };
+  builders.train = (root, p) => {
+    p = p || {};
+    const lo = save && isObj(save.loadout) && typeof save.loadout.runner === 'string' ? save.loadout.runner : null;
+    trs.rid = typeof p.runner === 'string' && runnerOf(p.runner) ? p.runner : (lo && runnerOf(lo) ? lo : FIRST());
+    trs.from = typeof p.from === 'string' ? p.from : 'title';
+    trs.root = root;
+    trs.pop = null;
+    renderTrain(false);
+  };
+  leavers.train = () => { trs.root = null; };
+  function trainBack() {
+    const from = trs.from;
+    const rid = trs.rid;
+    if ((from === 'loadout' || from === 'collection') && GACHA_OK() && builders[from]) { show(from, { runner: rid, from: 'title' }); return; }
+    if (from === 'sky') { show('sky', {}); setTimeout(() => { try { if (curScreen === 'sky') openRunnerCard(rid); } catch (e) { /* the Sky alone */ } }, 0); return; }
+    if (from === 'results' && run.lastResults) { show('results', run.lastResults); return; }
+    if (from === 'temple') { show('temple', { tab: 'oaths' }); return; }
+    show('title');
+  }
+  function renderTrain(keep) {
+    const root = trs.root;
+    if (!root || !save) return;
+    const body0 = root.querySelector('.tr-main');
+    const st = body0 ? body0.scrollTop : 0, rst = root.scrollTop;
+    const strip0 = root.querySelector('.tr-strip');
+    const sst = strip0 ? [strip0.scrollLeft, strip0.scrollTop] : null;
+    clear(root);
+    const rid = trs.rid;
+    const r = runnerOf(rid) || {};
+    const can = metOrOwned(rid);
+    const lv = trainLevelsOf(rid);
+    const T = TT();
+    const card = panel('tr');
+    card.setAttribute('data-runner', rid);
+    // header: back, title, the bank
+    const head = el('div', 'tr-head');
+    const bb = button([svgIcon('back')], 'small tr-back', () => trainBack());
+    bb.setAttribute('data-action', 'back');
+    bb.setAttribute('aria-label', 'Back');
+    head.appendChild(bb);
+    head.appendChild(el('h2', '', T.title || 'Training Grounds'));
+    const bank = el('div', 'bank');
+    bank.setAttribute('aria-label', fmtInt(save.bank) + ' drachmae');
+    bank.appendChild(coinIcon());
+    bank.appendChild(el('span', '', fmtInt(save.bank)));
+    trs.bank = bank;
+    head.appendChild(bank);
+    card.appendChild(head);
+    const body = el('div', 'tr-body');
+    // the runner strip
+    const strip = el('div', 'tr-strip');
+    strip.setAttribute('role', 'listbox');
+    strip.setAttribute('aria-label', 'Heroes');
+    let onChip = null;
+    trainRunnerGroups().forEach((g, gi) => {
+      if (gi) { const dv = el('i', 'tr-div'); dv.setAttribute('aria-hidden', 'true'); strip.appendChild(dv); }
+      g.forEach((id) => {
+        const ok = metOrOwned(id);
+        const chip = el('button', 'tr-chip' + (id === rid ? ' on' : '') + (ok ? '' : ' locked'));
+        chip.type = 'button';
+        chip.setAttribute('role', 'option');
+        chip.setAttribute('aria-selected', String(id === rid));
+        chip.setAttribute('data-runner', id);
+        chip.setAttribute('aria-label', runnerName(id) + (ok ? ', ' + trainTotalText(id) : ', ' + (T.locked || 'Locked')));
+        chip.appendChild(headCanvas(id, 44, !ok));
+        const n = trainSum(id);
+        if (ok) chip.appendChild(el('span', 'tb' + (n >= 3 * TRAIN_MAX() ? ' max' : ''), String(n)));
+        else chip.appendChild(el('span', 'lk', '\uD83D\uDD12'));
+        chip.addEventListener('click', () => {
+          click();
+          if (trs.rid === id) return;
+          trs.rid = id;
+          renderTrain(true);
+        });
+        if (id === rid) onChip = chip;
+        strip.appendChild(chip);
+      });
+    });
+    body.appendChild(strip);
+    const main = el('div', 'tr-main');
+    // the hero
+    const hero = el('div', 'tr-hero');
+    const land = (window.innerWidth || 0) > (window.innerHeight || 0);
+    hero.appendChild(portraitCanvas(rid, land ? 64 : 88, land ? 64 : 88, can ? null : { thrall: true }, 'p'));
+    const hx = el('div', 'hx');
+    hx.appendChild(el('div', 'nm', r.name || runnerName(rid)));
+    if (r.epithet) hx.appendChild(el('div', 'ep', r.epithet));
+    const tot = el('div', 'tt', can ? trainTotalText(rid) : (T.locked || 'Locked'));
+    tot.setAttribute('data-total', String(trainSum(rid)));
+    hx.appendChild(tot);
+    hero.appendChild(hx);
+    main.appendChild(hero);
+    // the three track cards
+    const cards = el('div', 'tr-cards');
+    const map = r.buttons || {};
+    TRACKS.forEach((t) => {
+      const td = trackDef(t);
+      const L = lv[t];
+      const c = el('div', 'tr-card' + (L >= TRAIN_MAX() ? ' maxed' : '') + (can ? '' : ' locked'));
+      c.setAttribute('data-track', t);
+      c.style.setProperty('--tc', td.color || '#C9862B');
+      const top = el('div', 'tc-top');
+      top.appendChild(iconCanvas('train', t, 32, 'ti'));
+      const tx = el('div', 'tx');
+      tx.appendChild(el('b', 'tl', td.label));
+      let what = '', wid = null, wkind = 'weapon';
+      if (t === 'ult') { wkind = 'ability'; wid = r.ability && r.ability.id; what = (r.ability && r.ability.name) || 'Ultimate'; }
+      else { wid = t === 'atk' ? (map.attack || (r.slots && r.slots.A)) : (map.special || (r.slots && r.slots.B)); const wd = weaponOf(wid); what = wd ? wd.name : String(wid || ''); }
+      tx.appendChild(el('span', 'wn', what));
+      top.appendChild(tx);
+      if (wid) top.appendChild(iconCanvas(wkind, wid, 28, 'wi'));
+      c.appendChild(top);
+      const pips = el('div', 'tc-pips' + (L >= TRAIN_MAX() ? ' gold' : ''));
+      pips.setAttribute('aria-label', 'Level ' + L + ' of ' + TRAIN_MAX());
+      for (let i = 0; i < TRAIN_MAX(); i++) {
+        const pi = el('i', i < L ? 'on' : '');
+        if (trs.pop && trs.pop.rid === rid && trs.pop.track === t && i === L - 1 && !reducedMotion()) pi.classList.add('pop');
+        pips.appendChild(pi);
+      }
+      c.appendChild(pips);
+      const eff = el('div', 'tc-eff');
+      // each part of the effect ("+12% damage", "−6% cooldown") stays on one line; narrow cards wrap between the parts
+      const effParts = (tag, text) => {
+        const w = el(tag, 'ev');
+        String(text).split(' \u00b7 ').forEach((pt, i) => { if (i) w.appendChild(el('span', 'sep', ' \u00b7 ')); w.appendChild(el('span', 'pt', pt)); });
+        return w;
+      };
+      if (L >= TRAIN_MAX()) {
+        const d = el('div', 'now'); d.appendChild(el('span', 'k', (T.mastered || 'Mastered') + ': ')); d.appendChild(effParts('span', trainEffText(t, L))); eff.appendChild(d);
+      } else {
+        const d1 = el('div', 'now'); d1.appendChild(el('span', 'k', (T.now || 'Now') + ': ')); d1.appendChild(effParts('span', trainEffText(t, L))); eff.appendChild(d1);
+        const d2 = el('div', 'nxt'); d2.appendChild(el('span', 'k', (T.next || 'Next') + ': ')); d2.appendChild(effParts('b', trainEffText(t, L + 1))); eff.appendChild(d2);
+      }
+      c.appendChild(eff);
+      let b;
+      if (!can) { b = el('button', 'btn small tc-btn off', T.locked || 'Locked'); b.disabled = true; }
+      else if (L >= TRAIN_MAX()) { b = el('button', 'btn small tc-btn off', T.mastered || 'Mastered'); b.disabled = true; }
+      else {
+        const cost = trainCostOf(L);
+        b = el('button', 'btn small tc-btn' + (save.bank >= cost ? ' primary' : ' cant'));
+        b.appendChild(el('span', '', (T.train || 'Train') + ' '));
+        b.appendChild(coinIcon());
+        b.appendChild(el('span', 'c', fmtInt(cost)));
+        b.setAttribute('aria-label', fmtD(T.aria || 'Train {runner}\u2019s {track} to level {level} for {n} drachmae', { runner: runnerName(rid), track: td.label, level: L + 1, n: fmtInt(cost) }));
+        b.addEventListener('click', (ev) => {
+          const ok = train(rid, t, ev);
+          if (ok) {
+            coinShower(b, 8);
+            trs.pop = { rid, track: t };
+            renderTrain(true);
+            flashTrain(t);
+          } else if (ok === false) denyWiggle(b);
+        });
+      }
+      b.type = 'button';
+      b.setAttribute('data-action', 'train-' + t);
+      c.appendChild(b);
+      cards.appendChild(c);
+    });
+    main.appendChild(cards);
+    // the Oath row: the same Oath as the Temple's Oaths tab (one Oath, two doors)
+    const oid = 'oath_' + rid;
+    const ou = upgradeOf(oid);
+    const levels = D().OATH_LEVELS || [];
+    if (ou || levels.length) {
+      const orow = el('div', 'tr-oath' + (can ? '' : ' locked'));
+      orow.setAttribute('data-track', 'oath');
+      const ol = el('div', 'ol');
+      ol.appendChild(el('b', '', T.oathRow || 'Oath'));
+      const olv = oathLevel(rid);
+      const steps = el('div', 'osteps');
+      levels.forEach((o, i) => { const sp = el('span', 'os' + (i < olv ? ' own' : '') + (i === olv ? ' next' : ''), o.numeral + ' \u00b7 ' + o.name); sp.title = o.desc || ''; steps.appendChild(sp); });
+      ol.appendChild(steps);
+      orow.appendChild(ol);
+      let ob;
+      if (!can) { ob = el('button', 'btn small off', T.locked || 'Locked'); ob.disabled = true; }
+      else if (olv >= levels.length) { ob = el('button', 'btn small off', 'All three sworn'); ob.disabled = true; }
+      else {
+        const cost = costOf(oid, olv);
+        ob = el('button', 'btn small' + (save.bank >= cost ? ' primary' : ' cant'));
+        ob.appendChild(document.createTextNode('Swear ' + (levels[olv] ? levels[olv].numeral : '') + ' '));
+        ob.appendChild(coinIcon());
+        ob.appendChild(el('span', '', fmtInt(cost)));
+        ob.setAttribute('aria-label', 'Swear ' + (levels[olv] ? levels[olv].name : 'the Oath') + ' for ' + runnerName(rid) + ' for ' + fmtInt(cost) + ' drachmae');
+        ob.addEventListener('click', (ev) => { const ok = buy(oid, ev); if (ok) { renderTrain(true); flashTrain('oath'); } else if (ok === false) denyWiggle(ob); });
+      }
+      ob.type = 'button';
+      ob.setAttribute('data-action', 'swear');
+      orow.appendChild(ob);
+      main.appendChild(orow);
+    }
+    if (!can) main.appendChild(el('p', 'tr-note', T.lockedNote || 'Meet them on the road or weave them at the Loom to train them.'));
+    body.appendChild(main);
+    card.appendChild(body);
+    const w = el('div', 'wrap tr-wrap');
+    w.appendChild(card);
+    root.appendChild(w);
+    trs.pop = null;
+    if (keep) {
+      main.scrollTop = st; root.scrollTop = rst;
+      if (sst) { strip.scrollLeft = sst[0]; strip.scrollTop = sst[1]; }
+    }
+    if (onChip) {
+      const chip = onChip;
+      const go = () => { try { if (chip.isConnected) chip.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch (e) { /* old browsers */ } };
+      if (keep) { const rc = chip.getBoundingClientRect(), sr = strip.getBoundingClientRect(); if (rc.left < sr.left || rc.right > sr.right || rc.top < sr.top || rc.bottom > sr.bottom) go(); }
+      else requestAnimationFrame(() => { go(); root.scrollTop = 0; });
+    }
+  }
+  function flashTrain(track) {
+    const t = trs.root && trs.root.querySelector('[data-track="' + track + '"]');
+    if (!t || reducedMotion() || !t.animate) return;
+    try { t.animate([{ boxShadow: '0 0 0 3px rgba(255,213,74,0.95), 0 0 18px rgba(255,196,80,0.7)' }, { boxShadow: '0 0 0 0 rgba(255,213,74,0)' }], { duration: 650 }); } catch (e) { /* ignore */ }
+  }
+  const HEAD_FIT = {};
+  /** A runner's chip picture: the portrait bust (a face reads at 44 px; the road heroes' head keys are hair and helmet
+   *  tokens with no face) for a runner you can train; a locked runner keeps the greyed head key (no face given away
+   *  before they are met, like the Sky). */
+  function headCanvas(id, size, grey) {
+    const c = makeCanvas(size, size, 'hd' + (grey ? ' grey' : ''));
+    if (!grey) { paintPortrait(c, id, size, size, null); return c; }
+    let ok = false;
+    try {
+      if (G.ART && typeof G.ART.drawHeadKey === 'function') {
+        let e = HEAD_FIT[id];
+        if (!e) {
+          const n = 160, sc = document.createElement('canvas');
+          sc.width = n; sc.height = n;
+          const x = sc.getContext('2d');
+          G.ART.drawHeadKey(x, id, n / 2, n * 0.72, 3);
+          const px = x.getImageData(0, 0, n, n).data;
+          let x0 = n, y0 = n, x1 = -1, y1 = -1;
+          for (let y = 0; y < n; y++) for (let xx = 0; xx < n; xx++) if (px[(y * n + xx) * 4 + 3] > 16) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+          e = HEAD_FIT[id] = x1 < 0 ? null : { c: sc, x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+        }
+        if (e) {
+          const r = dprOf();
+          const g = c.getContext('2d');
+          g.setTransform(r, 0, 0, r, 0, 0);
+          const k = Math.min(size / e.w, size / e.h) * 0.92;
+          g.drawImage(e.c, e.x, e.y, e.w, e.h, (size - e.w * k) / 2, (size - e.h * k) / 2, e.w * k, e.h * k);
+          ok = true;
+        }
+      }
+    } catch (err) { ok = false; }
+    if (!ok) paintPortrait(c, id, size, size, grey ? { thrall: true } : null);
+    return c;
   }
 
   /* ================================================================== */
@@ -2629,8 +2978,9 @@ window.G = window.G || {};
     }
   }
   const LOOM_LINE = 'Weave them at the Loom';
-  function openRunnerCard(rid) {
+  function openRunnerCard(rid, from) {
     closeRunnerCard();
+    sky.cardFrom = from || 'sky';
     const root = scr.sky;
     const met = metOrOwned(rid);
     const r = runnerOf(rid);
@@ -2715,7 +3065,14 @@ window.G = window.G || {};
       oa.appendChild(el('span', '', lv > 0 && OL[lv - 1] ? 'Oath ' + OL[lv - 1].numeral + ' sworn: ' + OL.slice(0, lv).map((o) => o.name).join(', ') : 'No Oath sworn yet.'));
       const ob = button('Oaths', 'small', () => show('temple', { tab: 'oaths' }));
       oa.appendChild(ob);
+      // ECONOMY §7.2: Train next to Oaths
+      const tb2 = button(TT().short || 'Train', 'small', () => { const from = sky.cardFrom || 'sky'; closeRunnerCard(); show('train', { runner: rid, from }); });
+      tb2.setAttribute('data-action', 'train');
+      oa.appendChild(tb2);
       card.appendChild(oa);
+      const tl2 = el('div', 'rc-train', trainTotalText(rid));
+      tl2.setAttribute('data-total', String(trainSum(rid)));
+      card.appendChild(tl2);
     }
     const close = el('div', 'back-row');
     const cb = button('Close', 'primary', () => closeRunnerCard());
@@ -2793,6 +3150,15 @@ window.G = window.G || {};
     hud.coinsT = el('span', '', '0');
     hud.coins.appendChild(hud.coinsT);
     tl.appendChild(hud.coins);
+    // ECONOMY §1.4: this run's Fate Threads, shown from the first pickup
+    hud.fate = el('div', 'hud-fate ink-txt hidden');
+    hud.fate.setAttribute('role', 'status');
+    hud.fate.setAttribute('aria-label', 'Fate Threads this run: 0');
+    hud.fateIc = threadIcon(15);
+    hud.fate.appendChild(hud.fateIc);
+    hud.fateT = el('span', 'n', '0');
+    hud.fate.appendChild(hud.fateT);
+    tl.appendChild(hud.fate);
     hud.distM = el('div', 'hud-dist ink-txt', '0 m');
     tl.appendChild(hud.distM);
     hud.badges = el('div', 'badges');
@@ -2988,6 +3354,8 @@ window.G = window.G || {};
 
   function resetHud() {
     hud.rid = null; hud.bossKey = null; hud.bossT0 = null; hud.nextKey = null; hud.chainKey = ''; hud.btnKeys = {}; hud.heartsKey = ''; hud.heartLock = null; hud.hpLast = -1; hud.ultP = -1;
+    hud.fateN = -1;
+    if (hud.fate) { hud.fate.querySelectorAll('.fate-float').forEach((n) => n.remove()); renderFate({ fate: 0 }); }
     hga.queue = [];
     gainFinish();
     heartFinish(false);
@@ -3080,6 +3448,23 @@ window.G = window.G || {};
         B.name = nm || capWord(String(id).replace(/_/g, ' '));
       }
     });
+    // ECONOMY §7.3: the training chevrons under each button
+    BTN_DEF.forEach(([name]) => {
+      const B = hud.btn[name];
+      const tc = trainClass(bs[name] && bs[name].trainLv);
+      if (B.trainCls !== tc) {
+        if (B.trainCls) B.node.classList.remove(B.trainCls);
+        if (tc) B.node.classList.add(tc);
+        B.trainCls = tc;
+        let ch = B.node.querySelector('.tch');
+        if (tc && !ch) { ch = el('span', 'tch'); ch.setAttribute('aria-hidden', 'true'); B.node.appendChild(ch); }
+        if (ch) {
+          clear(ch);
+          if (tc === 'train-max') ch.textContent = '\u2605';
+          else for (let i = 0; tc && i < Number(tc.slice(-1)); i++) ch.appendChild(el('i'));
+        }
+      }
+    });
     // ATTACK: cooldown sweep while it reloads
     const a = bs.attack || {};
     setVar(hud.btn.attack.node, '--cd', clamp(num(a.cd01, 0), 0, 1).toFixed(3));
@@ -3169,6 +3554,7 @@ window.G = window.G || {};
     renderHearts(hs.full, hs.max);
     setText(hud.distM, fmtInt(h.distance) + ' m');
     setText(hud.coinsT, fmtInt(h.coins));
+    renderFate(h);
     setW(hud.xpFill, num(h.xpNext, 0) > 0 ? num(h.xp, 0) / num(h.xpNext, 1) : 0);
     const runL = typeof h.runLabel === 'string' && h.runLabel ? h.runLabel : 'RUN ' + Math.max(1, Math.floor(num(h.leg, 1)));
     const b = h.boss;
@@ -3228,6 +3614,72 @@ window.G = window.G || {};
     }
   }
 
+  /* ---------------------------------------------------------------- ECONOMY §1.4 / §7.3: threads and training */
+  /** The spindle icon (G.ART 'ui'/'thread'); a CSS spindle when the art module cannot draw it. */
+  function threadIcon(size) {
+    let ok = false;
+    const c = makeCanvas(size, size, 'thr-i');
+    try {
+      if (G.ART && typeof G.ART.drawIcon === 'function') { paintIcon(c, 'ui', 'thread', size); ok = true; }
+    } catch (e) { ok = false; }
+    if (ok) return c;
+    const f = el('span', 'thr-i css');
+    f.style.width = f.style.height = size + 'px';
+    return f;
+  }
+  function renderFate(h) {
+    if (!hud.fate) return;
+    const n = Math.max(0, Math.floor(num(h && h.fate, 0)));
+    const hide = n <= 0;
+    if (hud.fate.classList.contains('hidden') !== hide) hud.fate.classList.toggle('hidden', hide);
+    if (hud.fateN !== n) {
+      hud.fateN = n;
+      setText(hud.fateT, fmtInt(n));
+      hud.fate.setAttribute('aria-label', 'Fate Threads this run: ' + fmtInt(n));
+    }
+  }
+  /** On core's fate_pickup: the row pulses (bigger, with a gold glow, for a boss skein) and a "+n" rises from the number. */
+  function fatePickup(evt) {
+    if (!hud.fate) return;
+    const total = Math.max(0, Math.floor(num(evt.total, num(hud.fateN, 0) + num(evt.n, 1))));
+    renderFate({ fate: total });
+    if (evt.flushed) return;
+    const boss = !!evt.boss;
+    const rm = reducedMotion();
+    if (!rm) {
+      hud.fate.classList.remove('pulse', 'pulse-boss');
+      void hud.fate.offsetWidth;
+      hud.fate.classList.add(boss ? 'pulse-boss' : 'pulse');
+      clearTimeout(hud.fatePulseT);
+      hud.fatePulseT = setTimeout(() => { if (hud.fate) hud.fate.classList.remove('pulse', 'pulse-boss'); }, boss ? 380 : 240);
+    }
+    const f = el('span', 'fate-float' + (rm ? ' rm' : '') + (boss ? ' boss' : ''), '+' + fmtInt(Math.max(1, Math.floor(num(evt.n, 1)))));
+    f.setAttribute('aria-hidden', 'true');
+    hud.fate.appendChild(f);
+    setTimeout(() => { if (f.parentNode) f.parentNode.removeChild(f); }, 650);
+  }
+  /** The live runner's training sum, 0..30 (save first; the HUD's train field during a run). */
+  function trainSum(rid) {
+    const l = trainLevelsOf(rid);
+    return l.atk + l.spc + l.ult;
+  }
+  function trainLevelsOf(rid) {
+    const e = save && save.runnerUpgrades ? save.runnerUpgrades[rid] : null;
+    try { if (typeof D().trainLevels === 'function') return D().trainLevels(e); } catch (x) { /* fallback */ }
+    const c = (v) => clamp(Math.floor(num(v, 0)), 0, 10);
+    return { atk: c(e && e.atk), spc: c(e && e.spc), ult: c(e && e.ult) };
+  }
+  const TRAIN_MAX = () => num(D().HERO_TRAINING && D().HERO_TRAINING.maxLevel, 10);
+  const TT = () => (D().HERO_TRAINING && D().HERO_TRAINING.text) || {};
+  /** "Training n / 30" for a runner. */
+  function trainTotalText(rid) { return fmtD(TT().total || 'Training {n} / {max}', { n: trainSum(rid), max: 3 * TRAIN_MAX() }); }
+  /** The small gold chevrons on a HUD button: 1–3 one, 4–6 two, 7–9 three, 10 a star (CSS classes train-1..3, train-max). */
+  function trainClass(lv) {
+    lv = Math.floor(num(lv, 0));
+    if (lv <= 0) return '';
+    if (lv >= TRAIN_MAX()) return 'train-max';
+    return 'train-' + (lv <= 3 ? 1 : lv <= 6 ? 2 : 3);
+  }
   function hudBanner(text, cls, ms) {
     if (!hudEl || !text) return;
     hudEl.querySelectorAll('.hud-banner').forEach((n) => n.remove());
@@ -3942,6 +4394,9 @@ window.G = window.G || {};
       case 'heart_gained':
         ensureRun();
         heartGained(evt);
+        break;
+      case 'fate_pickup':
+        fatePickup(evt);
         break;
       case 'biome': {
         const n = evt.name || biomeName(evt.biomeId);
@@ -4748,6 +5203,8 @@ window.G = window.G || {};
     cap.appendChild(el('span', 'f', fmtD(HO.captionFalls || '{NAME} FALLS.', { NAME: runnerName(from).toUpperCase() })));
     cap.appendChild(document.createTextNode(fmtD(HO.captionTakes || '{NAME} TAKES THE LEAD.', { NAME: runnerName(to).toUpperCase() })));
     colA.appendChild(cap);
+    // ECONOMY §7.3: the new runner's training
+    if (trainSum(to) > 0) { const tt = el('div', 'ho-train', trainTotalText(to)); tt.setAttribute('data-total', String(trainSum(to))); colA.appendChild(tt); }
     // the new kit, slot by slot (DESIGN §5.2)
     const kit = el('div', 'kit');
     const lv = slotLevels(h);
@@ -4854,6 +5311,16 @@ window.G = window.G || {};
     line.style.fontStyle = 'normal';
     line.textContent = [((h.runner && h.runner.name) || runnerName(run.chain[run.chain.length - 1])), 'Run ' + Math.max(1, num(h.leg, 1)), fmtInt(h.distance) + ' m', fmtTime(h.timeSec)].join(' \u00b7 ');
     card.appendChild(line);
+    // ECONOMY §1.4: the run's drachmae and Fate Threads so far
+    const purse = el('p', 'pz-purse');
+    purse.appendChild(coinIcon());
+    purse.appendChild(document.createTextNode(' ' + fmtInt(h.coins) + ' drachmae'));
+    card.appendChild(purse);
+    const fl = el('p', 'pz-fate');
+    fl.appendChild(threadIcon(15));
+    fl.appendChild(document.createTextNode(' Fate Threads this run: ' + fmtInt(num(h.fate, 0))));
+    fl.setAttribute('data-fate', String(Math.max(0, Math.floor(num(h.fate, 0)))));
+    card.appendChild(fl);
     const item = (kind, id, name, lvl) => {
       const it = el('div', 'bitem');
       it.appendChild(iconCanvas(kind, id, 40));
@@ -4878,7 +5345,11 @@ window.G = window.G || {};
       ['ATTACK', 'SPECIAL', 'Passive'].forEach((grp) => {
         const list = wl.filter((x) => groupOf(x.id) === grp);
         if (!list.length) return;
-        card.appendChild(el('div', 'sub', grp));
+        const sub = el('div', 'sub', grp);
+        // ECONOMY §7.2: "Trained n" on the ATTACK and SPECIAL rows
+        const tlv = grp === 'ATTACK' ? num(bh.attack && bh.attack.trainLv, num(h.train && h.train.atk, 0)) : grp === 'SPECIAL' ? num(bh.special && bh.special.trainLv, num(h.train && h.train.spc, 0)) : 0;
+        if (tlv > 0) { const tg = el('span', 'tr-tag', fmtD(TT().pauseTag || 'Trained {n}', { n: Math.floor(tlv) })); tg.setAttribute('data-trained', String(Math.floor(tlv))); sub.appendChild(tg); }
+        card.appendChild(sub);
         const g = el('div', 'build');
         list.forEach((x) => { const wd = weaponOf(x.id); const evo = x.evolved || isEvolvedId(x.id); g.appendChild(item('weapon', x.id, wd ? wd.name : x.id, evo ? '\u2605 Apotheosis' : 'Lv ' + num(x.level, 1))); });
         card.appendChild(g);
@@ -4932,7 +5403,7 @@ window.G = window.G || {};
   }
   function resultFromHud() {
     const h = run.lastHud || {};
-    return { distance: num(h.distance, 0), timeSec: num(h.timeSec, 0), coins: num(h.coins, 0), kills: num(h.kills, 0), legs: Math.max(1, num(h.leg, 1)), chain: run.chain.slice(), killedBy: 'quit', level: num(h.level, 1), best: {} };
+    return { distance: num(h.distance, 0), timeSec: num(h.timeSec, 0), coins: num(h.coins, 0), kills: num(h.kills, 0), legs: Math.max(1, num(h.leg, 1)), chain: run.chain.slice(), killedBy: 'quit', level: num(h.level, 1), best: {}, fate: Math.max(0, Math.floor(num(h.fate, 0))) };
   }
 
   /* ---------------------------------------------------------------- run end and results (§12.10) */
@@ -4960,6 +5431,9 @@ window.G = window.G || {};
       id: run.id,
       heartsLost: Math.max(0, Math.floor(num(result.heartsLost, 0))),
       heartsGained: Math.max(0, Math.floor(num(result.heartsGained, 0))),
+      // ECONOMY §1.5: the run's Fate Threads (core flushed any still on the ground into it)
+      fate: Math.max(0, Math.floor(num(result.fate, num(h.fate, 0)))),
+      fateBy: isObj(result.fateBy) ? { enemies: Math.max(0, Math.floor(num(result.fateBy.enemies, 0))), bosses: Math.max(0, Math.floor(num(result.fateBy.bosses, 0))) } : null,
     };
     r.runsWon = Math.max(0, r.chain.length - 1, run.turnings);
     if (save) save.pendingRun = null;      // every ending, abandon included, banks the run below
@@ -4977,16 +5451,23 @@ window.G = window.G || {};
     const id = r.id || newId();
     const minutes = Math.round(num(r.timeSec, 0) / 6) / 10;
     const prev = save.recentRuns.find((e) => e.id === id) || null;
+    // ECONOMY §5: distance drachmae on top of the coins (never multiplied); recentRuns[].drachmae stays the coins only
+    let distPay = 0;
+    try { distPay = typeof D().distanceDrachmae === 'function' ? Math.max(0, Math.floor(num(D().distanceDrachmae(num(r.distance, 0)), 0))) : 0; } catch (e) { distPay = 0; }
+    r.distPay = distPay;
     if (prev) {
-      save.bank += Math.max(0, r.coins - prev.drachmae);
+      save.bank += Math.max(0, r.coins - prev.drachmae) + Math.max(0, distPay - num(prev.distPay, 0));
       prev.drachmae = Math.max(prev.drachmae, r.coins);
       prev.minutes = Math.max(prev.minutes, minutes);
+      if (Math.max(num(prev.distPay, 0), distPay) > 0) prev.distPay = Math.max(num(prev.distPay, 0), distPay);
     } else {
-      save.bank += r.coins;
+      save.bank += r.coins + distPay;
       st.runs += 1;
       save.runsPlayed = Math.max(save.runsPlayed + 1, st.runs);
       st.kills += r.kills;
-      save.recentRuns.push({ id, drachmae: r.coins, minutes });
+      const ent = { id, drachmae: r.coins, minutes };
+      if (distPay > 0) ent.distPay = distPay;
+      save.recentRuns.push(ent);
       save.recentRuns = save.recentRuns.slice(-num(OFF().recentRuns, 5));
     }
     st.bestDistance = Math.max(st.bestDistance, Math.round(r.distance));
@@ -4995,13 +5476,16 @@ window.G = window.G || {};
     st.mostTurnings = Math.max(st.mostTurnings, r.chain.length - 1);
     if (!save.bestRun || r.distance > save.bestRun.distance) save.bestRun = { distance: Math.round(r.distance), minutes, drachmae: r.coins, chain: r.chain.slice() };
     r.chain.forEach((rid) => { if (save.met.indexOf(rid) < 0 && (!D().RUNNERS || D().RUNNERS[rid])) save.met.push(rid); });
-    // DUEL §4.1: Fate Threads for the run; a re-bank of the same id pays only the difference (prev.threads)
-    r.threads = 0;
+    // ECONOMY §1.5: the Fate Threads picked up plus the one-off firsts; a re-bank of the same id pays only the difference
+    r.threads = 0; r.threadsTotal = 0; r.threadsPicked = 0; r.threadsFirsts = 0;
     if (G.GACHA && typeof G.GACHA.earnFromRun === 'function') {
       try {
-        const res = G.GACHA.earnFromRun(save, { id, runsWon: num(r.runsWon, Math.max(0, r.chain.length - 1)), turnings: num(r.runsWon, 0), chain: r.chain, legs: r.legs, freed: r.chain.slice(1) }, prev);
+        const prevCopy = prev ? clone(prev) : null;
+        const res = G.GACHA.earnFromRun(save, { id, fate: Math.max(0, Math.floor(num(r.fate, 0))), legs: r.legs, chain: r.chain, freed: r.chain.slice(1) }, prevCopy);
         r.threads = res ? num(res.granted, 0) : 0;
         r.threadsTotal = res ? num(res.total, 0) : 0;
+        r.threadsPicked = res ? num(res.picked, 0) : 0;
+        r.threadsFirsts = res ? num(res.firstThreads, 0) : 0;
       } catch (e) { warn('earnFromRun', e); }
     }
   }
@@ -5091,22 +5575,30 @@ window.G = window.G || {};
     big.appendChild(num1);
     cs.appendChild(big);
     card.appendChild(cs);
-    if (r.breakdown) {
+    const distPay = Math.max(0, Math.floor(num(r.distPay, 0)));
+    {
       const bd = el('div', 'breakdown');
+      // ECONOMY §5: the distance bonus is the breakdown's first item
+      const di = el('span', 'bd-dist', 'Distance');
+      di.appendChild(el('b', '', fmtInt(distPay)));
+      bd.appendChild(di);
       const names = { enemies: 'Enemies', bosses: 'Bosses', freeings: 'Freeings', milestones: 'Milestones', events: 'Events', chain: 'Chain bonus', chainBonus: 'Chain bonus' };
       for (const k in names) {
-        if (typeof r.breakdown[k] !== 'number') continue;
+        if (!r.breakdown || typeof r.breakdown[k] !== 'number') continue;
         const s = el('span', '', names[k]);
         s.appendChild(el('b', '', fmtInt(r.breakdown[k])));
         bd.appendChild(s);
       }
-      if (bd.childNodes.length) card.appendChild(bd);
+      card.appendChild(bd);
     }
-    if (num(r.threadsTotal, num(r.threads, 0)) > 0 && GACHA_OK()) {
-      const tl = el('div', 'threads-line', fmtD((D().GACHA && D().GACHA.text && D().GACHA.text.threadsEarned) || '+{n} Fate Threads', { n: fmtInt(num(r.threadsTotal, r.threads)) }));
-      tl.setAttribute('data-threads', String(num(r.threads, 0)));
-      card.appendChild(tl);
-    }
+    const DPT = (D().DISTANCE_PAY && D().DISTANCE_PAY.text) || {};
+    const dl = el('div', 'dist-line');
+    dl.setAttribute('data-distpay', String(distPay));
+    dl.appendChild(el('span', '', (DPT.line || 'Distance bonus') + ' '));
+    dl.appendChild(el('b', '', '+' + fmtInt(distPay)));
+    dl.appendChild(el('span', '', ' for ' + (Math.max(0, num(r.distance, 0)) / 1000).toFixed(1) + ' km'));
+    card.appendChild(dl);
+    if (GACHA_OK()) card.appendChild(threadsBlock(r));
     const foot = STORYT('runOver', []);
     if (Array.isArray(foot) && foot.length) card.appendChild(el('p', 'footer-line', foot[(save.stats.runs - 1 + foot.length) % foot.length]));
     const acts = el('div', 'acts-row');
@@ -5118,6 +5610,11 @@ window.G = window.G || {};
       lb.setAttribute('data-action', 'loom');
       acts.appendChild(lb);
     }
+    // ECONOMY §7.2: Train the runner who started this run
+    const trb = button(TT().short || 'Train', '', () => show('train', { runner: r.chain[0] || FIRST(), from: 'results' }));
+    trb.setAttribute('data-action', 'train');
+    if (trainDot(r.chain[0] || FIRST())) trb.appendChild(el('i', 'dot tdot'));
+    acts.appendChild(trb);
     const tb = button('Temple', '', () => show('temple'));
     tb.setAttribute('data-action', 'temple');
     if (anyAffordable()) tb.appendChild(el('i', 'dot'));
@@ -5127,8 +5624,33 @@ window.G = window.G || {};
     acts.appendChild(sb);
     card.appendChild(acts);
     w.appendChild(card);
-    countUp(num1, r.coins);
+    countUp(num1, r.coins + distPay);
   };
+  /** ECONOMY §1.5 / §9.6: "+n Fate Threads", what they came from, and how near the next weave is. */
+  function threadsBlock(r) {
+    const GT = (D().GACHA && D().GACHA.text) || {};
+    const box = el('div', 'threads-box');
+    const granted = Math.max(0, Math.floor(num(r.threads, 0)));
+    const picked = Math.max(0, Math.floor(num(r.threadsPicked, num(r.fate, 0))));
+    const firsts = Math.max(0, Math.floor(num(r.threadsFirsts, 0)));
+    const head = el('div', 'threads-line');
+    head.appendChild(threadIcon(18));
+    const earnedTx = fmtD(GT.threadsEarned || '+{n} Fate Threads', { n: fmtInt(granted) });
+    head.appendChild(el('span', '', ' ' + (granted === 1 ? earnedTx.replace(/Fate Threads\b/, 'Fate Thread') : earnedTx)));
+    head.setAttribute('data-threads', String(granted));
+    box.appendChild(head);
+    const sub = fmtD(GT.threadsPicked || '{n} picked up on the road', { n: fmtInt(picked) }) + (firsts > 0 ? ' \u00b7 ' + fmtD(GT.threadsFirsts || '+{n} for firsts', { n: fmtInt(firsts) }) : '');
+    box.appendChild(el('div', 'threads-sub', sub));
+    let have = 0;
+    try { have = G.GACHA && typeof G.GACHA.fateOf === 'function' ? Math.max(0, Math.floor(num(G.GACHA.fateOf(save), 0))) : 0; } catch (e) { have = 0; }
+    const w = Math.max(1, num(D().GACHA && D().GACHA.weaveCost, 50));
+    const wl = el('div', 'weave-line' + (have >= w ? ' ready' : ''), have >= w
+      ? fmtD(GT.weavesReady || '{n} weaves ready at the Loom', { n: fmtInt(Math.floor(have / w)) }).replace(Math.floor(have / w) === 1 ? /\bweaves\b/ : /^$/, 'weave')
+      : fmtD(GT.nextWeave || '{n} / {w} to the next weave', { n: fmtInt(have), w: fmtInt(w) }));
+    wl.setAttribute('data-fate', String(have));
+    box.appendChild(wl);
+    return box;
+  }
   leavers.results = () => { if (results.raf) cancelAnimationFrame(results.raf); results.raf = 0; clearTimeout(results.timer); };
   function countUp(node, total) {
     if (results.raf) cancelAnimationFrame(results.raf);
@@ -5184,6 +5706,7 @@ window.G = window.G || {};
       const c = scr.levelup.querySelector('.cards');
       if (c && c.className !== cardsClass(lu.choices.length)) renderLevelUp(scr.levelup, true);
     }
+    if (curScreen === 'train' && changed) renderTrain(true);
     if (curScreen === 'results') {
       const c = scr.results.querySelector('.chainbox');
       if (c) c.classList.toggle('row', w >= 600);
@@ -5613,7 +6136,7 @@ window.G = window.G || {};
     if (!run.active || run.ended || !save) return false;
     pollHud();
     const r = resultFromHud();
-    save.pendingRun = { id: run.id || (run.id = newId()), coins: Math.floor(r.coins), distance: r.distance, timeSec: r.timeSec, kills: r.kills, legs: r.legs, level: r.level, chain: r.chain, at: now(), startRunner: (run.cfg && run.cfg.startRunner) || r.chain[0] || FIRST() };
+    save.pendingRun = { id: run.id || (run.id = newId()), coins: Math.floor(r.coins), distance: r.distance, timeSec: r.timeSec, kills: r.kills, legs: r.legs, level: r.level, chain: r.chain, fate: r.fate, at: now(), startRunner: (run.cfg && run.cfg.startRunner) || r.chain[0] || FIRST() };
     save.savedAt = Math.max(now(), num(save.savedAt, 0) + 1);
     return true;
   }
@@ -5625,9 +6148,10 @@ window.G = window.G || {};
     save.pendingRun = null;
     if (save.recentRuns.some((e) => e.id === p.id)) { commit(true); return null; }
     const coins = Math.max(0, Math.floor(num(p.coins, 0)));
-    bankRun({ id: p.id, coins, distance: p.distance, timeSec: p.timeSec, kills: p.kills, legs: p.legs, chain: p.chain.length ? p.chain : [p.startRunner || FIRST()] });
+    const cut = { id: p.id, coins, distance: p.distance, timeSec: p.timeSec, kills: p.kills, legs: p.legs, fate: num(p.fate, 0), chain: p.chain.length ? p.chain : [p.startRunner || FIRST()] };
+    bankRun(cut);
     commit(true);
-    return { coins };
+    return { coins: coins + num(cut.distPay, 0) };
   }
   /** The page is going away or into the background: keep what can be kept, at once. */
   function saveOnHide() {
@@ -5744,6 +6268,9 @@ window.G = window.G || {};
   /* ================================================================== */
   /* Public                                                              */
   /* ================================================================== */
+  function fateNow() {
+    try { return save && G.GACHA && typeof G.GACHA.fateOf === 'function' ? Math.floor(num(G.GACHA.fateOf(save), 0)) : 0; } catch (e) { return 0; }
+  }
   function debugShow(id, p) {
     if (id === 'run' && !run.active) { startRun({}); return; }
     show(id, p || {});
@@ -5785,6 +6312,26 @@ window.G = window.G || {};
       getSave: () => clone(save),
       // the save rules themselves, for test/ui_save_test.js (pure: they never touch the live save)
       merge3: (b, l, r) => clone(merge3(clone(b), clone(l), clone(r))),
+      // ECONOMY §9.1: the Training Grounds
+      train: {
+        levels: (rid) => trainLevelsOf(rid || FIRST()),
+        set(rid, track, level) {
+          if (!save || !runnerOf(rid) || TRACKS.indexOf(track) < 0) return null;
+          const e = save.runnerUpgrades[rid] || (save.runnerUpgrades[rid] = {});
+          const L = clamp(Math.floor(num(level, 0)), 0, TRAIN_MAX());
+          if (L > 0) e[track] = L; else delete e[track];
+          if (!Object.keys(e).length) delete save.runnerUpgrades[rid];
+          commit(true);
+          refreshMenus();
+          return trainLevelsOf(rid);
+        },
+        give(n) { if (!save) return 0; save.bank = Math.max(0, Math.floor(save.bank + num(n, 0))); commit(false); refreshMenus(); return save.bank; },
+        train: (rid, track) => { lastTrain.key = null; const ok = train(rid || FIRST(), track); if (ok) refreshMenus(); return ok; },
+        cost: (level) => trainCostOf(Math.floor(num(level, 0))),
+        dot: (rid) => trainDot(rid || titleRunner()),
+        selected: () => (curScreen === 'train' ? trs.rid : null),
+        from: () => (curScreen === 'train' ? trs.from : null),
+      },
       // banks a run result through the real bankRun (+ earnFromRun) and commits; returns the threads it granted
       bank(r) {
         if (!save || !isObj(r)) return 0;
@@ -5829,8 +6376,18 @@ window.G = window.G || {};
       cutInInfo: () => ({ warnAt: CI.warnAt || 0, off: CI.lastOff ? CI.lastOff.slice() : null, dpr: CI.d || 1, plan: CI.plan ? Object.assign({}, CI.plan) : null, panels: Object.keys(CI.panels), renders: CI.renders.slice(), queue: CI.queue.length, geom: (() => { const v = cutinViewport(); return cutinGeom(v.W, v.H); })() }),
       // DUEL §4.10
       gacha: {
-        state: () => clone({ gacha: save && save.gacha, loadout: save && save.loadout }),
-        addThreads(n) { if (!save) return 0; gachaMutate((sv) => { sv.gacha.threads = Math.max(0, Math.floor(num(sv.gacha.threads, 0) + num(n, 0))); sv.gacha.rev = num(sv.gacha.rev, 0) + 1; }, true); refreshMenus(); return save.gacha.threads; },
+        state: () => clone({ gacha: save && save.gacha, loadout: save && save.loadout, fateOf: fateNow() }),
+        // ECONOMY §9.1: adds Fate Threads (new units) to gacha.fate; returns fateOf(save)
+        addThreads(n) {
+          if (!save) return 0;
+          gachaMutate((sv) => {
+            try { if (G.GACHA && typeof G.GACHA.resolveEcon === 'function') G.GACHA.resolveEcon(sv); } catch (e) { /* plain add below */ }
+            sv.gacha.fate = Math.max(0, Math.floor(num(sv.gacha.fate, 0) + num(n, 0)));
+            sv.gacha.rev = num(sv.gacha.rev, 0) + 1;
+          }, true);
+          refreshMenus();
+          return fateNow();
+        },
         addFleece(n) { if (!save) return 0; gachaMutate((sv) => { sv.gacha.fleece = Math.max(0, Math.floor(num(sv.gacha.fleece, 0) + num(n, 0))); sv.gacha.rev = num(sv.gacha.rev, 0) + 1; }, true); refreshMenus(); return save.gacha.fleece; },
         grant(itemId, copies) {
           if (!save || !G.GACHA || typeof G.GACHA.grant !== 'function') return null;

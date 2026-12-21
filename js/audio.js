@@ -1430,6 +1430,37 @@ window.G = window.G || {};
   };
   Object.keys(DUEL_SFX).forEach((n) => def(n, DUEL_SFX[n][0], DUEL_SFX[n][1]));
 
+  // ------------------------------------------------------------------ ECONOMY §1.3, §7.1: Fate Thread pickups, hero training
+  // All under 0.7 s. fate_pickup honours the `pitch` opt (core raises it for a quick run of pickups).
+  const ECON_SFX = {
+    fate_pickup: [(b) => { // a harp pluck: triangle 1175 Hz, 180 ms exponential decay, plus a sine 2350 Hz at 30% for 120 ms
+      b.tone({ type: 'triangle', f: 1175, d: 0.18, g: 0.5, a: 0.002 });
+      b.tone({ f: 2350, d: 0.12, g: 0.15, a: 0.002 });
+    }, { vol: 0.55, prio: 3, gap: 0.04 }],
+    fate_skein: [(b) => { // a harp glissando 784/988/1175/1568 Hz, 70 ms apart (500 ms in all), plus a high noise shimmer
+      [784, 987.77, 1174.66, 1567.98].forEach((f, i) => {
+        b.tone({ t: i * 0.07, type: 'triangle', f, d: 0.5 - i * 0.07, g: 0.34, a: 0.002 });
+        b.tone({ t: i * 0.07, f: f * 2, d: 0.12, g: 0.06, a: 0.002 });
+      });
+      b.noise({ t: 0.05, d: 0.3, g: 0.15, a: 0.02, sh: 'lin', filt: HP(6000) });
+    }, { vol: 0.7, prio: 4, gap: 0.3 }],
+    hero_train: [(b) => { // an anvil: band-passed noise 2.5 kHz 40 ms + square 880 Hz 150 ms + sine 1320 Hz 250 ms
+      b.noise({ d: 0.04, g: 1.2, a: 0.0005, filt: BP(2500, 1.4) });
+      b.tone({ type: 'square', f: 880, d: 0.15, g: 0.12, a: 0.001, filt: LP(4000) });
+      b.tone({ f: 1320, d: 0.25, g: 0.3, a: 0.001 });
+      b.tone({ f: 2640, d: 0.08, g: 0.06, a: 0.001 });
+    }, { vol: 0.7, prio: 3, gap: 0.08 }],
+    hero_max: [(b) => { // a brass swell 392/494/587/784 Hz over 600 ms, plus two coins pitched 1.3 and 1.5
+      [392, 493.88, 587.33, 783.99].forEach((f, i) => b.tone({
+        type: 'sawtooth', f, d: 0.6, g: 0.07, a: 0.18, sh: 'hold', r: 0.2, det: (i & 1 ? 5 : -5), filt: LP(900, 2800, 0.7, 0.4),
+      }));
+      b.tone({ f: 196, d: 0.6, g: 0.3, a: 0.15, sh: 'hold', r: 0.2 });
+      b.sub('coin', 0.1, { pitch: 1.3 });
+      b.sub('coin', 0.22, { pitch: 1.5 });
+    }, { vol: 0.8, prio: 4, gap: 0.4 }],
+  };
+  Object.keys(ECON_SFX).forEach((n) => def(n, ECON_SFX[n][0], ECON_SFX[n][1]));
+
   // Names not in the tables: look them up in G.DATA and give them a fitting generic sound.
   const GENERIC = {
     shot: (b) => { b.noise({ d: 0.04, g: 0.3, a: 0.001, filt: BP(2200, 1) }); b.tone({ f: 700, f1: 500, d: 0.05, g: 0.12, a: 0.002 }); },
