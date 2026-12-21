@@ -27,6 +27,8 @@ window.G = window.G || {};
   const FIRST = () => D().FIRST_RUNNER || 'alkaios';
   const RUNNER_IDS = () => (Array.isArray(D().RUNNER_ORDER) ? D().RUNNER_ORDER : Object.keys(D().RUNNERS || {}));
   const runnerOf = (id) => (D().RUNNERS || {})[id] || null;
+  /** GODS §1.1: one of the 11 runners only the Loom gives (never freed, never a boss). */
+  const isGachaOnlyRunner = (id) => (typeof D().isGachaOnly === 'function' ? D().isGachaOnly(id) : !!(runnerOf(id) && runnerOf(id).gachaOnly));
   const warn = (m, e) => { try { console.warn('[gacha] ' + m, e || ''); } catch (x) { /* ignore */ } };
 
   /** mulberry32: a small seeded generator in [0, 1). */
@@ -382,7 +384,7 @@ window.G = window.G || {};
     const freedList = Array.isArray(result.freed) ? result.freed : chain.slice(1);
     let firstThreads = 0;
     for (const rid of freedList) {
-      if (rid === FIRST() || !runnerOf(rid) || g.firsts.freed.indexOf(rid) >= 0) continue;
+      if (rid === FIRST() || !runnerOf(rid) || isGachaOnlyRunner(rid) || g.firsts.freed.indexOf(rid) >= 0) continue;
       g.firsts.freed.push(rid); out.firsts.freed.push(rid); firstThreads += E.firstFree;
     }
     const legs = int0(result.legs);
@@ -449,24 +451,33 @@ window.G = window.G || {};
   /* normalize, merge, floor, backup (§4.9)                              */
   /* ================================================================== */
   function normCopies(src) {
-    const out = {}, unk = {};
+    const out = {}, unk = {}, promote = {};
     if (!isObj(src)) return out;
     for (const k in src) {
       if (k === '_unknown') {
-        if (isObj(src._unknown)) for (const u in src._unknown) { const v = int0(src._unknown[u]); if (v > 0) unk[u] = (unk[u] || 0) + v; }
+        if (isObj(src._unknown)) for (const u in src._unknown) {
+          const v = int0(src._unknown[u]);
+          if (!(v > 0)) continue;
+          // GODS §3.4: an id an older client did not know (it parked it under _unknown) that this client knows comes back
+          if (isKnownItem(u)) promote[u] = Math.max(promote[u] || 0, v);
+          else unk[u] = (unk[u] || 0) + v;
+        }
         continue;
       }
       const v = int0(src[k]);
       if (isKnownItem(k)) { const c = Math.min(v, copyCap(k)); if (c > 0) out[k] = c; }
       else if (!isPack(k) && v > 0) unk[k] = (unk[k] || 0) + v;
     }
+    // promoted copies merge with the main map by Math.max (the merge() rule: stars and refines follow the copies)
+    for (const k in promote) { const c = Math.min(Math.max(int0(out[k]), promote[k]), copyCap(k)); if (c > 0) out[k] = c; }
     if (Object.keys(unk).length) out._unknown = unk;
     return out;
   }
   function normFirsts(f) {
     const freed = [], legs = [];
     if (isObj(f)) {
-      if (Array.isArray(f.freed)) for (const r of f.freed) if (typeof r === 'string' && runnerOf(r) && r !== FIRST() && freed.indexOf(r) < 0) freed.push(r);
+      // GODS §1.1: only a relay runner can be freed from the thrall (a gacha-only runner never is)
+      if (Array.isArray(f.freed)) for (const r of f.freed) if (typeof r === 'string' && runnerOf(r) && r !== FIRST() && !isGachaOnlyRunner(r) && freed.indexOf(r) < 0) freed.push(r);
       if (Array.isArray(f.legs)) for (const n of f.legs) { const v = Math.floor(Number(n)); if (v >= 2 && v <= 10 && legs.indexOf(v) < 0) legs.push(v); }
     }
     legs.sort((a, b) => a - b);
@@ -494,6 +505,7 @@ window.G = window.G || {};
     g.copies = normCopies(s.copies);
     g.firsts = normFirsts(s.firsts);
     g.history = normHistory(s.history);
+    g.seenPoolNews = s.seenPoolNews === true;   // GODS §3.4 (normalize like seenDuelTip)
     return g;
   }
   function normLoadout(save, src) {
@@ -572,6 +584,7 @@ window.G = window.G || {};
     g.pityEpic = clamp(g.pityEpic, 0, gd.pityEpicMax);
     g.pityLeg = clamp(g.pityLeg, 0, gd.pityLegMax);
     g.freeUsed = r.freeUsed === true || l.freeUsed === true;
+    g.seenPoolNews = r.seenPoolNews === true || l.seenPoolNews === true;   // GODS §3.4: OR
     // copies, the _unknown sub-object too
     const cb = isObj(b.copies) ? b.copies : {}, cl = isObj(l.copies) ? l.copies : {}, cr = isObj(r.copies) ? r.copies : {};
     const keys = {};
@@ -1012,6 +1025,21 @@ window.G = window.G || {};
 .g-grid .g-card.lock .nm{color:#6B5A72}
 .g-groups{display:flex;flex-wrap:wrap;gap:6px 18px;justify-content:center;width:100%;padding-top:10px}
 .g-rgroup{display:flex;flex-direction:column;gap:14px}
+.g-sections{display:flex;flex-direction:column;gap:6px;width:100%}
+.g-sechead{margin:10px 0 -4px}
+.g-rgrid{grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:14px 8px}
+.g-rgrid .g-card canvas{width:96px;height:96px}
+.g-rempty{font-size:14px;opacity:.85;margin:2px 0}
+.g-news{background:rgba(26,16,32,.55);border:3px solid #FFC83D;border-radius:14px;padding:6px 10px}
+.g-heads{display:flex;gap:6px;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;height:56px;align-items:center;padding:0 6px;max-width:100%;width:100%;scrollbar-width:none}
+.g-heads::-webkit-scrollbar{display:none}
+.g-head-b{flex:0 0 44px;width:44px;height:44px;padding:0;border:3px solid ${INK};border-radius:12px;background:#FFF4D6;scroll-snap-align:center;position:relative;cursor:pointer;touch-action:manipulation}
+.g-head-b canvas{display:block;width:38px;height:38px}
+.g-head-b.on{box-shadow:0 0 0 3px #FFC83D}
+.g-head-b.lock{background:#B8AEC0}
+.g-head-b.lock canvas{opacity:.45;filter:grayscale(1)}
+.g-head-b.lock::after{content:'\u{1F512}';position:absolute;right:-4px;bottom:-6px;font-size:13px}
+.g-heads .g-div{flex:0 0 2px;width:2px;height:40px;background:${INK};opacity:.6;margin:0 2px}
 .g-rgroup .g-grid{grid-template-columns:repeat(2,112px);padding-top:4px}
 .g-group{font-size:16px;color:#fff;text-shadow:-1.5px -1.5px 0 ${INK},1.5px -1.5px 0 ${INK},-1.5px 1.5px 0 ${INK},1.5px 1.5px 0 ${INK};margin:4px 0 -8px}
 .g-badge{display:inline-block;background:#5CF2D6;border:2px solid ${INK};border-radius:8px;padding:0 6px;font-size:12px;line-height:18px}
@@ -1090,7 +1118,14 @@ window.G = window.G || {};
     c.style.setProperty('--rc', rar.color);
     c.setAttribute('data-item', itemId);
     c.setAttribute('data-rarity', opts.rarity || it.rarity);
-    c.appendChild(itemCanvas(itemId, opts.size || 72, { silhouette: !!opts.silhouette }));
+    if (opts.lazy) {
+      // painted later by collStartLazy (GODS §6: at most dpr 2, released on close)
+      const sz = opts.size || 72, cv = canvas(sz, sz, 2);
+      LAZY.q.push({ c: cv, id: itemId, size: sz, opts: { silhouette: !!opts.silhouette }, pw: cv.width, ph: cv.height });
+      LAZY.all.push(cv);
+      cv.width = 0; cv.height = 0;
+      c.appendChild(cv);
+    } else c.appendChild(itemCanvas(itemId, opts.size || 72, { silhouette: !!opts.silhouette }));
     c.appendChild(el('div', 'nm', opts.silhouette && opts.hideName ? tx('unknown') : it.name));
     c.appendChild(el('div', 'st', '\u2605'.repeat(rar.stars || 1)));
     if (opts.kind !== false) c.appendChild(el('div', 'kd', (opts.kindText || TEXT.kinds[it.kind] || '') + (opts.kindExtra ? ' \u00b7 ' + opts.kindExtra : '')));
@@ -1713,6 +1748,14 @@ window.G = window.G || {};
     body.appendChild(box);
     body.appendChild(loomSide());
     wrap.appendChild(body);
+    // GODS §3.1: the pool-news line, shown once after this update (gacha.seenPoolNews)
+    const sv0 = getSave();
+    if (sv0 && GD().text.poolNews && !(isObj(sv0.gacha) && sv0.gacha.seenPoolNews === true)) {
+      const nw = el('div', 'g-note g-news', GD().text.poolNews);
+      nw.setAttribute('data-news', 'pool');
+      wrap.insertBefore(nw, body);
+      mutate((s2) => { gOf(s2).seenPoolNews = true; }, false);
+    }
     root.appendChild(wrap);
     loom.cv = cv; loom.g = cv.getContext('2d'); loom.stagebox = box; loom.body = body;
     loom.bg = bakeBg(S);
@@ -1759,7 +1802,7 @@ window.G = window.G || {};
     for (const rid of gd.collection.runners) if (runnerOwned(save, rid)) have++;
     for (const vid of gd.collection.relics) if (owned(save, 'w:' + vid)) have++;
     for (const bid of gd.collection.offerings) if (charges(save, bid) >= 1) have++;
-    const cnt = el('div', 'g-count', fmt(tx('collected'), { n: have, total: gd.collection.total }));
+    const cnt = el('div', 'g-count', fmt(gd.text.collectedOf ? gd.text.collectedOf : tx('collected'), { n: have, total: gd.collection.total }));
     cnt.setAttribute('data-collected', String(have));
     wrap.appendChild(cnt);
     const tabs = el('div', 'g-tabs');
@@ -1775,23 +1818,33 @@ window.G = window.G || {};
       tabs.appendChild(b);
     }
     wrap.appendChild(tabs);
-    // runners
-    const pr = el('div', 'g-grid'); pr.setAttribute('data-pane', 'runners');
-    for (const rid of gd.collection.runners) {
-      const own = runnerOwned(save, rid);
-      const iid = 'r:' + rid;
-      const it = itemDef(iid);
-      const st = stars(save, rid);
-      const c = itemCard(iid, { size: 72, button: true, silhouette: !own, cls: own ? '' : 'lock', kindText: runnerStyle(rid), tag: own && st ? fmt(TEXT.starTag, { n: st }) : '', badge: own ? tx('startWith') : TEXT.lockedShort });
-      c.setAttribute('aria-label', (own ? runnerName(rid) : TEXT.lockedShort) + ', ' + RAR(it ? it.rarity : 'rare').label);
-      c.addEventListener('click', () => {
-        if (!own) { sfx('ui_deny'); const e = X(); if (e.toast) e.toast(tx('locked')); return; }
-        sfx('ui_click');
-        const e = X();
-        if (e.openRunnerCard) e.openRunnerCard(rid);
-        else if (e.show) e.show('sky', { runner: rid });
-      });
-      pr.appendChild(c);
+    // runners: GODS §6 two headed sections (the road heroes, then the Olympians and heroes, legendary first); each card's
+    // portrait is painted lazily (idle time) into a 96 px canvas and released when the screen closes
+    const pr = el('div', 'g-sections'); pr.setAttribute('data-pane', 'runners');
+    collStopLazy();
+    for (const sec of runnerSections()) {
+      const head = el('div', 'g-group g-sechead', fmt(sec.id === 'road' ? (gd.text.sectionRoad || '{title} ({n})') : (gd.text.sectionOlympians || '{title} ({n})'), { n: sec.runners.length, title: sec.title || '' }));
+      head.setAttribute('data-section', sec.id);
+      pr.appendChild(head);
+      const grid = el('div', 'g-grid g-rgrid'); grid.setAttribute('data-section', sec.id);
+      pr.appendChild(grid);
+      for (const rid of sec.runners) {
+        const own = runnerOwned(save, rid);
+        const iid = 'r:' + rid;
+        const it = itemDef(iid);
+        const st = stars(save, rid);
+        const c = itemCard(iid, { size: 96, lazy: true, button: true, silhouette: !own, cls: own ? '' : 'lock', kindText: runnerStyle(rid), tag: own && st ? fmt(TEXT.starTag, { n: st }) : '', badge: own ? tx('startWith') : TEXT.lockedShort });
+        c.setAttribute('aria-label', (own ? runnerName(rid) : TEXT.lockedShort) + ', ' + RAR(it ? it.rarity : 'rare').label);
+        c.setAttribute('data-runner', rid);
+        c.addEventListener('click', () => {
+          if (!own) { sfx('ui_deny'); const e = X(); if (e.toast) e.toast(tx('locked')); return; }
+          sfx('ui_click');
+          const e = X();
+          if (e.openRunnerCard) e.openRunnerCard(rid);
+          else if (e.show) e.show('sky', { runner: rid });
+        });
+        grid.appendChild(c);
+      }
     }
     panes.runners = pr; wrap.appendChild(pr);
     // relics, grouped by runner
@@ -1799,6 +1852,14 @@ window.G = window.G || {};
     for (const rid of RUNNER_IDS()) {
       const vids = gd.collection.relics.filter((v) => gd.variants[v].runner === rid);
       if (!vids.length) continue;
+      // GODS §6: a runner with no relic owned collapses to one row "Name · 0 / n relics"
+      if (!vids.some((v) => owned(save, 'w:' + v))) {
+        const row = el('div', 'g-group g-rempty', fmt(gd.text.relicGroupEmpty || '{name} \u00b7 0 / {n}', { name: runnerName(rid), n: vids.length }));
+        row.setAttribute('data-runner', rid);
+        row.setAttribute('data-empty-relics', String(vids.length));
+        pv.appendChild(row);
+        continue;
+      }
       const grp = el('div', 'g-rgroup');
       grp.appendChild(el('div', 'g-group', runnerName(rid)));
       const gg = el('div', 'g-grid');
@@ -1826,8 +1887,48 @@ window.G = window.G || {};
     panes.offerings = po; wrap.appendChild(po);
     root.appendChild(wrap);
     setTab(coll.tab);
+    collStartLazy();
   }
-  function leaveCollection() { closeSheet(); coll.root = null; }
+  /** GODS §6: the sections of the collection's runner pane (data, else road = RELAY_ORDER and the rest, legendary first). */
+  function runnerSections() {
+    const gd = GD(), sec = gd.collection && gd.collection.sections;
+    if (Array.isArray(sec) && sec.length) return sec.map((q) => ({ id: q.id, title: q.title, runners: (q.runners || []).filter((r) => runnerOf(r)) }));
+    const ids = RUNNER_IDS();
+    const road = Array.isArray(D().RELAY_ORDER) ? D().RELAY_ORDER.slice() : ids.filter((r) => !isGachaOnlyRunner(r));
+    const rk = { legendary: 0, epic: 1, rare: 2 };
+    const rest = ids.filter((r) => road.indexOf(r) < 0).sort((a, b) => (rk[runnerOf(a).rarity] == null ? 3 : rk[runnerOf(a).rarity]) - (rk[runnerOf(b).rarity] == null ? 3 : rk[runnerOf(b).rarity]) || ids.indexOf(b) - ids.indexOf(a));
+    return [{ id: 'road', title: '', runners: road }, { id: 'olympians', title: '', runners: rest }];
+  }
+  /** Lazily painted card canvases (itemCard opts.lazy): painted in idle time, released (width 0) when the screen closes. */
+  const LAZY = { q: [], all: [], h: 0 };
+  function collStopLazy() {
+    if (LAZY.h) { if (typeof cancelIdleCallback === 'function' && LAZY.idle) cancelIdleCallback(LAZY.h); else clearTimeout(LAZY.h); }
+    LAZY.h = 0; LAZY.q.length = 0;
+    for (const c of LAZY.all) { c.width = 0; c.height = 0; }
+    LAZY.all.length = 0;
+  }
+  function collStartLazy() {
+    const tick = (dl) => {
+      LAZY.h = 0;
+      const until = Date.now() + 12;
+      while (LAZY.q.length && (dl && typeof dl.timeRemaining === 'function' ? dl.timeRemaining() > 2 : Date.now() < until)) {
+        const job = LAZY.q.shift();
+        const c = job.c;
+        if (!c.isConnected && c.width === 0) continue;
+        c.width = job.pw; c.height = job.ph;
+        const g = c.getContext('2d');
+        if (g) { g.setTransform(c._r, 0, 0, c._r, 0, 0); paintItemArt(g, job.id, 0, 0, job.size, job.opts); }
+        c.setAttribute('data-painted', '1');
+      }
+      if (LAZY.q.length) schedule();
+    };
+    const schedule = () => {
+      LAZY.idle = typeof requestIdleCallback === 'function';
+      LAZY.h = LAZY.idle ? requestIdleCallback(tick, { timeout: 200 }) : setTimeout(tick, 0);
+    };
+    if (LAZY.q.length && !LAZY.h) schedule();
+  }
+  function leaveCollection() { closeSheet(); collStopLazy(); coll.root = null; }
   const runnerName = (rid) => (runnerOf(rid) ? runnerOf(rid).name : rid);
   function runnerStyle(rid) {
     const r = runnerOf(rid), st = r && r.duel && r.duel.style;
@@ -1853,7 +1954,11 @@ window.G = window.G || {};
     lo.root = root; lo.params = params || {};
     const save = getSave() || {};
     const gd = GD();
-    const ids = RUNNER_IDS();
+    // GODS §6: the carousel and the head strip share one order: road heroes, then the Olympians (legendary first)
+    const secs = runnerSections();
+    const ids = [];
+    for (const q of secs) for (const id of q.runners) if (ids.indexOf(id) < 0) ids.push(id);
+    for (const id of RUNNER_IDS()) if (ids.indexOf(id) < 0) ids.push(id);
     const l = isObj(save.loadout) ? save.loadout : freshLoadout();
     if (!(lo.idx >= 0 && lo.idx < ids.length) || lo.fresh !== false) lo.idx = Math.max(0, ids.indexOf(runnerOwned(save, l.runner) ? l.runner : FIRST()));
     lo.fresh = false;
@@ -1897,9 +2002,44 @@ window.G = window.G || {};
     rowc.appendChild(btn('\u203A', '', () => go(1), 'next'));
     car.appendChild(rowc);
     if (!own) car.appendChild(el('div', 'g-note', gd.text.locked));
-    const dots = el('div', 'g-dots');
-    ids.forEach((id, i) => { const d = el('i', (i === lo.idx ? 'on' : '') + (runnerOwned(save, id) ? '' : ' lock')); dots.appendChild(d); });
-    car.appendChild(dots);
+    // GODS §6: the head strip (replaces the dots): 44 px heads, a divider between the road heroes and the Olympians,
+    // a gold ring on the chosen head; locked heads are greyed with a lock but still tappable
+    const strip = el('div', 'g-heads');
+    strip.setAttribute('role', 'listbox');
+    const roadN = secs.length ? secs[0].runners.length : 0;
+    let onB = null;
+    ids.forEach((id, i) => {
+      if (i === roadN && roadN > 0 && roadN < ids.length) strip.appendChild(el('span', 'g-div'));
+      const mine = runnerOwned(save, id);
+      const hb = el('button', 'g-head-b' + (i === lo.idx ? ' on' : '') + (mine ? '' : ' lock'));
+      hb.type = 'button';
+      hb.setAttribute('data-runner', id);
+      hb.setAttribute('role', 'option');
+      hb.setAttribute('aria-selected', i === lo.idx ? 'true' : 'false');
+      hb.setAttribute('aria-label', mine ? runnerName(id) : (runnerName(id) + ', ' + (gd.text.lockedHead || TEXT.lockedShort)));
+      const hc = canvas(38, 38, 2), hg = hc.getContext('2d');
+      if (hg) {
+        hg.setTransform(hc._r, 0, 0, hc._r, 0, 0);
+        const A = G.ART;
+        let drew = false;
+        if (A && typeof A.drawHeadKey === 'function') drew = paintHeadFit(hg, id, 38);
+        if (!drew) paintItemArt(hg, 'r:' + id, 0, 0, 38, { silhouette: !mine });
+      }
+      hb.appendChild(hc);
+      hb.addEventListener('click', () => {
+        if (!mine) { sfx('ui_deny'); const e = X(); if (e.toast) e.toast(gd.text.lockedHead || tx('locked')); }
+        else sfx('ui_click');
+        if (i === lo.idx) return;
+        go(i - lo.idx);
+      });
+      if (i === lo.idx) onB = hb;
+      strip.appendChild(hb);
+    });
+    car.appendChild(strip);
+    if (onB) {
+      const centre = () => { try { onB.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch (e) { /* old browsers */ } };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(centre); else setTimeout(centre, 0);
+    }
     box.appendChild(car);
     // slots
     const slots = el('div', 'g-slots');
@@ -1979,6 +2119,30 @@ window.G = window.G || {};
     box.appendChild(slots);
     wrap.appendChild(box);
     root.appendChild(wrap);
+  }
+  /** Draws a runner's head key fitted into a size x size box: the key is drawn once at a known scale on a scratch canvas,
+   *  its painted bounds are measured, and that crop is scaled into the box (head keys differ a lot in shape). */
+  const HEAD_FIT = {};
+  function paintHeadFit(g, id, size) {
+    try {
+      let e = HEAD_FIT[id];
+      if (!e) {
+        const n = 160, sc = document.createElement('canvas');
+        sc.width = n; sc.height = n;
+        const c = sc.getContext('2d');
+        if (!c) return false;
+        G.ART.drawHeadKey(c, id, n / 2, n * 0.72, 3);
+        const px = c.getImageData(0, 0, n, n).data;
+        let x0 = n, y0 = n, x1 = -1, y1 = -1;
+        for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (px[(y * n + x) * 4 + 3] > 16) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+        if (x1 < 0) return false;
+        e = HEAD_FIT[id] = { c: sc, x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+      }
+      const k = Math.min(size / e.w, size / e.h) * 0.94;
+      const w = e.w * k, h = e.h * k;
+      g.drawImage(e.c, e.x, e.y, e.w, e.h, (size - w) / 2, (size - h) / 2, w, h);
+      return true;
+    } catch (err) { return false; }
   }
   function leaveLoadout() { closeSheet(); lo.root = null; lo.fresh = true; }
 

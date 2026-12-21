@@ -1,7 +1,8 @@
 /* Betrayer's Chariot: weapons.js
  * Owner: weapons builder. Plain browser JS, no modules.
  *
- * G.WEAPONS_IMPL : how every weapon (36) and every Apotheosis (9) fires and behaves (DESIGN §4, archetypes §4.0).
+ * G.WEAPONS_IMPL : how every weapon (58) and every Apotheosis (20) fires and behaves (DESIGN §4, archetypes §4.0; the 22
+ *                  weapons and 11 Apotheoses of the gacha-only runners per GODS §1.4).
  *                  One entry per weapon id and per Apotheosis id; an Apotheosis id maps to the SAME object as its
  *                  base weapon (DESIGN §4.0: "reuses its base weapon's entry, driven by an extra parameter block").
  * G.ABILITIES_IMPL: every runner's active ability ({use, update, autoWanted}) and every trait ({passive, update}).
@@ -76,26 +77,43 @@ window.G = window.G || {};
     'red_thread', 'corona_burst', 'ghost_bull', 'dionysus_vine',
     'jar_of_ills', 'swarm_of_woes', 'borrowed_gift', 'hopes_light',
     'lyre_pulse', 'skipping_song', 'lament', 'echo_choir',
+    // GODS §1.4: slots A and B of the 11 gacha-only runners
+    'thunderbolt_cast', 'chain_lightning', 'trident_throw', 'tidal_wave', 'bident_strike', 'soul_reap',
+    'owl_spear', 'aegis_bash', 'ares_sword', 'phobos_deimos', 'sun_arrows', 'plague_volley',
+    'pelian_spear', 'myrmidons', 'caduceus_bolt', 'stolen_cattle', 'silver_arrows', 'hind_of_ceryneia',
+    'harpe_slash', 'mirror_shield', 'serpent_spit', 'stone_gaze',
   ];
   const EVO_BASE = {
     twelve_labours: 'nemean_club', shirt_of_fire: 'robe_of_nessus', bow_of_the_moon: 'calydonian_bow',
     army_of_colchis: 'dragon_teeth', aeaean_sorcery: 'swine_wand', queens_cyclone: 'labrys_whirl',
     labyrinth_unwound: 'red_thread', all_the_gifts: 'jar_of_ills', lyre_of_the_gods: 'lyre_pulse',
+    king_of_the_sky: 'thunderbolt_cast', lord_of_the_deep: 'trident_throw', twin_forked_doom: 'bident_strike',
+    spear_of_wisdom: 'owl_spear', sword_of_war: 'ares_sword', sunlord_volley: 'sun_arrows', wrath_of_peleus: 'pelian_spear',
+    herald_of_olympus: 'caduceus_bolt', moonlit_hunt: 'silver_arrows', sickle_of_kronos: 'harpe_slash', gorgons_venom: 'serpent_spit',
   };
   const BASE_EVO = {};
   for (const k in EVO_BASE) BASE_EVO[EVO_BASE[k]] = k;
   const SLOT_A = {
     alkaios: 'nemean_club', deianira: 'robe_of_nessus', atalanta: 'calydonian_bow', medea: 'dragon_teeth',
     circe: 'swine_wand', penthesilea: 'labrys_whirl', ariadne: 'red_thread', pandora: 'jar_of_ills', orpheus: 'lyre_pulse',
+    zeus: 'thunderbolt_cast', poseidon: 'trident_throw', hades: 'bident_strike', athena: 'owl_spear', ares: 'ares_sword',
+    apollo: 'sun_arrows', achilles: 'pelian_spear', hermes: 'caduceus_bolt', artemis: 'silver_arrows', perseus: 'harpe_slash',
+    medusa: 'serpent_spit',
   };
   const ABILITY_RUNNER = {
     nemean_roar: 'alkaios', poisoned_gift: 'deianira', swift_foot: 'atalanta', helios_serpents: 'medea',
     swinefall: 'circe', amazon_charge: 'penthesilea', labyrinth_gate: 'ariadne', open_the_lid: 'pandora',
     song_of_stillness: 'orpheus',
+    wrath_of_olympus: 'zeus', earthshaker_flood: 'poseidon', gates_of_hades: 'hades', owl_strategy: 'athena',
+    bloodlust: 'ares', noonday_sun: 'apollo', wrath_of_achilles: 'achilles', winged_sprint: 'hermes',
+    moonfall: 'artemis', gorgons_gaze: 'perseus', gorgon_shriek: 'medusa',
   };
   const TRAIT_RUNNER = {
     lion_pelt: 'alkaios', venom_bloom: 'deianira', fleetfoot: 'atalanta', witchs_bargain: 'medea',
     enchantress: 'circe', battle_queen: 'penthesilea', clew: 'ariadne', gift_bearer: 'pandora', tempo: 'orpheus',
+    king_of_gods: 'zeus', tidebound: 'poseidon', wealth_below: 'hades', owl_eyed: 'athena', war_lust: 'ares',
+    healer_god: 'apollo', near_invulnerable: 'achilles', fleet_herald: 'hermes', huntress: 'artemis',
+    gods_favour: 'perseus', stone_skin: 'medusa',
   };
   const RUNNER_TRAIT = {};
   for (const k in TRAIT_RUNNER) RUNNER_TRAIT[TRAIT_RUNNER[k]] = k;
@@ -113,6 +131,18 @@ window.G = window.G || {};
     labyrinth_gate: { charge: 20, duration: 4, size: 200, push: 160 },
     open_the_lid: { charge: 16 },
     song_of_stillness: { charge: 20, sec: 3, vuln: 0.30 },
+    // GODS §1.5
+    wrath_of_olympus: { charge: 22, duration: 5, strikes: 14, every: 0.35, damage: 70, radius: 70, stun: 0.5, bossEvery: 3, maxAlive: 3 },
+    earthshaker_flood: { charge: 22, rings: 3, ringGap: 0.3, radius: 360, ringSpeed: 720, damage: 45, stun: 0.6, floodSec: 4, floodSlow: 0.5, floodDps: 12 },
+    gates_of_hades: { charge: 20, ahead: 220, radius: 140, duration: 4, pull: 140, dps: 30, tick: 0.5, executeBelow: 0.15 },
+    owl_strategy: { charge: 20, duration: 5, radius: 260, damageBonus: 0.25, owls: 6, owlDamage: 30 },
+    bloodlust: { charge: 18, duration: 6, damageBonus: 0.5, fireRateBonus: 0.3, healPerKill: 2, roarDamage: 40, roarRadius: 200, knock: 160 },
+    noonday_sun: { charge: 22, stun: 2, burnDps: 12, burnSec: 4, bossDamage: 60 },
+    wrath_of_achilles: { charge: 20, duration: 5, damageTakenMult: 0.2, damageBonus: 0.4, shockDamage: 60, shockRadius: 220 },
+    winged_sprint: { charge: 12, duration: 4, moveMult: 1.8, invuln: 1, damage: 40, knock: 200, hitEvery: 0.5 },
+    moonfall: { charge: 20, arrows: 24, duration: 2, damage: 25, markBonus: 0.2, markSec: 5 },
+    gorgons_gaze: { charge: 22, angle: 90, range: 600, petrify: 3, damage: 50, bossDamage: 120, bossSlow: 0.4, bossSlowSec: 3 },
+    gorgon_shriek: { charge: 22, petrify: 2, vuln: 0.3, shatterDamage: 20, shatterRadius: 60 },
   };
   const LID = {
     plague_storm: { name: 'Plague Storm', damage: 60 },
@@ -299,6 +329,23 @@ window.G = window.G || {};
   }
   function isElite(e) { return !!(e && (e.elite || e.isElite || e.kind === 'elite' || e.touched)); }
   function isRegular(e) { return !!e && !e.isBoss && !isElite(e); }
+  /** GODS §4.5: the heart runner (the Teumessian Fox) is never charmed, pigged, petrified, stunned, rooted, pulled or executed. */
+  function isHeartRunner(e) {
+    if (!e) return false;
+    if (e.heartRunner || (e.def && e.def.heartRunner)) return true;
+    const d = e.id && DATA().ENEMIES && DATA().ENEMIES[e.id];
+    return !!(d && d.heartRunner);
+  }
+  const CONTROL_KINDS = ['charm', 'pig', 'petrify', 'stun', 'root'];
+  /** A status object without the control kinds when the target is the heart runner (null if nothing is left). */
+  function safeStatus(e, st) {
+    if (!st || typeof st !== 'object' || !isHeartRunner(e)) return st;
+    let out = null;
+    for (const k in st) if (CONTROL_KINDS.indexOf(k) < 0) { if (!out) out = {}; out[k] = st[k]; }
+    return out;
+  }
+  /** GODS §1.5 elite rule: elites get half of any petrify / stun (bosses: core's applyStatus boss handling). */
+  function ctlSec(e, sec) { return isElite(e) && !e.isBoss ? sec * 0.5 : sec; }
   function enemiesOf(world) { const L = world && world.enemies; return Array.isArray(L) ? L : EMPTY; }
   function eR(e) { return num(e.radius, 12); }
   function inCircle(world, x, y, r) {
@@ -357,16 +404,32 @@ window.G = window.G || {};
     for (let i = 0; i < arr.length && out.length < n; i++) out.push(arr[i].e);
     return out;
   }
+  // FIX round: 'nearest' aims count the heart runner (in reach) as FOX_AIM_BIAS of its squared distance, so a runner's auto-aimed
+  // shots go for the fox over a nearer crowd (single-target kits such as Medusa's and Athena's could not reach it before)
+  const FOX_AIM_BIAS = 0.3;
   function nearest(world, x, y, range, skip) {
     const L = enemiesOf(world);
-    let best = null, bd = range * range;
+    const r2 = range * range;
+    let best = null, bd = r2;
     for (let i = 0; i < L.length; i++) {
       const e = L[i];
       if (!hittable(e) || (skip && skip.has(e))) continue;
-      const dx = e.x - x, dy = e.y - y, d2 = dx * dx + dy * dy;
+      const dx = e.x - x, dy = e.y - y;
+      let d2 = dx * dx + dy * dy;
+      if (d2 > r2) continue;
+      if (e.heartRunner) d2 *= FOX_AIM_BIAS;
       if (d2 <= bd) { bd = d2; best = e; }
     }
     return best;
+  }
+  /** FIX round: a control-only ULTIMATE (stone, stun) still nicks the fox once: one capped hit per fox on screen. */
+  function foxUltHit(hs, world) {
+    const L = enemiesOf(world), w = viewW(world);
+    for (let i = 0; i < L.length; i++) {
+      const e = L[i];
+      if (!isHeartRunner(e) || !hittable(e) || e.x < -10 || e.x > w + 10) continue;
+      hitE(hs, e, Math.max(1, num(e.maxHp, 100)), { crit: false });
+    }
   }
   function sideNearest(world, x, y, range, dir) {
     const L = enemiesOf(world);
@@ -539,6 +602,8 @@ window.G = window.G || {};
   }
   function applyStatus(W, e, st, source) {
     if (!W || !alive(e)) return;
+    st = safeStatus(e, st);
+    if (!st) return;
     if (typeof W.applyStatus === 'function') { W.applyStatus(e, st, { source }); return; }
     if (typeof W.damage === 'function') W.damage(e, 0, { status: st, source, noNumber: true, crit: false, statusOnly: true });
   }
@@ -558,7 +623,7 @@ window.G = window.G || {};
     if (dbg && typeof dbg.addCoins === 'function') dbg.addCoins(n);
   }
   function pigEnemy(W, e, source, opts) {
-    if (!W || !hittable(e) || !isRegular(e) || e.prop || e.isProp) return false;
+    if (!W || !hittable(e) || !isRegular(e) || e.prop || e.isProp || isHeartRunner(e)) return false;
     const o = Object.assign({ source }, opts || {});
     if (traitOn(W, 'enchantress')) o.coinBonus = num(DATA().TRAITS && DATA().TRAITS.enchantress && DATA().TRAITS.enchantress.coinBonus, 0.25);
     fxAdd(W, 'pig_pop', e.x, e.y - 10, { life: 0.5, r: 40 });
@@ -682,6 +747,12 @@ window.G = window.G || {};
     if (!W || typeof W.damage !== 'function') return false;
     const opts = { source: hs.id, crit: null };
     if (o) for (const k in o) if (o[k] !== undefined && k !== 'critAdd') opts[k] = o[k];
+    if (isHeartRunner(e)) {
+      // GODS §4.5: no control, pull or execute on the heart runner (core also refuses them; belt and braces)
+      if (opts.status) { opts.status = safeStatus(e, opts.status); if (!opts.status) delete opts.status; }
+      if (opts.pull) { delete opts.pull; delete opts.knock; }
+      if (opts.execute) return false;
+    }
     // typed damage (poison clouds, flame auras) is damage over time to core.js: `dot` (no crit roll, no rise for
     // the Restless Dead killed by burn or poison, DOT-coloured numbers)
     if ((opts.type === 'burn' || opts.type === 'poison') && opts.dot === undefined) { opts.dot = opts.type; opts.crit = false; }
@@ -2156,7 +2227,7 @@ window.G = window.G || {};
       for (const e of p.chain) {
         if (!hittable(e)) continue;
         let knock;
-        if (p.pull > 0 && !p.pulled && k > 1) {
+        if (p.pull > 0 && !p.pulled && k > 1 && !isHeartRunner(e)) {
           const dx = cx - e.x, dy = cy - e.y, d = Math.hypot(dx, dy);
           if (d > 1) knock = { x: (dx / d) * Math.min(p.pull, d), y: (dy / d) * Math.min(p.pull, d) };
         }
@@ -2718,6 +2789,821 @@ window.G = window.G || {};
     reset() { /* spirits re-sync on the next update */ },
   };
 
+  /* ================================================================== */
+  /* OLYMPIANS AND HEROES (GODS §1.4): slots A and B of the 11 gacha-only */
+  /* runners, built from the helpers above. Projectile / ally kinds come  */
+  /* from the data's art hints (`projectile`, `effect`, `ally`).          */
+  /* ================================================================== */
+  function hintOf(c, key, dflt) {
+    const wd = DATA().WEAPONS && DATA().WEAPONS[c.base];
+    return (wd && typeof wd[key] === 'string' && wd[key]) || dflt;
+  }
+  function fanA(i, n, gap) { return n > 1 ? (i - (n - 1) / 2) * gap : 0; }
+  /** The gap between neighbouring shots of a fan whose `spread` is the whole fan at L1's count (GODS "a fan of 3 (14°)"). */
+  function fanGap(c, dflt) {
+    const n1 = Math.max(2, l1Size(c.base, 'count') || 2);
+    return (num(c.S.spread, dflt) / (n1 - 1)) * DEG;
+  }
+  /** Lanes, busiest first (ties: nearest the runner). */
+  function laneOrder(world, o) {
+    const lanes = laneYs(world);
+    const half = laneHalf(world);
+    const counts = lanes.map(() => 0);
+    const L = enemiesOf(world);
+    const w = viewW(world);
+    for (let i = 0; i < L.length; i++) {
+      const e = L[i];
+      if (!hittable(e) || e.x < -20 || e.x > w + 20) continue;
+      for (let k = 0; k < lanes.length; k++) if (Math.abs(e.y - lanes[k]) <= half) { counts[k]++; break; }
+    }
+    return lanes.map((y, k) => ({ y, n: counts[k], d: Math.abs(y - o.y) })).sort((a, b) => (b.n - a.n) || (a.d - b.d));
+  }
+  /** Enemies touching the segment (x1,y1)-(x2,y2) of half-width `half`. */
+  function inSeg(world, x1, y1, x2, y2, half) {
+    const out = [];
+    const L = enemiesOf(world);
+    for (let i = 0; i < L.length; i++) {
+      const e = L[i];
+      if (!hittable(e)) continue;
+      const rr = half + eR(e);
+      if (segDist2(e.x, e.y, x1, y1, x2, y2) <= rr * rr) out.push(e);
+    }
+    return out;
+  }
+  /** Petrify for a regular or elite (elites half); never a boss or the heart runner. */
+  function petrifySt(e, sec) {
+    if (!e || e.isBoss || isHeartRunner(e) || !(sec > 0)) return null;
+    return { petrify: { sec: ctlSec(e, sec) } };
+  }
+  function stunSt(e, sec) {
+    if (!e || isHeartRunner(e) || !(sec > 0)) return null;
+    return { stun: { sec: ctlSec(e, sec) } };
+  }
+  function mergeSt(a, b) {
+    if (!a) return b || undefined;
+    if (!b) return a;
+    return Object.assign({}, a, b);
+  }
+  /** A body that runs the road left to right from behind the chariot (the Ghost Bull's shape). */
+  function sweepShot(c, o) {
+    const w = viewW(c.world);
+    const p = proj(c, {
+      kind: o.kind, x: -60, y: o.y, vx: o.speed, radius: o.r, damage: o.damage, pierce: Infinity, hitCooldown: BIG,
+      life: (w + 140) / o.speed, knock: o.knock > 0 ? { x: o.knock, y: 0 } : 0, status: o.status || null,
+      angle: 0, phase: 'charge', width: o.r * 2, scale: o.scale || 1,
+      onHit: o.onHit ? function (pp, e, w2) { shotHitCommon(pp, e, w2); o.onHit(pp, e, w2); } : shotHitCommon,
+      update: (pp) => { pp.angle = 0; },
+    });
+    if (p) p.hs = hsrc(c);
+    return p;
+  }
+  /** An instant cone of hits toward the nearest enemy in reach (Bident, Sword of Ares). Returns the enemies hit or null. */
+  function coneStrike(c, def) {
+    const { S: Sx, o, world } = c;
+    const len = num(Sx.range, num(Sx.area, def.len)) * c.am;
+    const t = nearest(world, o.x, o.y, len + 12);
+    if (!t) return null;
+    const ang = Math.atan2(t.y - o.y, t.x - o.x);
+    const half = (num(Sx.spread, def.spread) / 2) * DEG;
+    const hs = hsrc(c);
+    const ca = num(Sx.critAdd, 0);
+    const dmg = num(Sx.damage, def.damage) * (def.mult || 1);
+    const list = inCone(world, o.x, o.y, ang, half, len);
+    for (const e of list) hitE(hs, e, dmg, { critAdd: ca > 0 ? ca : undefined });
+    fxAdd(world, def.fx, o.x, o.y - 10, { angle: ang, spread: half * 2, r: len, life: 0.22, color: def.color });
+    csfx(c, 'fire_' + c.kind);
+    return list;
+  }
+
+  /* --- Zeus ------------------------------------------------------------ */
+  SPEC.thunderbolt_cast = {
+    fire(c) {
+      const { S: Sx, P, o, w, world } = c;
+      const range = num(Sx.range, 600);
+      const t = nearest(world, o.x, o.y, range);
+      if (!t) return false;
+      const sp = num(Sx.speed, 1400) * c.ps;
+      const n = Math.max(1, num(Sx.count, 1) + c.ca);
+      const base = aimAt(o, t, 16, sp);
+      const hs = hsrc(c);
+      const arcN = Math.max(0, Math.round(num(Sx.arcCount, 1)));
+      const arcD = num(Sx.arcDamage, 8), arcR = num(Sx.arcRange, 90) * c.am;
+      const onHit = arcN > 0 ? (pp, e, w2) => {
+        if (quiet(w2, pp)) return;
+        // each hit arcs to arcCount more enemies within arcRange: instant hits, no new projectile (GODS §1.4)
+        const skip = pp.arced || (pp.arced = new Set());
+        skip.add(e);
+        for (const nx of nearestN(w2, e.x, e.y, arcR, arcN, skip)) {
+          skip.add(nx);
+          if (hitE(hs, nx, arcD, {})) fxAdd(w2, 'lightning', e.x, e.y - 10, { x2: nx.x, y2: nx.y - 10, life: 0.16, color: '#9FE3FF' });
+        }
+      } : null;
+      for (let i = 0; i < n; i++) {
+        shot(c, {
+          kind: hintOf(c, 'projectile', 'bolt'), x: o.x, y: o.y - 16, ang: base + fanA(i, n, 8 * DEG), speed: sp,
+          radius: num(Sx.radius, 7), damage: num(Sx.damage, 20), pierce: num(Sx.pierce, 1) + c.pa, life: range / sp + 0.05,
+          critAdd: num(Sx.critAdd, 0), onHit,
+        });
+      }
+      if (c.ev) {
+        // King of the Sky: every strikeEvery-th bolt also calls a sky strike on its target
+        w.mem.bolts = num(w.mem.bolts, 0) + 1;
+        if (w.mem.bolts % Math.max(1, Math.round(num(P.strikeEvery, 4))) === 0) {
+          const r = num(P.strikeR, 70) * c.am;
+          const dmg = num(Sx.damage, 20) * num(P.strikeMult, 3);
+          let lx = t.x, ly = t.y;
+          enqueue(c, 0.12, (w2) => {
+            if (alive(t)) { lx = t.x; ly = t.y; }
+            burstAt(hs, w2, lx, ly, r, dmg, { fx: 'lightning_strike', fxLife: 0.35 });
+            csfx(c, 'fire_' + c.kind, { pitch: 0.6 });
+          });
+        }
+      }
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  SPEC.chain_lightning = {
+    fire(c) {
+      const { S: Sx, o, world } = c;
+      const first = nearest(world, o.x, o.y, 560);
+      if (!first) return false;
+      const jumps = Math.max(0, Math.round(num(Sx.jumps, num(Sx.bounces, 4)))) + c.pa;
+      const hop = num(Sx.jumpRange, num(Sx.bounceRange, 220)) * c.am;
+      const fall = clamp(num(Sx.falloff, 0.9), 0, 1);
+      const stun = num(Sx.stun, 0) * c.dm;
+      const hs = hsrc(c);
+      const used = new Set();
+      let prev = { x: o.x, y: o.y - 30 }, cur = first, dmg = num(Sx.damage, 30), k = 0;
+      const step = (w2) => {
+        if (!cur || !hittable(cur)) return;
+        used.add(cur);
+        const st = k === 0 && stun > 0 ? stunSt(cur, stun) : null;
+        hitE(hs, cur, dmg, { status: st || undefined });
+        fxAdd(w2, 'lightning', prev.x, prev.y, { x2: cur.x, y2: cur.y - 10, life: 0.34, color: '#9FE3FF', thick: 1.8 });
+        k++;
+        if (k > jumps) return;
+        prev = { x: cur.x, y: cur.y - 10 };
+        cur = nearest(w2, cur.x, cur.y, hop, used);
+        dmg *= fall;
+        if (cur) enqueue(c, 0.06, step);
+      };
+      step(world);
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  /* --- Poseidon -------------------------------------------------------- */
+  SPEC.trident_throw = {
+    fire(c) {
+      const { S: Sx, P, o, world } = c;
+      const range = num(Sx.range, 340);
+      const t = nearest(world, o.x, o.y, 560);
+      const sp = num(Sx.speed, 900) * c.ps;
+      const ang = t ? aimAt(o, t, 12, sp) : 0;
+      const n = Math.max(1, num(Sx.count, 1) + c.ca);
+      const gap = num(Sx.spread, 10) * DEG;
+      const slow = num(Sx.slow, 0);
+      const st = slow > 0 ? { slow: stSlow(slow, num(Sx.slowSec, 1) * c.dm) } : null;
+      const r = num(Sx.radius, 10) * c.am;
+      for (let i = 0; i < n; i++) {
+        const p = boomerang(c, {
+          kind: hintOf(c, 'projectile', 'trident'), x: o.x, y: o.y - 12, ang: ang + fanA(i, n, gap), speed: sp, range,
+          radius: r, damage: num(Sx.damage, 22), tick: num(Sx.tick, 0.4), status: st, scale: r / (l1Size(c.base, 'radius') || 10),
+        });
+        if (!p) continue;
+        p.spin = 0; p.fixedAngle = false;   // the trident points where it flies
+        if (c.ev) {
+          // Lord of the Deep: a water trail (small slowing, damaging pools every 70 u of flight)
+          const u0 = p.update;
+          const tr = { r: 26 * c.am, dps: num(P.trailDps, 6), life: num(P.trailSec, 1.5) * c.dm, slow: num(P.trailSlow, 0.3) };
+          p.trD = 0;
+          p.update = function (pp, dt, w2) {
+            u0(pp, dt, w2);
+            pp.angle = Math.atan2(pp.vy, pp.vx);
+            pp.trD += Math.hypot(pp.vx, pp.vy) * dt;
+            if (pp.trD >= 70 && pp.life > 0 && !quiet(w2, pp)) {
+              pp.trD = 0;
+              zone(c, { kind: pp.kind + '_trail', x: pp.x, y: pp.y + 6, r: tr.r, dps: tr.dps, tick: 0.5, life: tr.life, slow: tr.slow, type: undefined });
+            }
+          };
+        } else {
+          const u0 = p.update;
+          p.update = function (pp, dt, w2) { u0(pp, dt, w2); pp.angle = Math.atan2(pp.vy, pp.vx); };
+        }
+      }
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  SPEC.tidal_wave = {
+    fire(c) {
+      const { S: Sx, o, world } = c;
+      const order = laneOrder(world, o);
+      if (!order.length || order[0].n === 0) return false;
+      const n = Math.max(1, num(Sx.count, 1) + c.ca);
+      const wid = num(Sx.width, 140) * c.am;
+      const sp = num(Sx.speed, 700) * c.ps;
+      const st = { slow: stSlow(num(Sx.slow, 0.3), num(Sx.slowSec, 1.5) * c.dm) };
+      for (let i = 0; i < n; i++) {
+        const y = i < order.length ? order[i].y : clamp(o.y + (i % 2 ? 35 : -35), roadTop(world) + 20, roadBottom(world) - 20);
+        sweepShot(c, {
+          kind: hintOf(c, 'effect', 'wave_sweep'), y, speed: sp, r: wid / 2, damage: num(Sx.damage, 34),
+          knock: num(Sx.knock, 160) * c.km, status: st, scale: wid / (l1Size(c.base, 'width') || 140),
+        });
+      }
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  /* --- Hades ----------------------------------------------------------- */
+  SPEC.bident_strike = {
+    fire(c) {
+      const { S: Sx, P, world } = c;
+      const list = coneStrike(c, { len: 150, spread: 40, damage: 24, fx: 'sweep', color: '#FF8A3D' });
+      if (!list) return false;
+      if (c.ev && list.length) {
+        // Twin-Forked Doom: every enemy it kills rises as a shade that bites the nearest enemy once
+        const hs = hsrc(c);
+        const bite = num(Sx.damage, 24) * num(P.shadeBite, 1);
+        let rose = 0;
+        for (const e of list) {
+          watchKill(world, e, 0.15, (ee, w2) => {
+            if (rose >= 6 || ee.escaped || ee.pig) return;
+            rose++;
+            const x = ee.x, y = ee.y;
+            fxAdd(w2, 'shade_rise', x, y, { r: 18, life: 0.4 });
+            defer(w2, 0.25, (w3) => {
+              const t = nearest(w3, x, y, 180);
+              if (t && hitE(hs, t, bite, {})) fxAdd(w3, 'bite', t.x, t.y - 8, { r: 14, life: 0.2, color: '#9AA7B8' });
+            });
+          });
+        }
+      }
+      return true;
+    },
+  };
+
+  SPEC.soul_reap = {
+    fire(c) {
+      const { S: Sx, o, world } = c;
+      const n = Math.max(1, num(Sx.count, 3) + c.ca);
+      const targets = nearestN(world, o.x, o.y, 600, n);
+      if (!targets.length) return false;
+      const sp = num(Sx.speed, 520) * c.ps;
+      const heal = c.shade || c.borrowed ? 0 : num(Sx.healPerKill, 0);
+      const gap = fanGap(c, 30);
+      const onHit = heal > 0 ? (pp, e, w2) => { if (isDead(e) && !e.escaped) healRunner(w2, heal); } : null;
+      for (let i = 0; i < n; i++) {
+        const t = targets[i % targets.length];
+        shot(c, {
+          kind: hintOf(c, 'projectile', 'soul'), x: o.x, y: o.y - 20, ang: aimAt(o, t, 20, sp) + fanA(i, n, gap), speed: sp,
+          radius: num(Sx.radius, 7), damage: num(Sx.damage, 18), pierce: num(Sx.pierce, 0) + c.pa, life: 2.4,
+          turn: num(Sx.homing, 6), target: t, hitCooldown: 0.5, onHit,
+        });
+      }
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  /* --- Athena ---------------------------------------------------------- */
+  function owlSplit(pp, e, w2) {
+    if (pp.didSplit || !pp.cRef || quiet(w2, pp)) return;
+    pp.didSplit = true;
+    const c = pp.cRef;
+    const a = Math.atan2(pp.vy, pp.vx);
+    const k = Math.max(1, pp.splitN);
+    const sp = Math.hypot(pp.vx, pp.vy) || 900;
+    for (let j = 0; j < k; j++) {
+      const aa = a + fanA(j, k, 20 * DEG);
+      const off = eR(e) + 10;
+      shot(c, {
+        kind: pp.kind + '_split', x: e.x + Math.cos(aa) * off, y: e.y + Math.sin(aa) * off, ang: aa, speed: sp,
+        radius: pp.radius, damage: pp.damage, pierce: 0, life: 0.35,
+      });
+    }
+  }
+  SPEC.owl_spear = {
+    fire(c) {
+      const { S: Sx, P, o, w, world } = c;
+      const range = num(Sx.range, 420);
+      const t = nearest(world, o.x, o.y, range + 40);
+      if (!t) return false;
+      const sp = num(Sx.speed, 1100) * c.ps;
+      const n = Math.max(1, num(Sx.count, 1) + c.ca);
+      const base = aimAt(o, t, 14, sp);
+      let split = false;
+      if (c.ev) {
+        w.mem.spears = num(w.mem.spears, 0) + 1;
+        split = w.mem.spears % Math.max(1, Math.round(num(P.splitEvery, 5))) === 0;
+      }
+      for (let i = 0; i < n; i++) {
+        const p = shot(c, {
+          kind: hintOf(c, 'projectile', 'owl_spear'), x: o.x, y: o.y - 14, ang: base + fanA(i, n, num(Sx.spread, 8) * DEG), speed: sp,
+          radius: num(Sx.radius, 6), damage: num(Sx.damage, 16), pierce: num(Sx.pierce, 2) + c.pa, life: range / sp + 0.05,
+          onHit: split ? owlSplit : null,
+        });
+        if (p && split) { p.splitN = Math.max(1, Math.round(num(P.splitCount, 3))); p.cRef = c; p.scale = 1.25; }
+      }
+      csfx(c, 'fire_' + c.kind, split ? { pitch: 1.3 } : undefined);
+      return true;
+    },
+  };
+
+  SPEC.aegis_bash = {
+    fire(c) {
+      const { S: Sx, o, world } = c;
+      const r = num(Sx.area, 120) * c.am;
+      if (!nearest(world, o.x, o.y, r + 60)) return false;
+      const sec = num(Sx.petrify, 0.8) * c.dm;
+      const hs = hsrc(c);
+      pulse(c, {
+        r, speed: num(Sx.speed, 600), damage: num(Sx.damage, 28), knock: num(Sx.knock, 220) * c.km,
+        scale: r / (l1Size(c.base, 'area') || 120),
+        // regular enemies only turn to stone (elites, bosses and the heart runner do not)
+        onEach: (e, p, w2) => { if (isRegular(e) && !isHeartRunner(e)) applyStatus(hs.W || w2, e, petrifySt(e, sec), hs.id); },
+      });
+      fxAdd(world, hintOf(c, 'effect', 'aegis'), o.x, o.y - 20, { r: 26, life: 0.3, color: '#C9A24A' });
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  /* --- Ares ------------------------------------------------------------ */
+  SPEC.ares_sword = {
+    fire(c) {
+      const { S: Sx, P, w, world } = c;
+      let mult = 1;
+      if (c.ev) {
+        // Sword of War: kills within stackSec of each other stack +stackPct damage (max stackMax)
+        const m = w.mem;
+        if (nowT(world) - num(m.lastKill, -BIG) > num(P.stackSec, 2)) m.stacks = 0;
+        mult = 1 + num(P.stackPct, 0.05) * clamp(num(m.stacks, 0), 0, num(P.stackMax, 6));
+      }
+      const list = coneStrike(c, { len: 130, spread: 100, damage: 22, fx: 'cleave', color: '#FFB08A', mult });
+      if (!list) return false;
+      if (c.ev) {
+        const m = w.mem;
+        for (const e of list) {
+          watchKill(world, e, 0.15, (ee, w2) => {
+            if (ee.escaped) return;
+            const t = nowT(w2);
+            m.stacks = t - num(m.lastKill, -BIG) <= num(P.stackSec, 2) ? Math.min(num(P.stackMax, 6), num(m.stacks, 0) + 1) : 1;
+            m.lastKill = t;
+          });
+        }
+      }
+      return true;
+    },
+  };
+
+  function houndUpdate(a, dt, world) {
+    a.age += dt;
+    a.animT += dt;
+    if (a.life <= dt * 1.5) { fxAdd(world, 'smoke', a.x, a.y, { r: 16, life: 0.35 }); a.life = 0; return; }
+    let t = a.target;
+    if (!hittable(t) || (a.rt = num(a.rt, 0) - dt) <= 0) { t = a.target = nearest(world, a.x, a.y, 720); a.rt = 0.3; }
+    const top = roadTop(world) + 6, bot = roadBottom(world) - 4;
+    if (!t) {
+      const h = a.home || runnerOf(world);
+      const dx = h.x + 60 - a.x, dy = h.y + (a.slotY || 0) - a.y, d = Math.hypot(dx, dy);
+      if (d > 8) { const st = Math.min(d, a.spd * 0.6 * dt); a.x += (dx / d) * st; a.y += (dy / d) * st; a.facing = dx >= 0 ? 1 : -1; }
+      return;
+    }
+    const dx = t.x - a.x, dy = t.y - a.y, d = Math.hypot(dx, dy) || 1;
+    const reach = eR(t) + a.radius + 4;
+    if (d > reach) {
+      const st = Math.min(d - reach, a.spd * dt);
+      a.x += (dx / d) * st; a.y += (dy / d) * st;
+      if (a.anim !== 'attack' || a.animT > 0.25) a.anim = 'run';
+    }
+    a.facing = dx >= 0 ? 1 : -1;
+    a.cdT -= dt;
+    if (d <= reach + 2 && a.cdT <= 0 && !quiet(world, a)) {
+      a.cdT = a.strikeCd;
+      a.anim = 'attack'; a.animT = 0;
+      // a hound's first bite stuns (not bosses; elites half; never the heart runner)
+      const st = !a.bit && !t.isBoss ? stunSt(t, a.stun) : null;
+      a.bit = true;
+      hitE(a.hs, t, a.dmg, { status: st || undefined });
+      fxAdd(world, 'bite', t.x, t.y - 8, { r: 14, life: 0.2, color: '#C23B3B' });
+    }
+    a.y = clamp(a.y, top, bot);
+    a.x = clamp(a.x, -20, viewW(world) + 20);
+  }
+  SPEC.phobos_deimos = {
+    fire(c) {
+      const { S: Sx, o, w, world } = c;
+      if (!nearest(world, o.x, o.y, 640)) return false;
+      const m = w.mem;
+      m.hounds = (Array.isArray(m.hounds) ? m.hounds : []).filter(a => a && a.life > 0 && (nowT(world) - num(a.seenT, -BIG) <= 0.2 || a.age === 0));
+      let n = Math.max(1, num(Sx.count, 2) + c.ca);
+      if (c.shade) n = Math.max(0, shadeSummonMax() - m.hounds.length);
+      const life = num(Sx.duration, 4) * c.dm;
+      for (let i = 0; i < n; i++) {
+        const a = addAllyObj(world, {
+          kind: hintOf(c, 'ally', 'hound'), x: o.x + 10, y: clamp(o.y + (i % 2 ? 30 : -30), roadTop(world) + 8, roadBottom(world) - 6),
+          life, hp: Infinity, maxHp: Infinity, radius: num(Sx.radius, 12), untargetable: true, team: 'ally', evolved: c.ev, level: c.level,
+          handlesContact: true, facing: 1, anim: 'run', animT: 0, draw: 'hound', name: i % 2 ? 'Deimos' : 'Phobos', update: houndUpdate,
+        });
+        if (!a) continue;
+        a.dmg = num(Sx.damage, 26); a.strikeCd = Math.max(0.2, num(Sx.strikeCd, 4) * c.cm); a.spd = num(Sx.speed, 320);
+        a.stun = num(Sx.stun, 1) * c.dm; a.bit = false; a.cdT = 0; a.age = 0; a.slotY = i % 2 ? 30 : -30;
+        a.hs = hsrc(c, { tempo: false, ally: true }); a.home = w.origin || null;
+        m.hounds.push(a);
+      }
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  /* --- Apollo ---------------------------------------------------------- */
+  SPEC.sun_arrows = {
+    fire(c) {
+      const { S: Sx, P, o, w, world } = c;
+      const t = nearest(world, o.x, o.y, 560);
+      if (!t) return false;
+      const sp = num(Sx.speed, 1300) * c.ps;
+      const n = Math.max(1, num(Sx.count, 1) + c.ca);
+      const base = aimAt(o, t, 14, sp);
+      const burnSec = num(Sx.burnSec, 2) * c.dm;
+      const st = { burn: { dps: num(Sx.burnDps, 4), sec: burnSec } };
+      let onHit = null;
+      if (c.ev) {
+        // Sunlord's Volley: an enemy his arrows set burning takes +burnBonus from his next arrows while it burns
+        const m = w.mem;
+        if (!(m.burnT instanceof WeakMap)) m.burnT = new WeakMap();
+        const bonus = num(P.burnBonus, 0.25);
+        onHit = (pp, e, w2) => {
+          const t0 = m.burnT.get(e);
+          if (t0 !== undefined && nowT(w2) - t0 <= burnSec) topUp(pp, e, w2, bonus, false);
+          m.burnT.set(e, nowT(w2));
+        };
+      }
+      for (let i = 0; i < n; i++) {
+        shot(c, {
+          kind: hintOf(c, 'projectile', 'sun_arrow'), x: o.x, y: o.y - 14, ang: base + fanA(i, n, num(Sx.spread, 8) * DEG), speed: sp,
+          radius: num(Sx.radius, 5), damage: num(Sx.damage, 12), pierce: num(Sx.pierce, 1) + c.pa, life: 0.62, status: st, onHit,
+        });
+      }
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  function plagueZoneUpdate(p, dt, world) {
+    p.age += dt;
+    p.t01 = Math.min(1, p.age / p.dur);
+    if (p.age >= p.dur) { p.life = 0; return; }
+    if (quiet(world, p)) return;
+    p.tk += dt;
+    if (p.tk < 0.25) return;
+    p.tk = 0;
+    // the cloud poisons each enemy that wanders in once (its landing already poisoned the ones under it)
+    for (const e of inCircle(world, p.x, p.y, p.r)) {
+      if (p.seen.has(e)) continue;
+      p.seen.add(e);
+      applyStatus(p.hs.W || world, e, p.pst, p.hs.id);
+      trackPoison(p.hs.W || world, e, num(p.pst.poison.sec, 3));
+    }
+  }
+  SPEC.plague_volley = {
+    fire(c) {
+      const { S: Sx, o, world } = c;
+      const n = Math.max(1, num(Sx.count, 1) + c.ca);
+      const cells = densestCells(world, o.x, o.y, 520, n);
+      if (!cells.length || !cells[0].n) return false;
+      const r = num(Sx.area, 80) * c.am;
+      const pst = { poison: { dps: num(Sx.poisonDps, 10), sec: num(Sx.poisonSec, 3) * c.dm } };
+      const dur = num(Sx.duration, 3) * c.dm;
+      const hs = hsrc(c);
+      for (let i = 0; i < n; i++) {
+        const cell = cells[i % cells.length];
+        const tx = cell.x + (i >= cells.length ? (rnd(world) - 0.5) * 80 : 0), ty = cell.y;
+        lob(c, {
+          tx, ty, flight: num(Sx.flight, 0.6), kind: c.base + '_lob', spin: 6,
+          onLand: (p, w2) => {
+            const seen = new Set();
+            burstAt(hs, w2, tx, ty, r, num(Sx.damage, 10), { status: pst, fx: 'venom_cloud', fxLife: 0.4, color: '#B6E36B', onEach: (e) => seen.add(e) });
+            const z = carrier(c, { kind: c.base, x: tx, y: ty, radius: r, r, life: dur, maxLife: dur, phase: 'zone', update: plagueZoneUpdate });
+            if (z) { z.age = 0; z.dur = dur; z.seen = seen; z.pst = pst; z.hs = hs; z.tk = 0; z.scale = r / (l1Size(c.base, 'area') || 80); }
+            csfx(c, 'fire_' + c.kind, { pitch: 0.8 });
+          },
+        });
+      }
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  /* --- Achilles -------------------------------------------------------- */
+  SPEC.pelian_spear = {
+    fire(c) {
+      const { S: Sx, P, o, world } = c;
+      const len = num(Sx.length, 200) * c.am;
+      const wid = num(Sx.width, 40) * c.am;
+      const t = nearest(world, o.x, o.y, len + 20);
+      if (!t) return false;
+      const ang = Math.atan2(t.y - o.y, t.x - o.x);
+      const x2 = o.x + Math.cos(ang) * len, y2 = o.y + Math.sin(ang) * len;
+      const hs = hsrc(c);
+      const ca = num(Sx.critAdd, 0);
+      const dmg = num(Sx.damage, 26);
+      for (const e of inSeg(world, o.x, o.y, x2, y2, wid / 2)) hitE(hs, e, dmg, { critAdd: ca > 0 ? ca : undefined });
+      const dur = Math.max(0.08, num(Sx.duration, 0.15));
+      const p = carrier(c, {
+        kind: c.base, x: o.x, y: o.y, radius: len, len, width: wid, angle: ang, life: dur, maxLife: dur, phase: 'thrust', fixedAngle: true,
+        update: (pp, dt) => { pp.age = num(pp.age, 0) + dt; pp.t01 = Math.min(1, pp.age / dur); pp.vx = 0; pp.vy = 0; pp.angle = ang; },
+      });
+      if (p) p.scale = len / (l1Size(c.base, 'length') || 200);
+      if (c.ev) {
+        // Wrath of Peleus: the thrust ends in a shock ring
+        burstAt(hs, world, x2, y2, num(P.ringR, 80) * c.am, dmg * num(P.ringMult, 0.6), { fx: 'shockwave', fxLife: 0.3, knock: 60 * c.km });
+      }
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  SPEC.myrmidons = {
+    fire(c) {
+      const { S: Sx, o, w, world } = c;
+      if (!nearest(world, o.x, o.y, 640)) return false;
+      const m = w.mem;
+      const live = teethAlive(m, world).length;
+      let max = Math.max(1, num(Sx.maxAlive, 3) + c.ca);
+      if (c.shade) max = shadeSummonMax();
+      const want = Math.min(Math.max(1, num(Sx.count, 3) + c.ca), max - live);
+      if (want <= 0) return true;
+      const cc = Object.assign({}, c, { kind: hintOf(c, 'ally', 'myrmidon'), ev: false, P: {}, hs: null });
+      const life = num(Sx.duration, 5) * c.dm;
+      const top = roadTop(world) + 10, bot = roadBottom(world) - 6;
+      for (let i = 0; i < want; i++) {
+        const x = clamp(o.x + 50 + i * 14, 20, viewW(world) - 20);
+        const y = clamp(o.y + fanA(i, want, 40), top, bot);
+        const a = spawnWarrior(cc, x, y, { life, rise: 0.25 });
+        if (!a) continue;
+        a.draw = 'myrmidon';
+        a.slotY = fanA(i, want, 40);
+        m.warriors.push(a);
+      }
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+    reset(c) { teethAlive(c.w.mem, c.world); },
+  };
+
+  /* --- Hermes ---------------------------------------------------------- */
+  function cadRicochet(pp, e, w2) {
+    pp.hitSet.add(e);
+    if (!(pp.ricLeft > 0)) return;
+    const nx = nearest(w2, e.x, e.y, 260, pp.hitSet);
+    if (!nx) return;
+    pp.ricLeft--;
+    pp.target = nx;
+    const a = Math.atan2(nx.y - pp.y, nx.x - pp.x);
+    const sp = Math.hypot(pp.vx, pp.vy) || pp.spd;
+    pp.vx = Math.cos(a) * sp; pp.vy = Math.sin(a) * sp; pp.angle = a;
+    pp.life = Math.max(pp.life, 0.8);
+  }
+  SPEC.caduceus_bolt = {
+    fire(c) {
+      const { S: Sx, P, o, world } = c;
+      const t = nearest(world, o.x, o.y, 600);
+      if (!t) return false;
+      const sp = num(Sx.speed, 700) * c.ps * (c.ev ? num(P.speedMult, 1.5) : 1);
+      const n = Math.max(1, num(Sx.count, 2) + c.ca);
+      const ric = c.ev ? Math.max(0, Math.round(num(P.ricochet, 1))) : 0;
+      const gap = fanGap(c, 20);
+      const base = aimAt(o, t, 18, sp);
+      for (let i = 0; i < n; i++) {
+        const p = shot(c, {
+          kind: hintOf(c, 'projectile', 'caduceus'), x: o.x, y: o.y - 18, ang: base + fanA(i, n, gap), speed: sp,
+          radius: num(Sx.radius, 6), damage: num(Sx.damage, 7), pierce: num(Sx.pierce, 0) + c.pa + ric, life: 1.6,
+          turn: num(Sx.homing, 8), target: t, hitCooldown: 0.5, onHit: ric > 0 ? cadRicochet : null,
+        });
+        if (p) { p.ricLeft = ric; p.hitSet = new Set(); }
+      }
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  SPEC.stolen_cattle = {
+    fire(c) {
+      const { S: Sx, o, world } = c;
+      const order = laneOrder(world, o);
+      if (!order.length || order[0].n === 0) return false;
+      const n = Math.max(1, num(Sx.count, 4) + c.ca);
+      const r = (num(Sx.width, 60) / 2) * c.am;
+      const sp = num(Sx.speed, 760) * c.ps;
+      const kn = num(Sx.knock, 0) * c.km;
+      const gap = num(Sx.gap, 0.15);
+      const top = roadTop(world) + r * 0.6, bot = roadBottom(world) - r * 0.6;
+      for (let i = 0; i < n; i++) {
+        // staggered: the busiest lane first, then the others; a second round runs between the lanes
+        const lap = Math.floor(i / order.length);
+        const y = clamp(order[i % order.length].y + (lap ? (lap % 2 ? 1 : -1) * 22 : 0), top, bot);
+        const go = () => sweepShot(c, { kind: hintOf(c, 'effect', 'cattle'), y, speed: sp, r, damage: num(Sx.damage, 20), knock: kn });
+        if (i === 0) go(); else enqueue(c, gap * i, go);
+      }
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  /* --- Artemis --------------------------------------------------------- */
+  function moonArrows(pp, e, w2) {
+    // Moonlit Hunt: a marked enemy is also hit by markArrows homing arrows from the sky (at most 6 per volley)
+    if (!pp.cRef || pp.moon || !hasStatus(e, 'mark') || quiet(w2, pp)) return;
+    const v = pp.volley;
+    if (!v || v.n >= 6) return;
+    const c = pp.cRef;
+    for (let j = 0; j < pp.markArrows && v.n < 6; j++) {
+      v.n++;
+      const x = e.x - 50 + j * 100, y = e.y - 200;
+      shot(c, {
+        kind: pp.kind + '_moon', x, y, ang: Math.atan2(e.y - y, e.x - x), speed: 1000, radius: pp.radius, damage: pp.damage,
+        pierce: 0, life: 0.7, turn: 14, target: e, extra: { moon: true },
+      });
+    }
+  }
+  SPEC.silver_arrows = {
+    fire(c) {
+      const { S: Sx, P, o, world } = c;
+      const t = nearest(world, o.x, o.y, 560);
+      if (!t) return false;
+      const sp = num(Sx.speed, 1300) * c.ps;
+      const n = Math.max(1, num(Sx.count, 3) + c.ca);
+      const gap = fanGap(c, 14);
+      const base = aimAt(o, t, 14, sp);
+      const volley = { n: 0 };
+      for (let i = 0; i < n; i++) {
+        const p = shot(c, {
+          kind: hintOf(c, 'projectile', 'silver_arrow'), x: o.x, y: o.y - 14, ang: base + fanA(i, n, gap), speed: sp,
+          radius: num(Sx.radius, 5), damage: num(Sx.damage, 7), pierce: num(Sx.pierce, 1) + c.pa, life: 0.62,
+          onHit: c.ev ? moonArrows : null,
+        });
+        if (p && c.ev) { p.cRef = c; p.volley = volley; p.markArrows = Math.max(1, Math.round(num(P.markArrows, 2))); }
+      }
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  SPEC.hind_of_ceryneia = {
+    fire(c) {
+      const { S: Sx, o, world } = c;
+      const order = laneOrder(world, o);
+      if (!order.length || order[0].n === 0) return false;
+      const n = Math.max(1, num(Sx.count, 1) + c.ca);
+      const wid = num(Sx.width, 70) * c.am;
+      const st = addVuln({}, num(Sx.markBonus, 0.2), num(Sx.markSec, 3) * c.dm, 'mark');
+      for (let i = 0; i < n; i++) {
+        const y = i < order.length ? order[i].y : clamp(o.y + (i % 2 ? 35 : -35), roadTop(world) + 20, roadBottom(world) - 20);
+        sweepShot(c, {
+          kind: hintOf(c, 'effect', 'hind'), y, speed: num(Sx.speed, 820) * c.ps, r: wid / 2, damage: num(Sx.damage, 30), status: st,
+          scale: wid / (l1Size(c.base, 'width') || 70),
+        });
+      }
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  /* --- Perseus --------------------------------------------------------- */
+  SPEC.harpe_slash = {
+    fire(c) {
+      const { S: Sx, P, o, world } = c;
+      const range = num(Sx.range, 220);
+      const t = nearest(world, o.x, o.y, 560);
+      const sp = num(Sx.speed, 800) * c.ps;
+      const ang = t ? aimAt(o, t, 10, sp) : 0;
+      const n = Math.max(1, num(Sx.count, 1) + c.ca);
+      const gap = num(Sx.spread, 15) * DEG;
+      const r = num(Sx.radius, 16) * c.am;
+      const ca = num(Sx.critAdd, 0);
+      const twice = !!(c.ev && P.doubleReturn);
+      const throwOne = (x, y, a, second) => {
+        const p = boomerang(c, {
+          kind: hintOf(c, 'projectile', 'harpe'), x, y, ang: a, speed: sp, range, radius: r, damage: num(Sx.damage, 14),
+          tick: num(Sx.tick, 0.3), spin: 16, scale: r / (l1Size(c.base, 'radius') || 16),
+          // Sickle of Kronos: once back, the harpe flies the same line again (every enemy it hit is cut twice more)
+          onReturn: twice && !second ? (pp, w2, h) => throwOne(h.x, h.y - 10, a, true) : null,
+        });
+        if (p) p.wCritAdd = ca;
+        return p;
+      };
+      for (let i = 0; i < n; i++) throwOne(o.x, o.y - 10, ang + fanA(i, n, gap), false);
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  SPEC.mirror_shield = {
+    fire(c) {
+      const { S: Sx, o, w, world } = c;
+      // held until there is something to turn back or to hit
+      if (!nearest(world, o.x, o.y, 560) && !shotsNear(world, o.x, o.y, 420).length) return false;
+      const sec = num(Sx.duration, 2) * c.dm;
+      // core turns enemy shots that touch the runner back while reflectT > 0 (GODS §8 G6); a Shade only flashes
+      const r0 = world.runner;
+      if (r0 && !c.shade && !c.borrowed) {
+        r0.reflectT = Math.max(num(r0.reflectT, 0), sec);
+        r0.reflectMult = num(Sx.reflectMult, 1.5);
+        w.mem.reflSeen = r0.reflectT;
+      }
+      fxAdd(world, 'shield', o.x, o.y - 24, { r: 36, life: sec, follow: c.shade ? undefined : runnerOf(world), color: '#DDE6EE', mirror: true });
+      const r = num(Sx.area, 110) * c.am;
+      const hs = hsrc(c);
+      enqueue(c, sec, (w2) => {
+        const h = w.origin || runnerOf(w2);
+        burstAt(hs, w2, h.x, h.y, r, num(Sx.damage, 20), { fx: 'shockwave', fxLife: 0.35, knock: 80 * c.km, color: '#DDE6EE' });
+        csfx(c, 'fire_' + c.kind, { pitch: 1.3 });
+      });
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+    update(c, dt) {
+      // core counts reflectT down; when nothing else does (a stub world), it runs down here, never twice
+      const r0 = c.world.runner;
+      const m = c.w.mem;
+      if (!r0 || c.shade) return;
+      if (r0.reflectT > 0 && r0.reflectT === m.reflSeen) r0.reflectT = Math.max(0, r0.reflectT - dt);
+      m.reflSeen = r0.reflectT;
+    },
+  };
+
+  /* --- Medusa ---------------------------------------------------------- */
+  SPEC.serpent_spit = {
+    fire(c) {
+      const { S: Sx, P, o, w, world } = c;
+      const t = nearest(world, o.x, o.y, 560);
+      if (!t) return false;
+      const sp = num(Sx.speed, 900) * c.ps;
+      const n = Math.max(1, num(Sx.count, 3) + c.ca);
+      const gap = fanGap(c, 18);
+      const base = aimAt(o, t, 18, sp);
+      const psec = num(Sx.poisonSec, 3) * c.dm;
+      const st = { poison: { dps: num(Sx.poisonDps, 2), sec: psec } };
+      let onHit = null;
+      if (c.ev) {
+        // Gorgon's Venom: a poisoned enemy that dies bursts into a small poison cloud (at most 8 at once, never stacked)
+        const m = w.mem;
+        const cr = num(P.cloudR, 40) * c.am;
+        onHit = (pp, e, w2) => {
+          const go = (ee, w3) => {
+            if (ee.escaped || ee.pig || ee.dead === 'pig') return;
+            m.clouds = (Array.isArray(m.clouds) ? m.clouds : []).filter(q => liveRef(q, w3));
+            if (m.clouds.length >= 8 || m.clouds.some(q => Math.hypot(q.x - ee.x, q.y - ee.y) < cr * 0.8)) return;
+            const q = zone(c, { kind: pp.kind + '_cloud', x: ee.x, y: ee.y, r: cr, dps: num(P.cloudDps, 6), tick: 0.25, life: num(P.cloudSec, 1) * c.dm, type: 'poison' });
+            if (q) m.clouds.push(q);
+          };
+          if (isDead(e)) go(e, w2); else watchKill(w2, e, psec, go);
+        };
+      }
+      for (let i = 0; i < n; i++) {
+        shot(c, {
+          kind: hintOf(c, 'projectile', 'spit'), x: o.x, y: o.y - 18, ang: base + fanA(i, n, gap), speed: sp,
+          radius: num(Sx.radius, 5), damage: num(Sx.damage, 5), pierce: num(Sx.pierce, 0) + c.pa, life: 0.7, status: st, onHit,
+        });
+      }
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
+  SPEC.stone_gaze = {
+    fire(c) {
+      const { S: Sx, o, world } = c;
+      const len = num(Sx.range, num(Sx.area, 300)) * c.am;
+      const t = nearest(world, o.x, o.y, len + 12);
+      if (!t) return false;
+      const ang = Math.atan2(t.y - o.y, t.x - o.x);
+      const half = (num(Sx.spread, 60) / 2) * DEG;
+      const hs = hsrc(c);
+      const dmg = num(Sx.damage, 18);
+      const pet = num(Sx.petrify, 1.2) * c.dm;
+      const eSlow = stSlow(num(Sx.eliteSlow, 0.5), num(Sx.eliteSlowSec, 1.2) * c.dm);
+      for (const e of inCone(world, o.x, o.y, ang, half, len)) {
+        // regulars turn to stone; elites are slowed; bosses (and the heart runner) only take the damage
+        let st;
+        if (e.isBoss || isHeartRunner(e)) st = undefined;
+        else if (isElite(e)) st = { slow: eSlow };
+        else st = petrifySt(e, pet) || undefined;
+        hitE(hs, e, dmg, { status: st });
+      }
+      fxAdd(world, hintOf(c, 'effect', 'gaze_cone'), o.x, o.y - 24, { angle: ang, spread: half * 2, r: len, life: 0.45, color: '#F2E25A' });
+      csfx(c, 'fire_' + c.kind);
+      return true;
+    },
+  };
+
   /* ------------------------------------------------------------------ */
   /* Build G.WEAPONS_IMPL                                                */
   /* ------------------------------------------------------------------ */
@@ -3265,6 +4151,536 @@ window.G = window.G || {};
   });
 
   /* ================================================================== */
+  /* ULTIMATES OF THE OLYMPIANS AND HEROES (GODS §1.5)                   */
+  /* ================================================================== */
+  /** The generic auto-use test over the existing condition keys (data `auto`). */
+  function autoGeneric(id, world) {
+    const ad = abilityData(id);
+    const au = ad.auto || { enemiesWithin: { count: 8, range: 300 }, hpBelow: 0.35 };
+    const R0 = runnerOf(world);
+    if (au.enemiesWithin && enemiesWithin(world, num(au.enemiesWithin.range, 250)) >= num(au.enemiesWithin.count, 8)) return true;
+    if (au.shotsWithin && shotsWithin(world, num(au.shotsWithin.range, 200)) >= num(au.shotsWithin.count, 4)) return true;
+    if (au.enemiesOnScreen && screenEnemies(world).length >= num(au.enemiesOnScreen, 12)) return true;
+    if (au.regularsOnScreen && screenEnemies(world, isRegular).length >= num(au.regularsOnScreen, 12)) return true;
+    if (au.bossOnScreen) { const b = world.boss; if (b && alive(b) && b.x > -20 && b.x < viewW(world) + 20) return true; }
+    if (au.hpBelow && hpFrac(world) < num(au.hpBelow, 0.35)) return true;
+    if (au.danger && dangerAt(world, R0.x, R0.y) > num(au.danger, 120)) return true;
+    if (au.bodiesWithin && enemiesWithin(world, num(au.bodiesWithin.range, 80)) >= num(au.bodiesWithin.count, 3)) return true;
+    if (au.eliteOrBossAhead) {
+      const ahead = num(au.eliteOrBossAhead, 300);
+      const L = enemiesOf(world);
+      for (let i = 0; i < L.length; i++) {
+        const e = L[i];
+        if (!hittable(e) || !(e.isBoss || isElite(e)) || isHeartRunner(e)) continue;
+        const dx = e.x - R0.x;
+        if (dx > 0 && dx - eR(e) <= ahead && Math.abs(e.y - R0.y) <= 110 + eR(e)) return true;
+      }
+    }
+    return false;
+  }
+  function abHs(world, id) { return { W: world, w: null, id, tempo: false, bonusXp: 0 }; }
+  function screenH(world) { return num(viewOf(world).h, 540); }
+  function screenAndBoss(world, pred) {
+    const list = screenEnemies(world, pred);
+    const b = world.boss;
+    if (b && hittable(b) && list.indexOf(b) < 0 && (!pred || pred(b))) list.push(b);
+    return list;
+  }
+  /* Ability windows (+damage, damage taken, move speed) are written into runner.traitFx on top of the runner's trait, through
+   * the generic traitFx keys core reads (damageBonus, damageTakenMult, moveMult; GODS §1.5), and taken off when they end. */
+  const BUFF_MUL = { damageTakenMult: 1, moveMult: 1, abilityChargeMult: 1, coinMult: 1, xpMult: 1 };
+  function buffFx(world, id, fx, until) {
+    const s = S(world);
+    if (!s.buffs) s.buffs = {};
+    if (fx) s.buffs[id] = { fx, until }; else delete s.buffs[id];
+    applyBuffs(world);
+  }
+  function applyBuffs(world) {
+    const r = world && world.runner;
+    if (!r || world.isShade) return;
+    const s = S(world);
+    const t = nowT(world);
+    const tid = RUNNER_TRAIT[r.id];
+    const base = tid ? traitFxOf(tid) : {};
+    if (!r.traitFx || typeof r.traitFx !== 'object') r.traitFx = {};
+    const tf = r.traitFx;
+    const keys = s.buffKeys || (s.buffKeys = {});
+    const acc = {};
+    for (const id in (s.buffs || {})) {
+      const b = s.buffs[id];
+      if (!(b.until > t)) { delete s.buffs[id]; continue; }
+      for (const k in b.fx) {
+        keys[k] = 1;
+        acc[k] = k in BUFF_MUL ? num(acc[k], 1) * b.fx[k] : num(acc[k], 0) + b.fx[k];
+      }
+    }
+    for (const k in keys) {
+      const has = acc[k] !== undefined;
+      const bv = base[k];
+      if (bv === undefined && !has) { delete tf[k]; continue; }
+      tf[k] = k in BUFF_MUL ? num(bv, 1) * (has ? acc[k] : 1) : num(bv, 0) + (has ? acc[k] : 0);
+    }
+  }
+  function windowLeft(a, world) {
+    const left = num(a.mem.until, 0) - nowT(world);
+    a.active = left > 0; a.timeLeft = Math.max(0, left);
+    return left;
+  }
+
+  // --- Zeus: Wrath of Olympus ------------------------------------------
+  AB.wrath_of_olympus = makeAbility('wrath_of_olympus', {
+    use(a, world) {
+      const id = 'wrath_of_olympus';
+      const t = nowT(world);
+      const dur = abNum(id, 'duration') || 5;
+      a.mem.st = { n: 0, total: Math.max(1, Math.round(abNum(id, 'strikes') || 14)), every: Math.max(0.05, abNum(id, 'every') || 0.35), next: t };
+      a.mem.until = t + dur;
+      a.active = true; a.timeLeft = dur; a.tint = 'storm';
+      sfx(world, 'storm', { dur });
+      return true;
+    },
+    update(a, dt, world) {
+      const id = 'wrath_of_olympus';
+      const st = a.mem.st;
+      const t = nowT(world);
+      if (st && world.inHandoff !== true) {
+        const hs = abHs(world, id);
+        const am = abilityMult(world);
+        const R0 = runnerOf(world);
+        const w = viewW(world);
+        let guardN = 0;
+        while (st.n < st.total && t >= st.next && guardN++ < 3) {
+          st.next += st.every;
+          const k = st.n++;
+          let x = null, y = null;
+          const b = world.boss;
+          const be = Math.max(1, Math.round(abNum(id, 'bossEvery') || 3));
+          const onBoss = k % be === be - 1 && b && hittable(b) && b.x > -20 && b.x < w + 20;
+          if (onBoss) { x = b.x; y = b.y; }
+          else {
+            // the crowd strikes look for the densest cell of non-boss foes and never hit the boss: only every bossEvery-th
+            // strike is the boss's (GODS §1.5), also in a 1:1 duel where the boss would otherwise be the densest cell
+            const cell = densestCells(world, R0.x, R0.y, 1400, 1, (e) => !e.isBoss && e.x >= -10 && e.x <= w + 10)[0];
+            if (cell && cell.n) { x = cell.x; y = cell.y; }
+          }
+          if (x === null) continue;
+          const r = abNum(id, 'radius') || 70;
+          const stun = (abNum(id, 'stun') || 0.5) * durM(world);
+          burstAt(hs, world, x, y, r, abNum(id, 'damage') * am, { exclude: onBoss ? null : (b || null), status: (e) => (e.isBoss ? undefined : stunSt(e, stun) || undefined), fx: 'lightning_strike', fxLife: 0.35 });
+          sfx(world, 'fire_chain_lightning', { pitch: 0.6 + 0.1 * (k % 3), vol: 0.7 });
+        }
+      }
+      if (st && st.n >= st.total) a.mem.st = null;
+      const left = windowLeft(a, world);
+      if (!(left > 0)) a.tint = null;
+    },
+    auto(a, world) { return autoGeneric('wrath_of_olympus', world); },
+    noAutoWhileActive: true,
+  });
+
+  // --- Poseidon: Earthshaker --------------------------------------------
+  AB.earthshaker_flood = makeAbility('earthshaker_flood', {
+    use(a, world) {
+      const id = 'earthshaker_flood';
+      const t = nowT(world);
+      const n = Math.max(1, Math.round(abNum(id, 'rings') || 3));
+      const gap = abNum(id, 'ringGap') || 0.3;
+      const R = abNum(id, 'radius') || 360;
+      const sp = Math.max(60, abNum(id, 'ringSpeed') || 720);
+      const flood = (abNum(id, 'floodSec') || 4) * durM(world);
+      a.mem.eq = { t0: t, n, gap, R, sp, made: 0, rings: [], floodAt: t + (n - 1) * gap + R / sp, floodUntil: 0, tk: 0, flood };
+      a.mem.until = a.mem.eq.floodAt + flood;
+      a.active = true; a.timeLeft = a.mem.until - t;
+      if (typeof world.shake === 'function') world.shake(0.5, 0.4);
+      return true;
+    },
+    update(a, dt, world) {
+      const id = 'earthshaker_flood';
+      const q = a.mem.eq;
+      if (q) {
+        const t = nowT(world);
+        const R0 = runnerOf(world);
+        const hs = abHs(world, id);
+        const am = abilityMult(world);
+        while (q.made < q.n && t >= q.t0 + q.made * q.gap) {
+          q.rings.push({ x: R0.x, y: R0.y, r: 0, hit: new Set() });
+          fxAdd(world, 'quake_ring', R0.x, R0.y, { r: q.R, life: q.R / q.sp + 0.15 });
+          q.made++;
+        }
+        for (const ring of q.rings) {
+          if (ring.r >= q.R) continue;
+          ring.r = Math.min(q.R, ring.r + q.sp * dt);
+          if (world.inHandoff === true) continue;
+          const stun = (abNum(id, 'stun') || 0.6) * durM(world);
+          for (const e of inCircle(world, ring.x, ring.y, ring.r)) {
+            if (ring.hit.has(e)) continue;
+            ring.hit.add(e);
+            hitE(hs, e, abNum(id, 'damage') * am, { status: e.isBoss ? undefined : stunSt(e, stun) || undefined });
+          }
+        }
+        if (!q.floodUntil && t >= q.floodAt) {
+          q.floodUntil = t + q.flood;
+          const top = roadTop(world), bot = roadBottom(world);
+          // FIX round: the flood lies on the road plane (core projects s.quad), from just behind the runner to far up the road
+          const fx0 = Math.max(-40, R0.x - 260), fx1 = viewW(world) * 0.85;
+          fxAdd(world, 'flood', (fx0 + fx1) / 2, (top + bot) / 2, { life: q.flood, w: viewW(world), h: bot - top, y0: top, quad: { x0: fx0, x1: fx1, y0: top - 6, y1: bot + 6 } });
+          if (typeof world.shake === 'function') world.shake(0.25, 0.3);
+        }
+        if (q.floodUntil && t < q.floodUntil) {
+          q.tk += dt;
+          if (q.tk >= 0.5 && world.inHandoff !== true) {
+            q.tk -= 0.5;
+            const top = roadTop(world) - 10;
+            const st = { slow: stSlow(abNum(id, 'floodSlow') || 0.5, 0.7) };
+            for (const e of screenAndBoss(world, (e) => e.y >= top && (!e.flying || e.isBoss || e.diving))) hitE(hs, e, (abNum(id, 'floodDps') || 12) * 0.5 * am, { status: st });
+          }
+        }
+        if (q.floodUntil && t >= q.floodUntil) a.mem.eq = null;
+      }
+      windowLeft(a, world);
+    },
+    auto(a, world) { return autoGeneric('earthshaker_flood', world); },
+    noAutoWhileActive: true,
+  });
+
+  // --- Hades: Gates of Hades --------------------------------------------
+  AB.gates_of_hades = makeAbility('gates_of_hades', {
+    use(a, world) {
+      const id = 'gates_of_hades';
+      const R0 = runnerOf(world);
+      const dur = (abNum(id, 'duration') || 4) * durM(world);
+      const x = clamp(R0.x + (abNum(id, 'ahead') || 220), 40, viewW(world) - 40);
+      const y = clamp(R0.y, roadTop(world) + 20, roadBottom(world) - 20);
+      a.mem.rift = { x, y, r: abNum(id, 'radius') || 140, tk: 0 };
+      a.mem.until = nowT(world) + dur;
+      a.active = true; a.timeLeft = dur;
+      fxAdd(world, 'rift', x, y, { r: a.mem.rift.r, life: dur });
+      return true;
+    },
+    update(a, dt, world) {
+      const id = 'gates_of_hades';
+      const g = a.mem.rift;
+      const left = windowLeft(a, world);
+      if (!g) return;
+      if (!(left > 0)) { a.mem.rift = null; return; }
+      if (world.inHandoff === true) return;
+      // the pull: regulars and elites drift into the rift (never a boss or the heart runner)
+      const pull = abNum(id, 'pull') || 140;
+      for (const e of inCircle(world, g.x, g.y, g.r * 1.6)) {
+        if (e.isBoss || isHeartRunner(e)) continue;
+        const dx = g.x - e.x, dy = g.y - e.y, d = Math.hypot(dx, dy);
+        if (d < 4) continue;
+        const st = Math.min(d - 2, pull * dt);
+        e.x += (dx / d) * st; e.y += (dy / d) * st;
+      }
+      const tick = Math.max(0.1, abNum(id, 'tick') || 0.5);
+      g.tk += dt;
+      if (g.tk < tick) return;
+      g.tk -= tick;
+      const hs = abHs(world, id);
+      const am = abilityMult(world);
+      const below = abNum(id, 'executeBelow') || 0.15;
+      for (const e of inCircle(world, g.x, g.y, g.r)) {
+        // execute: regular (non-elite, non-boss) foes under executeBelow HP go straight to the Underworld; never the heart runner
+        const ed = e.def || (DATA().ENEMIES && DATA().ENEMIES[e.id]) || {};
+        if (isRegular(e) && !isHeartRunner(e) && !ed.noExecute && num(e.hp, 0) / Math.max(1, num(e.maxHp, 1)) < below) {
+          hitE(hs, e, Math.max(1, e.hp) * 4 + 10, { execute: true, crit: false });
+          fxAdd(world, 'soul', e.x, e.y - 10, { r: 16, life: 0.5 });
+          continue;
+        }
+        hitE(hs, e, (abNum(id, 'dps') || 30) * tick * am, {});
+      }
+    },
+    auto(a, world) { return autoGeneric('gates_of_hades', world); },
+    noAutoWhileActive: true,
+  });
+
+  // --- Athena: Owl's Counsel ---------------------------------------------
+  AB.owl_strategy = makeAbility('owl_strategy', {
+    use(a, world) {
+      const id = 'owl_strategy';
+      const R0 = runnerOf(world);
+      const t = nowT(world);
+      const dur = (abNum(id, 'duration') || 5) * durM(world);
+      a.mem.until = t + dur;
+      a.active = true; a.timeLeft = dur;
+      buffFx(world, id, { damageBonus: abNum(id, 'damageBonus') || 0.25 }, a.mem.until);
+      fxAdd(world, 'owl_ward', R0.x, R0.y, { r: abNum(id, 'radius') || 260, life: dur, follow: R0 });
+      const hs = abHs(world, id);
+      const dmg = (abNum(id, 'owlDamage') || 30) * abilityMult(world);
+      const targets = nearestN(world, R0.x, R0.y, 900, Math.max(1, Math.round(abNum(id, 'owls') || 6)));
+      targets.forEach((e, i) => {
+        defer(world, 0.1 + 0.08 * i, (w2) => {
+          if (!hittable(e)) return;
+          fxAdd(w2, 'owl_ward_dive', e.x, e.y - 10, { x0: R0.x, y0: R0.y - 90, life: 0.3 });
+          hitE(hs, e, dmg, {});
+        });
+      });
+      return true;
+    },
+    update(a, dt, world) {
+      const id = 'owl_strategy';
+      const left = windowLeft(a, world);
+      if (!(left > 0)) { if (S(world).buffs && S(world).buffs[id]) buffFx(world, id, null); return; }
+      if (world.inHandoff === true) return;
+      const R0 = runnerOf(world);
+      for (const s of shotsNear(world, R0.x, R0.y, abNum(id, 'radius') || 260)) killShot(world, s);
+    },
+    auto(a, world) { return autoGeneric('owl_strategy', world); },
+    noAutoWhileActive: true,
+  });
+
+  // --- Ares: Bloodlust ----------------------------------------------------
+  AB.bloodlust = makeAbility('bloodlust', {
+    use(a, world) {
+      const id = 'bloodlust';
+      const R0 = runnerOf(world);
+      const t = nowT(world);
+      const dur = (abNum(id, 'duration') || 6) * durM(world);
+      burstAt(abHs(world, id), world, R0.x, R0.y, abNum(id, 'roarRadius') || 200, (abNum(id, 'roarDamage') || 40) * abilityMult(world), {
+        knock: (abNum(id, 'knock') || 160) * knockM(world), fx: 'shockwave', fxLife: 0.4, color: '#C23B3B',
+      });
+      if (typeof world.shake === 'function') world.shake(0.3, 0.3);
+      a.mem.until = t + dur;
+      a.mem.seen = new Set();
+      a.active = true; a.timeLeft = dur;
+      buffFx(world, id, { damageBonus: abNum(id, 'damageBonus') || 0.5 }, a.mem.until);
+      // +30% attack speed: the driver's weapon timers run faster (Swift Foot's mechanism)
+      const s = S(world);
+      s.fireRateFrom = t; s.fireRateUntil = a.mem.until; s.fireRateBonus = abNum(id, 'fireRateBonus') || 0.3;
+      return true;
+    },
+    update(a, dt, world) {
+      const id = 'bloodlust';
+      const left = windowLeft(a, world);
+      const seen = a.mem.seen;
+      if (!(left > 0)) {
+        if (S(world).buffs && S(world).buffs[id]) buffFx(world, id, null);
+        a.mem.seen = null;
+        return;
+      }
+      if (!(seen instanceof Set)) return;
+      // heal per kill while it lasts
+      const per = abNum(id, 'healPerKill') || 2;
+      let healed = 0;
+      for (const e of Array.from(seen)) {
+        if (isDead(e)) { seen.delete(e); if (!e.escaped && !e.pig && healed < 10) { healed++; healRunner(world, per); } }
+        else if (!hittable(e)) seen.delete(e);
+      }
+      for (const e of screenEnemies(world)) seen.add(e);
+    },
+    auto(a, world) { return autoGeneric('bloodlust', world); },
+    noAutoWhileActive: true,
+  });
+
+  // --- Apollo: High Noon --------------------------------------------------
+  AB.noonday_sun = makeAbility('noonday_sun', {
+    use(a, world) {
+      const id = 'noonday_sun';
+      const am = abilityMult(world);
+      const dm = durM(world);
+      const hs = abHs(world, id);
+      const burn = { burn: { dps: (abNum(id, 'burnDps') || 12) * am, sec: (abNum(id, 'burnSec') || 4) * dm } };
+      const stun = (abNum(id, 'stun') || 2) * dm;
+      for (const e of screenAndBoss(world)) {
+        if (e.isBoss) hitE(hs, e, (abNum(id, 'bossDamage') || 60) * am, { status: burn });
+        else applyStatus(world, e, mergeSt(burn, stunSt(e, stun)), id);
+      }
+      foxUltHit(hs, world);
+      fxAdd(world, 'sun_flare', viewW(world) / 2, screenH(world) / 2, { life: 0.9 });
+      a.active = false; a.timeLeft = 0;
+      return true;
+    },
+    auto(a, world) { return autoGeneric('noonday_sun', world); },
+  });
+
+  // --- Achilles: Wrath of Achilles ----------------------------------------
+  function achillesShock(world) {
+    const id = 'wrath_of_achilles';
+    const R0 = runnerOf(world);
+    burstAt(abHs(world, id), world, R0.x, R0.y, abNum(id, 'shockRadius') || 220, (abNum(id, 'shockDamage') || 60) * abilityMult(world), {
+      knock: 140 * knockM(world), fx: 'shockwave', fxLife: 0.4, color: '#E7C86A',
+    });
+    if (typeof world.shake === 'function') world.shake(0.3, 0.25);
+  }
+  AB.wrath_of_achilles = makeAbility('wrath_of_achilles', {
+    use(a, world) {
+      const id = 'wrath_of_achilles';
+      const dur = (abNum(id, 'duration') || 5) * durM(world);
+      a.mem.until = nowT(world) + dur;
+      a.mem.endShock = true;
+      a.active = true; a.timeLeft = dur;
+      buffFx(world, id, { damageTakenMult: abNum(id, 'damageTakenMult') || 0.2, damageBonus: abNum(id, 'damageBonus') || 0.4 }, a.mem.until);
+      achillesShock(world);
+      return true;
+    },
+    update(a, dt, world) {
+      const id = 'wrath_of_achilles';
+      const left = windowLeft(a, world);
+      if (!(left > 0) && a.mem.endShock) {
+        a.mem.endShock = false;
+        buffFx(world, id, null);
+        if (world.inHandoff !== true) achillesShock(world);
+      }
+    },
+    auto(a, world) { return autoGeneric('wrath_of_achilles', world); },
+    noAutoWhileActive: true,
+  });
+
+  // --- Hermes: Winged Sprint ----------------------------------------------
+  AB.winged_sprint = makeAbility('winged_sprint', {
+    use(a, world) {
+      const id = 'winged_sprint';
+      const R0 = runnerOf(world);
+      const dur = (abNum(id, 'duration') || 4) * durM(world);
+      a.mem.until = nowT(world) + dur;
+      a.mem.hitT = new Map();
+      a.active = true; a.timeLeft = dur;
+      buffFx(world, id, { moveMult: abNum(id, 'moveMult') || 1.8 }, a.mem.until);
+      setInvuln(world, abNum(id, 'invuln') || 1);
+      fxAdd(world, 'dash', R0.x, R0.y, { life: dur, follow: R0, color: '#F08A2E' });
+      return true;
+    },
+    update(a, dt, world) {
+      const id = 'winged_sprint';
+      const left = windowLeft(a, world);
+      if (!(left > 0)) { if (S(world).buffs && S(world).buffs[id]) buffFx(world, id, null); a.mem.hitT = null; return; }
+      const hitT = a.mem.hitT;
+      if (!(hitT instanceof Map) || world.inHandoff === true) return;
+      const R0 = runnerOf(world);
+      const t = nowT(world);
+      const every = abNum(id, 'hitEvery') || 0.5;
+      const hs = abHs(world, id);
+      const dmg = (abNum(id, 'damage') || 40) * abilityMult(world);
+      const kn = (abNum(id, 'knock') || 200) * knockM(world);
+      // running into enemies: each one at most every hitEvery s
+      for (const e of inCircle(world, R0.x, R0.y, num(R0.radius, 16) + 6)) {
+        const last = hitT.get(e);
+        if (last !== undefined && t - last < every) continue;
+        hitT.set(e, t);
+        hitE(hs, e, dmg, { knock: outward(R0.x, R0.y, e, kn) });
+      }
+      if (Math.floor(t * 20) % 3 === 0) fxAdd(world, 'dust', R0.x - 20, R0.y + 6, { r: 14, life: 0.3 });
+    },
+    auto(a, world) { return autoGeneric('winged_sprint', world); },
+    noAutoWhileActive: true,
+  });
+
+  // --- Artemis: Moonfall ----------------------------------------------------
+  AB.moonfall = makeAbility('moonfall', {
+    use(a, world) {
+      const id = 'moonfall';
+      const t = nowT(world);
+      const n = Math.max(1, Math.round(abNum(id, 'arrows') || 24));
+      const dur = Math.max(0.1, abNum(id, 'duration') || 2);
+      a.mem.mf = { n: 0, total: n, every: dur / n, next: t };
+      a.mem.until = t + dur;
+      a.active = true; a.timeLeft = dur;
+      return true;
+    },
+    update(a, dt, world) {
+      const id = 'moonfall';
+      const mf = a.mem.mf;
+      if (mf) {
+        const t = nowT(world);
+        const R0 = runnerOf(world);
+        const c = actx(world, id);
+        const dmg = (abNum(id, 'damage') || 25) * abilityMult(world);
+        const st = addVuln({}, abNum(id, 'markBonus') || 0.2, (abNum(id, 'markSec') || 5) * durM(world), 'mark');
+        let guardN = 0;
+        while (mf.n < mf.total && t >= mf.next && guardN++ < 4) {
+          mf.next += mf.every;
+          const k = mf.n++;
+          if (world.inHandoff === true) continue;
+          // the rain spreads over the nearest six; a boss takes at most every bossEvery-th arrow (as Wrath of Olympus), so in a
+          // 1:1 duel the whole rain does not land on the boss
+          const be = Math.max(1, Math.round(abNum(id, 'bossEvery') || 3));
+          let list = nearestN(world, R0.x, R0.y, 900, 6);
+          if (k % be !== be - 1) list = list.filter((q) => !q.isBoss);
+          if (!list.length) continue;
+          const e = list[k % list.length];
+          const x = e.x - 40 + (k % 3) * 40, y = Math.min(e.y - 220, -20);
+          shot(c, {
+            kind: 'silver_arrow_moon', x, y, ang: Math.atan2(e.y - y, e.x - x), speed: 1100, radius: 7, damage: dmg,
+            pierce: 0, life: 0.9, turn: 14, target: e, status: st,
+          });
+        }
+        if (mf.n >= mf.total) a.mem.mf = null;
+      }
+      windowLeft(a, world);
+    },
+    auto(a, world) { return autoGeneric('moonfall', world); },
+    noAutoWhileActive: true,
+  });
+
+  // --- Perseus: Gorgon's Gaze -------------------------------------------------
+  AB.gorgons_gaze = makeAbility('gorgons_gaze', {
+    use(a, world) {
+      const id = 'gorgons_gaze';
+      const R0 = runnerOf(world);
+      const am = abilityMult(world);
+      const dm = durM(world);
+      const hs = abHs(world, id);
+      const half = ((abNum(id, 'angle') || 90) / 2) * DEG;
+      const len = abNum(id, 'range') || 600;
+      for (const e of inCone(world, R0.x, R0.y, 0, half, len)) {
+        if (e.isBoss) hitE(hs, e, (abNum(id, 'bossDamage') || 120) * am, { status: { slow: stBossSlow(abNum(id, 'bossSlow') || 0.4, (abNum(id, 'bossSlowSec') || 3) * dm) } });
+        else hitE(hs, e, (abNum(id, 'damage') || 50) * am, { status: petrifySt(e, (abNum(id, 'petrify') || 3) * dm) || undefined });
+      }
+      fxAdd(world, 'gaze_cone', R0.x, R0.y - 24, { angle: 0, spread: half * 2, r: len, life: 0.7, color: '#8DBF7A' });
+      a.active = false; a.timeLeft = 0;
+      return true;
+    },
+    auto(a, world) { return autoGeneric('gorgons_gaze', world); },
+  });
+
+  // --- Medusa: Gorgon's Shriek ------------------------------------------------
+  AB.gorgon_shriek = makeAbility('gorgon_shriek', {
+    use(a, world) {
+      const id = 'gorgon_shriek';
+      const R0 = runnerOf(world);
+      const t = nowT(world);
+      const sec = (abNum(id, 'petrify') || 2) * durM(world);
+      const vuln = abNum(id, 'vuln') || 0.3;
+      if (!(a.mem.stone instanceof Map)) a.mem.stone = new Map();
+      let longest = 0;
+      for (const e of screenEnemies(world, (e) => !e.isBoss && !isHeartRunner(e))) {
+        const pst = petrifySt(e, sec);
+        if (!pst) continue;
+        const s2 = pst.petrify.sec;
+        applyStatus(world, e, addVuln(pst, vuln, s2, 'stone'), id);
+        a.mem.stone.set(e, t + s2);
+        longest = Math.max(longest, s2);
+      }
+      foxUltHit(abHs(world, id), world);
+      fxAdd(world, 'shriek', R0.x, R0.y - 20, { r: 420, life: 0.8 });
+      a.mem.until = t + longest;
+      a.active = longest > 0; a.timeLeft = longest;
+      return true;
+    },
+    update(a, dt, world) {
+      const id = 'gorgon_shriek';
+      const stone = a.mem.stone;
+      if (stone instanceof Map && stone.size) {
+        const t = nowT(world);
+        const hs = abHs(world, id);
+        let n = 0;
+        for (const [e, until] of Array.from(stone)) {
+          if (isDead(e)) {
+            stone.delete(e);
+            // a stone enemy that dies shatters
+            if (!e.escaped && !e.pig && t <= until + 0.05 && n++ < 6 && world.inHandoff !== true) {
+              burstAt(hs, world, e.x, e.y, abNum(id, 'shatterRadius') || 60, (abNum(id, 'shatterDamage') || 20) * abilityMult(world), { fx: 'shriek_shatter', fxLife: 0.35, color: '#B9B4A8' });
+            }
+          } else if (t > until) stone.delete(e);
+        }
+      }
+      windowLeft(a, world);
+    },
+    auto(a, world) { return autoGeneric('gorgon_shriek', world); },
+  });
+
+  /* ================================================================== */
   /* TRAITS (passive, applied when the runner takes over)               */
   /* ================================================================== */
   function traitData(id) { return (DATA().TRAITS && DATA().TRAITS[id]) || {}; }
@@ -3365,6 +4781,20 @@ window.G = window.G || {};
   AB.clew = makeTrait('clew', td => ({ reelEvery: num(td.every, 4), reelRange: num(td.range, 400) }));
   AB.gift_bearer = makeTrait('gift_bearer', td => ({ firstLevelUpCards: num(td.firstLevelUpCards, 4) }));
   AB.tempo = makeTrait('tempo', td => ({ tempoEvery: num(td.everyNth, 4) }));
+  // GODS §1.5: the 11 gacha-only runners' traits are generic traitFx keys that core consumes (data `fx` wins over these)
+  const TRAIT_FX_DEFAULTS = {
+    king_of_gods: { damageBonus: 0.08 }, tidebound: { damageTakenMult: 0.92 }, wealth_below: { coinMult: 1.2 },
+    owl_eyed: { xpMult: 1.15 }, war_lust: { critAdd: 0.08 }, healer_god: { regenAdd: 1 }, near_invulnerable: { damageTakenMult: 0.88 },
+    fleet_herald: { moveMult: 1.12 }, huntress: { critAdd: 0.06 }, gods_favour: { luckAdd: 15 }, stone_skin: { armorAdd: 3 },
+  };
+  /** A trait's own traitFx values (the base the ability windows build on). */
+  function traitFxOf(tid) {
+    const td = traitData(tid);
+    const out = Object.assign({}, TRAIT_FX_DEFAULTS[tid] || {});
+    if (td.fx && typeof td.fx === 'object') for (const k in td.fx) if (typeof td.fx[k] === 'number') out[k] = td.fx[k];
+    return out;
+  }
+  for (const tid in TRAIT_FX_DEFAULTS) AB[tid] = makeTrait(tid, () => traitFxOf(tid));
 
   /* ------------------------------------------------------------------ */
   /* Spawn helpers for foes.js (DESIGN §7.1: "where weapons.js exposes a  */
@@ -3435,7 +4865,15 @@ window.G = window.G || {};
     'jar_of_ills_burn', 'jar_of_ills_frost', 'jar_of_ills_shock',
     'all_the_gifts_burn', 'all_the_gifts_frost', 'all_the_gifts_shock', 'all_the_gifts_gold', 'all_the_gifts_woe',
     'robe_of_nessus_cloud', 'nemean_roar', 'helios_serpents', 'labyrinth_gate', 'open_the_lid_chaos',
+    // GODS §1.4 / §1.5 (projectiles and carriers; allies `hound`, `myrmidon`)
+    'bolt', 'trident', 'trident_trail', 'wave_sweep', 'soul', 'owl_spear', 'owl_spear_split', 'sun_arrow', 'plague_volley_lob',
+    'caduceus', 'cattle', 'silver_arrow', 'silver_arrow_moon', 'hind', 'harpe', 'spit', 'spit_cloud', 'hound', 'myrmidon',
   );
+  /** The effect kinds the GODS weapons and ultimates add through world.addEffect (for art_fx). */
+  const GOD_EFFECTS = ['lightning_strike', 'quake_ring', 'flood', 'rift', 'owl_ward', 'owl_ward_dive', 'sun_flare', 'gaze_cone',
+    'shriek', 'shriek_shatter', 'shade_rise', 'bite', 'sweep', 'cleave', 'aegis', 'venom_cloud', 'shockwave', 'lightning', 'shield', 'soul', 'dash', 'smoke'];
+  HELPERS.godEffects = () => GOD_EFFECTS.slice();
+  HELPERS.isHeartRunner = (e) => isHeartRunner(e);
 
   const defineHidden = (obj, k, v) => { try { Object.defineProperty(obj, k, { value: v, enumerable: false, configurable: true, writable: true }); } catch (e) { /* ignore */ } };
   defineHidden(IMPL, 'helpers', HELPERS);

@@ -1331,6 +1331,150 @@ window.G = window.G || {};
     onDeath(e) { e.invuln = false; },
   };
 
+  /* ---------------------------------------------------------------- teumessian_fox: the heart runner (GODS §4.4)
+   * Spawned by core's heart-runner scheduler at x -60 behind the runner. Five phases, in order:
+   *   enter  -> passes the runner on the lane farthest from it, weaving, until x >= look1X × w;
+   *   look1  -> keeps pace with the chariot (vx 0), looks back, yips, for lookSec[0];
+   *   dash   -> switches lane once (away from the lane it was last hit from, else random) until x >= look2X × w;
+   *   look2  -> keeps pace again for lookSec[1];
+   *   escape -> bolts off the right edge; past w + escapeX it sets e.escaped and e.dead (no rewards, no pop).
+   * Hard limit: at lifeSec it escapes whatever the phase. enterSpeed and dashSpeed are its speeds over the ground: on screen
+   * vx = speed - road scroll (the scroll taken as at least FOX_REF_SCROLL, so a leg-1 fox stays on screen as long as a
+   * mid-road one: ~5.1 s at w 960, ~3.3 s of it ahead of the runner, GODS §4.4). The escape is a screen-space burst of
+   * escapeSpeed × its spawn speed scale, the fastest vx of any foe. It never touches the runner (noContact). */
+  const FOX_PHASES = ['enter', 'look1', 'dash', 'look2', 'escape'];
+  const FOX_REF_SCROLL = 150;
+  function foxScroll(world) { return clamp(Math.max(FOX_REF_SCROLL, N(scrollSpeed(world), FOX_REF_SCROLL)), 0, 400); }
+  function foxGround(speed, world) { return Math.max(speed * 0.4, speed - foxScroll(world)); }
+  function farLane(world, y) {
+    const L = lanes(world);
+    let best = L[0], bd = -1;
+    for (let i = 0; i < L.length; i++) { const d = Math.abs(L[i] - y); if (d > bd + 0.5) { bd = d; best = L[i]; } }
+    return best;
+  }
+  function foxPhase(e, world, phase) {
+    const m = e.mem;
+    m.phase = phase; m.phaseT = 0;
+    if (!m.phases) m.phases = [];
+    m.phases.push(phase);
+    if (phase === 'look1') sfx(world, 'fox_yip');
+    if (phase === 'dash') {
+      // one lane switch: to the lane farthest from where it was last hit (the runner's y at that hit), else a random other lane
+      const L = lanes(world), cur = laneOf(world, e.y);
+      const others = L.filter((_, i) => i !== cur);
+      if (m.hitY != null) {
+        let best = others[0], bd = -1;
+        for (let i = 0; i < others.length; i++) { const d = Math.abs(others[i] - m.hitY); if (d > bd + 0.5) { bd = d; best = others[i]; } }
+        m.laneY = best;
+      } else m.laneY = others[Math.floor(rng(world) * others.length) % others.length];
+      // FIX round: a visible sprint, at least 0.08 w forward, ending inside the look2 band
+      const P = prm(e), w = VW(world);
+      const b2 = Array.isArray(P.bandX) && P.bandX[1] ? P.bandX[1] : [0.48, 0.64];
+      m.dashTo = Math.min(N(b2[1], 0.64) * w, Math.max(N(P.look2X, 0.52) * w, e.x + 0.08 * w));
+    }
+  }
+  FOES.teumessian_fox = {
+    spawn(e, world) {
+      const m = e.mem || (e.mem = {}), r = runnerOf(world);
+      e.noContact = true; e.heartRunner = true; e.noDrops = false;
+      e.escaped = false;
+      m.ph = rnd(world, 0, TAU);
+      m.laneY = farLane(world, r.y);
+      // FIX round: "fated never to be caught": each fox's dodge time is scaled by lookScale (uniform), so even a flawless chase
+      // misses some of them; a fox that is never hit still leaves on time
+      const LS = Array.isArray(prm(e).lookScale) ? prm(e).lookScale : [1, 1];
+      m.lookK = clamp(N(LS[0], 1) + rng(world) * Math.max(0, N(LS[1], 1) - N(LS[0], 1)), 0.3, 2);
+      m.phases = [];
+      foxPhase(e, world, 'enter');
+      setAnim(e, 'run');
+    },
+    update(e, dt, world) {
+      const m = pre(e, world, dt), P = prm(e), r = runnerOf(world), w = VW(world);
+      if (!m.phase) FOES.teumessian_fox.spawn(e, world);
+      e.noContact = true;
+      m.phaseT = N(m.phaseT, 0) + dt;
+      const look = Array.isArray(P.lookSec) ? P.lookSec : [0.5, 0.4];
+      // hits: remember the runner's y at the latest one (the dash turns away from it) and flinch briefly
+      const lh = e.lastHit;
+      const drop = hpDrop(e);
+      if (drop > 0 || (lh && lh !== m.lastHitRef)) { m.lastHitRef = lh || m.lastHitRef; m.hitY = r.y; m.hurtT = 0.12; m.stagT = N(P.staggerSec, 0.3); }
+      m.stagT = N(m.stagT, 0) - dt;
+      const stag = m.stagT > 0 ? N(P.staggerMult, 0.5) : 1;   // FIX round: a hit makes it stumble (its dodge slows briefly)
+      m.hurtT = N(m.hurtT, 0) - dt;
+      if (m.phase !== 'escape' && m.t >= N(P.lifeSec, 8)) foxPhase(e, world, 'escape');
+      const laneSteer = (ty, k) => clamp((clampRoadY(world, ty, 14) - e.y) * k, -520, 520);
+      let anim = 'run';
+      switch (m.phase) {
+        case 'enter': {
+          // while it is still behind or beside the runner it keeps to the lane farthest from the runner's y
+          if (e.x < r.x + 60) m.laneY = farLane(world, r.y);
+          const weave = N(P.weaveAmp, 60) * 0.5 * Math.sin(m.ph + TAU * N(P.weaveHz, 0.9) * m.t);
+          e.vx = foxGround(N(P.enterSpeed, 340), world);
+          e.vy = laneSteer(m.laneY + weave, 6);
+          if (e.x >= N(P.look1X, 0.5) * w) foxPhase(e, world, 'look1');
+          break;
+        }
+        case 'look1':
+        case 'look2': {
+          // FIX round: a DODGE, never a park. Inside its band it darts to a new spot (and usually a new lane) every dartEvery s
+          // at dartSpeed / laneSpeed, glancing back at the runner for glanceSec each time it lands, then darts again.
+          const two = m.phase === 'look2';
+          const bands = Array.isArray(P.bandX) ? P.bandX : [[0.40, 0.56], [0.48, 0.64]];
+          const bd = bands[two ? 1 : 0] || [0.45, 0.6];
+          const ev = Array.isArray(P.dartEvery) ? P.dartEvery : [0.38, 0.62];
+          if (m.dartT == null || m.dartT <= 0) {
+            m.dartT = N(ev[0], 0.4) + rng(world) * Math.max(0, N(ev[1], 0.6) - N(ev[0], 0.4));
+            // a new x in the band, at least a fifth of the band away from where it is (so every dart is a visible move)
+            const x0 = N(bd[0], 0.45) * w, x1 = N(bd[1], 0.6) * w, span = Math.max(1, x1 - x0);
+            let tx = x0 + rng(world) * span;
+            if (Math.abs(tx - e.x) < span * 0.2) tx = e.x < (x0 + x1) / 2 ? Math.min(x1, e.x + span * 0.35) : Math.max(x0, e.x - span * 0.35);
+            m.tx = tx;
+            // a lane change most darts: away from the lane of the last hit when it has one, else any other lane
+            const L = lanes(world), cur = laneOf(world, m.laneY != null ? m.laneY : e.y);
+            const others = L.filter((_, i) => i !== cur);
+            if (others.length && rng(world) < 0.8) {
+              if (m.hitY != null && rng(world) < 0.6) {
+                let best = others[0], bd2 = -1;
+                for (let i = 0; i < others.length; i++) { const d = Math.abs(others[i] - m.hitY); if (d > bd2 + 0.5) { bd2 = d; best = others[i]; } }
+                m.laneY = best;
+              } else m.laneY = others[Math.floor(rng(world) * others.length) % others.length];
+            }
+            m.glanceT = 0;
+            m.darts = N(m.darts, 0) + 1;
+          }
+          m.dartT -= dt * stag;
+          const ds = N(P.dartSpeed, 560) * stag, ls = N(P.laneSpeed, 820) * stag;
+          const dx = N(m.tx, e.x) - e.x;
+          e.vx = clamp(dx * 9, -ds, ds);
+          e.vy = clamp((clampRoadY(world, m.laneY, 14) - e.y) * 10, -ls, ls);
+          const landed = Math.abs(dx) < 14 && Math.abs(clampRoadY(world, m.laneY, 14) - e.y) < 10;
+          if (landed) m.glanceT = N(m.glanceT, 0) + dt;
+          anim = landed && m.glanceT > 0.04 && m.glanceT < 0.04 + N(P.glanceSec, 0.22) ? 'look' : 'run';
+          if (m.phaseT >= N(two ? look[1] : look[0], 0.45) * N(m.lookK, 1)) { m.dartT = 0; foxPhase(e, world, two ? 'escape' : 'dash'); }
+          break;
+        }
+        case 'dash': {
+          e.vx = foxGround(N(P.dashSpeed, 430), world);
+          e.vy = laneSteer(m.laneY, 7);
+          if (e.x >= N(m.dashTo, N(P.look2X, 0.78) * w)) foxPhase(e, world, 'look2');
+          break;
+        }
+        default: { // escape: straight off the right edge, faster than anything on the road
+          e.vx = N(P.escapeSpeed, 640) * Math.max(1, sK(e)); e.vy = laneSteer(m.laneY, 3);
+          if (e.x > w + N(P.escapeX, 60)) {
+            e.escaped = true; e.noDrops = true; e.dead = true;
+            e.vx = 0; e.vy = 0;
+            return;
+          }
+        }
+      }
+      e.kx = 0; e.ky = 0;                       // mass 1: never knocked about
+      e.facing = 1;
+      setAnim(e, m.hurtT > 0 ? 'hurt' : anim);
+    },
+  };
+  FOES.teumessian_fox.phases = FOX_PHASES;
+
   const BOSSES = {};
 
   /* ================================================================== G.BOSSES_IMPL: the shared engine (DESIGN §7.1, §7.11, §15.6) */

@@ -19,10 +19,15 @@ window.G = window.G || {};
   const TEAL = '#5CF2D6';
   const LX = -0.38, LY = -0.925; // unit vector toward the light: upper left, mostly from above
   const BIG = 5000;
-  const RUNNER_IDS = ['alkaios', 'deianira', 'atalanta', 'medea', 'circe', 'penthesilea', 'ariadne', 'pandora', 'orpheus'];
+  // GODS §8 G4: every playable runner, from the data at init (the 9 road heroes, then the 11 gacha-only Olympians)
+  const RUNNER_IDS = (G.DATA && Array.isArray(G.DATA.RUNNER_ORDER) && G.DATA.RUNNER_ORDER.length) ? G.DATA.RUNNER_ORDER.slice() :
+    ['alkaios', 'deianira', 'atalanta', 'medea', 'circe', 'penthesilea', 'ariadne', 'pandora', 'orpheus',
+      'hermes', 'artemis', 'perseus', 'medusa', 'athena', 'ares', 'apollo', 'achilles', 'hades', 'poseidon', 'zeus'];
   const BANNER = {
     alkaios: '#C9862B', deianira: '#5B2A86', atalanta: '#3E7A3A', medea: '#8E1B2C', circe: '#1F7A74',
-    penthesilea: '#2F6FB0', ariadne: '#D9A441', pandora: '#E05A9B', orpheus: '#5DA9E9'
+    penthesilea: '#2F6FB0', ariadne: '#D9A441', pandora: '#E05A9B', orpheus: '#5DA9E9',
+    zeus: '#3F8ED8', poseidon: '#1F4E8C', hades: '#3A3442', athena: '#7C8B4A', ares: '#9E2A2A', apollo: '#E8A830',
+    achilles: '#2C5DA8', hermes: '#E07A24', artemis: '#3B3F8C', perseus: '#B23A2E', medusa: '#6A3E8C'
   };
   const MOUNT_OF = {
     deianira: 'nessus', atalanta: 'calydonian_boar', medea: 'colchian_drakon', circe: 'aiaian_lion',
@@ -4191,14 +4196,32 @@ window.G = window.G || {};
     circe: [-10.5, -8.5, 7.5, 18.5], penthesilea: [-17, -18, 10, -4], ariadne: [-9.5, -13.5, 11, -3], pandora: [-10, -14, 3, -6.5],
     orpheus: [-9.5, -10.5, 8.5, -3.5]
   };
-  function keyBox(id) { return KEY_BOX[id] || [-8, -8, 8, -1]; }
+  function keyBox(id) { return KEY_BOX[id] || (TOON[id] && TOON[id].key && !KEY_BOX[id] ? TOON_KEY_BOX : null) || [-8, -8, 8, -1]; }
+  // GODS §1.7: a head key may be asked for by runner id or by its HEAD_KEYS id (storm_laurel, lion_hood, ...)
+  function headKeyRunner(id) {
+    if (KEY_BOX[id] || TOON[id]) return id;
+    const H = G.DATA && G.DATA.HEAD_KEYS, h = H && H[id];
+    return h && typeof h.runner === 'string' ? h.runner : id;
+  }
+  // the Olympians' head keys: the cartoon head itself (hair, headgear, face), front on, at half the figure's scale,
+  // its chin on the baseline
+  const TOON_KEY_BOX = [-13, -30, 13, 1];
+  function renderToonKeyIcon(c, id) {
+    const D = TOON[id];
+    c.save(); c.scale(0.5, 0.5); c.translate(0, 42);
+    c.lineJoin = 'round'; c.lineCap = 'round';
+    const P = { by: 0, sx: 1, sy: 1, tilt: 0, ph: 0.25, eyes: 'open', mouth: 'smile', legs: 0, look: 0, slung: false, aura: 0, ghost: false, arms: [] };
+    withToon('n', TOL, () => { toonKey(c, D, id, 'back', true, P); toonHead(c, D, id, P, true); });
+    c.restore();
+  }
   function drawHeadKey(ctx, id, x, y, scale) {
     if (!ctx) return;
-    id = String(id || '');
+    id = headKeyRunner(String(id || ''));
     const s = num(scale, 1) * 1.15;
     const B = keyBox(id);
     const b = bucketOf(pxScale(ctx) * s);
-    const e = sprite('hk|' + id + '|' + b, { x0: B[0] - 2, y0: B[1] - 2, w: B[2] - B[0] + 4, h: B[3] - B[1] + 4 }, b, (c) => withMode(MODES.normal, () => { LW = 1.4; drawHeadKeyWorn(c, id); }));
+    const toonIcon = !KEY_BOX[id] && !!TOON[id];
+    const e = sprite('hk|' + id + '|' + b, { x0: B[0] - 2, y0: B[1] - 2, w: B[2] - B[0] + 4, h: B[3] - B[1] + 4 }, b, (c) => toonIcon ? renderToonKeyIcon(c, id) : withMode(MODES.normal, () => { LW = 1.4; drawHeadKeyWorn(c, id); }));
     ctx.save();
     ctx.translate(x - (B[0] + B[2]) / 2 * s, y - B[3] * s);
     blit(ctx, e, 0, 0, s);
@@ -5215,7 +5238,22 @@ window.G = window.G || {};
     penthesilea: { skin: '#C8946A', hair: '#241814', cloth: '#3E8EE0', cloth2: '#245A9A', belt: '#E0B050', boot: '#E0B050', eye: '#2A1A10', build: 1.08, h: 1.04, dress: 0, key: 'helmet', prop: 'labrys', duelProp: 'pelta' },
     ariadne: { skin: '#F0C49A', hair: '#2A1A20', cloth: '#FFC94A', cloth2: '#3E6FC0', belt: '#E0303A', boot: '#B0702A', eye: '#2A1A14', build: 0.94, h: 0.98, dress: 1, key: 'stars', prop: 'spool', blush: 1 },
     pandora: { skin: '#F2D2AE', hair: '#8A4A24', cloth: '#FF7AB8', cloth2: '#E05A9B', belt: '#FFE07A', boot: '#E05A9B', eye: '#4A2A1A', build: 0.92, h: 0.95, dress: 1, key: 'flowers', prop: 'jar', blush: 1 },
-    orpheus: { skin: '#E2AE84', hair: '#3A2414', cloth: '#7CC4F4', cloth2: '#3A86C8', belt: '#FFD66B', boot: '#7A4A22', eye: '#2A1A10', build: 1.0, h: 0.99, dress: 0, key: 'laurel', prop: 'lyre' }
+    orpheus: { skin: '#E2AE84', hair: '#3A2414', cloth: '#7CC4F4', cloth2: '#3A86C8', belt: '#FFD66B', boot: '#7A4A22', eye: '#2A1A10', build: 1.0, h: 0.99, dress: 0, key: 'laurel', prop: 'lyre' },
+    // GODS §1.7: the eleven gacha-only Olympians and heroes. Extra keys: cuirass '#hex' (the torso is that armour and the
+    // skirt is `cloth`), cape (the chlamys colour, default cloth2), offProp (the off hand's shield while the weapon hand
+    // holds the prop; slung on the back otherwise), hold (the prop stays in the hand on the run), heel (Achilles'
+    // bandage), wings (winged sandals), bands (gold armbands), beard
+    zeus: { skin: '#E3B38A', hair: '#F4F1EA', cloth: '#6FB6F0', cloth2: '#FFFFFF', cape: '#4F96DA', belt: '#E8B23A', boot: '#9A6A3A', eye: '#4FC3FF', build: 1.2, h: 1.05, dress: 0, key: 'storm_laurel', prop: 'bolt', hold: 1, beard: '#F4F1EA' },
+    poseidon: { skin: '#C99572', hair: '#2E9C8F', cloth: '#1F4E8C', cloth2: '#EAF6FF', cape: '#2A6AB0', belt: '#E39A5B', boot: '#8A5A3A', eye: '#3FBF9F', build: 1.22, h: 1.04, dress: 0, key: 'coral_crown', prop: 'trident', beard: '#2E9C8F', hem: '#2A6AB0' },
+    hades: { skin: '#AFC0CF', hair: '#1C1A22', cloth: '#2C2A33', cloth2: '#3E3A48', cape: '#24222B', belt: '#FF8A3D', boot: '#2C2A33', eye: '#FFB347', build: 0.98, h: 1.08, dress: 1, key: 'dark_helm', prop: 'bident', hem: '#FF8A3D' },
+    athena: { skin: '#D9A77F', hair: '#3A2A20', cloth: '#7C8B4A', cloth2: '#D8D2B8', cape: '#5E6E34', cuirass: '#C9A24A', belt: '#8A6A2A', boot: '#8A6A2A', eye: '#9AA7B4', build: 1.0, h: 1.02, dress: 0, key: 'owl_helm', prop: 'spear', offProp: 'aegis' },
+    ares: { skin: '#C08A62', hair: '#4A2A1A', cloth: '#9E2A2A', cloth2: '#9E2A2A', cape: '#C0392B', cuirass: '#B98B3E', belt: '#5A3418', boot: '#5A3418', eye: '#A0402A', build: 1.24, h: 1.05, dress: 0, key: 'war_crest', prop: 'sword', offProp: 'shield_ares' },
+    apollo: { skin: '#E8BC92', hair: '#F2C14E', cloth: '#FFFFFF', cloth2: '#F2C14E', cape: '#FFF8EA', belt: '#E8A020', boot: '#B07A3A', eye: '#E8A020', build: 1.0, h: 1.02, dress: 0, key: 'sun_disc', prop: 'sun_bow' },
+    achilles: { skin: '#D8A27A', hair: '#E7C86A', cloth: '#2C5DA8', cloth2: '#2C5DA8', cape: '#3F78C8', cuirass: '#C79B3B', belt: '#6A4420', boot: '#7A4A22', eye: '#3F7FD0', build: 1.14, h: 1.04, dress: 0, key: 'plumed_helm', prop: 'spear', offProp: 'shield_achilles', heel: 1 },
+    hermes: { skin: '#D9A77F', hair: '#6A4428', cloth: '#F08A2E', cloth2: '#FFFFFF', cape: '#E0742A', belt: '#A86A2A', boot: '#A86A2A', eye: '#8A6A3A', build: 0.94, h: 0.99, dress: 0, key: 'petasos', prop: 'caduceus', hold: 1, wings: 1 },
+    artemis: { skin: '#E3B38A', hair: '#E8EEF5', cloth: '#3B3F8C', cloth2: '#C9D6E8', cape: '#2E3270', belt: '#C9D6E8', boot: '#5A4A6A', eye: '#B8C4D6', build: 0.95, h: 1.01, dress: 0, key: 'crescent_bun', prop: 'silver_bow' },
+    perseus: { skin: '#C99572', hair: '#2A1C14', cloth: '#B23A2E', cloth2: '#DDE6EE', cape: '#B23A2E', belt: '#7A4A22', boot: '#7A4A22', eye: '#3A2A1A', build: 1.04, h: 1.02, dress: 0, key: 'winged_cap', prop: 'harpe', offProp: 'mirror' },
+    medusa: { skin: '#8DBF7A', hair: '#3E8C4A', cloth: '#6A3E8C', cloth2: '#4E2A6A', cape: '#4E2A6A', belt: '#E8B23A', boot: '#4E2A6A', eye: '#F2E25A', build: 0.96, h: 1.0, dress: 1, key: 'snake_crown', prop: 'gaze', bands: '#E8B23A' }
   };
   const TFIG_BOX = { x0: -66, y0: -126, w: 132, h: 136 };
 
@@ -5411,7 +5449,21 @@ window.G = window.G || {};
       if (pk !== 1) c.restore();
     }
     tLimb(c, [g.sx, g.sy, g.ex, g.ey, g.hx, g.hy], w, D.skin);
-    toon(c, (cc) => circ(cc, g.sx, g.sy + 0.6, w * 0.8), D.cuirass ? D.cloth2 : D.cloth, { sh: 1.4 });
+    if (A.prop && P && P.propTint && !TV.far && GOD_PROPS.indexOf(P && P.duelProp && D.duelProp ? D.duelProp : D.prop) >= 0) {
+      // GODS §2: a god's relic also binds a cuff in its tint round the weapon wrist, with the relic's charm on it (the
+      // slim new weapons are often half hidden behind the body, so the relic must read on the arm as well)
+      const cx = lerp(g.ex, g.hx, 0.62), cy = lerp(g.ey, g.hy, 0.62), ca = Math.atan2(g.hy - g.ey, g.hx - g.ex);
+      c.save(); c.translate(cx, cy); c.rotate(ca);
+      toon(c, (cc) => cc.rect(-2.6, -w * 0.62, 5.2, w * 1.24), P.propTint, { sh: 0, lw: 1.2 });
+      c.restore();
+      if (P.decal) drawDecal(c, P.decal, cx, cy, 3);
+    }
+    if (D.bands && !TV.far) {
+      // Medusa's gold armbands, on the upper arm
+      const bx = lerp(g.sx, g.ex, 0.62), by = lerp(g.sy, g.ey, 0.62), ba = Math.atan2(g.ey - g.sy, g.ex - g.sx);
+      toon(c, (cc) => ell(cc, bx, by, 1.5, w * 0.58, ba), D.bands, { sh: 0, lw: 1 });
+    }
+    toon(c, (cc) => circ(cc, g.sx, g.sy + 0.6, w * 0.8), typeof D.cuirass === 'string' ? D.cuirass : D.cuirass ? D.cloth2 : D.cloth, { sh: 1.4 });
     toon(c, (cc) => circ(cc, g.hx, g.hy, w * 0.64), D.skin, { sh: 1 });
   }
   // DUEL §1.2: on-foot legs. Returns [hx, hy, kx, ky, fx, fy, sole, over] per leg; `over` legs (a heel kicked up
@@ -5438,8 +5490,18 @@ window.G = window.G || {};
       default: { void by; return null; }
     }
   }
-  function drawToonLeg(c, D, L, side, w) {
+  function drawToonLeg(c, D, L, side, w, back, P) {
+    if (D.wings) {
+      // Hermes' winged sandals: a little wing at each heel, flapping with the stride
+      const beat = 0.5 + 0.5 * Math.sin(((P && P.ph) || 0) * TAU * 2 + side);
+      toon(c, (cc) => wingPath(cc, L[4] + side * 2.4, L[5] - 1.8, side, 0.7, beat), '#FFFFFF', { sh: 0, lw: 1 });
+    }
     tLimb(c, [L[0], L[1], L[2], L[3], L[4], L[5]], w, D.skin);
+    if (D.heel && side === (back ? -1 : 1) && !TV.far) {
+      // Achilles' left heel: a white bandage round the ankle (the one place the Styx did not touch)
+      const ax = lerp(L[2], L[4], 0.72), ay = lerp(L[3], L[5], 0.72), a = Math.atan2(L[5] - L[3], L[4] - L[2]);
+      toon(c, (cc) => ell(cc, ax, ay, 2.4, w * 0.62, a), '#FFFFFF', { sh: 0, lw: 1.1 });
+    }
     if (L[6] > 0.5) {
       // the sole toward the camera: a taller boot ellipse with a darker tread
       toon(c, (cc) => ell(cc, L[4] + side * 0.4, L[5] + 0.4, w * 0.66, w * 0.62, 0), D.boot, { sh: 1 });
@@ -5454,7 +5516,7 @@ window.G = window.G || {};
       for (const side of [-1, 1]) {
         const L = legGeo(P, side, bw, gY, back);
         if (!L || (layer === 'over') !== !!L[7]) continue;
-        drawToonLeg(c, D, L, side, w);
+        drawToonLeg(c, D, L, side, w, back, P);
       }
       return;
     }
@@ -5485,16 +5547,28 @@ window.G = window.G || {};
   function toonTorso(c, D, P, bw, front) {
     const dress = D.dress && !P.seated;
     const hem = P.ghost ? -24 : dress ? -4 : -15, hw = (dress ? 15.5 : 13) * bw;
-    toon(c, torsoPath(bw, hem, hw), D.cloth, { sh: 3, hl: [-5 * bw, -44, 3.2, 2] });
+    // GODS §1.7: a coloured cuirass (`cuirass: '#hex'`) is the torso itself, and the skirt is then `cloth`
+    const armour = typeof D.cuirass === 'string';
+    const top = armour ? D.cuirass : D.cloth, skirt = armour ? D.cloth : D.cloth2;
+    toon(c, torsoPath(bw, hem, hw), top, { sh: 3, hl: [-5 * bw, -44, 3.2, 2] });
     // the skirt below the belt in the second colour
     const w = 8.4 * bw;
     toon(c, (cc) => {
       cc.moveTo(-w - 0.3, -32); cc.quadraticCurveTo(-w - 1, -29.5, -hw, hem);
       cc.quadraticCurveTo(0, hem + 3.6, hw, hem); cc.quadraticCurveTo(w + 1, -29.5, w + 0.3, -32); cc.closePath();
-    }, D.cloth2, { sh: 2.4 });
+    }, skirt, { sh: 2.4 });
+    if (D.hem && !P.ghost) {
+      // a trimmed hem: Poseidon's wave line, Hades' ember border
+      if (TV.far) tInkLine(c, (cc) => { cc.moveTo(-hw * 0.96, hem - 2); cc.quadraticCurveTo(0, hem + 1.6, hw * 0.96, hem - 2); }, D.hem, 2);
+      else tLine(c, (cc) => {
+        const n = 5, x0 = -hw * 0.9, st = hw * 1.8 / n, yAt = (x) => hem - 2.4 + 1.8 * (1 - (x / hw) * (x / hw));
+        cc.moveTo(x0, yAt(x0));
+        for (let i = 0; i < n; i++) { const xa = x0 + i * st; cc.quadraticCurveTo(xa + st / 2, yAt(xa + st / 2) - 3, xa + st, yAt(xa + st)); }
+      }, D.hem, 1.8);
+    }
     if (!TV.far) {
       // skirt pleats
-      tLine(c, (cc) => { for (const x of [-0.45, 0, 0.45]) { cc.moveTo(x * w, -30); cc.lineTo(x * hw * 1.05, hem + 1.5); } }, celOf(tc(D.cloth2)), 1.2, true);
+      tLine(c, (cc) => { for (const x of [-0.45, 0, 0.45]) { cc.moveTo(x * w, -30); cc.lineTo(x * hw * 1.05, hem + 1.5); } }, celOf(tc(skirt)), 1.2, true);
       if (D.cuirass) {
         // bronze muscle cuirass: pecs in front, the spine groove behind
         if (front) tLine(c, (cc) => { cc.moveTo(-8 * bw, -43); cc.quadraticCurveTo(-4, -39.5, 0, -42.5); cc.quadraticCurveTo(4, -39.5, 8 * bw, -43); cc.moveTo(0, -42); cc.lineTo(0, -35); }, TINK, 1.3, true);
@@ -5586,6 +5660,193 @@ window.G = window.G || {};
   }
   // the head key, in three layers: 'back' (front view: behind the body; back view: over the back),
   // 'over' (on the head) and 'hair' (the hair mass before the head gear)
+  // ---- GODS §1.7: the Olympians' head keys, held props and slung kit ----------------------------------------------
+  const OGOLD = '#E8B23A', OBRONZE = '#C79B3B';
+  // a lightning bolt as a zig-zag ribbon that tapers to a point: from (x, y) along angle a, length L, half width w
+  const BOLT_Q = [[0, 0, 1], [0.38, 0.5, 0.8], [0.6, -0.5, 0.62], [1, 0, 0]];
+  function boltPath(cc, x, y, a, L, w) {
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const T = (u, v) => [x + ca * u - sa * v, y + sa * u + ca * v];
+    const pts = [];
+    for (const q of BOLT_Q) pts.push(T(q[0] * L, q[1] * w * 1.4 - q[2] * w));
+    for (let i = BOLT_Q.length - 2; i >= 0; i--) { const q = BOLT_Q[i]; pts.push(T(q[0] * L, q[1] * w * 1.4 + q[2] * w)); }
+    cc.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) cc.lineTo(pts[i][0], pts[i][1]);
+    cc.closePath();
+  }
+  function drawBolt(c, x, y, a, L, w, tint) {
+    toon(c, (cc) => boltPath(cc, x, y, a, L, w), tint || '#FFD23F', { sh: 0, lw: 1.4 });
+    if (!TV.far && !TV.cu) tLine(c, (cc) => { const ca = Math.cos(a), sa = Math.sin(a); cc.moveTo(x + ca * L * 0.12, y + sa * L * 0.12); cc.lineTo(x + ca * L * 0.38 - sa * w * 0.7, y + sa * L * 0.38 + ca * w * 0.7); cc.lineTo(x + ca * L * 0.6 + sa * w * 0.7, y + sa * L * 0.6 - ca * w * 0.7); cc.lineTo(x + ca * L * 0.86, y + sa * L * 0.86); }, '#FFF6C0', w * 0.3, true);
+  }
+  // a long polearm from (x, y) along angle a: shaft length L, then its head ('trident' | 'bident' | 'spear')
+  function drawPole(c, x, y, a, L, head, tint) {
+    c.save(); c.translate(x, y); c.rotate(a);
+    const shaft = head === 'bident' ? '#4A3E36' : '#8A5A2A';
+    tInkLine(c, (cc) => { cc.moveTo(0, 0); cc.lineTo(L, 0); }, tint || shaft, 2.2);   // a relic recolours the whole weapon
+    const M = tint || (head === 'trident' ? OGOLD : head === 'bident' ? '#6A5A4E' : '#D8C9A0');
+    if (head === 'trident') {
+      toon(c, (cc) => { cc.moveTo(L - 1, -1.4); cc.lineTo(L + 2.4, -5.6); cc.lineTo(L + 2.4, 5.6); cc.lineTo(L - 1, 1.4); cc.closePath(); }, M, { sh: 0, lw: 1.2 });
+      toon(c, (cc) => {
+        for (const v of [-5.2, 0, 5.2]) { cc.moveTo(L + 2, v - 1.1); cc.lineTo(L + 9.5, v - 0.3); cc.lineTo(L + 12.5, v + (v ? 0 : 0)); cc.lineTo(L + 9.5, v + 0.9); cc.lineTo(L + 2, v + 1.1); cc.closePath(); }
+      }, M, { sh: 0, lw: 1.2 });
+    } else if (head === 'bident') {
+      toon(c, (cc) => { cc.moveTo(L - 1, -1.4); cc.quadraticCurveTo(L + 3, -5, L + 3, -4.4); cc.lineTo(L + 3, 4.4); cc.quadraticCurveTo(L + 3, 5, L - 1, 1.4); cc.closePath(); }, M, { sh: 0, lw: 1.2 });
+      toon(c, (cc) => { for (const v of [-3.6, 3.6]) { cc.moveTo(L + 2.4, v - 1.2); cc.lineTo(L + 11, v); cc.lineTo(L + 2.4, v + 1.2); cc.closePath(); } }, M, { sh: 0, lw: 1.2 });
+      if (!TV.far) toon(c, (cc) => { circ(cc, L + 9.6, -3.6, 0.9); circ(cc, L + 9.6, 3.6, 0.9); }, '#FF8A3D', { sh: 0, lw: 0 });
+    } else {
+      toon(c, (cc) => { cc.moveTo(L - 0.5, -1.6); cc.quadraticCurveTo(L + 4, -3.4, L + 10, 0); cc.quadraticCurveTo(L + 4, 3.4, L - 0.5, 1.6); cc.closePath(); }, M, { sh: 0, lw: 1.2 });
+    }
+    c.restore();
+  }
+  // a round shield: kind 'aegis' | 'shield_ares' | 'shield_achilles' | 'mirror'
+  function drawRoundShield(c, x, y, r, kind, tint) {
+    const base = tint || (kind === 'aegis' ? '#C9A24A' : kind === 'mirror' ? '#C4D2E0' : kind === 'shield_ares' ? '#B98B3E' : OBRONZE);
+    toon(c, (cc) => circ(cc, x, y, r), base, { sh: 1.8, hl: [x - r * 0.4, y - r * 0.42, r * 0.28, r * 0.16, -0.6] });
+    if (TV.far) return;
+    if (kind === 'shield_ares') {
+      tLine(c, (cc) => circ(cc, x, y, r * 0.78), '#9E2A2A', r * 0.2);
+      toon(c, (cc) => circ(cc, x, y, r * 0.24), '#8A6A2A', { sh: 0, lw: 1 });
+    } else if (kind === 'shield_achilles') {
+      tLine(c, (cc) => circ(cc, x, y, r * 0.74), '#2C5DA8', r * 0.18);
+      toon(c, (cc) => star(cc, x, y, r * 0.42, r * 0.18, 5), '#FFE45E', { sh: 0, lw: 0.9 });
+    } else if (kind === 'aegis') {
+      // the gorgon on the aegis: a round face, two eyes and four little snake squiggles (cartoon, not horror)
+      tLine(c, (cc) => { for (let i = 0; i < 4; i++) { const a = -Math.PI * 0.85 + i * Math.PI * 0.233; cc.moveTo(x + Math.cos(a) * r * 0.36, y + Math.sin(a) * r * 0.36); cc.quadraticCurveTo(x + Math.cos(a + 0.3) * r * 0.55, y + Math.sin(a + 0.3) * r * 0.55, x + Math.cos(a) * r * 0.7, y + Math.sin(a) * r * 0.7); } }, '#3E8C4A', r * 0.11);
+      toon(c, (cc) => circ(cc, x, y + r * 0.05, r * 0.36), '#8DBF7A', { sh: 0, lw: 0.9 });
+      c.fillStyle = TINK; c.beginPath(); circ(c, x - r * 0.13, y, r * 0.07); circ(c, x + r * 0.13, y, r * 0.07); c.fill();
+    } else if (kind === 'mirror') {
+      tLine(c, (cc) => circ(cc, x, y, r * 0.82), '#7A8A9C', r * 0.16);
+      tLine(c, (cc) => { cc.moveTo(x - r * 0.45, y + r * 0.1); cc.lineTo(x + r * 0.1, y - r * 0.45); cc.moveTo(x - r * 0.2, y + r * 0.4); cc.lineTo(x + r * 0.4, y - r * 0.2); }, '#FFFFFF', r * 0.12, true);
+    }
+  }
+  function drawToonBowAt(c, x, y, a, col, silver) {
+    c.save(); c.translate(x, y); c.rotate(a);
+    if (silver) tInkLine(c, (cc) => { cc.moveTo(-1, -16); cc.quadraticCurveTo(3, -14, 6, -8); cc.quadraticCurveTo(9, 0, 6, 8); cc.quadraticCurveTo(3, 14, -1, 16); }, col, 2.2);
+    else tInkLine(c, (cc) => { cc.moveTo(-2, -16); cc.quadraticCurveTo(9, 0, -2, 16); }, col, 2.4);
+    tLine(c, (cc) => { cc.moveTo(silver ? -1 : -2, -16); cc.lineTo(silver ? -1 : -2, 16); }, '#F4F1EA', 0.8, true);
+    c.restore();
+  }
+  function drawCaduceus(c, x, y, a, s, tint) {
+    c.save(); c.translate(x, y); c.rotate(a); c.scale(s, s);
+    tInkLine(c, (cc) => { cc.moveTo(-3, 0); cc.lineTo(17, 0); }, tint || '#F2C14E', 2.2);
+    if (!TV.far) tLine(c, (cc) => { cc.moveTo(0, 0); cc.bezierCurveTo(3, -4, 6, 4, 9, 0); cc.bezierCurveTo(11, -3, 13, 3, 15, 0); cc.moveTo(0, 0); cc.bezierCurveTo(3, 4, 6, -4, 9, 0); cc.bezierCurveTo(11, 3, 13, -3, 15, 0); }, '#3E8C4A', 1.1);
+    toon(c, (cc) => { cc.moveTo(16, 0); cc.quadraticCurveTo(15, -6, 20, -7.5); cc.quadraticCurveTo(18.5, -3, 16, 0); cc.moveTo(16, 0); cc.quadraticCurveTo(15, 6, 20, 7.5); cc.quadraticCurveTo(18.5, 3, 16, 0); }, '#FFFFFF', { sh: 0, lw: 1 });
+    toon(c, (cc) => circ(cc, 18, 0, 1.8), tint || '#F2C14E', { sh: 0, lw: 1 });
+    c.restore();
+  }
+  function drawHarpe(c, x, y, a, tint) {
+    c.save(); c.translate(x, y); c.rotate(a);
+    tInkLine(c, (cc) => { cc.moveTo(-3, 0); cc.lineTo(4, 0); }, '#6A4428', 2.2);
+    toon(c, (cc) => { cc.moveTo(3.5, -1.4); cc.lineTo(13, -1.6); cc.quadraticCurveTo(20, -2, 19, 5.5); cc.quadraticCurveTo(16.5, 1.6, 13, 1.6); cc.lineTo(3.5, 1.4); cc.closePath(); }, tint || '#DDE6EE', { sh: 0, lw: 1.2, hl: TV.far ? null : [10, -0.6, 3, 0.5] });
+    c.restore();
+  }
+  function drawSword(c, x, y, a, tint) {
+    c.save(); c.translate(x, y); c.rotate(a);
+    tInkLine(c, (cc) => { cc.moveTo(-3, 0); cc.lineTo(3, 0); }, '#5A3418', 2.4);
+    toon(c, (cc) => cc.rect(2.6, -3.6, 2.2, 7.2), tint || OGOLD, { sh: 0, lw: 1 });
+    toon(c, (cc) => { cc.moveTo(4.4, -1.6); cc.quadraticCurveTo(11, -2.8, 18.5, 0); cc.quadraticCurveTo(11, 2.8, 4.4, 1.6); cc.closePath(); }, tint || '#D8DEE8', { sh: 0, lw: 1.2, hl: TV.far ? null : [11, -0.8, 3.4, 0.5] });
+    c.restore();
+  }
+  // the Olympians' gear carried on the back while the hands are free (back view: over the cape; front: behind the body)
+  function slungKit(c, D, P, front) {
+    if (!(P.slung || P.ghost) || P.closeup) return;
+    c.save();
+    if (front) c.scale(-1, 1);
+    const diag = (head, flip) => { if (flip) drawPole(c, 7, -21, Math.atan2(-60, -22), 64, head); else drawPole(c, -7, -21, Math.atan2(-60, 22), 64, head); };
+    switch (D.key) {
+      case 'coral_crown': diag('trident', false); break;
+      case 'dark_helm': diag('bident', true); break;
+      case 'owl_helm': diag('spear', false); drawRoundShield(c, 0, -37, 9.6, 'aegis'); break;
+      case 'war_crest':
+        toon(c, (cc) => { cc.save(); cc.translate(-11, -27); cc.rotate(0.5); cc.rect(-1.8, -2, 3.6, 15); cc.restore(); }, '#5A3418', { sh: 0, lw: 1.3 });
+        drawRoundShield(c, 0, -37, 10.4, 'shield_ares'); break;
+      case 'plumed_helm': diag('spear', false); drawRoundShield(c, 0, -37, 10.2, 'shield_achilles'); break;
+      case 'sun_disc':
+        tInkLine(c, (cc) => { cc.moveTo(-13, -53); cc.quadraticCurveTo(-1, -46, 12, -21); }, '#F2C14E', 2.4);
+        tLine(c, (cc) => { cc.moveTo(-13, -53); cc.lineTo(12, -21); }, '#F4F1EA', 0.8, true);
+        drawToonLyre(c, 11.5, -22, 0.55, '#F2C14E');
+        break;
+      case 'crescent_bun':
+        toon(c, (cc) => { cc.save(); cc.translate(1, -38); cc.rotate(-0.45); cc.rect(-3.4, -14, 6.8, 23); cc.restore(); }, '#5A6AA8', { sh: 1.4, lw: 1.6 });
+        for (const [x, y] of [[-4.4, -55.4], [-7, -53.8], [-2.4, -56.8]]) toon(c, (cc) => { cc.moveTo(x, y + 3); cc.lineTo(x - 1.8, y - 1.4); cc.lineTo(x + 1.6, y - 1.6); cc.closePath(); }, '#F4F8FF', { sh: 0, lw: 1 });
+        tInkLine(c, (cc) => { cc.moveTo(13, -54); cc.quadraticCurveTo(5, -48, 3, -40); cc.quadraticCurveTo(-1, -30, -12, -22); }, '#C9D6E8', 2.2);
+        tLine(c, (cc) => { cc.moveTo(13, -54); cc.lineTo(-12, -22); }, '#F4F1EA', 0.8, true);
+        break;
+      case 'winged_cap':
+        toon(c, (cc) => { cc.moveTo(-14, -30); cc.quadraticCurveTo(-17, -22, -12, -18); cc.quadraticCurveTo(-7, -17, -7.5, -24); cc.quadraticCurveTo(-8, -30, -11, -31); cc.closePath(); }, '#6A4A2A', { sh: 1, lw: 1.4 });
+        drawHarpe(c, 10, -30, 1.25);
+        drawRoundShield(c, 0, -38, 9.6, 'mirror');
+        break;
+      default: break;
+    }
+    c.restore();
+  }
+  // a Zeus/Poseidon beard round the jaw, open under the mouth (front view only)
+  function godBeard(c, D, long) {
+    toon(c, (cc) => {
+      cc.moveTo(-10.6, -61);
+      if (long) {
+        cc.quadraticCurveTo(-13.4, -50, -9.2, -42.4);
+        cc.quadraticCurveTo(-7.2, -36.2, -4.6, -40); cc.quadraticCurveTo(-2.3, -34.4, 0, -38.8);
+        cc.quadraticCurveTo(2.3, -34.4, 4.6, -40); cc.quadraticCurveTo(7.2, -36.2, 9.2, -42.4);
+        cc.quadraticCurveTo(13.4, -50, 10.6, -61);
+      } else {
+        cc.quadraticCurveTo(-13, -51, -8.4, -46.2);
+        cc.quadraticCurveTo(-6.4, -42.6, -4, -44.2); cc.quadraticCurveTo(-2, -41.2, 0, -42.6);
+        cc.quadraticCurveTo(2, -41.2, 4, -44.2); cc.quadraticCurveTo(6.4, -42.6, 8.4, -46.2);
+        cc.quadraticCurveTo(13, -51, 10.6, -61);
+      }
+      cc.lineTo(8.8, -59.2); cc.quadraticCurveTo(8.4, -53, 5, -51.2); cc.quadraticCurveTo(0, -49.2, -5, -51.2); cc.quadraticCurveTo(-8.4, -53, -8.8, -59.2); cc.closePath();
+    }, D.beard || D.hair, { sh: 1.6, hl: TV.far ? null : [-6.4, -50, 1.3, 2.6, 0.35] });
+    // the moustache
+    toon(c, (cc) => { ell(cc, -2.7, -55.5, 2.9, 1.25, 0.22); ell(cc, 2.7, -55.5, 2.9, 1.25, -0.22); }, D.beard || D.hair, { sh: 0, lw: 1.1 });
+  }
+  // curls round the head (full: from behind, all the way round)
+  function curlsPath(cc, full, r, cr) {
+    // the close-up redraws the face every frame at a large scale: fewer, fatter curls there
+    const n = TV.cu ? (full ? 8 : 6) : (full ? 12 : 9), crr = TV.cu ? cr * 1.22 : cr;
+    for (let i = 0; i < n; i++) {
+      const a = full ? Math.PI * 0.78 + i / (n - 1) * Math.PI * 1.44 : Math.PI + 0.1 + i / (n - 1) * (Math.PI - 0.2);
+      circ(cc, Math.cos(a) * r, -61.5 + Math.sin(a) * r, crr);
+    }
+  }
+  // curl marks over the back of a curly head (a few cel-tone arcs)
+  function curlMarks(c, D) {
+    if (TV.far) return;
+    tLine(c, (cc) => {
+      for (const [x, y] of [[-6, -68], [0, -70], [6, -68], [-8.4, -61.5], [-2.8, -63.5], [2.8, -63.5], [8.4, -61.5], [-5.6, -56], [0, -57.5], [5.6, -56]]) { cc.moveTo(x - 2.2, y + 0.6); cc.quadraticCurveTo(x, y - 2.4, x + 2.2, y + 0.6); }
+    }, celOf(tc(D.hair)), 1.2, true);
+  }
+  // the bronze war helmet (front: open face with cheek guards; back: the full bowl)
+  function warHelm(c, col, front) {
+    if (front) {
+      toon(c, (cc) => {
+        cc.moveTo(-12.2, -53.6); cc.lineTo(-12.8, -64); cc.quadraticCurveTo(-12.4, -76.4, 0, -76.6); cc.quadraticCurveTo(12.4, -76.4, 12.8, -64);
+        cc.lineTo(12.2, -53.6); cc.lineTo(8.6, -54.6); cc.lineTo(8.2, -63.4); cc.quadraticCurveTo(0, -66.4, -8.2, -63.4); cc.lineTo(-8.6, -54.6); cc.closePath();
+      }, col, { sh: 2.2, hl: [-5, -72, 3.4, 1.6, -0.3] });
+    } else {
+      toon(c, (cc) => {
+        cc.moveTo(-13.6, -51.4); cc.lineTo(-13, -64); cc.quadraticCurveTo(-12.6, -76.8, 0, -77); cc.quadraticCurveTo(12.6, -76.8, 13, -64);
+        cc.lineTo(13.6, -51.4); cc.quadraticCurveTo(0, -49, -13.6, -51.4); cc.closePath();
+      }, col, { sh: 2.6, hl: [-5, -71, 3.6, 2, -0.3] });
+      if (!TV.far) tLine(c, (cc) => { cc.moveTo(-12.4, -57); cc.quadraticCurveTo(0, -54.4, 12.4, -57); }, dk(col, 0.3), 1.2);
+    }
+  }
+  // a white wing (petasos, winged cap, sandals): root at (x, y), pointing out to side sd, size s, beat 0..1
+  function wingPath(cc, x, y, sd, s, beat) {
+    // a cartoon wing: a curved leading edge up and out to the tip, three feather scallops back down to the root
+    const b = (beat || 0) * 2.2;
+    const P = (u, v) => [x + sd * u * s, y + v * s];
+    const m = (u, v) => { const p = P(u, v); cc.moveTo(p[0], p[1]); };
+    const q = (u1, v1, u2, v2) => { const a = P(u1, v1), e = P(u2, v2); cc.quadraticCurveTo(a[0], a[1], e[0], e[1]); };
+    const l = (u, v) => { const p = P(u, v); cc.lineTo(p[0], p[1]); };
+    m(0, 0.6);
+    q(2.6, -8 - b, 10.4, -8.6 - b);
+    q(11.2, -5.4 - b * 0.6, 9, -3.6 - b * 0.4); l(8, -4);
+    q(8.6, -1.4 - b * 0.2, 6.4, -1); l(5, -1.6);
+    q(4.8, 0.8, 0.6, 1.4);
+    cc.closePath();
+  }
   function toonKey(c, D, id, layer, front, P) {
     const fl = Math.sin((P.ph || 0) * TAU), sw = fl * 2.2;
     switch (D.key) {
@@ -5801,6 +6062,224 @@ window.G = window.G || {};
         }
         return;
       }
+      // ---- GODS §1.7: the Olympians and heroes ----
+      case 'storm_laurel': {
+        const spikes = () => {
+          // the three bolts in one inked path (one fill and stroke; the close-up redraws this every frame)
+          const B = [-0.62, 0, 0.62].map((da) => { const a = -Math.PI / 2 + da; return [Math.cos(a) * 9.6, -61.5 + Math.sin(a) * 9.6, a, da ? 11.5 : 15]; });
+          toon(c, (cc) => { for (const b of B) boltPath(cc, b[0], b[1], b[2], b[3], 2.5); }, '#FFD23F', { sh: 0, lw: 1.4 });
+          if (!TV.far && !TV.cu) for (const b of B) tLine(c, (cc) => { const ca = Math.cos(b[2]), sa = Math.sin(b[2]), L = b[3], w = 2.5; cc.moveTo(b[0] + ca * L * 0.12, b[1] + sa * L * 0.12); cc.lineTo(b[0] + ca * L * 0.38 - sa * w * 0.7, b[1] + sa * L * 0.38 + ca * w * 0.7); cc.lineTo(b[0] + ca * L * 0.6 + sa * w * 0.7, b[1] + sa * L * 0.6 - ca * w * 0.7); cc.lineTo(b[0] + ca * L * 0.86, b[1] + sa * L * 0.86); }, '#FFF6C0', 0.75, true);
+        };
+        const laurel = () => {
+          tInkLine(c, (cc) => { cc.moveTo(-11.2, -65.4); cc.quadraticCurveTo(0, front ? -71.4 : -70, 11.2, -65.4); }, OGOLD, 1.6);
+          if (!TV.far) toon(c, (cc) => { const nl = TV.cu ? 5 : 8; for (let i = 0; i < nl; i++) { const u = i / (nl - 1), x = -11 + u * 22, y = -65.8 - Math.sin(u * Math.PI) * (front ? 4.6 : 3.6), a = (u - 0.5) * 1.6 + (i % 2 ? 0.7 : -0.7); ell(cc, x, y, 2.4, 1.15, a); } }, OGOLD, { sh: 0, lw: 0.9 });
+        };
+        if (layer === 'over') {
+          if (front) {
+            toon(c, (cc) => curlsPath(cc, false, 10.8, 3.8), D.hair, { sh: 1.2 });
+            toon(c, (cc) => { cc.moveTo(-11, -60); cc.quadraticCurveTo(-12, -72.5, 0, -72.5); cc.quadraticCurveTo(12, -72.5, 11, -60); cc.quadraticCurveTo(0, -66, -11, -60); cc.closePath(); }, D.hair, { sh: 1.2, lw: 0 });
+            godBeard(c, D, false);
+          } else {
+            toon(c, (cc) => curlsPath(cc, true, 10.8, 3.8), D.hair, { sh: 1.2 });
+            hairBack(c, D);
+            curlMarks(c, D);
+            toon(c, (cc) => { circ(cc, -10.6, -53.6, 3.2); circ(cc, 10.6, -53.6, 3.2); }, D.beard || D.hair, { sh: 0.8, lw: 1.3 });
+          }
+          spikes(); laurel();
+        }
+        return;
+      }
+      case 'coral_crown': {
+        const CORAL = '#E8845A';
+        const longHair = (cc, L) => {
+          cc.moveTo(-12.4, -68); cc.quadraticCurveTo(-16.6, -55, -14.6 + sw * 0.4, L);
+          cc.quadraticCurveTo(-11.6, L + 3.4, -7.4, L - 0.4); cc.quadraticCurveTo(-3.8, L + 3.4, 0 + sw * 0.2, L - 0.4);
+          cc.quadraticCurveTo(3.8, L + 3.4, 7.4, L - 0.4); cc.quadraticCurveTo(11.6, L + 3.4, 14.6 + sw * 0.4, L);
+          cc.quadraticCurveTo(16.6, -55, 12.4, -68); cc.closePath();
+        };
+        const crown = (yb) => {
+          toon(c, (cc) => { for (const [x, h, r] of [[-6.6, 8, 2.2], [0, 12.5, 2.7], [6.6, 8, 2.2]]) { cc.moveTo(x - r * 1.3, yb); cc.lineTo(x - r * 0.3, yb - h * 0.55); cc.lineTo(x - r * 0.9, yb - h * 0.62); cc.lineTo(x, yb - h); cc.lineTo(x + r * 0.9, yb - h * 0.62); cc.lineTo(x + r * 0.3, yb - h * 0.55); cc.lineTo(x + r * 1.3, yb); cc.closePath(); } }, CORAL, { sh: 0, lw: 1.3 });
+          tInkLine(c, (cc) => { cc.moveTo(-11.2, yb + 1); cc.quadraticCurveTo(0, yb - 3.2, 11.2, yb + 1); }, OGOLD, 2.4);
+          if (!TV.far) toon(c, (cc) => { for (const x of [-6.6, 0, 6.6]) circ(cc, x, yb - 1, 1.1); }, '#7CE6E0', { sh: 0, lw: 0.8 });
+        };
+        if (layer === 'back') { if (front) toon(c, (cc) => longHair(cc, -45), D.hair, { sh: 2 }); }
+        else if (layer === 'over') {
+          if (front) { hairCapFront(c, D, false); godBeard(c, D, true); }
+          else {
+            toon(c, (cc) => longHair(cc, -43), D.hair, { sh: 2, hl: [-5, -56, 1.5, 4] });
+            hairBack(c, D);
+            if (!TV.far) tLine(c, (cc) => { cc.moveTo(-6, -58); cc.quadraticCurveTo(-8, -52, -5, -46); cc.moveTo(6, -58); cc.quadraticCurveTo(8, -52, 5, -46); }, '#1F7A70', 1.2);
+          }
+          crown(front ? -68.4 : -67.4);
+        }
+        return;
+      }
+      case 'dark_helm': {
+        const HELM = '#5A4A3A';
+        const smoke = () => {
+          const ph = (P.ph || 0) * TAU, dir = front ? 1 : -1;
+          toon(c, (cc) => { for (let i = 0; i < 5; i++) { const u = i / 4; circ(cc, Math.sin(ph + i * 1.3) * (0.8 + u * 2.4) + dir * u * 3.4, -77 - u * 17, 4.6 - u * 1.7); } }, '#2A2630', { sh: 0, lw: 1.1 });
+          if (!TV.far) toon(c, (cc) => { for (let i = 1; i < 5; i += 2) { const u = i / 4; circ(cc, Math.sin(ph + i * 1.3) * (0.8 + u * 2.4) + dir * u * 3.4 - 1, -78 - u * 17, 1.6 - u * 0.5); } }, '#4A4452', { sh: 0, lw: 0 });
+        };
+        const hair = (cc, L) => { cc.moveTo(-12.4, -64); cc.quadraticCurveTo(-15, -54, -13.6 + sw * 0.3, L); cc.quadraticCurveTo(0, L + 2.6, 13.6 + sw * 0.3, L); cc.quadraticCurveTo(15, -54, 12.4, -64); cc.closePath(); };
+        if (layer === 'back') { if (front) toon(c, (cc) => hair(cc, -47), D.hair, { sh: 1.6 }); }
+        else if (layer === 'over') {
+          if (!front) toon(c, (cc) => hair(cc, -46), D.hair, { sh: 1.6 });
+          smoke();
+          warHelm(c, HELM, front);
+          if (!TV.far) tLine(c, (cc) => { cc.moveTo(0, -76.4); cc.lineTo(0, front ? -66.6 : -52); }, '#3A2E24', 1.4);
+          if (front && !TV.far) toon(c, (cc) => { circ(cc, -10.6, -57, 1.3); circ(cc, 10.6, -57, 1.3); }, '#FF8A3D', { sh: 0, lw: 0.8 });
+        }
+        return;
+      }
+      case 'owl_helm': {
+        const HELM = '#C9A24A', CREST = '#2E4A8A';
+        const helm = () => {
+          toon(c, (cc) => { cc.moveTo(-11.8, -67.6); cc.quadraticCurveTo(-12.6, -80.6, 0, -81); cc.quadraticCurveTo(12.6, -80.6, 11.8, -67.6); cc.quadraticCurveTo(0, -70.2, -11.8, -67.6); cc.closePath(); }, HELM, { sh: 2, hl: [-5, -77, 3, 1.3, -0.3] });
+          if (front && !TV.far) {
+            // the face plate pushed up: two eye slots and the nose guard pointing at the sky
+            c.fillStyle = TINK; c.beginPath(); ell(c, -4.2, -74.4, 2.7, 1.3, 0.15); ell(c, 4.2, -74.4, 2.7, 1.3, -0.15); c.fill();
+            toon(c, (cc) => cc.rect(-1, -77.4, 2, 7.2), HELM, { sh: 0, lw: 1 });
+          }
+        };
+        const crest = () => {
+          toon(c, (cc) => { cc.moveTo(-3.6, -79.4); cc.quadraticCurveTo(-5.2, -93, 0, -94); cc.quadraticCurveTo(5.2, -93, 3.6, -79.4); cc.closePath(); }, CREST, { sh: 1.2, hl: [-1.4, -90, 0.8, 2.4] });
+          if (!TV.far) tLine(c, (cc) => { cc.moveTo(-1.6, -81); cc.lineTo(-2, -91); cc.moveTo(1.6, -81); cc.lineTo(2, -91); }, '#1E3266', 0.9);
+        };
+        if (layer === 'over') {
+          if (front) hairCapFront(c, D, true);
+          else {
+            hairBack(c, D);
+            for (let i = 0; i < 4; i++) {
+              const y = -51 + i * 4, x = Math.sin(i * 0.8 + (P.ph || 0) * TAU) * 1.1, r = 3.2 - i * 0.25;
+              toon(c, (cc) => ell(cc, x, y, r * 1.12, r * 0.92, 0), D.hair, { sh: 1, lw: 1.4 });
+            }
+            toon(c, (cc) => ell(cc, 0, -52.4, 3, 0.9, 0), OGOLD, { sh: 0, lw: 1 });
+          }
+          crest(); helm();
+        }
+        return;
+      }
+      case 'war_crest': {
+        const HELM = '#B98B3E', CREST = '#C8102E';
+        const crest = () => {
+          toon(c, (cc) => {
+            cc.moveTo(-3.4, -76.2);
+            for (let i = 0; i <= 5; i++) { const y = -78 - i * 4; cc.lineTo(-4.4 + i * 0.25, y); cc.lineTo(-2.4 + i * 0.2, y - 2); }
+            cc.quadraticCurveTo(0, -101, 2.6, -99); for (let i = 5; i >= 0; i--) { const y = -78 - i * 4; cc.lineTo(4.4 - i * 0.25, y - 2); cc.lineTo(2.6 - i * 0.2, y); }
+            cc.lineTo(3.4, -76.2); cc.closePath();
+          }, CREST, { sh: 1.2, hl: [-1.4, -92, 0.8, 3] });
+        };
+        if (layer === 'over') {
+          warHelm(c, HELM, front);
+          crest();
+          // the horsehair falls from the crest down the back of the helmet
+          if (!front) toon(c, (cc) => { cc.moveTo(-3, -78); cc.quadraticCurveTo(-4.8 + sw * 0.6, -63, -3.6 + sw, -47.6); cc.lineTo(-1.2 + sw, -45.4); cc.lineTo(1.2 + sw, -47.6); cc.lineTo(3.6 + sw, -45.6); cc.quadraticCurveTo(4.8 + sw * 0.6, -63, 3, -78); cc.closePath(); }, CREST, { sh: 1, lw: 1.3 });
+        }
+        return;
+      }
+      case 'sun_disc': {
+        const DISC = '#FFD23F';
+        const disc = () => {
+          toon(c, (cc) => { for (let i = 0; i < 10; i++) { const a = i / 10 * TAU - Math.PI / 2, a1 = a - 0.2, a2 = a + 0.2; cc.moveTo(Math.cos(a1) * 4.6, -72.6 + Math.sin(a1) * 4.6); cc.lineTo(Math.cos(a) * 8.4, -72.6 + Math.sin(a) * 8.4); cc.lineTo(Math.cos(a2) * 4.6, -72.6 + Math.sin(a2) * 4.6); cc.closePath(); } }, '#FFB020', { sh: 0, lw: 1 });
+          toon(c, (cc) => circ(cc, 0, -72.6, 5), DISC, { sh: 0, lw: 1.3, hl: TV.far ? null : [-1.6, -74.4, 1.5, 1] });
+        };
+        if (layer === 'over') {
+          if (front) {
+            toon(c, (cc) => curlsPath(cc, false, 10.6, 3.6), D.hair, { sh: 1.2 });
+            toon(c, (cc) => { cc.moveTo(-11, -60); cc.quadraticCurveTo(-12, -72, 0, -72); cc.quadraticCurveTo(12, -72, 11, -60); cc.quadraticCurveTo(0, -66, -11, -60); cc.closePath(); }, D.hair, { sh: 1.2, lw: 0 });
+            tInkLine(c, (cc) => { cc.moveTo(-11, -66); cc.quadraticCurveTo(0, -71.4, 11, -66); }, '#E8A020', 1.6);
+            disc();
+          } else {
+            c.save(); c.translate(0, -4.6); disc(); c.restore();
+            toon(c, (cc) => curlsPath(cc, true, 10.6, 3.6), D.hair, { sh: 1.2 });
+            hairBack(c, D);
+            curlMarks(c, D);
+            tInkLine(c, (cc) => { cc.moveTo(-11, -66); cc.quadraticCurveTo(0, -70, 11, -66); }, '#E8A020', 1.6);
+          }
+        }
+        return;
+      }
+      case 'plumed_helm': {
+        const HELM = OBRONZE;
+        const plume = () => {
+          const b = Math.sin((P.ph || 0) * TAU) * 0.06;
+          toon(c, (cc) => { for (const [x, y, a, ry] of [[-5.4, -85, -0.42 + b, 8.4], [5.4, -85, 0.42 + b, 8.4], [0, -88, b, 10.4]]) ell(cc, x, y, 3.4, ry, a); }, '#F4F1EA', { sh: 0, lw: 1.3 });
+          if (!TV.far) tLine(c, (cc) => { for (const [x, y, a, ry] of [[-5.4, -85, -0.42 + b, 8.4], [5.4, -85, 0.42 + b, 8.4], [0, -88, b, 10.4]]) { const ca = Math.cos(a), sa = Math.sin(a); cc.moveTo(x + sa * ry * 0.9, y - ca * ry * 0.9); cc.lineTo(x + sa * ry * 0.45, y - ca * ry * 0.45); } }, '#2C5DA8', 2.2, false);
+          toon(c, (cc) => cc.rect(-2.6, -79.6, 5.2, 4), HELM, { sh: 0, lw: 1.2 });
+        };
+        if (layer === 'over') {
+          if (front) toon(c, (cc) => { circ(cc, -11.4, -56.4, 2.4); circ(cc, 11.4, -56.4, 2.4); }, D.hair, { sh: 0.6, lw: 1.2 });
+          else toon(c, (cc) => { for (let i = -2; i <= 2; i++) circ(cc, i * 4.4, -50.6 + Math.abs(i) * 0.4, 2.6); }, D.hair, { sh: 0.6, lw: 1.2 });
+          plume();
+          warHelm(c, HELM, front);
+          if (!TV.far) tLine(c, (cc) => { cc.moveTo(-12.6, -66); cc.quadraticCurveTo(0, -69.6, 12.6, -66); }, '#2C5DA8', 1.4);
+        }
+        return;
+      }
+      case 'petasos': {
+        const HAT = '#D4A960', BAND = '#8A5A2A';
+        const hat = () => {
+          const beat = 0.5 + 0.5 * Math.sin((P.ph || 0) * TAU * 2);
+          toon(c, (cc) => { wingPath(cc, -8.2, -72.4, -1, 1.15, beat); wingPath(cc, 8.2, -72.4, 1, 1.15, beat); }, '#FFFFFF', { sh: 0, lw: 1.1 });
+          toon(c, (cc) => ell(cc, 0, -68.6, 16.4, 4.2, 0), HAT, { sh: 1.2, hl: TV.far ? null : [-7, -69.6, 4, 1, 0] });
+          toon(c, (cc) => { cc.moveTo(-9, -69.4); cc.quadraticCurveTo(-9.6, -79, 0, -79.2); cc.quadraticCurveTo(9.6, -79, 9, -69.4); cc.quadraticCurveTo(0, -67.2, -9, -69.4); cc.closePath(); }, HAT, { sh: 1.6, hl: TV.far ? null : [-4, -76, 2.4, 1.2, -0.3] });
+          tLine(c, (cc) => { cc.moveTo(-8.8, -71.4); cc.quadraticCurveTo(0, -69.4, 8.8, -71.4); }, BAND, 1.8);
+        };
+        if (layer === 'over') {
+          if (front) hairCapFront(c, D, false); else hairBack(c, D);
+          hat();
+        }
+        return;
+      }
+      case 'crescent_bun': {
+        const BAND = '#C9D6E8', MOON = '#F4F8FF';
+        if (layer === 'over') {
+          if (front) hairCapFront(c, D, true); else hairBack(c, D);
+          toon(c, (cc) => circ(cc, 0, -74.6, 5.2), D.hair, { sh: 1.4, hl: TV.far ? null : [-1.8, -76.6, 1.6, 1] });
+          tInkLine(c, (cc) => { cc.moveTo(-10.8, -65.6); cc.quadraticCurveTo(0, front ? -70.8 : -69.6, 10.8, -65.6); }, BAND, 1.5);
+          if (front) toon(c, (cc) => { cc.moveTo(-5, -72.4); cc.quadraticCurveTo(-4.6, -66, 0, -66.2); cc.quadraticCurveTo(4.6, -66, 5, -72.4); cc.quadraticCurveTo(3.2, -68.8, 0, -68.6); cc.quadraticCurveTo(-3.2, -68.8, -5, -72.4); cc.closePath(); }, MOON, { sh: 0, lw: 1.2 });
+          else toon(c, (cc) => { cc.moveTo(-1.2, -79.8); cc.lineTo(3.8, -70.6); cc.lineTo(2.4, -70); cc.closePath(); }, MOON, { sh: 0, lw: 1 });
+        }
+        return;
+      }
+      case 'winged_cap': {
+        const CAP = '#B98B3E';
+        if (layer === 'over') {
+          if (front) {
+            hairCapFront(c, D, false);
+            toon(c, (cc) => { cc.moveTo(-11.8, -63); cc.quadraticCurveTo(-13, -77, 0, -77.2); cc.quadraticCurveTo(13, -77, 11.8, -63); cc.quadraticCurveTo(0, -67.4, -11.8, -63); cc.closePath(); }, CAP, { sh: 1.8, hl: [-5, -73, 3, 1.4, -0.3] });
+          } else {
+            toon(c, (cc) => { for (let i = -2; i <= 2; i++) circ(cc, i * 4.2, -52 + Math.abs(i) * 0.5, 2.6); }, D.hair, { sh: 0.6, lw: 1.2 });
+            toon(c, (cc) => { cc.moveTo(-12.8, -55.6); cc.quadraticCurveTo(-13.6, -77.4, 0, -77.6); cc.quadraticCurveTo(13.6, -77.4, 12.8, -55.6); cc.quadraticCurveTo(0, -53, -12.8, -55.6); cc.closePath(); }, CAP, { sh: 2.2, hl: [-5, -71, 3.4, 2, -0.3] });
+          }
+          tLine(c, (cc) => { cc.moveTo(-12, front ? -64.6 : -58); cc.quadraticCurveTo(0, front ? -68.6 : -55.6, 12, front ? -64.6 : -58); }, '#8A6420', 1.3);
+          toon(c, (cc) => { wingPath(cc, -11, -67, -1, 1.1, 0.3); wingPath(cc, 11, -67, 1, 1.1, 0.3); }, '#FFFFFF', { sh: 0, lw: 1.1 });
+        }
+        return;
+      }
+      case 'snake_crown': {
+        const SN = '#5DAF5A';
+        const angs = front ? [-2.95, -2.55, -2.1, -1.57, -1.04, -0.59, -0.19, 2.75, 0.39] : [-3.0, -2.6, -2.15, -1.57, -0.99, -0.54, -0.14, 2.6, 0.54];
+        const ph = (P.ph || 0) * TAU;
+        const heads = [];
+        if (layer === 'over') {
+          if (front) hairCapFront(c, D, false); else hairBack(c, D);
+          tInkLine(c, (cc) => {
+            angs.forEach((a, i) => {
+              const wig = Math.sin(ph + i * 1.7) * 0.22, r0 = 9.4, r1 = i >= 7 ? 15 : 16.4;
+              const bx = Math.cos(a) * r0, by = -61.5 + Math.sin(a) * r0;
+              const mx = Math.cos(a + 0.3 + wig) * (r0 + r1) / 2, my = -61.5 + Math.sin(a + 0.3 + wig) * (r0 + r1) / 2;
+              const hx = Math.cos(a - 0.08 + wig) * r1, hy = -61.5 + Math.sin(a - 0.08 + wig) * r1;
+              cc.moveTo(bx, by); cc.quadraticCurveTo(mx, my, hx, hy);
+              heads.push([hx, hy, a + wig]);
+            });
+          }, SN, 2.8);
+          toon(c, (cc) => { for (const h of heads) ell(cc, h[0], h[1], 2.6, 2.1, h[2]); }, SN, { sh: 0, lw: 1.2 });
+          if (!TV.far) { c.fillStyle = '#F2E25A'; c.beginPath(); for (const h of heads) { const nx = -Math.sin(h[2]), ny = Math.cos(h[2]); circ(c, h[0] + nx * 0.9 + Math.cos(h[2]) * 0.6, h[1] + ny * 0.9 + Math.sin(h[2]) * 0.6, 0.55); circ(c, h[0] - nx * 0.9 + Math.cos(h[2]) * 0.6, h[1] - ny * 0.9 + Math.sin(h[2]) * 0.6, 0.55); } c.fill(); }
+        }
+        return;
+      }
       default: return;
     }
   }
@@ -5831,10 +6310,19 @@ window.G = window.G || {};
     if (P.tilt) c.rotate(P.tilt);
     c.scale(D.h * (P.sx || 1), D.h * (P.sy || 1));
     c.lineJoin = 'round'; c.lineCap = 'round';
-    const arms = P.arms || [];
+    let arms = P.arms || [];
     const before = (A) => !front && A.fwd;
+    // GODS §1.7: Zeus keeps his bolt and Hermes his caduceus in hand on the run; a shield rides the off arm while the
+    // weapon hand holds the prop (and is slung on the back otherwise)
+    if (D.hold && P.run != null && arms.length && !arms.some((A) => A.prop)) arms = [Object.assign({}, arms[0], { prop: true })].concat(arms.slice(1));
+    const shieldArm = D.offProp && arms.length > 1 && arms[0].prop && !P.closeup ? arms[1] : null;
+    const armDraw = (A) => {
+      toonArm(c, D, A, bw, front, P);
+      if (A === shieldArm) { const g = armGeo(A, bw); drawRoundShield(c, g.hx, g.hy - 1, 9.2, D.offProp); }
+    };
     if (front) toonKey(c, D, id, 'back', true, P);
-    for (const A of arms) if (before(A)) toonArm(c, D, A, bw, front, P);
+    if (front) slungKit(c, D, P, true);
+    for (const A of arms) if (before(A)) armDraw(A);
     if (!P.ghost && !P.closeup) toonLegs(c, D, P, bw, 'under', !front);
     toonTorso(c, D, P, bw, front);
     if (P.slungClub && front) { /* the club is on the far side of the body */ }
@@ -5844,7 +6332,7 @@ window.G = window.G || {};
       toon(c, (cc) => {
         cc.moveTo(-12.4 * bw, -49); cc.quadraticCurveTo(0, -52.4, 12.4 * bw, -49); cc.lineTo(13 * bw + fl * 0.3 + fx, -29 + fl - fx * 0.6);
         cc.quadraticCurveTo(6, -25 - fl * 0.5 - fx, 0, -28 + fl * 0.3 - fx * 0.4); cc.quadraticCurveTo(-6, -25 + fl * 0.5 - fx, -13 * bw - fl * 0.3 - fx, -29 - fl - fx * 0.6); cc.closePath();
-      }, D.cloth2, { sh: 2.6, hl: [-6, -44, 3, 1.6] });
+      }, D.cape || D.cloth2, { sh: 2.6, hl: [-6, -44, 3, 1.6] });
       for (const sd of [-1, 1]) toon(c, (cc) => circ(cc, sd * 9.6 * bw, -48, 2), D.belt, { sh: 0, lw: 1.2 });
     }
     if (!P.ghost && !P.closeup) toonLegs(c, D, P, bw, 'over', !front);
@@ -5852,7 +6340,8 @@ window.G = window.G || {};
     toonHead(c, D, id, P, front);
     if (!front) toonKey(c, D, id, 'back', false, P);
     if (P.headDrop) c.translate(0, -P.headDrop);
-    for (const A of arms) if (!before(A)) toonArm(c, D, A, bw, front, P);
+    if (!front) slungKit(c, D, P, false);
+    for (const A of arms) if (!before(A)) armDraw(A);
     c.restore();
     if (P.shade) {
       // DUEL §1.1: a Shade's feet fade out (baked once into the sprite)
@@ -5932,6 +6421,28 @@ window.G = window.G || {};
       case 'jar_spout':
         toon(c, (cc) => { cc.moveTo(-r * 0.4, -r); cc.lineTo(r * 0.4, -r); cc.quadraticCurveTo(r, -r * 0.3, r * 0.7, r * 0.6); cc.quadraticCurveTo(0, r * 1.1, -r * 0.7, r * 0.6); cc.quadraticCurveTo(-r, -r * 0.3, -r * 0.4, -r); cc.closePath(); }, '#E8A848', o);
         break;
+      // GODS §8: the five new relic decals
+      case 'bolt':
+        toon(c, (cc) => { cc.moveTo(r * 0.3, -r); cc.lineTo(-r * 0.55, r * 0.1); cc.lineTo(-r * 0.02, r * 0.1); cc.lineTo(-r * 0.35, r); cc.lineTo(r * 0.6, -r * 0.2); cc.lineTo(r * 0.06, -r * 0.2); cc.lineTo(r * 0.45, -r); cc.closePath(); }, '#FFD23F', o);
+        break;
+      case 'wave':
+        tInkLine(c, (cc) => { for (const yy of [-r * 0.35, r * 0.45]) { cc.moveTo(-r, yy + r * 0.2); cc.quadraticCurveTo(-r * 0.5, yy - r * 0.45, 0, yy); cc.arc(-r * 0.05, yy + r * 0.2, r * 0.2, -Math.PI * 0.4, Math.PI * 0.9); cc.moveTo(0, yy); cc.quadraticCurveTo(r * 0.5, yy + r * 0.35, r, yy - r * 0.1); } }, '#5EC8F0', r * 0.26);
+        break;
+      case 'helm':
+        toon(c, (cc) => { cc.moveTo(-r * 0.75, r * 0.85); cc.lineTo(-r * 0.85, -r * 0.1); cc.quadraticCurveTo(-r * 0.8, -r * 0.95, r * 0.1, -r * 0.95); cc.quadraticCurveTo(r * 0.85, -r * 0.9, r * 0.85, -r * 0.05); cc.lineTo(r * 0.2, r * 0.05); cc.lineTo(r * 0.2, r * 0.45); cc.lineTo(r * 0.6, r * 0.85); cc.closePath(); }, '#D4A24A', o);
+        tLine(c, (cc) => { cc.moveTo(-r * 0.7, -r * 0.75); cc.quadraticCurveTo(-r * 0.2, -r * 1.35, r * 0.6, -r * 0.8); }, '#C0392B', r * 0.24, true);
+        break;
+      case 'owl':
+        toon(c, (cc) => ell(cc, 0, 0, r * 0.95, r * 0.8, 0), '#A88A5C', o);
+        c.beginPath(); circ(c, -r * 0.4, -r * 0.08, r * 0.34); circ(c, r * 0.4, -r * 0.08, r * 0.34); c.fillStyle = '#FFF4D6'; c.fill(); c.strokeStyle = TINK; c.lineWidth = Math.max(0.6, r * 0.12); c.stroke();
+        c.beginPath(); circ(c, -r * 0.4, -r * 0.08, r * 0.13); circ(c, r * 0.4, -r * 0.08, r * 0.13); c.fillStyle = TINK; c.fill();
+        c.beginPath(); c.moveTo(-r * 0.12, r * 0.22); c.lineTo(r * 0.12, r * 0.22); c.lineTo(0, r * 0.55); c.closePath(); c.fillStyle = '#F0A030'; c.fill();
+        break;
+      case 'gorgon':
+        tInkLine(c, (cc) => { for (let i = 0; i < 4; i++) { const a = -Math.PI * 0.85 + i * Math.PI * 0.57, ca = Math.cos(a), sa = Math.sin(a); cc.moveTo(ca * r * 0.5, sa * r * 0.5); cc.quadraticCurveTo(ca * r * 0.8 - sa * r * 0.3, sa * r * 0.8 + ca * r * 0.3, ca * r * 1.05, sa * r * 1.05); } }, '#62C24C', r * 0.2);
+        toon(c, (cc) => circ(cc, 0, 0, r * 0.55), '#C8E6A0', o);
+        c.beginPath(); circ(c, -r * 0.2, -r * 0.05, r * 0.08); circ(c, r * 0.2, -r * 0.05, r * 0.08); c.fillStyle = TINK; c.fill();
+        break;
       default: if (id) toon(c, (cc) => circ(cc, 0, 0, r * 0.8), '#FFF4D6', o);
     }
     c.restore();
@@ -5946,8 +6457,12 @@ window.G = window.G || {};
     toon(c, (cc) => circ(cc, 0, 3, 2.6), '#E0A84A', { sh: 0.6, lw: 1.2 });
     c.restore();
   }
+  const GOD_PROPS = ['bolt', 'trident', 'bident', 'spear', 'sword', 'sun_bow', 'silver_bow', 'caduceus', 'harpe', 'gaze'];
   function toonProp(c, D, g, front, P) {
-    const x = g.hx, y = g.hy, pa = g.ang;
+    const x = g.hx, y = g.hy;
+    // a held god prop (Zeus' bolt, Hermes' staff) is carried raised while running, so the stride swing never throws
+    // it outside the 80 × 120 u run box
+    const pa = D.hold && P && P.run != null ? -Math.PI / 2 + (x < 0 ? -0.35 : 0.35) : g.ang;
     const tint = P && P.propTint ? P.propTint : null;
     const prop = P && P.duelProp && D.duelProp ? D.duelProp : D.prop;
     let dx = x, dy = y;   // where the relic decal goes
@@ -5990,9 +6505,37 @@ window.G = window.G || {};
         tLine(c, (cc) => { cc.moveTo(x - 6.6, y + 9); cc.quadraticCurveTo(x - 3, y + 6, x - 1, y + 12); }, '#FFD23F', 1.2);
         dx = x + 1; dy = y + 5; break;
       }
+      // ---- GODS §1.7 ----
+      case 'bolt': drawBolt(c, x - Math.cos(pa) * 6, y - Math.sin(pa) * 6, pa, 24, 3.3, tint); dx = x + Math.cos(pa) * 7; dy = y + Math.sin(pa) * 7; break;
+      case 'trident': drawPole(c, x - Math.cos(pa) * 10, y - Math.sin(pa) * 10, pa, 26, 'trident', tint); dx = x + Math.cos(pa) * 18; dy = y + Math.sin(pa) * 18; break;
+      case 'bident': drawPole(c, x - Math.cos(pa) * 10, y - Math.sin(pa) * 10, pa, 24, 'bident', tint); dx = x + Math.cos(pa) * 16; dy = y + Math.sin(pa) * 16; break;
+      case 'spear': drawPole(c, x - Math.cos(pa) * 10, y - Math.sin(pa) * 10, pa, 26, 'spear', tint); dx = x + Math.cos(pa) * 18; dy = y + Math.sin(pa) * 18; break;
+      case 'sword': drawSword(c, x, y, pa, tint); dx = x + Math.cos(pa) * 11; dy = y + Math.sin(pa) * 11; break;
+      case 'sun_bow': {
+        drawToonBowAt(c, x, y, pa, tint || '#F2C14E', false);
+        if (!TV.far) toon(c, (cc) => circ(cc, x + Math.cos(pa) * 6.5, y + Math.sin(pa) * 6.5, 2.2), '#FFD23F', { sh: 0, lw: 1 });
+        dx = x + Math.cos(pa) * 4; dy = y + Math.sin(pa) * 4; break;
+      }
+      case 'silver_bow': drawToonBowAt(c, x, y, pa, tint || '#C9D6E8', true); dx = x + Math.cos(pa) * 5; dy = y + Math.sin(pa) * 5; break;
+      case 'caduceus': drawCaduceus(c, x, y, pa, 1.15, tint); dx = x + Math.cos(pa) * 9; dy = y + Math.sin(pa) * 9; break;
+      case 'harpe': drawHarpe(c, x, y, pa, tint); dx = x + Math.cos(pa) * 12; dy = y + Math.sin(pa) * 12; break;
+      case 'gaze': {
+        // Medusa's raised hand: a gold-green glint of the stone gaze
+        toon(c, (cc) => ell(cc, x + Math.cos(pa) * 3, y + Math.sin(pa) * 3 - 1, 4.4, 2.6, 0), tint || '#C9F27A', { sh: 0, lw: 1.2 });
+        c.fillStyle = TINK; c.beginPath(); ell(c, x + Math.cos(pa) * 3, y + Math.sin(pa) * 3 - 1, 0.7, 2.2, 0); c.fill();
+        dx = x; dy = y + 4; break;
+      }
       default: return;
     }
-    if (P && P.decal && !TV.far) drawDecal(c, P.decal, dx, dy, 3.6);
+    // GODS §2: a god's relic also ties an inked pennant in its tint to the weapon (the new props are slim, so the
+    // decal alone would barely show) and stamps a larger decal
+    const godProp = GOD_PROPS.indexOf(prop) >= 0;
+    if (godProp && P && P.decal && tint && !TV.far) {
+      // tied just above the hand and hanging down, so it never widens the pose's box
+      const bx = x + (dx - x) * 0.62, by = y + (dy - y) * 0.62, sx = bx < 0 ? 1 : -1;
+      toon(c, (cc) => { cc.moveTo(bx - 1.8, by); cc.lineTo(bx + 1.8, by); cc.quadraticCurveTo(bx + sx * 2.6 + 2, by + 5, bx + sx * 2.4 + 2.2, by + 10); cc.lineTo(bx + sx * 1.4, by + 7.6); cc.lineTo(bx + sx * 0.4 - 2, by + 10.4); cc.quadraticCurveTo(bx - 2.4, by + 5, bx - 1.8, by); cc.closePath(); }, tint, { sh: 0, lw: 1.2 });
+    }
+    if (P && P.decal && !TV.far) drawDecal(c, P.decal, dx, dy, godProp ? 4.2 : 3.6);
   }
 
   // ---- figure sprites and drawRunner with a view --------------------------------------------------
@@ -7164,6 +7707,20 @@ window.G = window.G || {};
     ariadne: { ery: 3.3, tilt: 0.04, mouth: 'frown', lash: true },
     pandora: { ery: 3.4, tilt: -0.04, mouth: 'pout' },
     orpheus: { ery: 2.8, tilt: -0.1, mouth: 'grim' },
+    // GODS §1.7: the gacha-only runners only ever glare up from the bottom panel, so `own` keeps their own mouth, tilt
+    // and lashes there (instead of the shared gritted teeth); spark: a crackle in one eye, slit: gorgon pupils,
+    // scar: a scar over one eye, stubble
+    zeus: { ery: 2.8, tilt: 0.04, mouth: 'grim', own: 1, spark: 1 },
+    poseidon: { ery: 2.8, tilt: 0.0, mouth: 'frown', own: 1 },
+    hades: { ery: 2.6, tilt: 0.24, mouth: 'smirk', own: 1 },
+    athena: { ery: 2.9, tilt: 0.12, mouth: 'grim', own: 1, lash: true },
+    ares: { ery: 2.5, tilt: 0.1, mouth: 'snarl', own: 1, scar: 1, stubble: 1 },
+    apollo: { ery: 3.0, tilt: 0.06, mouth: 'smirk', own: 1, glint: 1 },
+    achilles: { ery: 2.8, tilt: 0.06, mouth: 'teeth', own: 1 },
+    hermes: { ery: 2.9, tilt: 0.18, mouth: 'smirk', own: 1 },
+    artemis: { ery: 2.7, tilt: 0.24, mouth: 'grim', own: 1, lash: true },
+    perseus: { ery: 2.8, tilt: 0.0, mouth: 'grim', own: 1 },
+    medusa: { ery: 3.1, tilt: 0.26, mouth: 'pout', own: 1, slit: 1, lash: true },
   };
   function closeupFace(c, D, o) {
     const down = o.look !== 'up', thr = !!o.thrall, glare = o.glare;
@@ -7198,8 +7755,9 @@ window.G = window.G || {};
     const SD = [-1, 1], lw = 0.34;
     const each = (fn) => { c.beginPath(); for (const sd of SD) fn(sd, sd * ex); };
     // up (the runner glaring up at the boss): narrowed eyes, the pupils high under half-lowered lids
-    const ery = down ? FV.ery : 2.7, erx = 3.2;
-    const tiltOf = (sd) => down ? -sd * FV.tilt : -sd * 0.06;
+    const own = !down && !!FV.own;
+    const ery = down ? FV.ery : own ? Math.min(2.8, FV.ery * 0.94) : 2.7, erx = 3.2;
+    const tiltOf = (sd) => down ? -sd * FV.tilt : own ? -sd * (0.06 + FV.tilt * 0.6) : -sd * 0.06;
     const eyeP = (sd, x) => { c.moveTo(x + erx * Math.cos(tiltOf(sd)), ey + erx * Math.sin(tiltOf(sd))); c.ellipse(x, ey, erx, ery, tiltOf(sd), 0, TAU); };
     const ixOf = (x) => x + (down ? -0.48 : 0.48), iy = down ? ey + Math.min(1.15, ery - 1.9) : ey + 0.1;
     // lid line: down = lowered over 45% of the eye (glare, DUEL §1.3 says 40%); up = half lowered; the inner end lower in both
@@ -7221,7 +7779,8 @@ window.G = window.G || {};
     each((sd, x) => { c.moveTo(ixOf(x) + 1.98, iy); c.arc(ixOf(x), iy, 1.98, 0, TAU); });
     c.fillStyle = thr ? TEAL : tc(D.eye || '#2A1A10'); c.fill();
     const pr = thr ? 0.75 : 1.05;
-    each((sd, x) => { c.moveTo(ixOf(x) + pr, iy); c.arc(ixOf(x), iy, pr, 0, TAU); });
+    if (FV.slit && !thr) each((sd, x) => { c.moveTo(ixOf(x) + pr * 0.42, iy); c.ellipse(ixOf(x), iy, pr * 0.42, pr * 1.55, 0, 0, TAU); });
+    else each((sd, x) => { c.moveTo(ixOf(x) + pr, iy); c.arc(ixOf(x), iy, pr, 0, TAU); });
     c.fillStyle = thr ? '#E9FFFB' : TINK; c.fill();
     if (!thr) { each((sd, x) => { c.moveTo(ixOf(x) - 0.15, iy + 0.35); c.arc(ixOf(x) - 0.7, iy + 0.35, 0.5, 0, TAU); }); c.fillStyle = '#FFFFFF'; c.fill(); }
     // the upper lid: the part of the (tilted) eye above the slanted lid line (outer end high, inner end low), built
@@ -7248,7 +7807,7 @@ window.G = window.G || {};
     c.lineWidth = lw; c.stroke();
     each((sd, x) => { c.moveTo(x + sd * 3.4, lid - 0.85); c.lineTo(x - sd * 3.4, lid + 0.85); });
     c.lineWidth = 0.75; c.stroke();
-    if (down && FV.lash) { each((sd, x) => { c.moveTo(x + sd * 3.0, lid - 0.75); c.lineTo(x + sd * 4.4, lid - 1.7); }); c.lineWidth = 0.55; c.stroke(); }
+    if ((down || own) && FV.lash) { each((sd, x) => { c.moveTo(x + sd * 3.0, lid - 0.75); c.lineTo(x + sd * 4.4, lid - 1.7); }); c.lineWidth = 0.55; c.stroke(); }
     if (!down) { each((sd, x) => { c.moveTo(x - 2.4, ey + ery + 0.5); c.quadraticCurveTo(x, ey + ery + 1.1, x + 2.4, ey + ery + 0.5); }); c.lineWidth = 0.3; c.stroke(); }
     // heavy brows in a V, inner ends low (down: grit angle ×1.6; up: a hard scowl up at the boss)
     const th = 1.45;
@@ -7268,7 +7827,28 @@ window.G = window.G || {};
     // nose
     c.beginPath(); c.moveTo(0.3, -58.2); c.quadraticCurveTo(1.8, -56.6, 0.2, -55.9);
     c.strokeStyle = TINK; c.lineWidth = 0.32; c.stroke();
-    if (down) {
+    if (FV.spark && !thr) {
+      // Zeus: a faint crackle of lightning at the corner of one eye
+      c.beginPath(); c.moveTo(ex + 2.2, ey + 2.4); c.lineTo(ex + 4.4, ey + 3.6); c.lineTo(ex + 3.5, ey + 4.0); c.lineTo(ex + 5.4, ey + 6.0); c.lineTo(ex + 2.9, ey + 4.4); c.lineTo(ex + 3.7, ey + 4.0); c.closePath();
+      c.fillStyle = '#FFE36B'; c.fill(); c.lineWidth = 0.2; c.stroke();
+    }
+    if (FV.scar && !thr) {
+      // Ares: an old scar down through the brow and cheek of his left eye
+      c.beginPath(); c.moveTo(-ex - 1.4, ey - 6.4); c.lineTo(-ex + 0.8, ey + 4.6);
+      for (let i = 0; i < 4; i++) { const u = 0.15 + i * 0.24, px = -ex - 1.4 + 2.2 * u, py = ey - 6.4 + 11 * u; c.moveTo(px - 0.9, py + 0.2); c.lineTo(px + 0.9, py - 0.2); }
+      c.strokeStyle = '#8A3A2A'; c.lineWidth = 0.32; c.stroke(); c.strokeStyle = TINK;
+    }
+    if (FV.stubble && !thr) {
+      c.beginPath();
+      for (let i = 0; i < 26; i++) { const a = 0.18 * Math.PI + (i / 25) * 0.64 * Math.PI, rr = 7.4 + hash(i * 3.7) * 2.2; circ(c, Math.cos(a) * rr, -61 + Math.sin(a) * rr, 0.16); }
+      c.fillStyle = 'rgba(42,22,24,0.55)'; c.fill();
+    }
+    if (FV.glint && !thr) {
+      // Apollo: a sun glint in each eye
+      each((sd, x) => { c.moveTo(ixOf(x) + 0.9, iy - 0.75); c.arc(ixOf(x) + 0.55, iy - 0.75, 0.35, 0, TAU); });
+      c.fillStyle = '#FFF4C0'; c.fill();
+    }
+    if (down || own) {
       const m = FV.mouth;
       c.beginPath();
       if (m === 'frown') { c.moveTo(-3.4, -52.4); c.quadraticCurveTo(0, -54.6, 3.4, -52.4); }
@@ -7330,6 +7910,7 @@ window.G = window.G || {};
     c.fill();
     c.globalAlpha = 1;
   }
+  function faceScaleOf(w, h) { return 0.30 * h < 0.12 * w ? Math.max(h, 0.40 * w) : h; }
   function drawFaceCloseup(ctx, id, w, h, o) {
     w = Math.max(1, num(w, 422)); h = Math.max(1, num(h, 363));
     const down = o.look !== 'up';
@@ -7352,7 +7933,8 @@ window.G = window.G || {};
     if (!D) {
       // unknown id: a palette-coloured face disc with the two glaring eyes
       const col = ((G.DATA && G.DATA.CARTOON && G.DATA.CARTOON.palette) || {}).stone || '#C7C1D9';
-      const r = 0.34 * h;
+      const fh = faceScaleOf(w, h), r = 0.34 * fh;
+      h = fh;
       ctx.beginPath(); circ(ctx, cx, cy + 0.06 * h, r); ctx.fillStyle = col; ctx.fill();
       ctx.strokeStyle = TINK; ctx.lineWidth = Math.max(2, 0.014 * h); ctx.stroke();
       for (const sd of [-1, 1]) {
@@ -7363,8 +7945,9 @@ window.G = window.G || {};
       }
       return;
     }
-    // pupils 0.30·h apart: the figure's pupils are 8.6 figure units apart, and renderToon scales by D.h
-    const S = 0.30 * h / (8.6 * D.h);
+    // pupils 0.30·h apart: the figure's pupils are 8.6 figure units apart, and renderToon scales by D.h. GODS §5: on a
+    // wide, short panel (landscape full bleed) the face takes its size from the width instead, so both eyes stay big
+    const S = 0.30 * faceScaleOf(w, h) / (8.6 * D.h);
     ctx.translate(cx, cy);
     ctx.scale(S, S);
     ctx.translate(0, 60.4 * D.h);
@@ -7375,6 +7958,226 @@ window.G = window.G || {};
     try { withToon(thr ? 't' : 'n', TOL, () => renderToon(ctx, id, 'front', P)); } finally { TLWK = plk; TV.cu = false; }
   }
 
+  // =====================================================================================
+  // GODS §4: the heart runner, the Teumessian Fox (G.ART.drawHeartRunner)
+  // =====================================================================================
+  // Seen from behind as it races up the road (the road camera sits behind the runner): haunches, black socks, a huge
+  // bushy tail with a white tip, ears up, the glowing heart in its jaws showing either side of its head. `look` turns
+  // the head back over the shoulder (the mischievous squint, the heart held in front), `hurt` flinches. A thin gold
+  // outline marks it as special. Below 30 % HP the tail droops and it pants (tongue out).
+  // Cache: 9 frames (run 6, look 2, hurt 1) in one bucket and one variant (fresh | tired) at a time, under the family
+  // `fox` (GODS §7: ≤ 0.25 M px at phone scale, ≤ 0.08 M px at 1×). The heart, its glow and the sparkles are live.
+  const FOX_C = { coat: '#E8772E', chest: '#FFF1DC', socks: '#1A1020', heart: '#FF3B5C', glow: '#FFB3C1', eyes: '#1A1020', gold: '#FFC83D', tip: '#FFF8EE' };
+  const FOX_BOX = { x0: -24, y0: -66, w: 58, h: 70 };
+  const FOX = { b: 0, v: '', need: 0 };
+  // per run frame: body bob, squash, hind feet [x, y, sole], front paws y
+  const FOX_RUN = [
+    { by: 0, sy: 1, hind: [[-7.6, 2.2, 1], [7.8, 1.4, 1]], fore: -9 },     // push-off: hind legs thrown back at the camera
+    { by: -1.4, sy: 1.02, hind: [[-7.4, -2, 0.6], [7.6, -3, 0.5]], fore: -7 },
+    { by: -3.2, sy: 1.04, hind: [[-6.6, -8.4, 0], [6.8, -9.4, 0]], fore: -3.5 },   // airborne, legs tucked
+    { by: -2.6, sy: 1.02, hind: [[-6.2, -7, 0], [6.4, -6, 0]], fore: -2 },          // front paws reaching
+    { by: -1, sy: 0.98, hind: [[-6.6, -2.4, 0], [6.8, -1.2, 0]], fore: -6 },
+    { by: 0.4, sy: 0.95, hind: [[-7, 0, 0], [7.2, 0, 0]], fore: -9.5 }              // landing, compressed
+  ];
+  function foxCols() {
+    const E = G.DATA && G.DATA.ENEMIES && G.DATA.ENEMIES.teumessian_fox;
+    return E && E.colors ? Object.assign({}, FOX_C, E.colors) : FOX_C;
+  }
+  function foxPose(anim, k, tired) {
+    const R = anim === 'run' ? FOX_RUN[k] : FOX_RUN[5];
+    const u = anim === 'run' ? k / 6 : 0.3;
+    const sw = Math.sin(u * TAU) * 3;
+    const P = { by: R.by, sy: R.sy, hind: R.hind, fore: R.fore, face: anim !== 'run', hx: anim === 'look' && k === 0 ? 3.2 : 0, hurt: anim === 'hurt', tired };
+    if (anim === 'hurt') { P.sy = 0.88; P.by = 1; }
+    // the tail: base, bend, tip (up and out to the right, swaying with the stride; drooping when tired)
+    P.tail = tired ? [6, -22, 14 + sw * 0.3, -14, 19 + sw * 0.5, -1] : anim === 'hurt' ? [6, -23, 16, -34, 20, -50] : [6, -23, 16 + sw * 0.6, -32 + Math.cos(u * TAU) * 1.5, 20 + sw * 0.8, -48 - Math.sin(u * TAU + 1) * 2];
+    return P;
+  }
+  // the fox as a list of parts: ['p', path, colour, toonOpts] or ['l', [x0, y0, x1, y1, ...], width, colour]
+  function foxParts(P, C) {
+    const L = [], by = P.by;
+    const sy = (y) => y * P.sy + by;
+    // front legs (furthest), then the head from behind, shoulders, haunches, hind legs, tail
+    for (const sd of [-1, 1]) L.push(['l', [sd * 3.6, sy(-24), sd * 3.4, sy(-14), sd * 3.6, P.fore + by * 0.5], 3.2, C.socks]);
+    const hy = sy(-42);
+    const ear = (sd, hx, y0, back) => (cc) => { cc.moveTo(hx + sd * 2.2, y0 - 3); cc.quadraticCurveTo(hx + sd * (back ? 9.5 : 6.6), y0 - (back ? 9 : 13), hx + sd * (back ? 10.6 : 7.6), y0 - (back ? 10 : 15.6)); cc.quadraticCurveTo(hx + sd * 8.6, y0 - 6, hx + sd * 7.4, y0 - 1.6); cc.closePath(); };
+    const earTip = (sd, hx, y0, back) => (cc) => { const tx = hx + sd * (back ? 10.6 : 7.6), ty = y0 - (back ? 10 : 15.6); cc.moveTo(tx, ty); cc.lineTo(hx + sd * (back ? 8.4 : 5.6), y0 - (back ? 8.4 : 10.6)); cc.quadraticCurveTo(hx + sd * (back ? 9.6 : 7.4), y0 - (back ? 7.6 : 9.8), hx + sd * (back ? 10 : 8.2), y0 - (back ? 7.8 : 10.4)); cc.closePath(); };
+    if (!P.face) {
+      for (const sd of [-1, 1]) { L.push(['p', ear(sd, 0, hy, false), C.coat, { sh: 0.8 }]); L.push(['p', earTip(sd, 0, hy, false), C.socks, { sh: 0, lw: 0 }]); }
+      for (const sd of [-1, 1]) L.push(['p', (cc) => ell(cc, sd * 6.8, hy + 2.4, 3, 2.4, sd * 0.4), C.chest, { sh: 0, lw: 1.2 }]);
+      L.push(['p', (cc) => ell(cc, 0, hy, 7.4, 6.6, 0), C.coat, { sh: 1.4, hl: [-2.6, hy - 3, 2.2, 1.2, -0.3] }]);
+    }
+    L.push(['p', (cc) => ell(cc, 0, sy(-31), 11, 8.6, 0), C.coat, { sh: 2, hl: [-4, sy(-35), 3, 1.6, -0.2] }]);
+    L.push(['p', (cc) => { cc.moveTo(-12.6, sy(-20)); cc.quadraticCurveTo(-13.6, sy(-31), 0, sy(-31.6)); cc.quadraticCurveTo(13.6, sy(-31), 12.6, sy(-20)); cc.quadraticCurveTo(12, sy(-11.6), 0, sy(-11)); cc.quadraticCurveTo(-12, sy(-11.6), -12.6, sy(-20)); cc.closePath(); }, C.coat, { sh: 3, hl: [-6, sy(-25), 3, 2, 0.3] }]);
+    for (const [fx, fy, sole] of P.hind) {
+      const sd = fx < 0 ? -1 : 1, kx = sd * 9.6, ky = sy(-11) + (fy < -4 ? -3 : 0);
+      L.push(['l', [sd * 7.4, sy(-18), kx, ky], 5.4, C.coat]);
+      const mx = kx + (fx - kx) * 0.45, my = ky + (fy - 1.4 - ky) * 0.45;
+      L.push(['l', [kx, ky, mx, my], 4.4, C.coat]);
+      L.push(['l', [mx, my, fx, fy - 1.4], 3.4, C.socks]);
+      L.push(['p', (cc) => ell(cc, fx, fy - 0.6, sole ? 2.6 : 2.4, sole ? 2.2 : 1.5, 0), C.socks, { sh: 0, lw: 1.2 }]);
+      if (sole > 0.5) L.push(['p', (cc) => ell(cc, fx, fy - 0.2, 1.3, 1, 0), '#4A3A44', { sh: 0, lw: 0 }]);
+    }
+    // the tail: a fat brush along a curve, white at the tip
+    const T = P.tail;
+    const tailPath = (u0, u1) => (cc) => {
+      const N = 10, Wd = [3.2, 6.6, 8.8, 10, 10.2, 9.8, 8.8, 7.2, 5.2, 2.8, 0];
+      const pt = (u) => { const a = (1 - u) * (1 - u), b2 = 2 * u * (1 - u), c2 = u * u; return [a * T[0] + b2 * T[2] + c2 * T[4], a * T[1] + b2 * T[3] + c2 * T[5]]; };
+      const left = [], right = [];
+      for (let i = 0; i <= N; i++) {
+        const u = u0 + (u1 - u0) * i / N, p = pt(u), q = pt(Math.min(1, u + 0.02)), r0 = pt(Math.max(0, u - 0.02));
+        const dx = q[0] - r0[0], dy = q[1] - r0[1], dl = Math.hypot(dx, dy) || 1, nx = -dy / dl, ny = dx / dl;
+        const w = Wd[Math.round(u * N)] + (u > 0.25 && u < 0.85 ? Math.sin(u * 40) * 0.5 : 0);
+        left.push([p[0] + nx * w, p[1] + ny * w]); right.push([p[0] - nx * w, p[1] - ny * w]);
+      }
+      cc.moveTo(left[0][0], left[0][1]);
+      for (let i = 1; i < left.length; i++) cc.lineTo(left[i][0], left[i][1]);
+      for (let i = right.length - 1; i >= 0; i--) cc.lineTo(right[i][0], right[i][1]);
+      cc.closePath();
+    };
+    L.push(['p', tailPath(0, 1), C.coat, { sh: 2, hl: [T[2] - 2, T[3] - 2, 1.8, 3, 0.6] }]);
+    L.push(['p', tailPath(0.7, 1), C.tip, { sh: 0, lw: 1.1 }]);
+    if (P.face) {
+      // the head turned back over the shoulder at the camera
+      const hx = P.hx, fy = sy(-43);
+      for (const sd of [-1, 1]) { L.push(['p', ear(sd, hx, fy, !!P.hurt), C.coat, { sh: 0.8 }]); L.push(['p', earTip(sd, hx, fy, !!P.hurt), C.socks, { sh: 0, lw: 0 }]); }
+      for (const sd of [-1, 1]) L.push(['p', (cc) => { cc.moveTo(hx + sd * 3.4, fy - 4.4); cc.lineTo(hx + sd * 6.2, fy - 11); cc.lineTo(hx + sd * 6.8, fy - 3.6); cc.closePath(); }, C.chest, { sh: 0, lw: 0 }]);
+      L.push(['p', (cc) => { cc.moveTo(hx - 8.6, fy + 0.4); cc.quadraticCurveTo(hx - 9, fy - 7.6, hx, fy - 7.8); cc.quadraticCurveTo(hx + 9, fy - 7.6, hx + 8.6, fy + 0.4); cc.lineTo(hx + 10, fy + 3.4); cc.lineTo(hx + 5.6, fy + 3); cc.quadraticCurveTo(hx, fy + 8, hx - 5.6, fy + 3); cc.lineTo(hx - 10, fy + 3.4); cc.closePath(); }, C.coat, { sh: 0, hl: [hx - 3.4, fy - 5, 2.2, 1.1, -0.3] }]);
+      L.push(['p', (cc) => { cc.moveTo(hx - 5.4, fy + 1.4); cc.quadraticCurveTo(hx - 3, fy - 2.4, hx, fy - 1.6); cc.quadraticCurveTo(hx + 3, fy - 2.4, hx + 5.4, fy + 1.4); cc.quadraticCurveTo(hx, fy + 7.4, hx - 5.4, fy + 1.4); cc.closePath(); }, C.chest, { sh: 0, lw: 1.1 }]);
+      L.push(['p', (cc) => ell(cc, hx, fy + 0.6, 1.6, 1.2, 0), C.socks, { sh: 0, lw: 0 }]);
+      L.push(['eyes', hx, fy - 3.4, !!P.hurt]);
+    }
+    return L;
+  }
+  function renderFox(c, P, C) {
+    const L = foxParts(P, C);
+    // pass 1: the gold rim (every part filled and stroked wide in gold, under the ink)
+    const gw = TLW * 2 + 2.4;
+    c.fillStyle = C.gold; c.strokeStyle = C.gold; c.lineJoin = 'round'; c.lineCap = 'round';
+    for (const p of L) {
+      if (p[0] === 'p') { c.beginPath(); p[1](c); c.lineWidth = gw; c.stroke(); }
+      else if (p[0] === 'l') { const q = p[1]; c.beginPath(); c.moveTo(q[0], q[1]); for (let i = 2; i < q.length; i += 2) c.lineTo(q[i], q[i + 1]); c.lineWidth = p[2] + gw; c.stroke(); }
+    }
+    // pass 2: the cartoon fox
+    for (const p of L) {
+      if (p[0] === 'p') toon(c, p[1], p[2], p[3]);
+      else if (p[0] === 'l') tLimb(c, p[1], p[2], p[3]);
+      else if (p[0] === 'eyes') {
+        const hx = p[1], ey = p[2], hurt = p[3];
+        if (hurt) tLine(c, (cc) => { for (const sd of [-1, 1]) { const x = hx + sd * 3.4; cc.moveTo(x - sd * 1.8, ey - 1.8); cc.lineTo(x + sd * 1.2, ey); cc.lineTo(x - sd * 1.8, ey + 1.8); } }, TINK, 1.4, true);
+        else {
+          // the mischievous squint: narrow eyes, pupils slid to the side, heavy slanted lids
+          c.beginPath(); for (const sd of [-1, 1]) ell(c, hx + sd * 3.4, ey, 2.3, 1.35, sd * 0.25); c.fillStyle = '#FFFFFF'; c.fill();
+          c.beginPath(); for (const sd of [-1, 1]) circ(c, hx + sd * 3.4 + 0.8, ey + 0.2, 0.95); c.fillStyle = C.eyes; c.fill();
+          tLine(c, (cc) => { for (const sd of [-1, 1]) { const x = hx + sd * 3.4; cc.moveTo(x - sd * 2.6, ey - 0.4); cc.quadraticCurveTo(x, ey - 1.9, x + sd * 2.8, ey - 1.6); } }, TINK, 1.3, true);
+          tLine(c, (cc) => { for (const sd of [-1, 1]) { const x = hx + sd * 3.4; cc.moveTo(x - sd * 2.2, ey - 3.4); cc.lineTo(x + sd * 1.8, ey - 2.4); } }, TINK, 0.9, true);
+        }
+      }
+    }
+  }
+  function foxSprite(anim, k, tired, b, mode) {
+    const key = 'fox|' + (tired ? 't' : 'f') + '|' + anim + '|' + k + '|' + b + '|' + mode;
+    return sprite(key, FOX_BOX, b, (c) => {
+      const P = foxPose(anim, k, tired), C = foxCols();
+      withToon(mode, TOL, () => renderFox(c, P, C));
+      return { by: P.by, hx: P.hx, face: P.face };
+    });
+  }
+  // the one live heart: art_fx's drawHeart when it is there, else a plain inked heart
+  function foxHeart(ctx, x, y, size, C) {
+    if (typeof ART.drawHeart === 'function') { try { ART.drawHeart(ctx, x, y, size); return; } catch (err) { /* fall back */ } }
+    const s = size / 2;
+    ctx.beginPath();
+    ctx.moveTo(x, y + s * 0.9);
+    ctx.bezierCurveTo(x - s * 1.2, y + s * 0.1, x - s * 0.95, y - s * 0.95, x, y - s * 0.35);
+    ctx.bezierCurveTo(x + s * 0.95, y - s * 0.95, x + s * 1.2, y + s * 0.1, x, y + s * 0.9);
+    ctx.closePath(); ctx.fillStyle = C.heart; ctx.fill(); ctx.strokeStyle = TINK; ctx.lineWidth = Math.max(1, size * 0.07); ctx.stroke();
+  }
+  function foxSparkles(ctx, hx, hy, t) {
+    const n0 = Math.floor(t / 0.15);
+    for (let i = 0; i < 4; i++) {
+      const n = n0 - i, age = t - n * 0.15;
+      if (age < 0 || age > 0.6) continue;
+      const a = 1 - age / 0.6, r = 2.4 * (0.4 + 0.6 * a);
+      const x = hx + (hash(n * 1.7) - 0.5) * 16 - age * 10, y = hy + (hash(n * 2.9 + 3) - 0.5) * 6 + age * 26;
+      ctx.globalAlpha *= a;
+      ctx.beginPath(); star(ctx, x, y, r, r * 0.38, 4, 0); ctx.fillStyle = i % 2 ? '#FFFFFF' : '#FFE3EA'; ctx.fill();
+      ctx.globalAlpha /= a;
+    }
+  }
+  function drawHeartRunner(ctx, id, x, y, s) {
+    s = s || {};
+    const C = foxCols();
+    const t = num(s.t, 0);
+    let anim = s.anim === 'look' || s.anim === 'hurt' ? s.anim : 'run';
+    if (s.view === 'front' && anim === 'run') anim = 'look';
+    const hpf = clamp(num(s.hpFrac, num(s.hp, 1)), 0, 1);
+    const tired = hpf < 0.3;
+    let k = 0;
+    if (anim === 'run') { k = Math.floor(t * 16) % 6; if (k < 0) k += 6; }
+    else if (anim === 'look') k = num(s.animT, 1) < 0.3 ? 0 : 1;
+    const sc = num(s.scale, 1);
+    const ps = pxScale(ctx) * sc;
+    const far = isFar(ps);
+    // one bucket at a time, capped by the device class (GODS §7), kept while the need stays near it (no thrash as the
+    // fox races from the camera to the far road)
+    const dpr = typeof window !== 'undefined' ? (+window.devicePixelRatio || 1) : 1, cap = dpr < 1.5 ? 1.41 : 2.5;   // 9 frames: ≈ 0.23 M px | ≈ 0.07 M px
+    let b = Math.min(lockedHob('fox', ps), cap);
+    if (FOX.b && ps > FOX.b * 0.62 && ps < FOX.b * 1.6 && FOX.b <= cap) b = FOX.b;
+    const v = (tired ? 't' : 'f') + (far ? 'F' : 'N');
+    if (FOX.b !== b || FOX.v !== v) {
+      if (FOX.b) cacheDrop('fox|');
+      FOX.b = b; FOX.v = v;
+    }
+    const e = foxSprite(anim, k, tired, b, far ? 'f' : 'n');
+    const X = e.extra || { by: 0, hx: 0, face: false };
+    const alpha = clamp(num(s.alpha, 1), 0, 1);
+    if (alpha <= 0.005) return;
+    const lean = clamp(num(s.lean, 0), -1, 1);
+    ctx.save();
+    ctx.translate(x, y);
+    if (lean) ctx.rotate(lean * 0.12);
+    ctx.scale(sc, sc);
+    ctx.globalAlpha *= alpha;
+    const pulse = 1 + 0.12 * (0.5 - 0.5 * Math.cos(t * 2 * TAU));
+    const hx = X.hx || 0, hy = X.face ? -33 + X.by : -34 + X.by;
+    const hs = (X.face ? 13.5 : 14) * pulse;
+    // FIX round: it reads as fast and special at a distance: kicked-up dust while it runs, a gold halo ring on the ground and a
+    // bigger heart glow (flat shapes, no gradients beyond the cached glow sprite)
+    if (anim === 'run') {
+      for (let i = 0; i < 4; i++) {
+        const ph = ((t * 3.2 + i * 0.25) % 1 + 1) % 1, sd = i % 2 ? 1 : -1;
+        ctx.globalAlpha = alpha * 0.55 * (1 - ph);
+        ctx.fillStyle = '#E9DCC0';
+        ctx.beginPath(); ctx.arc(sd * (5 + ph * 10), 1 - ph * 7, 3 + ph * 7, 0, TAU); ctx.fill();
+      }
+      ctx.globalAlpha = alpha;
+    }
+    ctx.beginPath(); ell(ctx, 0, 0, 30 * pulse, 9 * pulse, 0);
+    ctx.lineWidth = 3; ctx.strokeStyle = C.gold || '#FFC83D'; ctx.globalAlpha = alpha * 0.85; ctx.stroke(); ctx.globalAlpha = alpha;
+    if (!X.face) glow(ctx, hx, hy, 26 * pulse, C.glow, 0.9);
+    blit(ctx, e, 0, 0, 1);
+    const fl = clamp(num(s.flash, 0), 0, 1);
+    if (fl > 0.01) blitFlash(ctx, e, 0, 0, 1, fl);
+    if (!X.face) foxHeart(ctx, hx, hy, hs, C);
+    if (X.face) {
+      glow(ctx, hx, hy, 15 * pulse, C.glow, 0.5);
+      foxHeart(ctx, hx, hy, hs, C);
+      if (tired) {
+        // panting: the tongue lolls out beside the heart
+        const tw = Math.sin(t * 18) * 0.6;
+        ctx.beginPath(); ell(ctx, hx + 7, hy + 2.6 + tw, 1.8, 3, -0.4); ctx.fillStyle = '#FF7A8A'; ctx.fill(); ctx.strokeStyle = TINK; ctx.lineWidth = 1; ctx.stroke();
+      }
+    }
+    if (!far) foxSparkles(ctx, hx, hy, t);
+    // its health: a slim bar over the ears once it has been hit
+    if (hpf < 0.995 && hpf > 0) {
+      const bw = 34, bx = -bw / 2 + 2, byy = -66 + X.by;
+      ctx.fillStyle = 'rgba(26,16,32,0.7)'; ctx.fillRect(bx - 1, byy - 1, bw + 2, 5);
+      ctx.fillStyle = C.heart; ctx.fillRect(bx, byy, bw * hpf, 3);
+    }
+    ctx.restore();
+  }
   // ---- dispatch -----------------------------------------------------------------------------------
   const hasView = (s) => !!(s && (s.view === 'back' || s.view === 'front'));
 
@@ -7435,6 +8238,9 @@ window.G = window.G || {};
   ART.drawTitleArt = guard(drawTitleArt);
   // DUEL §1.2, §1.3, §5
   ART.drawFaceCloseup = guard(function (ctx, id, w, h, o) { drawFaceCloseup(ctx, String(id || ''), w, h, o || {}); });
+  // GODS §4.1: the Teumessian Fox; the same signature as drawEnemy (core: drawCall('drawHeartRunner', ctx, e.id, 0, 0, s)
+  // with s.anim 'run' | 'look' | 'hurt', s.animT, s.hpFrac, s.t, s.flash, s.lean, s.alpha, s.scale)
+  ART.drawHeartRunner = guard(function (ctx, id, x, y, s) { drawHeartRunner(ctx, String(id || 'teumessian_fox'), num(x, 0), num(y, 0), s || {}); });
   ART.lockBucket = function (on, Z) { return lockBucket(on, Z); };
   ART.relockBucket = function () { relockBucket(); };
   ART._cacheStats = function (detail) {

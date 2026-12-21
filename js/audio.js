@@ -920,12 +920,207 @@ window.G = window.G || {};
       loop: false, hold: 0.6, rider: false, evolved: false, weapon: null,
     }, o || {});
   }
+  // ------------------------------------------------------------------ GODS §1.4, §1.5: the 11 gacha-only runners
+  // Their 22 weapons (fire_<id>), 11 ultimates (ability_<id>) and motifs; evolutions alias their base (APO).
+  const crack = (b, t, g) => { // a lightning crack: bright noise burst, a falling square zap and a low thump
+    b.noise({ t, d: 0.07, g: 1.0 * g, a: 0.0008, sh: 'lin', filt: HP(2600) });
+    b.tone({ t, type: 'square', f: 1900, f1: 260, d: 0.09, g: 0.16 * g, a: 0.001, sh: 'lin', filt: LP(5200) });
+    b.tone({ t: t + 0.01, f: 120, f1: 48, d: 0.14, g: 0.55 * g, a: 0.002 });
+  };
+  const rumble = (b, t, d, g, lp, rate) => b.noise({ t, c: 'b', d, g, a: 0.06, sh: 'lin', filt: LP(lp), am: [rate, 0.6] });
+  const GW = {
+    thunderbolt_cast: (b) => crack(b, 0, 0.8),
+    chain_lightning: (b) => {
+      [0, 0.055, 0.11, 0.165, 0.22].forEach((t, i) => b.noise({ t, d: 0.05, g: 0.9 - i * 0.12, a: 0.0008, sh: 'lin', filt: BP(3200 - i * 300, 1.2) }));
+      b.tone({ type: 'sawtooth', f: 95, d: 0.3, g: 0.22, a: 0.004, sh: 'lin', am: [60, 0.9], filt: LP(1800) });
+    },
+    trident_throw: (b) => {
+      b.noise({ d: 0.18, g: 0.9, a: 0.03, sh: 'lin', filt: BP(500, 1.3, 1600) });
+      b.tone({ type: 'triangle', f: 1250, d: 0.12, g: 0.16, a: 0.002 });
+      b.tone({ type: 'triangle', f: 1873, d: 0.08, g: 0.08, a: 0.002 });
+    },
+    tidal_wave: (b) => {
+      b.noise({ d: 0.7, g: 1.0, a: 0.25, sh: 'lin', filt: LP(400, 1800, 1, 0.45) });
+      b.noise({ t: 0.35, d: 0.45, g: 0.6, a: 0.02, sh: 'lin', filt: HP(2500) });
+      b.tone({ f: 70, f1: 50, d: 0.5, g: 0.35, a: 0.1, sh: 'lin' });
+    },
+    bident_strike: (b) => {
+      b.noise({ d: 0.13, g: 1.0, a: 0.02, sh: 'lin', filt: BP(700, 1.4, 260) });
+      b.tone({ type: 'sawtooth', f: 110, f1: 80, d: 0.14, g: 0.25, a: 0.004, sh: 'lin', filt: LP(900) });
+    },
+    soul_reap: (b) => [0, 0.06, 0.12].forEach((t, i) => b.tone({ t, type: 'triangle', f: 620 + i * 90, f1: 980 + i * 90, d: 0.26, g: 0.16, a: 0.04, sh: 'lin', vib: [7, 0.03] })),
+    owl_spear: (b) => {
+      b.noise({ d: 0.1, g: 0.9, a: 0.01, sh: 'lin', filt: BP(1400, 1.6, 600) });
+      b.tone({ type: 'triangle', f: 540, f1: 470, d: 0.09, g: 0.14, a: 0.01 });
+    },
+    aegis_bash: (b) => {
+      [523, 785, 1180, 1610].forEach((f, i) => b.tone({ type: i < 3 ? 'square' : 'sine', f, d: 0.45 - i * 0.07, g: 0.11 - i * 0.02, a: 0.001, filt: LP(4000) }));
+      b.tone({ f: 90, f1: 50, d: 0.2, g: 0.6, a: 0.002 });
+    },
+    ares_sword: (b) => {
+      b.noise({ d: 0.11, g: 1.0, a: 0.015, sh: 'lin', filt: BP(900, 1.4, 2600) });
+      b.tone({ f: 2240, d: 0.1, g: 0.08, a: 0.001 });
+    },
+    phobos_deimos: (b) => {
+      snarl(b, 0, 0.28, 0.9, 500, 22);
+      [0.12, 0.24].forEach((t) => b.tone({ t, type: 'square', f: 420, f1: 260, d: 0.07, g: 0.25, a: 0.002, filt: BP(800, 1.4) }));
+    },
+    sun_arrows: (b) => {
+      b.tone({ type: 'triangle', f: 1320, f1: 1760, d: 0.05, g: 0.2, a: 0.002, sh: 'lin' });
+      b.noise({ d: 0.05, g: 0.5, a: 0.001, sh: 'lin', filt: HP(3500) });
+    },
+    plague_volley: (b) => {
+      b.tone({ f: 110, f1: 60, d: 0.12, g: 0.5, a: 0.002 });
+      b.noise({ t: 0.05, d: 0.45, g: 0.6, a: 0.05, sh: 'lin', filt: BP(2400, 1), am: [32, 0.9] });
+    },
+    pelian_spear: (b) => {
+      b.noise({ d: 0.06, g: 1.0, a: 0.004, sh: 'lin', filt: BP(1500, 1.4, 500) });
+      b.tone({ f: 300, f1: 140, d: 0.08, g: 0.3, a: 0.002 });
+    },
+    myrmidons: (b) => {
+      [0, 0.09, 0.18].forEach((t) => { b.tone({ t, f: 95, f1: 55, d: 0.1, g: 0.5, a: 0.002 }); b.noise({ t, d: 0.04, g: 0.4, a: 0.001, filt: LP(900) }); });
+      b.tone({ t: 0.22, type: 'sawtooth', f: 200, f1: 240, d: 0.3, g: 0.2, a: 0.03, sh: 'lin', vib: [6, 0.03], filt: BP(700, 2) });
+    },
+    caduceus_bolt: (b) => {
+      b.tone({ f: 1200, f1: 1500, d: 0.07, g: 0.14, a: 0.002, sh: 'lin' });
+      b.tone({ t: 0.02, f: 1800, f1: 2200, d: 0.06, g: 0.09, a: 0.002, sh: 'lin' });
+    },
+    stolen_cattle: (b) => {
+      hoofRoll(b, 0, 6, 0.55, 500);
+      b.tone({ t: 0.05, type: 'sawtooth', f: 150, f1: 112, d: 0.45, g: 0.22, a: 0.05, sh: 'lin', vib: [5, 0.02], filt: LP(700) });
+    },
+    silver_arrows: (b) => {
+      b.pluck({ f: 880, dec: 0.25, g: 0.3 });
+      b.noise({ d: 0.05, g: 0.4, a: 0.001, sh: 'lin', filt: HP(4000) });
+    },
+    hind_of_ceryneia: (b) => {
+      hoofRoll(b, 0, 5, 0.4, 900);
+      bell(b, 0.05, 1568);
+    },
+    harpe_slash: (b) => b.noise({ d: 0.2, g: 1.0, a: 0.02, sh: 'lin', filt: BP(1100, 1.6), am: [22, 0.8] }),
+    mirror_shield: (b) => {
+      [2640, 3520, 4400].forEach((f, i) => b.tone({ t: i * 0.03, f, d: 0.4, g: 0.09, a: 0.01, vib: [9, 0.004] }));
+      b.noise({ d: 0.2, g: 0.3, a: 0.05, sh: 'lin', filt: HP(5000) });
+    },
+    serpent_spit: (b) => {
+      b.noise({ d: 0.12, g: 0.7, a: 0.01, sh: 'lin', filt: HP(4200) });
+      b.tone({ t: 0.08, f: 500, f1: 900, d: 0.04, g: 0.18, a: 0.002, sh: 'lin' });
+    },
+    stone_gaze: (b) => {
+      stone(b, 0, 0.35, 0.9, 500, 9);
+      b.noise({ d: 0.3, g: 0.4, a: 0.04, sh: 'lin', filt: HP(4500) });
+    },
+  };
+  const GWVOL = { chain_lightning: 0.4, tidal_wave: 0.5, aegis_bash: 0.5, phobos_deimos: 0.5, myrmidons: 0.5, stolen_cattle: 0.5, hind_of_ceryneia: 0.5, mirror_shield: 0.6, stone_gaze: 0.5, soul_reap: 0.55 };
+  const GAPO = {
+    king_of_the_sky: 'thunderbolt_cast', lord_of_the_deep: 'trident_throw', twin_forked_doom: 'bident_strike', spear_of_wisdom: 'owl_spear',
+    sword_of_war: 'ares_sword', sunlord_volley: 'sun_arrows', wrath_of_peleus: 'pelian_spear', herald_of_olympus: 'caduceus_bolt',
+    moonlit_hunt: 'silver_arrows', sickle_of_kronos: 'harpe_slash', gorgons_venom: 'serpent_spit',
+  };
+  const GA = {
+    zeus: (b) => { // Wrath of Olympus: a sky-splitting crack and a long rolling thunder (the storm loop is core's)
+      crack(b, 0, 1.2);
+      crack(b, 0.32, 0.8);
+      rumble(b, 0.08, 1.6, 1.0, 260, 3);
+      b.tone({ f: 55, f1: 38, d: 1.2, g: 0.5, a: 0.05, sh: 'lin' });
+      if (!b.rider) b.duck(0.4, 0.05, 1.2, 0.5);
+    },
+    poseidon: (b) => { // Earthshaker: three quake thumps, then the flood
+      [0, 0.28, 0.56].forEach((t) => { b.tone({ t, f: 60, f1: 32, d: 0.35, g: 0.8, a: 0.004 }); rumble(b, t, 0.35, 0.7, 220, 14); });
+      b.noise({ t: 0.75, d: 1.1, g: 0.9, a: 0.3, sh: 'lin', filt: LP(500, 2000, 1, 0.6) });
+      if (!b.rider) b.duck(0.4, 0.05, 1.4, 0.5);
+    },
+    hades: (b) => { // Gates of Hades: a deep drone pulled downward, whispering wind
+      [-8, 8].forEach((det) => b.tone({ type: 'sawtooth', f: 73.4, f1: 55, det, d: 1.4, g: 0.22, a: 0.2, sh: 'lin', vib: [3, 0.02], filt: LP(500) }));
+      b.noise({ d: 1.3, g: 0.6, a: 0.4, sh: 'lin', filt: BP(1800, 2, 600) });
+    },
+    athena: (b) => { // Owl's Counsel: two owl hoots and a bronze chord
+      [0, 0.22].forEach((t) => b.tone({ t, type: 'triangle', f: 520, f1: 440, d: 0.18, g: 0.25, a: 0.03 }));
+      [65, 69, 72].forEach((m, i) => b.pluck({ t: 0.42 + i * 0.03, f: mhz(m), dec: 1.4, g: 0.32 }));
+    },
+    ares: (b) => { // Bloodlust: a war roar over war drums
+      b.tone({ type: 'sawtooth', f: 150, f1: 120, d: 0.7, g: 0.5, a: 0.05, sh: 'lin', vib: [7, 0.04], filt: BP(600, 1.5) });
+      [0, 0.18, 0.36, 0.45].forEach((t) => b.tone({ t, f: 85, f1: 45, d: 0.16, g: 0.7, a: 0.002 }));
+    },
+    apollo: (b) => { // High Noon: a bright major chord swelling up like sunrise
+      [60, 64, 67, 72, 76].forEach((m) => b.tone({ type: 'triangle', f: mhz(m), d: 1.1, g: 0.12, a: 0.5, sh: 'lin' }));
+      b.noise({ t: 0.45, d: 0.5, g: 0.4, a: 0.01, sh: 'lin', filt: HP(5000) });
+    },
+    achilles: (b) => { // Wrath of Achilles: a shout and a shield clang
+      b.tone({ type: 'sawtooth', f: 220, f1: 180, d: 0.45, g: 0.35, a: 0.03, sh: 'lin', vib: [6, 0.03], filt: BP(800, 2) });
+      [523, 785, 1180].forEach((f, i) => b.tone({ t: 0.2, type: 'square', f, d: 0.5, g: 0.1 - i * 0.02, a: 0.001, filt: LP(3500) }));
+      b.tone({ t: 0.2, f: 80, f1: 45, d: 0.25, g: 0.6, a: 0.002 });
+    },
+    hermes: (b) => { // Winged Sprint: a rising whoosh and fluttering wings
+      b.noise({ d: 0.45, g: 1.0, a: 0.1, sh: 'lin', filt: BP(400, 1.4, 3000) });
+      b.noise({ d: 0.5, g: 0.5, a: 0.02, sh: 'lin', filt: BP(1800, 1.2), am: [24, 0.9] });
+    },
+    artemis: (b) => { // Moonfall: a rain of silver twangs
+      for (let i = 0; i < 8; i++) b.pluck({ t: i * 0.07, f: mhz(PENTA[i % 5] + 12), dec: 0.5, g: 0.2 });
+      b.tone({ f: 1760, d: 0.9, g: 0.06, a: 0.3, sh: 'lin', vib: [5, 0.004] });
+    },
+    perseus: (b) => { // Gorgon's Gaze: a hiss and stone setting hard
+      b.noise({ d: 0.4, g: 0.6, a: 0.03, sh: 'lin', filt: HP(4200) });
+      stone(b, 0.25, 0.6, 1.0, 400, 8);
+      b.tone({ t: 0.25, f: 70, f1: 40, d: 0.4, g: 0.6, a: 0.004 });
+    },
+    medusa: (b) => { // Gorgon's Shriek: a cartoon shriek, hissing snakes, stone
+      b.tone({ type: 'sawtooth', f: 1400, f1: 1700, d: 0.5, g: 0.15, a: 0.02, sh: 'lin', vib: [12, 0.04], filt: BP(1600, 2) });
+      b.noise({ d: 0.6, g: 0.5, a: 0.03, sh: 'lin', filt: HP(4000), am: [16, 0.6] });
+      stone(b, 0.4, 0.5, 0.8, 400, 8);
+    },
+  };
+  const GMOTIF = {
+    zeus: [60, 67, 72, 76], poseidon: [57, 64, 69, 72], hades: [62, 65, 63, 57], athena: [64, 67, 71, 76],
+    ares: [64, 64, 70, 69], apollo: [67, 71, 74, 79], achilles: [69, 69, 76, 74], hermes: [76, 74, 71, 67],
+    artemis: [71, 69, 66, 64], perseus: [62, 69, 65, 64], medusa: [61, 62, 69, 68],
+  };
+  Object.keys(GW).forEach((id) => { W[id] = GW[id]; });
+  Object.keys(GAPO).forEach((id) => { APO[id] = GAPO[id]; });
+  Object.keys(GA).forEach((id) => {
+    A[id] = GA[id];
+    if (RUNNERS.indexOf(id) < 0) RUNNERS.push(id);
+    let m = GMOTIF[id];
+    try { // the data's motif wins when it is there (G1 owns the notes)
+      const r = G.DATA && G.DATA.RUNNERS && G.DATA.RUNNERS[id];
+      const mm = r && r.motif && r.motif.midi;
+      if (Array.isArray(mm) && mm.length >= 2 && mm.every((v) => typeof v === 'number' && v > 20 && v < 110)) m = mm.slice(0, 6);
+      if (r && r.motif && r.motif.fast) MOTIF_SP[id] = 0.15;
+    } catch (e) { /* keep the table */ }
+    MOTIF[id] = m;
+  });
+  ['hermes', 'ares', 'achilles', 'artemis'].forEach((id) => { if (!MOTIF_SP[id]) MOTIF_SP[id] = 0.15; });
+
+  // GODS §4.7: the Teumessian Fox and the heart coming back
+  const FOX_SFX = {
+    fox_appear: [(b) => { // a soft rising C6-E6-G6 chime over a faint pitter-patter of paws
+      [84, 88, 91].forEach((m, i) => b.tone({ t: i * 0.08, type: 'triangle', f: mhz(m), d: 0.22, g: 0.18, a: 0.004 }));
+      for (let i = 0; i < 6; i++) b.noise({ t: i * 0.06, d: 0.025, g: 0.35, a: 0.001, filt: BP(1800, 2) });
+    }, { vol: 0.6, prio: 4, gap: 0.6 }],
+    fox_yip: [(b) => { // a short bark-like chirp: square 900 -> 500 Hz, 0.12 s
+      b.tone({ type: 'square', f: 900, f1: 500, d: 0.12, g: 0.22, a: 0.004, sh: 'lin', filt: BP(1100, 1.2) });
+      b.noise({ d: 0.04, g: 0.3, a: 0.001, filt: BP(2200, 2) });
+    }, { vol: 0.6, prio: 3, gap: 0.2 }],
+    fox_escape: [(b) => { // a mocking two-note yip that runs off to the right and fades
+      const out = b.panner(0, 0.9, 0, 0.6);
+      [[900, 560, 0], [1100, 650, 0.2]].forEach(([f, f1, t], i) => b.tone({ t, type: 'square', f, f1, d: 0.13, g: 0.2 - i * 0.07, a: 0.004, sh: 'lin', filt: BP(1100, 1.2), out }));
+      for (let i = 0; i < 5; i++) b.noise({ t: 0.3 + i * 0.055, d: 0.02, g: 0.25 - i * 0.045, a: 0.001, filt: BP(1800, 2), out });
+    }, { vol: 0.6, prio: 4, gap: 0.6 }],
+    heart_regain: [(b) => { // a warm A-major swell (A4, C#5, E5) with a heartbeat thump under it
+      [69, 73, 76].forEach((m, i) => b.tone({ t: i * 0.02, type: 'triangle', f: mhz(m), d: 0.6, g: 0.16, a: 0.12, sh: 'lin' }));
+      b.tone({ f: mhz(81), d: 0.4, g: 0.05, a: 0.1, sh: 'lin', vib: [6, 0.004] });
+      b.tone({ f: 70, d: 0.12, g: 0.8, a: 0.004 });
+      b.tone({ t: 0.16, f: 58, d: 0.12, g: 0.6, a: 0.004 });
+    }, { vol: 0.75, prio: 4, gap: 0.4 }],
+  };
+
   // Per-weapon trims so every shot sits in the same band (single-shot peaks of about 0.035 to 0.1 after the mix).
   const WVOL = {
     amazon_riders: 0.6, ghost_bull: 0.4, war_cry: 0.5, dragon_teeth: 0.5, golden_apples: 0.55, cauldron_splash: 0.5,
     corona_burst: 1.0, echo_choir: 1.0, fleece_ward: 0.8, skipping_song: 0.72, moly_bloom: 0.7, pelta_rush: 0.7,
     red_thread: 0.6, hunters_mark: 0.6,
   };
+  Object.keys(GWVOL).forEach((id) => { WVOL[id] = GWVOL[id]; });
   Object.keys(W).forEach((id) => def('fire_' + id, W[id], { vol: WVOL[id] || 0.45, prio: 1, dens: 'w', bus: 'w', jitter: 0.05, gap: id === 'calydonian_bow' ? 0.06 : 0.045, weapon: id }));
   def('fire_pyre_of_oeta', WL.pyre_of_oeta, { loop: true, hold: 4.0, vol: 0.18, prio: 1, bus: 'w', weapon: 'pyre_of_oeta' });
   def('fire_labrys_whirl', WL.labrys_whirl, { loop: true, hold: 0.6, vol: 0.22, prio: 1, bus: 'w', weapon: 'labrys_whirl' });
@@ -1103,6 +1298,7 @@ window.G = window.G || {};
     game_over_toll: [(b) => L5.bell(b, 0, 196, [[1, 0.4, 1], [2.76, 0.16, 0.7], [5.4, 0.06, 0.45]], 2.5, 1), { vol: 0.8, prio: 5, gap: 2 }],
   };
   Object.keys(HIT).forEach((n) => def(n, HIT[n][0], HIT[n][1]));
+  Object.keys(FOX_SFX).forEach((n) => def(n, FOX_SFX[n][0], FOX_SFX[n][1]));
   // In G.DATA.SOUNDS since before the restyle but never given a recipe: a boss-intro sting and a pickup chime.
   def('boss_intro', (b) => {
     hornPair(b, 0, 0.7, 0.28, 73.42, 110, 900);

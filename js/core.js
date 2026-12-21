@@ -420,6 +420,11 @@ window.G = window.G || {};
     s.luck = num(bs.luck, 0) + num(cs.luck, 0) + num(B.luck, 0);
     s.critChance = num(bs.crit, num(dget('RUNNER_RULES.defaultCrit', 0.05), 0.05)) + num(B.critChance, 0);
     s.critMult = num(dget('RUNNER_RULES.critMult', 2), 2);
+    // GODS §1.5: the generic trait keys that change a stat (the live runner only; a Shade's traitFx is empty)
+    const tfx = r.traitFx || EMPTY;
+    s.critChance += num(tfx.critAdd, 0);
+    s.armor += num(tfx.armorAdd, 0); s.armour = s.armor;
+    s.luck += num(tfx.luckAdd, 0);
     s.countAdd = num(B.countAdd, 0);
     s.pierceAdd = num(B.pierceAdd, 0);
     s.knockMult = 1 + num(B.knockMult, 0);
@@ -525,7 +530,12 @@ window.G = window.G || {};
     if (E[id] && E[id].base) { id = E[id].base; evolved = true; }
     const def = weaponDef(id);
     const evoId = def && def.evolution ? def.evolution.id : null;
-    const w = { id, level: clamp(Math.floor(num(level, 1)), 1, def ? num(def.maxLevel, 5) : 5), evolved: !!(evolved && evoId), timer: 0.3, stats: null, mem: {}, slot: def ? def.slot : null, def, evoId, variant: null, refine: 0 };
+    // GODS §1.2: a weapon's slot is its slot in the holding runner's kit (a shared passive can fill C or D for a
+    // gacha-only runner while its owner keeps it in B), so two weapons never share a slot letter
+    const rid = opts && opts.rid ? opts.rid : (R ? R.runnerId : null);
+    let slot = def ? def.slot : null;
+    if (def && rid && G.DATA && typeof G.DATA.slotFor === 'function') { const sf = safe('slotFor', G.DATA.slotFor, G.DATA, rid, id); if (sf) slot = sf; }
+    const w = { id, level: clamp(Math.floor(num(level, 1)), 1, def ? num(def.maxLevel, 5) : 5), evolved: !!(evolved && evoId), timer: 0.3, stats: null, mem: {}, slot, def, evoId, variant: null, refine: 0 };
     // DUEL §4.4: a Shade ({noVariant: true}) carries the plain weapon; the runner's relics are put on in takeReins
     if (opts && opts.variant && !opts.noVariant) { w.variant = opts.variant.id; w.variantDef = opts.variant; w.refine = num(opts.variant.refine, 0); }
     refreshWeaponStats(w);
@@ -688,6 +698,7 @@ window.G = window.G || {};
     if (fromTurning && prev && prev.id !== R.biome.id) { R.biomeFrom = prev.id; R.biomeBlendT = 0; }
     else { R.biomeFrom = null; R.biomeBlendT = 99; }
     R.events = rollEvents(n);
+    foxRollLeg();   // GODS §4.3 (the retried leg rolls too)
     R.statsDirty = true;
     resetDuel();
     if (!retry) emit({ type: 'biome', biomeId: R.biome.id });
@@ -704,14 +715,14 @@ window.G = window.G || {};
     for (let i = 0; i < arrs.length; i++) arrs[i].length = 0;
     for (const k in R.props) delete R.props[k];
     for (const k in R.instances) delete R.instances[k];
-    R.boss = null; W.boss = null;
+    R.boss = null; W.boss = null; R.fox = null;
     R.offerDelay = 0; R.levelEase = -1; R.choices = null; R.choiceOffer = null;
     R.storm = 0; R.stormT = 0; R.bridge = 0; R.bridgeT = 0; R.sirens = null; R.amphoraT = 0; R.stampede = null; R.ambushT = 0; R.ambushLead = 0;
     R.heldEvent = null; R.oasisRegenT = 0; R.special = null; R.turning = null; R.nameCard = null;
     R.bossIntroT = 99; R.bossIntroB = null;
     if (R.ability) { R.ability.active = false; R.ability.timeLeft = 0; }
     const r = R.runner;
-    r.status = {}; r.vulns = null; r.shield = 0; r.shieldT = 0; r.pushX = 0; r.pushY = 0; r.vx = 0; r.vy = 0; r.freeMove = 0; r.zoneSlow = 0;
+    r.status = {}; r.vulns = null; r.shield = 0; r.shieldT = 0; r.reflectT = 0; r.pushX = 0; r.pushY = 0; r.vx = 0; r.vy = 0; r.freeMove = 0; r.zoneSlow = 0;
     r.dashing = false; r.unclamped = false; r.surging = false;
     R.buffs.length = 0;
     R.statsDirty = true;
@@ -833,6 +844,8 @@ window.G = window.G || {};
       trBudget: num(dget('JUICE.regularTraumaMax', 0.25), 0.25), hsEnd: -9, hsActiveT: 0, zoom: 1, zoomVel: 0, zoomFx: null, zoomFy: null, zoomHold: null,
       flashCol: '#FFFFFF', flashRate: 3, hurtEdge: 0, slowT: 0, slowMult: 1, bossIntroT: 99, bossIntroB: null,
       hearts: Math.max(1, Math.floor(num(dget('HEARTS.max', 3), 3))), heartsMax: Math.max(1, Math.floor(num(dget('HEARTS.max', 3), 3))), heartsLost: 0, retries: 0,
+      // GODS §4: the heart runner (scheduler state, the tracked fox, counters)
+      heartsGained: 0, fox: null, foxAt: null, foxPending: false, foxDryLegs: 0, foxDeferUntil: 0, foxWarnT: 0, foxLegN: 0, foxEventBusyT: -99, foxSpawns: 0, foxCatches: 0, foxEscapes: 0,
       btn: { attack: { held: false, queued: -1, fired: 0 }, special: { queued: -1, fired: 0 }, ultimate: { queued: -1 } }, special: null, fireLog: {}, shotLog: {},
       // DUEL §3.1 (the duel state machine) and §4.6 (the one-use offering of this run)
       duel: newDuel(), duelCam: null, offering: null,
@@ -874,7 +887,7 @@ window.G = window.G || {};
     R.runnerId = rid;
     const r = R.runner;
     r.id = rid; r.name = def ? def.name : rid;
-    r.status = {}; r.shield = 0; r.shieldT = 0; r.freeMove = 0; r.pushX = 0; r.pushY = 0; r.vx = 0; r.vy = 0;
+    r.status = {}; r.shield = 0; r.shieldT = 0; r.freeMove = 0; r.pushX = 0; r.pushY = 0; r.vx = 0; r.vy = 0; r.reflectT = 0;
     const vw = V().w;
     r.x = num(dget('CHARIOT.startX', 0.3), 0.3) * vw; r.y = num(dget('CHARIOT.startY', 405), 405);
     r.px = r.x; r.py = r.y;
@@ -943,6 +956,8 @@ window.G = window.G || {};
     if (ti && ti.passive) safe('trait.passive:' + R.trait, ti.passive, ti, R.traitObj, W);
     const ai = abilityImpl(R.ability);
     if (ai && ai.passive) safe('ability.passive:' + R.ability.id, ai.passive, ai, R.ability, W);
+    // GODS §1.5: the trait's stat keys (critAdd, armorAdd, luckAdd) are read by computeStats
+    R.statsDirty = true; computeStats(); r.hp = r.maxHp;
     R.firstLevelUpDone = false;
   }
   /** The weapons.js implementation of the current runner's trait, or null (core then runs its own fallback). */
@@ -1247,6 +1262,8 @@ window.G = window.G || {};
     wrld = wrld || W;
     if (R.turning && !opts.internal) return 0;
     if (!opts.internal && !targetable(e)) return 0;
+    // GODS §1.5 / §4.5: an execute (Gates of Hades) never takes a boss, an elite or the heart runner
+    if (opts.execute && (e.isBoss || e.elite || (e.def && e.def.noExecute))) return 0;
     amount = opts.statusOnly ? 0 : num(amount, 0);
     rs = rs || R.runner.stats;
     const src = opts.source || null;
@@ -1291,6 +1308,12 @@ window.G = window.G || {};
       // D4 tuning: the runner's duel.dmgMult also scales its non-strike damage on the duel boss (fire steps, SPECIAL, ULTIMATE,
       // other weapons), so one number evens out every starter's boss time; strikes already carry it (resolveStrike)
       if (e.isBoss && !opts.viaStrike && !wrld.isShade && duelOnNow()) dmg *= num(duelDef().dmgMult, 1);
+      // GODS §4.5: a per-hit cap (the heart runner always takes many hits); each damage-over-time tick is capped too
+      if (e.def && e.def.maxHitFrac > 0) dmg = Math.min(dmg, num(e.maxHp, dmg) * e.def.maxHitFrac);
+      // FIX round (verifiers: 0-100 % catch rates by runner): the fox's toughness is about staying on it, not raw DPS. A direct
+      // hit takes at least minHitFrac of its max HP (a weak single-target ATTACK still wears it down) and it loses at most
+      // maxLossPerSec of its max HP per second (a refilling budget, burst one second's worth), so a crowd kit cannot shred it.
+      if (e.def && e.def.heartRunner && dmg > 0) dmg = foxDamage(e, dmg, !!dotKind);
       if (dmg > 0) {
         e.hp -= dmg;
         e.flashT = num(dget(e.isBoss ? 'JUICE.bossFlashSec' : 'JUICE.hitFlashSec', 0.06), 0.06);
@@ -1306,7 +1329,17 @@ window.G = window.G || {};
     if (amount > 0 && !dotKind && !wrld.isShade && info.weapon && !(opts.proj && (opts.proj.shade || opts.proj.borrowed))) {
       const vw = findWeapon(info.weapon.id);
       const vd = vw && vw.variant ? (vw.variantDef || dget('VARIANTS.' + vw.variant, null)) : null;
-      if (vd && vd.onHit && !e.dead) applyStatus(e, vd.onHit, src, rs, wrld);
+      if (vd && vd.onHit && !e.dead) {
+        let oh = vd.onHit;
+        // GODS §2: a relic's petrify applies only to regular foes (never elites, bosses or the heart runner), at its chance
+        if (oh.petrify) {
+          const pv = oh.petrify;
+          const ok = !e.elite && !e.isBoss && !(e.def && e.def.heartRunner) && R.rng() < num(pv && pv.chance, 1);
+          oh = Object.assign({}, oh); delete oh.petrify;
+          if (ok) oh.petrify = { sec: num(pv && pv.sec, 1) };
+        }
+        applyStatus(e, oh, src, rs, wrld);
+      }
     }
     if (e.isBoss && amount > 0 && !e.defeated) duelOnBossHit(e, opts, info, isSpecialHit(opts, src, wrld), wrld);
     if (e.hp <= 0) {
@@ -1384,12 +1417,17 @@ window.G = window.G || {};
   function applyStatus(e, st, src, rs, wrld) {
     if (!st || typeof st !== 'object') return;
     const boss = !!e.isBoss;
+    const ed = e.def || EMPTY;
+    // GODS §4.5: immunities and slow resistance (the heart runner)
+    const imm = Array.isArray(ed.immune) ? ed.immune : null;
+    const sres = clamp01(num(ed.slowResist, 0));
     const dm = num(rs && rs.durationMult, 1);
     const S2 = e.status;
     const secOf = v => (typeof v === 'number' ? v : num(v && (v.sec != null ? v.sec : v.duration), 1)) * dm;
     for (const k in st) {
       const v = st[k];
       if (v == null || v === false) continue;
+      if (imm && imm.indexOf(k) >= 0) { immuneText(e); if (ed.heartRunner) foxImmuneChip(e, src); continue; }
       switch (k) {
         case 'burn': {
           const o = S2.burn || (S2.burn = { dps: 0, sec: 0, acc: 0 });
@@ -1412,7 +1450,7 @@ window.G = window.G || {};
           else m = 1 - num(v.mult, 0.7);
           if (boss) m *= num(dget('STATUS.bossSlowFactor', 0.5), 0.5);
           const o = S2.slow || (S2.slow = { mult: 0, sec: 0 });
-          o.mult = Math.max(o.mult, clamp(m, 0, 0.95)); o.sec = Math.max(o.sec, secOf(v));
+          o.mult = Math.max(o.mult, clamp(m * (1 - sres), 0, 0.95)); o.sec = Math.max(o.sec, secOf(v) * (1 - sres));
           break;
         }
         case 'stun': case 'charm': case 'root': {
@@ -1477,6 +1515,7 @@ window.G = window.G || {};
   /** Circe's pigs (DESIGN §4.5): the enemy turns into a harmless pig that flees left; it counts as a kill now, with 100% coin drop. */
   function pigify(e, src, o) {
     if (!e || e.dead || e.isBoss || e.prop || e.pig) return false;
+    if (e.def && Array.isArray(e.def.immune) && e.def.immune.indexOf('pig') >= 0) { immuneText(e); return false; }
     e.pigged = true;
     killEnemy(e, { source: src || 'swine_wand', pig: true, coinBonus: num(o && o.coinBonus, 0) });
     e.dead = false; e.pig = true; e.untargetable = true; e.noContact = true; e.status = {};
@@ -1502,6 +1541,7 @@ window.G = window.G || {};
         sfx('enemy_die', panOpts(e.x, e.y));
       }
     }
+    if (e.def && e.def.heartRunner) heartRunnerCaught(e);
     if (!e.noDrops) drops(e, info);
     if (!info.pig) {
       addEffect(def.deathPop || (e.prop ? 'dust' : 'death'), e.x, e.y, { life: 0.5, r: e.radius * 1.4, h: e.radius * 0.5 });
@@ -1519,6 +1559,160 @@ window.G = window.G || {};
       R.delayed.push({ t: num(def.params.riseDelay, 1), fn: () => { const n = spawnEnemyAt(e.id, e.x, e.y, { touched: e.touched, noBudget: true }); if (n) { n.hp = n.maxHp * num(def.params.riseHpFrac, 0.5); n.risen = true; n.riseT = 0; } } });
     }
     if (typeof e.onKilled === 'function') safe('prop.onKilled', e.onKilled, e, e, info);
+  }
+  /* ================================================================== the heart runner: the Teumessian Fox (GODS §4) */
+  function HR(k, d) { const v = dget('HEART_RUNNER.' + k, d); return v === undefined ? d : v; }
+  /** A small "IMMUNE" float over an immune foe, at most once per HEART_RUNNER.immuneTextEvery s per foe. */
+  function immuneText(e) {
+    if (!R || !e) return;
+    if (R.t - num(e._immT, -9) < num(HR('immuneTextEvery', 1), 1)) return;
+    e._immT = R.t;
+    damageNumber(e.x, e.y, 0, 'text', String(HR('immuneText', 'IMMUNE')), num(e.radius, 16) * 2);
+  }
+  /** FIX round: the fox's damage rules (see dealDamage): the per-hit floor and the per-second budget. Returns the damage to take. */
+  function foxDamage(e, dmg, dot) {
+    const d = e.def || EMPTY, mx = Math.max(1, num(e.maxHp, 1));
+    if (!dot && num(d.minHitFrac, 0) > 0) dmg = Math.max(dmg, mx * d.minHitFrac);
+    if (num(d.maxHitFrac, 0) > 0) dmg = Math.min(dmg, mx * d.maxHitFrac);
+    const rate = num(d.maxLossPerSec, 0);
+    if (rate > 0 && R) {
+      // the budget holds lossBurstSec seconds' worth: bursty hitters (melee, a runner who loses and regains the fox) lose less
+      // to it than a steady stream of hits does
+      const per = mx * rate, cap = per * Math.max(1, num(d.lossBurstSec, 1)), t = num(R.t, 0);
+      if (e._foxBud == null) { e._foxBud = cap; e._foxBudT = t; }
+      e._foxBud = Math.min(cap, e._foxBud + Math.max(0, t - num(e._foxBudT, t)) * per);
+      e._foxBudT = t;
+      dmg = Math.max(0, Math.min(dmg, e._foxBud));
+      e._foxBud -= dmg;
+    }
+    return dmg;
+  }
+  /** FIX round: a control effect the fox is immune to (a petrify or stun ULTIMATE, a stone gaze) still nicks it: one floor hit
+   *  (HEART_RUNNER.immuneChipFrac of its max HP, through the budget) at most every immuneChipEvery s, so no kit is useless on it. */
+  function foxImmuneChip(e, src) {
+    if (!R || !e || e.dead || !(e.def && e.def.heartRunner)) return;
+    const every = num(HR('immuneChipEvery', 0.5), 0.5);
+    if (R.t - num(e._chipT, -9) < every) return;
+    e._chipT = R.t;
+    const amt = Math.max(1, num(e.maxHp, 1) * num(HR('immuneChipFrac', 0.035), 0.035));
+    try { W.damage(e, amt, { source: src || 'immune_chip', crit: false, noSfx: true }); } catch (err) { warn('fox chip', err); }
+  }
+  function foxAlive() { const f = R && R.fox; return !!(f && !f.dead && R.enemies.indexOf(f) >= 0); }
+  /** §4.3: rolled in every setupLeg (the retried leg too). A rolled fox that never ran counts as a dry leg. */
+  function foxRollLeg() {
+    if (!R) return;
+    if (R.foxPending) R.foxDryLegs = num(R.foxDryLegs, 0) + 1;
+    R.foxPending = false; R.foxAt = null; R.foxDeferUntil = 0; R.foxWarnT = 0; R.foxLegN = 0; R.foxLegKey = R.leg + ':' + R.retries;
+    if (!(R.hearts < R.heartsMax) || !enemyDef(HR('enemyId', 'teumessian_fox'))) return;
+    const sure = num(R.foxDryLegs, 0) >= num(HR('pityLegs', 2), 2);
+    const lc = num(HR('legChance', 0.5), 0.5);
+    if (sure || (lc > 0 && R.rng() < lc)) {   // legChance 0: no RNG draw, so a run's random stream is as without the fox
+      const w = HR('window', [0.3, 0.7]) || [0.3, 0.7];
+      const a = clamp01(num(w[0], 0.3)), b = Math.max(a, clamp01(num(w[1], 0.7)));
+      R.foxAt = (a + R.rng() * (b - a)) * R.legLen;
+      R.foxPending = true;
+    } else R.foxDryLegs = num(R.foxDryLegs, 0) + 1;
+  }
+  /** §4.3 eligibility, all must hold (the warning and the spawn both check it). */
+  function foxEligible() {
+    if (!R || R.ended || R.stage !== 'road' || R.warned || R.turning || R.modal || R.runnerDead) return false;
+    if (duelOnNow() || R.boss || R.bridge > 0 || R.bridgeT > 0) return false;
+    if (!(R.hearts < R.heartsMax) || foxAlive()) return false;
+    if (num(R.foxLegN, 0) >= num(HR('maxPerLeg', 1), 1)) return false;
+    if (R.t - num(R.foxEventBusyT, -99) < num(HR('eventClearSec', 4), 4)) return false;
+    return true;
+  }
+  /** Spawns the fox now (no checks). opts.hp overrides its HP; returns the enemy. */
+  function spawnFox(opts) {
+    opts = opts || EMPTY;
+    const id = HR('enemyId', 'teumessian_fox');
+    const lanes = HR('lanesY', null) || V().lanes || [335, 405, 475];
+    const y = num(opts.y, lanes[Math.min(lanes.length - 1, Math.floor(R.rng() * lanes.length))]);
+    const e = spawnEnemyAt(id, num(opts.x, num(HR('spawnX', -60), -60)), y, { force: true, noBudget: true });
+    if (!e) return null;
+    const m = clamp(num(HR('hpMult', 1), 1), 0.1, 10);
+    const hp = opts.hp != null ? Math.max(1, num(opts.hp, e.maxHp)) : Math.max(1, Math.round(e.maxHp * m));
+    e.hp = hp; e.maxHp = hp;
+    e.heartRunner = true; e.noContact = true; e.mass = 1; e.keepOffscreen = false;
+    R.fox = e;
+    R.foxLegN = num(R.foxLegN, 0) + 1;
+    R.foxPending = false; R.foxDryLegs = 0; R.foxSpawns = num(R.foxSpawns, 0) + 1;
+    const sv = getSave();
+    const fl = sv && sv.flags && typeof sv.flags === 'object' ? sv.flags : null;
+    const first = !(fl ? fl.foxTipShown : S.foxTipShown);
+    if (first) { S.foxTipShown = true; if (fl) fl.foxTipShown = true; banner(String(HR('firstTip', 'A heart! Catch the Teumessian Fox before it escapes!')), 'whisper', 3); }
+    emit({ type: 'heart_runner_spawned', leg: R.leg, hp: Math.round(e.hp), hearts: R.hearts, heartsMax: R.heartsMax, firstTip: first });
+    return e;
+  }
+  /** §4.3 scheduler and §4.6 escape, every step of the road (and after, so an escape is always seen). */
+  function updateHeartRunner(dt) {
+    // an event prop on the road, a held gift or a stampede keeps the road busy; the fox waits eventClearSec after it
+    // (a prop counts while it is still ahead of or beside the runner: once it has been passed it only scrolls off behind, and
+    // counting its whole life left almost no room for the fox on a leg, least of all on the short retried leg)
+    let busy = !!R.heldEvent || !!R.stampede;
+    const rx = R.runner ? num(R.runner.x, 0) : 0;
+    if (!busy) for (let i = 0; i < R.enemies.length; i++) { const e = R.enemies[i]; if (e.prop && !e.dead && num(e.x, 0) > rx - 60) { busy = true; break; } }
+    if (busy) R.foxEventBusyT = R.t;
+    const f = R.fox;
+    if (f && (f.dead || R.enemies.indexOf(f) < 0)) {
+      R.fox = null;
+      if (f.escaped || f.culled || (R.stage === 'road' && !f.caught && !(f.hp <= 0))) {
+        R.foxEscapes = num(R.foxEscapes, 0) + 1;
+        floatText(String(HR('escapedText', 'IT GOT AWAY...')), clamp(f.x, 60, V().w - 60), f.y - 40, 'text', 110);
+        sfx(dget('HEART_RUNNER.sounds.escape', 'fox_escape') || 'fox_escape', panOpts(clamp(f.x, 0, V().w), f.y));
+        emit({ type: 'heart_runner_escaped', leg: R.leg, hp: Math.max(0, Math.round(f.hp)), maxHp: Math.round(f.maxHp) });
+      }
+    }
+    if (R.foxWarnT > 0) {
+      R.foxWarnT -= dt;
+      if (R.foxWarnT <= 0) {
+        R.foxWarnT = 0;
+        if (foxEligible()) spawnFox(null);
+        else R.foxDeferUntil = R.t + num(HR('deferSec', 2), 2);
+      }
+      return;
+    }
+    if (!R.foxPending || R.foxAt == null || R.stage !== 'road' || R.legRoad < R.foxAt || R.t < num(R.foxDeferUntil, 0)) return;
+    if (!foxEligible()) { R.foxDeferUntil = R.t + num(HR('deferSec', 2), 2); return; }
+    R.foxWarnT = Math.max(0.01, num(HR('warnSec', 0.7), 0.7));
+    R.foxWarnY = null;
+    sfx(dget('HEART_RUNNER.sounds.appear', 'fox_appear') || 'fox_appear');
+  }
+  /** §4.6: caught -> one heart back (never above heartsMax), the fly-up event for the UI. */
+  function heartRunnerCaught(e) {
+    e.caught = true;
+    if (R.fox === e) R.fox = null;
+    R.foxCatches = num(R.foxCatches, 0) + 1;
+    if (!(R.hearts < R.heartsMax)) {
+      const c = num(HR('fullHeartsCoins', 50), 50);
+      addCoins(c, 'other');
+      floatText('+' + Math.round(c) + ' DRACHMAE', clamp(e.x, 90, V().w - 90), e.y - 40, 'text', 110);
+      return;
+    }
+    R.hearts = Math.min(R.heartsMax, R.hearts + 1);
+    R.heartsGained = num(R.heartsGained, 0) + 1;
+    let sx = 0, sy = 0;
+    try { const p = projW(e.x, e.y, 40, {}); sx = p.sx; sy = p.sy; } catch (err) { warn('fox project', err); }
+    sfx(dget('HEART_RUNNER.sounds.yip', 'fox_yip') || 'fox_yip', Object.assign({ pitch: 0.8 }, panOpts(e.x, e.y)));
+    hitstopAdd(0.12, 'finisher');
+    floatText(String(HR('caughtText', 'HEART RESTORED!')), clamp(e.x, 90, V().w - 90), e.y - 40, 'text', 110);
+    addEffect('heart_caught', e.x, e.y, { life: 0.6, r: 50, h: 30 });
+    emit({ type: 'heart_gained', hearts: R.hearts, heartsMax: R.heartsMax, x: e.x, y: e.y, sx: Math.round(num(sx, 0) * 10) / 10, sy: Math.round(num(sy, 0) * 10) / 10, leg: R.leg, runnerId: R.runnerId });
+  }
+  function drawFoxWarning(ctx) {
+    if (!R || !(R.foxWarnT > 0)) return;
+    const W0 = S.cssW || 960, H0 = S.cssH || 540;
+    const yf = dget('CAMERA.chevron.yFrac', EMPTY) || EMPTY;
+    const y = H0 * num(H0 > W0 ? yf.portrait : yf.landscape, H0 > W0 ? 0.62 : 0.66);
+    const x = W0 / 2;
+    const pulse = 0.6 + 0.4 * Math.sin(R.t * TAU * 4);
+    ctx.save();
+    ctx.globalAlpha = pulse;
+    ctx.translate(x, y);
+    ctx.fillStyle = String(HR('warnColor', '#FFC83D')); ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(0, -16); ctx.lineTo(15, 9); ctx.lineTo(0, 2); ctx.lineTo(-15, 9); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
   }
   function eventCoinMult() {
     let m = 1;
@@ -1544,7 +1738,7 @@ window.G = window.G || {};
       }
     }
     if (info.bonusCoins > 0) coinBurst(e.x, e.y, info.bonusCoins * num(rs.coinMult, 1), 'enemies');
-    const xp = num(e.xp, 0);
+    const xp = num(e.xp, 0) * Math.max(0, num(tfx.xpMult, 1));   // GODS §1.5 xpMult: the shard value
     if (xp > 0) spawnXp(e.x, e.y, xp);
     if (e.touched && R.rng() < num(dget('GRAVE_TOUCHED.urnChance', 0.1), 0.1)) spawnPickup('urn', e.x, e.y, 0, { urn: true, pop: true });
   }
@@ -1648,7 +1842,8 @@ window.G = window.G || {};
   function collect(p) {
     if (p.dead) return;
     p.dead = true;
-    if (p.coin) { addCoins(p.value, p.bucket || 'enemies'); sfx('coin'); }
+    // GODS §1.5 coinMult (Wealth Below): every coin picked up (kills, events, boss shots); milestones never come as pickups
+    if (p.coin) { addCoins(p.value * Math.max(0, num(traitFx().coinMult, 1)), p.bucket || 'enemies'); sfx('coin'); }
     else if (p.xp) { addXp(p.value); sfx('xp'); }
     else if (p.urn) {
       if (p.bossUrn || R.rng() < num(dget('GRAVE_TOUCHED.urnLevelUpChance', 0.15), 0.15)) queueOffer({ type: 'urn' });
@@ -1890,12 +2085,27 @@ window.G = window.G || {};
       const rr = p.radius + r.radius;
       // shots travel in the ground plane at the runner's height band: compare to the runner's body centre too
       if (dist2(p.x, p.y, r.x, r.y) <= rr * rr || dist2(p.x, p.y, r.x, r.y - 24) <= (p.radius + 12) * (p.radius + 12)) {
+        if (num(r.reflectT, 0) > 0 && !p.persist && !(p.life === Infinity) && reflectShot(p)) continue;
         const hit = hurtRunner(p.damage, p.source || p.owner && p.owner.id || p.kind, { projectile: true, status: p.status, knock: p.knock, instance: p.instance, kind: p.kind, boss: !!p.boss });
         if (typeof p.onHit === 'function') safe('eshot.onHit:' + p.kind, p.onHit, p, p, r, W);
         if (hit !== null && !p.persist && !(p.pierce > 0)) p.dead = true;
       }
     }
     compact(ps, p => !p.dead);
+  }
+  /** GODS §1.4 Mirror Shield: while runner.reflectT > 0 an enemy shot that touches the runner turns back at reflectMult × its damage, owned by the runner. */
+  function reflectShot(p) {
+    const r = R.runner;
+    let vx = -num(p.vx, 0), vy = -num(p.vy, 0);
+    let sp = Math.hypot(vx, vy);
+    if (sp < 200) { vx = 600; vy = 0; sp = 600; }   // a slow or still shot goes straight forward
+    if (vx < 0 && Math.abs(vx) > Math.abs(vy)) vx = -vx;   // never back past the runner into the empty road behind
+    p.dead = true;
+    const dmg = Math.max(1, num(p.damage, 5)) * clamp(num(r.reflectMult, 1.5), 0.5, 4);
+    addPlayerProjectile({ kind: p.kind, x: p.x, y: p.y, vx, vy, radius: Math.max(6, num(p.radius, 6)), damage: dmg, pierce: 0, life: 1.6, hitCooldown: 0.5, source: 'mirror_shield', reflected: true }, W);
+    addEffect('spark', p.x, p.y, { life: 0.25, r: 14 });
+    if (R.t - num(R.reflectSfxT, -9) > 0.1) { R.reflectSfxT = R.t; sfx('block', panOpts(r.x, r.y)); }
+    return true;
   }
   /** Removes hostile projectiles within r of (x, y) (abilities that destroy enemy shots). Returns the number removed. */
   function clearEnemyShots(x, y, r) {
@@ -2191,6 +2401,8 @@ window.G = window.G || {};
     if (r.vulns) { let m = 1; for (const k in r.vulns) { const v = r.vulns[k]; if (v.sec > 0) m *= 1 + num(v.b, 0); } dmg *= Math.min(num(dget('RUNNER_RULES.vulnerabilityCap', 1.6), 1.6), m); }
     if (opts.projectile) dmg *= tfx.projDamageTakenMult != null ? num(tfx.projDamageTakenMult, 1) : (R.trait === 'lion_pelt' ? num(R.traitDef && R.traitDef.projectileDamageMult, 0.85) : 1);
     if (!dot) dmg = Math.max(num(dget('RUNNER_RULES.minHitDamage', 1), 1), dmg - num(r.stats.armor, 0));
+    // GODS §1.5 damageTakenMult: after armour; trait and ability windows are multiplied together in traitFx by weapons.js
+    if (tfx.damageTakenMult != null) dmg *= clamp(num(tfx.damageTakenMult, 1), 0, 4);
     // one boss attack instance deals at most 35% of max HP
     if (opts.instance != null) {
       const cap = num(dget('RUNNER_RULES.attackInstanceCap', 0.35), 0.35) * r.maxHp;
@@ -3425,7 +3637,7 @@ window.G = window.G || {};
   }
   function addShade(rid, wid, level, evolved) {
     const mx = num(dget('SHADES.max', 3), 3);
-    const sh = { runnerId: rid, w: makeWeapon(wid, level, evolved), runner: newRunner(), world: null, bobPh: R.rng() * TAU, riseT: 0 };
+    const sh = { runnerId: rid, w: makeWeapon(wid, level, evolved, { rid, noVariant: true }), runner: newRunner(), world: null, bobPh: R.rng() * TAU, riseT: 0 };
     sh.runner.id = rid; sh.runner.isShade = true; sh.runner.stats = {}; sh.runner.traitFx = {};
     sh.w.timer = 0.6;
     sh.w.origin = sh.runner; sh.w.shade = true;
@@ -4010,7 +4222,7 @@ window.G = window.G || {};
     const a = R.ability;
     if (!a) return 20;
     const base = num(a.def && (a.def.charge != null ? a.def.charge : a.def.chargeSec), 20);
-    return Math.max(1, base * num(R.runner.stats.haste, 1) * num(R.runner.stats.abilityChargeMult, 1));
+    return Math.max(1, base * num(R.runner.stats.haste, 1) * num(R.runner.stats.abilityChargeMult, 1) * Math.max(0.1, num(traitFx().abilityChargeMult, 1)));
   }
   function updateAbility(dt) {
     const a = R.ability;
@@ -4020,6 +4232,11 @@ window.G = window.G || {};
       if (impl && impl.update && !BROKEN['ability.update:' + a.id]) safe('ability.update:' + a.id, impl.update, impl, a, dt, W);
       if (a.active && a.timeLeft > 0) { a.timeLeft -= dt; if (a.timeLeft <= 0 && !impl) { a.active = false; a.timeLeft = 0; } }
     }
+    // GODS §1.5 Wrath of Olympus: the ultimate tints the sky (a.tint 'storm') and plays the storm loop; the loop stops
+    // with it unless a Dust Storm is blowing
+    const stormUlt = !!(a && a.active && a.tint === 'storm');
+    if (R.ultStorm && !stormUlt && !(R.stormT > 0) && !(R.storm > 0)) sfxStop('storm');
+    R.ultStorm = stormUlt;
     const ti = traitImpl();
     if (ti && ti.update) safe('trait.update:' + R.trait, ti.update, ti, R.traitObj, dt, W);
     else fallbackTrait(dt);
@@ -4878,7 +5095,8 @@ window.G = window.G || {};
   /* ================================================================== regen, revives and run end */
   function updateRegen(dt) {
     const r = R.runner;
-    if (r.stats.regen > 0 && r.hp > 0 && r.hp < r.maxHp) r.hp = Math.min(r.maxHp, r.hp + r.stats.regen * dt);
+    const rg = num(r.stats.regen, 0) + Math.max(0, num(traitFx().regenAdd, 0));   // GODS §1.5 regenAdd (HP/s while alive)
+    if (rg > 0 && r.hp > 0 && r.hp < r.maxHp && !R.runnerDead) r.hp = Math.min(r.maxHp, r.hp + rg * dt);
     if (r.shieldT > 0) { r.shieldT -= dt; if (r.shieldT <= 0) r.shield = 0; }
     for (const k in r.status) { const o = r.status[k]; o.sec = num(o.sec, 0) - dt; if (o.sec <= 0) delete r.status[k]; }
     if (r.vulns) for (const k in r.vulns) { const v = r.vulns[k]; v.sec -= dt; if (v.sec <= 0) delete r.vulns[k]; }
@@ -4931,7 +5149,7 @@ window.G = window.G || {};
       best: { distance: R.distance > num(st.bestDistance, 0), legs: legs > num(st.bestLegs, 0) },
       breakdown: by, reason: reason || 'death', turnings: R.turnings, chainSpans: R.chainSpans.map(s => ({ id: s.id, from: Math.floor(s.from), to: Math.floor(s.to == null ? R.distance : s.to) })),
       seenBetrayal: Object.assign({}, R.seenBetrayal), met: R.met.slice(), seed: R.seed,
-      heartsLost: R.heartsLost, hearts: R.hearts, heartsMax: R.heartsMax, retries: R.retries,
+      heartsLost: R.heartsLost, heartsGained: num(R.heartsGained, 0), hearts: R.hearts, heartsMax: R.heartsMax, retries: R.retries,
     };
     R.result = result;
     music(reason === 'quit' ? 'results' : 'results');
@@ -5223,7 +5441,7 @@ window.G = window.G || {};
   }
   function runnerSpeedNow() {
     const r = R.runner;
-    let sp = num(r.stats.move, 200);
+    let sp = num(r.stats.move, 200) * clamp(num(traitFx().moveMult, 1), 0.2, 3);   // GODS §1.5 moveMult (trait and ability windows)
     const sl = r.status.slow;
     if (sl) sp *= sl.frac != null || sl.pct != null ? 1 - clamp(num(sl.frac, num(sl.pct, 0)), 0, 0.9) : clamp(num(sl.mult, 1) > 1 ? 1 / sl.mult : num(sl.mult, 0.7), 0.1, 1);
     if (r.zoneSlow > 0) sp *= 1 - r.zoneSlow;
@@ -5234,6 +5452,7 @@ window.G = window.G || {};
     const r = R.runner;
     r.px = r.x; r.py = r.y;
     if (r.invuln !== true && r.invuln > 0) r.invuln = Math.max(0, r.invuln - dt);
+    if (r.reflectT > 0) r.reflectT = Math.max(0, r.reflectT - dt);   // GODS §1.4 Mirror Shield window
     if (r.flashT > 0) r.flashT -= dt;
     r.animT += dt;
     if (r.anim !== 'run' && r.anim !== 'killed' && r.animT > animHold(r)) { r.anim = 'run'; r.animT = 0; r.animHold = null; }
@@ -5316,6 +5535,11 @@ window.G = window.G || {};
     // DUEL §3.12: in a duel the home is b.x − range, in the runner's own lane (the threat avoidance picks the y)
     const db = duelBoss();
     if (db) { hx = clamp(db.x - num(DU('range', 150), 150), box.x0, box.x1); hy = clamp(r.y, box.y0, box.y1); }
+    // FIX round: while the heart runner is on the road and a heart is missing, AUTO keeps close behind it (in its lane), so
+    // the auto-aimed weapons stay on it; the pull is strong but danger still wins
+    const fox = !db && R.stage === 'road' && R.hearts < R.heartsMax && foxAlive() ? R.fox : null;
+    const foxOn = !!(fox && fox.x > 0 && fox.x < V().w);
+    if (foxOn) { hx = clamp(fox.x - num(A.foxGap, 60), box.x0, box.x1); hy = clamp(fox.y, box.y0, box.y1); }
     const magR = num(r.stats.magnet, 80) * num(A.pickupRangeMult, 3);
     // the safe lane under a green chevron, and any push band
     let safeY = null, band = false;
@@ -5327,7 +5551,7 @@ window.G = window.G || {};
     }
     // while home itself is in danger (a cloud on the boss home), the pull toward it is left out
     const homeDanger = dangerScore(hx, hy, DG, safeY);
-    const cw = homeDanger > 0 ? 0 : db ? num(A.duelHomeWeight, 0.5) : num(A.centreWeight, 0.1);
+    const cw = homeDanger > 0 ? 0 : db ? num(A.duelHomeWeight, 0.5) : foxOn ? num(A.foxWeight, 0.8) : num(A.centreWeight, 0.1);
     // the candidates: here, the point it is already heading for (so it can finish a move into a narrow safe band,
     // such as the 10-30 u between two Dart Fan lines, instead of re-centring 55 u away every think), then 8 directions
     const prev = ap.tx != null && dist(ap.tx, ap.ty, r.x, r.y) > 2 && dist(ap.tx, ap.ty, r.x, r.y) <= step * 1.5;
@@ -5374,7 +5598,7 @@ window.G = window.G || {};
     const br = num(DG.bodyRange, 75), bw = num(DG.body, 25);
     for (let i = 0; i < R.enemies.length; i++) {
       const e = R.enemies[i];
-      if (e.dead || e.fleeing || e.pig || e.charmed || (e.prop && !e.touch)) continue;
+      if (e.dead || e.fleeing || e.pig || e.charmed || e.heartRunner || (e.prop && !e.touch)) continue;
       if (e.flying && !e.diving && !e.isBoss) continue;
       const rr = br + (e.isBoss ? e.radius : e.radius * 0.5);
       if (dist2(x, y, e.x, e.y) <= rr * rr) s += bw * (e.isBoss ? 2 : 1);
@@ -5559,6 +5783,7 @@ window.G = window.G || {};
     sub('buffs', updateBuffs, sdt);
     sub('runner', updateRunner, sdt);
     sub('leg', updateLeg, sdt);
+    sub('heartRunner', updateHeartRunner, sdt);
     if (R.stage === 'road' || R.stage === 'boss') sub('director', updateDirector, sdt);
     sub('incoming', updateIncoming, sdt);
     sub('events', updateEvents, sdt);
@@ -5785,7 +6010,7 @@ window.G = window.G || {};
   }
   function weatherFor(biomeId) {
     const r = R.runner;
-    const w = { storm: R.storm, bridge: R.bridge, focusX: r.x, focusY: r.y, distance: R.distance, speed: R.scroll, leg: R.leg };
+    const w = { storm: R.ultStorm ? Math.max(R.storm, 0.6) : R.storm, bridge: R.bridge, focusX: r.x, focusY: r.y, distance: R.distance, speed: R.scroll, leg: R.leg };
     if (R.biomeFrom && R.biomeBlendT < num(dget('ROAD.biomeCrossfadeSec', 3), 3)) { w.fromBiome = R.biomeFrom; w.blend = clamp01(R.biomeBlendT / num(dget('ROAD.biomeCrossfadeSec', 3), 3)); }
     void biomeId;
     return w;
@@ -6229,6 +6454,7 @@ window.G = window.G || {};
     // screen-space overlays: plain CSS px, no zoom, no shake
     setScreenXf(ctx);
     drawRearChevrons(ctx);
+    drawFoxWarning(ctx);
     const tr = R.turning;
     if (tr || (R.modal && R.modal.type === 'handoff')) drawTurningOverlay(ctx, a);
     drawVignette(ctx);
@@ -6259,7 +6485,11 @@ window.G = window.G || {};
         const vx = num(e.vx, 0);
         s.view = num(e.facing, 1) < 0 || vx < -20 ? 'front' : 'back';
         s.lean = clamp(num(e.vy, 0) / 300, -1, 1); s.px = px; s.alpha = it.alpha; s.noOutline = it.noK;
-        if (!drawCall('drawEnemy', ctx, e.id, 0, 0, s)) {
+        // GODS §4.1: the heart runner has its own art (it draws its heart, glow and HP bar itself)
+        const hr = !!(e.def && e.def.heartRunner);
+        // FIX round: drawn larger (1.35x on a phone-width screen, 1.15x else) so it reads far up the road
+        if (hr) { s.hpFrac = s.hp; s.anim = e.anim || 'run'; s.scale = (S.cssW || 960) < 700 ? 1.35 : 1.15; }
+        if (!(hr && drawCall('drawHeartRunner', ctx, e.id, 0, 0, s)) && !drawCall('drawEnemy', ctx, e.id, 0, 0, s)) {
           ctx.globalAlpha *= it.alpha;
           ctx.fillStyle = e.touched ? '#5CF2D6' : e.prop ? '#9A8A70' : '#C0567A'; ctx.strokeStyle = INK; ctx.lineWidth = 2.6;
           ctx.beginPath(); ctx.arc(0, -e.radius, e.radius, 0, TAU); ctx.fill(); ctx.stroke();
@@ -6335,6 +6565,13 @@ window.G = window.G || {};
         projW(e._x2, e._y2, num(s.h, 0), PJ2);
         s.x2 = (PJ2.sx - it.sx) / k; s.y2 = (PJ2.sy - it.sy) / k;
       }
+    }
+    // FIX round: a road-plane rectangle (s.quad {x0, x1, y0, y1} in world units, e.g. Earthshaker's flood) is projected corner by
+    // corner into s.q (8 local numbers: near-left, far-left, far-right, near-right), so it lies on the road in perspective
+    if (s.quad && typeof s.quad === 'object') {
+      const k = Math.max(1e-4, it.k), Q = s.quad, out = s.q || (s.q = new Array(8));
+      const cs = [[Q.x0, Q.y0], [Q.x1, Q.y0], [Q.x1, Q.y1], [Q.x0, Q.y1]];
+      for (let i = 0; i < 4; i++) { projW(num(cs[i][0], e.x), num(cs[i][1], e.y), 0, PJ2); out[i * 2] = (PJ2.sx - it.sx) / k; out[i * 2 + 1] = (PJ2.sy - it.sy) / k; }
     }
     drawCall('drawEffect', ctx, e.kind, 0, 0, s);
   }
@@ -6542,9 +6779,29 @@ window.G = window.G || {};
       const pop = n.style === 'crit' ? 1 + 0.35 * Math.max(0, 1 - k * 5) : 1;
       ctx.font = '800 ' + Math.round(st[1] * pop * big) + 'px "Trebuchet MS", "Arial Rounded MT Bold", Arial, sans-serif';
       ctx.lineWidth = 4; ctx.strokeStyle = INK;
-      ctx.strokeText(n.text, p.sx, p.sy);
+      // FIX round: a text label (HEART RESTORED!, IT GOT AWAY..., IMMUNE) is kept wholly on screen in screen space
+      let tx = p.sx;
+      if (n.style === 'text') {
+        // clamp in device pixels (this layer may be under the camera zoom / overscan transform), then map back
+        const hw = ctx.measureText(n.text).width / 2 + 8;
+        try {
+          const m = ctx.getTransform(), cv = ctx.canvas, cw = cv ? cv.width : W0;
+          // the visible part of the canvas (a full-bleed canvas can run past the screen's edges), in device pixels
+          let v0 = 0, v1 = cw;
+          if (cv && HAS_DOM && typeof cv.getBoundingClientRect === 'function') {
+            const rc = cv.getBoundingClientRect(), sc = rc.width > 0 ? cw / rc.width : 1, iw = window.innerWidth || rc.width;
+            v0 = Math.max(0, -rc.left * sc); v1 = Math.min(cw, (iw - rc.left) * sc);
+          }
+          if (m && m.a > 0) {
+            const dx = m.a * tx + m.c * p.sy + m.e, hwd = hw * m.a;
+            const cdx = Math.max(v0 + hwd, Math.min(v1 - hwd, dx));
+            tx += (cdx - dx) / m.a;
+          } else tx = Math.max(hw, Math.min(W0 - hw, tx));
+        } catch (err) { tx = Math.max(hw, Math.min(W0 - hw, tx)); }
+      }
+      ctx.strokeText(n.text, tx, p.sy);
       ctx.fillStyle = st[0];
-      ctx.fillText(n.text, p.sx, p.sy);
+      ctx.fillText(n.text, tx, p.sy);
     }
     ctx.restore();
   }
@@ -7011,7 +7268,9 @@ window.G = window.G || {};
     }
     // RESTYLE §6.7
     st.hearts = R ? R.hearts : 0; st.heartsMax = R ? R.heartsMax : num(dget('HEARTS.max', 3), 3);
-    st.heartsLost = R ? R.heartsLost : 0; st.retries = R ? R.retries : 0; st.autoFire = !!S.autoFire;
+    st.heartsLost = R ? R.heartsLost : 0; st.heartsGained = R ? num(R.heartsGained, 0) : 0;
+    st.heartRunner = R ? { alive: foxAlive(), hp: foxAlive() ? Math.round(R.fox.hp) : 0, maxHp: foxAlive() ? Math.round(R.fox.maxHp) : 0, pending: !!R.foxPending, at: R.foxAt, warn: R.foxWarnT > 0, dryLegs: num(R.foxDryLegs, 0), spawns: num(R.foxSpawns, 0), catches: num(R.foxCatches, 0), escapes: num(R.foxEscapes, 0) } : null;
+    st.retries = R ? R.retries : 0; st.autoFire = !!S.autoFire;
     st.buttons = R && !R.ended ? buttonsHud() : null;
     let cam = null;
     try { const f = CAM().frame(); cam = {}; for (const k in f) if (typeof f[k] !== 'function') cam[k] = f[k]; } catch (err) { cam = null; }
@@ -7256,6 +7515,15 @@ window.G = window.G || {};
     },
     fxLog(n) { const L = R && R.fxLog ? R.fxLog : []; return L.slice(-Math.max(1, Math.floor(num(n, 20)))); },
     chargeUltimate() { if (runOk('chargeUltimate') && R.ability) R.ability.charge = 1; return getState(); },
+    /** GODS §4.6: spawns the Teumessian Fox now, ignoring eligibility. opts: {hp, x, y}. Returns its state. */
+    spawnHeartRunner(opts) {
+      if (!runOk('spawnHeartRunner')) return getState();
+      if (R.fox && !R.fox.dead) { R.fox.dead = true; R.fox.noDrops = true; R.fox = null; }
+      R.foxWarnT = 0;
+      const e = spawnFox(opts || null);
+      if (!e) dbgWarn('spawnHeartRunner: no fox (enemy data missing)');
+      return getState();
+    },
     events(n) { const L = S.evLog || []; return L.slice(-Math.max(1, Math.floor(num(n, 20)))); },
     giveWeapon(id, level) {
       if (!runOk('giveWeapon')) return getState();
@@ -7457,6 +7725,7 @@ window.G = window.G || {};
       if (isFinite(x) && isFinite(y) && w > 0 && h > 0) S.occl.push({ x, y, w, h });
     }
   }
+  Game.debug = DEBUG;   // GODS §4.6: G.Game.debug.spawnHeartRunner (the same object as __GAME_DEBUG)
   G.Game = Game;
   if (HAS_DOM) {
     try { Object.defineProperty(window, '__GAME_DEBUG', { value: DEBUG, writable: true, configurable: true }); } catch (err) { window.__GAME_DEBUG = DEBUG; }

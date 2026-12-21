@@ -1481,10 +1481,16 @@ window.G = window.G || {};
     if (!u || level >= u.maxLevel) return Infinity;
     return Math.round(u.baseCost * Math.pow(u.costGrowth, level));
   }
+  /** GODS §6: a gacha-only runner (never in the thrall) counts as met for Oaths and the sky once it is owned. */
+  function isGachaOnly(rid) { const r = runnerOf(rid); return !!(r && r.gachaOnly === true); }
+  function ownsRunner(rid) {
+    try { return !!(save && G.GACHA && typeof G.GACHA.owned === 'function' && G.GACHA.owned(save, 'r:' + rid)); } catch (e) { return false; }
+  }
+  function metOrOwned(rid) { return !!save && (save.met.indexOf(rid) >= 0 || (isGachaOnly(rid) && ownsRunner(rid))); }
   function canBuy(id) {
     const u = upgradeOf(id);
     if (!u || !save) return false;
-    if (u.runner) return oathLevel(u.runner) < u.maxLevel && save.met.indexOf(u.runner) >= 0;
+    if (u.runner) return oathLevel(u.runner) < u.maxLevel && metOrOwned(u.runner);
     try { if (typeof D().canBuyUpgrade === 'function') return !!D().canBuyUpgrade(id, save.upgrades, save.met); } catch (e) { /* fallback */ }
     return upLevel(id) < u.maxLevel;
   }
@@ -2423,7 +2429,7 @@ window.G = window.G || {};
   function renderOaths(body) {
     const list = el('div', 'oaths');
     const levels = D().OATH_LEVELS || [];
-    RUNNER_IDS().filter((rid) => save.met.indexOf(rid) >= 0).forEach((rid) => {
+    RUNNER_IDS().filter((rid) => metOrOwned(rid)).forEach((rid) => {
       const id = 'oath_' + rid;
       const lv = oathLevel(rid);
       const row = el('div', 'oath');
@@ -2458,7 +2464,7 @@ window.G = window.G || {};
       list.appendChild(row);
     });
     body.appendChild(list);
-    if (save.met.length < RUNNER_IDS().length) body.appendChild(el('p', 'note', 'Free more heroes from the thrall to swear their Oaths.'));
+    if (RUNNER_IDS().some((rid) => !metOrOwned(rid))) body.appendChild(el('p', 'note', 'Free heroes from the thrall, or weave them at the Loom, to swear their Oaths.'));
   }
 
   /* ================================================================== */
@@ -2482,17 +2488,19 @@ window.G = window.G || {};
     const grid = el('div', 'consts');
     sky.consts = [];
     RUNNER_IDS().forEach((rid) => {
-      const met = save.met.indexOf(rid) >= 0;
-      const b = el('button', 'const' + (met ? '' : ' unmet'));
+      const met = metOrOwned(rid);
+      // GODS §6: a gacha-only runner not yet owned: dim, with where to get them
+      const loom = !met && isGachaOnly(rid);
+      const b = el('button', 'const' + (met ? '' : ' unmet') + (loom ? ' loom' : ''));
       b.type = 'button';
       b.setAttribute('data-runner', rid);
-      b.setAttribute('aria-label', met ? runnerName(rid) + ', open the runner card' : STORYT('unmetName', '???') + ': ' + STORYT('unmetLine', ''));
+      b.setAttribute('aria-label', met ? runnerName(rid) + ', open the runner card' : loom ? runnerName(rid) + ': ' + LOOM_LINE : STORYT('unmetName', '???') + ': ' + STORYT('unmetLine', ''));
       const cv = el('canvas');
       b.appendChild(cv);
-      b.appendChild(el('span', 'cn', met ? runnerName(rid) : STORYT('unmetName', '???')));
+      b.appendChild(el('span', 'cn' + (loom ? ' cn-loom' : ''), met ? runnerName(rid) : loom ? LOOM_LINE : STORYT('unmetName', '???')));
       b.addEventListener('click', () => { click(); openRunnerCard(rid); });
       grid.appendChild(b);
-      sky.consts.push({ cv, rid, met });
+      sky.consts.push({ cv, rid, met, loom });
     });
     col.appendChild(grid);
     const recs = el('div', 'records');
@@ -2584,6 +2592,12 @@ window.G = window.G || {};
           x.fillStyle = g; x.beginPath(); x.arc(p[0], p[1], 7, 0, TAU); x.fill();
           x.fillStyle = '#FFFBEA'; x.beginPath(); x.arc(p[0], p[1], 1.8, 0, TAU); x.fill();
         });
+      } else if (c.loom) {
+        // GODS §6: a gacha-only runner not yet woven: the true shape, dim (no glow)
+        x.strokeStyle = 'rgba(214, 208, 255, 0.38)'; x.lineWidth = 1;
+        x.beginPath(); P.forEach((p, i) => (i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1]))); x.closePath(); x.stroke();
+        x.fillStyle = 'rgba(230, 226, 255, 0.55)';
+        P.forEach((p) => { x.beginPath(); x.arc(p[0], p[1], 1.6, 0, TAU); x.fill(); });
       } else {
         P.forEach((p, i) => {
           x.fillStyle = 'rgba(200, 196, 255, ' + (0.22 + 0.12 * (i % 3)) + ')';
@@ -2614,17 +2628,22 @@ window.G = window.G || {};
       x.drawImage(ic, w * 0.62, h * 0.5 - 8, 44, 44);
     }
   }
+  const LOOM_LINE = 'Weave them at the Loom';
   function openRunnerCard(rid) {
     closeRunnerCard();
     const root = scr.sky;
-    const met = save.met.indexOf(rid) >= 0;
+    const met = metOrOwned(rid);
     const r = runnerOf(rid);
     const wrap = el('div', 'rcard-wrap');
     wrap.style.position = 'fixed';
     wrap.addEventListener('click', (e) => { if (e.target === wrap) { click(); closeRunnerCard(); } });
     const card = panel('rcard');
     card.setAttribute('role', 'dialog');
-    if (!met || !r) {
+    if (!met && r && isGachaOnly(rid)) {
+      card.appendChild(el('h2', '', r.name || runnerName(rid)));
+      if (r.epithet) card.appendChild(el('p', 'note', r.epithet));
+      card.appendChild(el('p', 'note', LOOM_LINE + '.'));
+    } else if (!met || !r) {
       card.appendChild(el('h2', '', STORYT('unmetName', '???')));
       card.appendChild(el('p', 'note', STORYT('unmetLine', 'Still in the thrall, somewhere down the road.')));
     } else {
@@ -2969,6 +2988,8 @@ window.G = window.G || {};
 
   function resetHud() {
     hud.rid = null; hud.bossKey = null; hud.bossT0 = null; hud.nextKey = null; hud.chainKey = ''; hud.btnKeys = {}; hud.heartsKey = ''; hud.heartLock = null; hud.hpLast = -1; hud.ultP = -1;
+    hga.queue = [];
+    gainFinish();
     heartFinish(false);
     releaseAllButtons();
     hudEl.classList.remove('boss-on', 'duel-on');
@@ -3119,6 +3140,12 @@ window.G = window.G || {};
     if (!h) return;
     const rid = h.runner && h.runner.id;
     if (rid && hud.rid !== rid) {
+      // a run core started with another start runner than the UI's config (the debug startRun(id) path): the chain
+      // follows core at the very start of leg 1, never later (a Turning changes the runner only after a boss)
+      if (run.active && run.turnings === 0 && run.chain.length === 1 && run.chain[0] !== rid && Math.floor(num(h.leg, 1)) === 1 && !h.boss && num(h.distance, 0) < 200) {
+        run.chain[0] = rid;
+        if (run.segs[0]) run.segs[0].id = rid;
+      }
       hud.rid = rid;
       const px = 68;
       paintPortrait(hud.meCv, rid, px, px);
@@ -3237,6 +3264,9 @@ window.G = window.G || {};
   /* ================================================================== */
   const hfx = { cv: null, ctx: null, raf: 0, playing: false, t0: 0, f: 0, evt: null, cues: null, S: null, W: 0, H: 0, B: 0, dpr: 1, rm: false,
     shards: null, chips: [], sparks: [], seed: 1, heartPath: null, heartOutline: null };
+  // GODS §4.6: the heart-regained fly-up shares the #heartfx canvas
+  const hga = { playing: false, raf: 0, t0: 0, evt: null, A: null, B: null, size0: 28, size1: 16, slot: null, cues: {}, queue: [], dpr: 1, W: 0, H: 0, trail: [], log: [] };
+  const GAIN = { popMs: 150, flyMs: 700, totalMs: 1000, lift: 120 };
   /** A seeded 0..1 generator (mulberry32) so a shatter looks the same every time it is replayed. */
   function rng(seed) {
     let a = seed >>> 0;
@@ -3366,6 +3396,7 @@ window.G = window.G || {};
   function heartCue(name, opts) { sfx(name, opts); }
 
   function heartStart(evt) {
+    if (hga.playing) gainFinish();
     if (hfx.playing) heartFinish(false);
     const max = Math.max(1, Math.floor(num(evt.heartsMax, HEARTS_MAX())));
     const left = clamp(Math.floor(num(evt.hearts, max - 1)), 0, max);
@@ -3593,7 +3624,7 @@ window.G = window.G || {};
   }
   /** Ends the overlay: clears and hides it, sets the hearts DOM, and (resumeGame) hands back to core. */
   function heartFinish(resumeGame) {
-    if (!hfx.playing) { if (hfx.cv && hfx.cv.style.display !== 'none') hfx.cv.style.display = 'none'; return; }
+    if (!hfx.playing) { if (hfx.cv && hfx.cv.style.display !== 'none' && !hga.playing) hfx.cv.style.display = 'none'; return; }
     hfx.playing = false;
     cancelAnimationFrame(hfx.raf);
     hfx.raf = 0;
@@ -3606,6 +3637,145 @@ window.G = window.G || {};
     if (E) renderHearts(E.hearts, E.heartsMax);
     hfx.shards = null; hfx.chips = []; hfx.sparks = [];
     if (resumeGame && run.active) gameCall('resume');
+    // GODS §4.6 step 1: a heart won back during the shatter flies up now
+    if (hga.queue.length) { const q = hga.queue.shift(); hga.queue = []; if (run.active) gainStart(q); }
+  }
+
+  /* ================================================================== */
+  /* Heart regained (GODS §4.6): the caught fox's heart flies up to its  */
+  /* slot under the portrait on #heartfx (1.0 s, no pause, no modal)     */
+  /* ================================================================== */
+  /** The start point in viewport px: the game canvas's rect origin + the event's (sx, sy); a fallback mid-screen. */
+  function gainStartPoint(evt) {
+    const W = window.innerWidth || 400, H = window.innerHeight || 800;
+    let ox = 0, oy = 0;
+    try { const gc = document.getElementById('game'); if (gc) { const r = gc.getBoundingClientRect(); ox = r.left; oy = r.top; } } catch (e) { /* the viewport origin */ }
+    const sx = num(evt && evt.sx, NaN), sy = num(evt && evt.sy, NaN);
+    // a fox caught at the screen's edge (it enters from behind the runner): the heart pops just inside the view
+    if (isFinite(sx) && isFinite(sy) && (sx !== 0 || sy !== 0)) return { x: clamp(ox + sx, 24, W - 24), y: clamp(oy + sy, 24, H - 24) };
+    return { x: W * 0.5, y: H * 0.55 };
+  }
+  /** heart_gained: queue it behind a heart-lost shatter, else fly now. */
+  function heartGained(evt) {
+    const max = Math.max(1, Math.floor(num(evt.heartsMax, HEARTS_MAX())));
+    const hearts = clamp(Math.floor(num(evt.hearts, max)), 1, max);
+    const e = { hearts, heartsMax: max, sx: evt.sx, sy: evt.sy, mock: !!evt.mock };
+    if (hfx.playing) { hga.queue = [e]; return; }
+    gainStart(e);
+  }
+  function gainStart(e) {
+    if (hga.playing) gainFinish();
+    const max = e.heartsMax, n = e.hearts;
+    hga.evt = e;
+    // the target slot stays empty during the flight
+    hud.heartLock = n - 1;
+    hud.heartsKey = '';
+    renderHearts(hud.heartLock, max);
+    const slot = hud.hearts && hud.hearts.childNodes[n - 1];
+    hga.slot = slot || null;
+    hga.W = window.innerWidth || 400; hga.H = window.innerHeight || 800;
+    let B = null, s1 = 16;
+    if (slot) { const r = slot.getBoundingClientRect(); if (r.width > 0) { B = { x: r.left + r.width / 2, y: r.top + r.height / 2 }; s1 = r.width; } }
+    hga.B = B || { x: hga.W - 40, y: 90 };
+    hga.size1 = s1;
+    hga.A = gainStartPoint(e);
+    hga.cues = {}; hga.trail = [];
+    hga.t0 = performance.now();
+    hga.playing = true;
+    hga.log.push({ at: Math.round(hga.t0), hearts: n, A: { x: Math.round(hga.A.x), y: Math.round(hga.A.y) }, B: { x: Math.round(hga.B.x), y: Math.round(hga.B.y) } });
+    if (hga.log.length > 10) hga.log.shift();
+    const cv = hfx.cv;
+    if (cv) {
+      hga.dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+      cv.width = Math.round(hga.W * hga.dpr); cv.height = Math.round(hga.H * hga.dpr);
+      cv.style.display = 'block';
+      hfx.ctx = cv.getContext('2d');
+    }
+    cancelAnimationFrame(hga.raf);
+    hga.raf = requestAnimationFrame(gainFrame);
+  }
+  /** The flight point at u (0..1, eased): a quadratic from A to B whose control point is `lift` px over the midpoint. */
+  function gainPoint(u) {
+    const A = hga.A, B = hga.B;
+    const C = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 - GAIN.lift };
+    const v = 1 - u;
+    return { x: v * v * A.x + 2 * v * u * C.x + u * u * B.x, y: v * v * A.y + 2 * v * u * C.y + u * u * B.y };
+  }
+  function gainOnce(k) { if (hga.cues[k]) return false; hga.cues[k] = true; return true; }
+  function gainFrame(ts) {
+    hga.raf = 0;
+    if (!hga.playing) return;
+    const ms = Math.max(0, (typeof ts === 'number' ? ts : performance.now()) - hga.t0);
+    if (ms >= GAIN.popMs && gainOnce('fly')) heartCue('heart_fly');
+    if (ms >= GAIN.popMs + GAIN.flyMs && gainOnce('arrive')) gainArrive();
+    if (ms >= GAIN.totalMs) { gainFinish(); return; }
+    try { gainDraw(ms); } catch (e) { warn('heart gain', e); }
+    hga.raf = requestAnimationFrame(gainFrame);
+  }
+  /** Arrival: the slot fills, pops and rings gold (.heart-regain), heart_regain plays. */
+  function gainArrive() {
+    const E = hga.evt;
+    hud.heartLock = null;
+    hud.heartsKey = '';
+    if (E) renderHearts(E.hearts, E.heartsMax);
+    const slot = hud.hearts && E ? hud.hearts.childNodes[E.hearts - 1] : null;
+    if (slot) {
+      slot.classList.remove('heart-regain'); void slot.getBoundingClientRect(); slot.classList.add('heart-regain');
+      setTimeout(() => { slot.classList.remove('heart-regain'); }, 340);
+    }
+    heartCue('heart_regain');
+  }
+  function sparkle(x, cx, cy, t, s) {
+    try { if (typeof ART().heartSparkle === 'function') { ART().heartSparkle(x, cx, cy, t); return; } } catch (e) { /* fall back */ }
+    x.globalAlpha = clamp(1 - t, 0, 1);
+    x.fillStyle = '#FFE45E';
+    star4(x, cx, cy, s * (1 - 0.5 * t));
+    x.globalAlpha = 1;
+  }
+  function gainDraw(ms) {
+    const x = hfx.ctx;
+    if (!x) return;
+    const W = hga.W, H = hga.H;
+    x.setTransform(hga.dpr, 0, 0, hga.dpr, 0, 0);
+    x.clearRect(0, 0, W, H);
+    const flyEnd = GAIN.popMs + GAIN.flyMs;
+    // the sparkles it leaves behind (6, each fading over 300 ms)
+    if (ms >= GAIN.popMs && hga.trail.length < 6) {
+      const k = Math.floor((ms - GAIN.popMs) / (GAIN.flyMs / 6));
+      while (hga.trail.length <= Math.min(5, k)) { const p = gainPoint(easeInOut(hga.trail.length / 6)); hga.trail.push({ x: p.x, y: p.y, t0: ms }); }
+    }
+    hga.trail.forEach((s) => { const t = (ms - s.t0) / 300; if (t >= 0 && t < 1) { x.save(); sparkle(x, s.x, s.y, t, 7); x.restore(); } });
+    if (ms < flyEnd) {
+      let cx, cy, size;
+      if (ms < GAIN.popMs) {
+        // pop at the fox: 0.6 -> 1.3 -> 1.0
+        const u = ms / GAIN.popMs;
+        const sc = u < 0.5 ? 0.6 + 0.7 * (u / 0.5) : 1.3 - 0.3 * ((u - 0.5) / 0.5);
+        cx = hga.A.x; cy = hga.A.y; size = hga.size0 * sc;
+      } else {
+        const u = easeInOut((ms - GAIN.popMs) / GAIN.flyMs);
+        const p = gainPoint(u);
+        cx = p.x; cy = p.y;
+        size = hga.size0 + (hga.size1 - hga.size0) * clamp((u - 0.6) / 0.4, 0, 1);
+      }
+      // a soft glow disc behind it (flat fill, no shadowBlur)
+      x.fillStyle = 'rgba(255, 179, 193, 0.45)';
+      x.beginPath(); x.arc(cx, cy, size * 0.8, 0, TAU); x.fill();
+      drawHeartArt(x, cx, cy, size, { crack: 0, white: 0, seed: 1 });
+    }
+  }
+  /** Ends the fly-up (also on a reset, a new loss or a second gain): the slot is full, the canvas hidden. */
+  function gainFinish() {
+    if (!hga.playing) return;
+    hga.playing = false;
+    cancelAnimationFrame(hga.raf);
+    hga.raf = 0;
+    if (!hga.cues.arrive) { hga.cues.arrive = true; const E = hga.evt; hud.heartLock = null; hud.heartsKey = ''; if (E) renderHearts(E.hearts, E.heartsMax); }
+    if (!hfx.playing) {
+      if (hfx.ctx) { try { hfx.ctx.setTransform(1, 0, 0, 1, 0, 0); hfx.ctx.clearRect(0, 0, hfx.cv.width, hfx.cv.height); } catch (e) { /* ignore */ } }
+      if (hfx.cv) { hfx.cv.style.display = 'none'; hfx.cv.width = 1; hfx.cv.height = 1; }
+    }
+    hga.trail = [];
   }
 
   /* ================================================================== */
@@ -3760,9 +3930,19 @@ window.G = window.G || {};
     switch (evt.type) {
       case 'banner': {
         const t = String(evt.text || '');
+        // GODS §4.3: the first fox's tip comes as a core banner too; it is shown once, as a tip (it wraps on phones)
+        if (t && t === foxTipText()) { foxTip(); break; }
         hudBanner(t, /THRALL/i.test(t) ? 'thrall' : /GRAVES|SURGE|HOOVES/i.test(t) ? 'warn' : '');
         break;
       }
+      // GODS §4.6: the Teumessian Fox
+      case 'heart_runner_spawned':
+        if (evt.firstTip) foxTip();
+        break;
+      case 'heart_gained':
+        ensureRun();
+        heartGained(evt);
+        break;
       case 'biome': {
         const n = evt.name || biomeName(evt.biomeId);
         if (n) hudBanner(n, 'small');
@@ -3847,6 +4027,15 @@ window.G = window.G || {};
       default: break;
     }
   }
+  const HRD = () => D().HEART_RUNNER || {};
+  function foxTipText() { return String(HRD().firstTip || 'A heart! Catch the Teumessian Fox before it escapes!'); }
+  /** The first fox of a save: its tip as a banner, once (core's banner and its spawn event both ask for it). */
+  function foxTip() {
+    const t = performance.now();
+    if (t - num(hud.foxTipAt, -1e9) < 4000) return;
+    hud.foxTipAt = t;
+    hudBanner(foxTipText(), 'tip fox', 3600);
+  }
   function removeSkip() {
     clearTimeout(run.skipTimer);
     hudEl.querySelectorAll('.skip-pill').forEach((n) => n.remove());
@@ -3881,14 +4070,20 @@ window.G = window.G || {};
     top: null, bot: null, W: 0, H: 0, ph: 0, sounds: {}, embers: null, lastTap: 0, swallow: new Set(), frames: 0,
     plan: null, panels: {}, queue: [], idle: 0, urgent: false, renders: [], evt: null,
   };
-  /** The panel rects (§2.3), CSS px. */
+  /** The panel rects (GODS §5): the two panels fill the screen, each running off its own edge by `bleed`; the seam
+   *  gap stays in the middle. A data block still carrying the old `phFrac` (and no `fill`) keeps the old layout. */
   function cutinGeom(W, H) {
     const g = SD().geometry || {};
-    const portrait = H > W;
-    const pf = g.phFrac || { portrait: 0.43, landscape: 0.46 };
-    const ph = Math.round((portrait ? num(pf.portrait, 0.43) : num(pf.landscape, 0.46)) * H);
-    const gap = num(g.gap, 8);
-    return { W, H, ph, bleed: num(g.bleed, 16), slant: num(g.slantFrac, 0.02) * W, gap, topY: Math.round(0.5 * H - ph - gap / 2), botY: Math.round(0.5 * H + gap / 2) };
+    const gap = num(g.gap, 8), bleed = num(g.bleed, 16), slant = num(g.slantFrac, 0.02) * W;
+    if (g.fill === false || (g.phFrac && g.fill !== true)) {
+      const pf = g.phFrac || { portrait: 0.43, landscape: 0.46 };
+      const ph0 = Math.round((H > W ? num(pf.portrait, 0.43) : num(pf.landscape, 0.46)) * H);
+      return { W, H, ph: ph0, bleed, slant, gap, topY: Math.round(0.5 * H - ph0 - gap / 2), botY: Math.round(0.5 * H + gap / 2), fill: false };
+    }
+    const half = Math.round(H / 2 - gap / 2);
+    const ph = half + bleed;
+    // the lean never uncovers a corner: on a wide landscape screen slantFrac × W could outrun the bleed
+    return { W, H, ph, bleed, slant: Math.min(slant, Math.max(0, bleed - 2)), gap, topY: -bleed, botY: Math.round(H / 2 + gap / 2), fill: true };
   }
   function cutinViewport() {
     const W = Math.max(1, (appEl && appEl.clientWidth) || window.innerWidth || 400);
@@ -4145,10 +4340,11 @@ window.G = window.G || {};
         x.fillRect(x0 + off, y0, pw + g.slant, ph);
       }
       x.restore();
-      // ink outline on the top and bottom edges only
+      // ink outline: full bleed strokes only the seam edge (top panel's bottom, bottom panel's top); the
+      // off-screen edges are not stroked
       x.strokeStyle = ink; x.lineWidth = num(SD().geometry && SD().geometry.outline, 4);
-      x.beginPath(); x.moveTo(x0 + off + g.slant, y0); x.lineTo(x0 + off + pw + g.slant, y0); x.stroke();
-      x.beginPath(); x.moveTo(x0 + off, y0 + ph); x.lineTo(x0 + off + pw, y0 + ph); x.stroke();
+      if (!g.fill || !down) { x.beginPath(); x.moveTo(x0 + off + g.slant, y0); x.lineTo(x0 + off + pw + g.slant, y0); x.stroke(); }
+      if (!g.fill || down) { x.beginPath(); x.moveTo(x0 + off, y0 + ph); x.lineTo(x0 + off + pw, y0 + ph); x.stroke(); }
       x.restore();
     };
     // speed lines behind the sliding panels
@@ -4763,6 +4959,7 @@ window.G = window.G || {};
       quit: run.abandoning || result.killedBy === 'quit' || result.reason === 'quit',
       id: run.id,
       heartsLost: Math.max(0, Math.floor(num(result.heartsLost, 0))),
+      heartsGained: Math.max(0, Math.floor(num(result.heartsGained, 0))),
     };
     r.runsWon = Math.max(0, r.chain.length - 1, run.turnings);
     if (save) save.pendingRun = null;      // every ending, abandon included, banks the run below
@@ -4866,7 +5063,8 @@ window.G = window.G || {};
     stat(fmtInt(r.kills), 'Kills');
     stat(fmtInt(r.level), 'Level');
     card.appendChild(stats);
-    if (!r.quit || r.heartsLost > 0) card.appendChild(el('p', 'hearts-line', 'Runs won: ' + fmtInt(num(r.runsWon, 0)) + ' \u00b7 Hearts lost: ' + fmtInt(num(r.heartsLost, 0))));
+    if (!r.quit || r.heartsLost > 0) card.appendChild(el('p', 'hearts-line', 'Runs won: ' + fmtInt(num(r.runsWon, 0)) + ' \u00b7 Hearts lost: ' + fmtInt(num(r.heartsLost, 0)) + (num(r.heartsGained, 0) > 0 ? ' \u00b7 Hearts restored: ' + fmtInt(num(r.heartsGained, 0)) : '')));
+    else if (num(r.heartsGained, 0) > 0) card.appendChild(el('p', 'hearts-line', 'Hearts restored: ' + fmtInt(num(r.heartsGained, 0))));
     // the chain
     const cb = el('div', 'chainbox' + (appEl.clientWidth >= 600 ? ' row' : ''));
     cb.setAttribute('aria-label', 'The chain of runners');
@@ -5611,6 +5809,17 @@ window.G = window.G || {};
       hosted: () => ({ state: hosted.state, readAnswered: hosted.readAnswered, lastWrite: hosted.lastWrite, dirty: hosted.dirty }),
       run: () => ({ active: run.active, chain: run.chain.slice(), turnings: run.turnings, queue: run.queue.length }),
       heartAnim: () => ({ playing: hfx.playing, frame: hfx.playing ? Math.floor(hfx.f) : 0 }),
+      /** GODS §4.6: plays the fly-up to heart slot n (1-based) from a mock point (opts.sx/sy in game-canvas px), as a
+       *  heart_gained event would (queued behind a playing shatter). */
+      heartGainAnim(n, opts) {
+        const o = opts || {};
+        const max = Math.max(1, Math.floor(num(o.heartsMax, HEARTS_MAX())));
+        const W = window.innerWidth || 400, H = window.innerHeight || 800;
+        heartGained({ hearts: clamp(Math.floor(num(n, max)), 1, max), heartsMax: max, sx: num(o.sx, W * 0.35), sy: num(o.sy, H * 0.6), mock: true });
+        return true;
+      },
+      heartGain: () => ({ playing: hga.playing, ms: hga.playing ? Math.round(performance.now() - hga.t0) : 0, queued: hga.queue.length, lock: hud.heartLock,
+        arrived: !!hga.cues.arrive, flew: !!hga.cues.fly, A: hga.A ? { x: Math.round(hga.A.x), y: Math.round(hga.A.y) } : null, B: hga.B ? { x: Math.round(hga.B.x), y: Math.round(hga.B.y) } : null, log: hga.log.slice() }),
       held: () => Object.assign({}, held),
       sfxLog: (n) => uiSfxLog.slice(-(n || 20)),
       // DUEL §2.2: the stare-down's state; renders: the face pictures drawn (when, in which frame, on which stage)

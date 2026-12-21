@@ -436,6 +436,9 @@
   /* DUEL §3.11 tips sit under the runner's feet, never over the boss (who fills the 25-55% band in a duel) */
   .hud-banner.tip { top: 64%; font-size: clamp(16px, 4.4vw, 26px); white-space: normal; width: max-content; max-width: min(92vw, 560px); }
   @media (min-aspect-ratio: 1/1) and (min-height: 601px) { .hud-banner.tip { top: 72%; } }
+  /* FIX round: the first fox tip is a proper banner near the top of the road (it sat small at the runner's feet, under foes) */
+  .hud-banner.tip.fox { top: max(30%, calc(22% + 66px)); color: #FFD23F; font-size: clamp(18px, 5vw, 30px); padding: 8px 16px; border-radius: 18px;
+    background: rgba(26, 16, 32, 0.62); border: 3px solid #FFC83D; box-shadow: 0 0 18px rgba(255, 59, 92, 0.55); animation-duration: 3.6s; }
   /* fixer: the first-run controls hint sits below the runner (it covered the runner's head at 44%), as the duel tips do */
   @media (min-aspect-ratio: 1/1) and (min-height: 481px) { .ctl-hint { top: 74%; } }
   /* short screens (phones on their side): speech and banner stack under the top HUD, clear of the side columns */
@@ -443,6 +446,7 @@
     .speech, .speech.namecard { top: calc(var(--hud-top) + 8px + var(--sat)); }
     .hud-banner { top: calc(var(--hud-top) + 70px + var(--sat)); }
     .hud-banner.tip { top: auto; bottom: calc(12px + var(--sab)); max-width: 46vw; }
+    .hud-banner.tip.fox { top: calc(var(--hud-top) + 70px + var(--sat)); bottom: auto; max-width: 60vw; font-size: 18px; }
     .ult-cut { height: 76px; } .ult-cut canvas { width: 60px; height: 60px; flex-basis: 60px; }
   }
   @media (max-height: 480px) {
@@ -925,6 +929,16 @@
   /* the offline card and its message */
   .off .msg b { color: #B87800; }
   .off .note { color: #B4620A; }
+  /* GODS §4.6: a heart won back from the Teumessian Fox lands in its slot: pop 1 -> 1.35 -> 1 (220 ms), gold ring to 2x (300 ms) */
+  .heart.heart-regain { border-radius: 50%; animation: hregainS 0.22s ease-out, hregainR 0.3s ease-out; }
+  @keyframes hregainS { 0% { transform: scale(1); } 45% { transform: scale(1.35); } 100% { transform: scale(1); } }
+  @keyframes hregainR { 0% { box-shadow: 0 0 0 0 rgba(255, 200, 61, 0.95); } 100% { box-shadow: 0 0 0 calc(var(--heart, 16px) / 2) rgba(255, 200, 61, 0); } }
+  @media (prefers-reduced-motion: reduce) { .heart.heart-regain { animation: hregainR 0.3s ease-out; } }
+  /* the first fox's tip: warm pink, wraps on phones */
+  .hud-banner.tip.fox { color: #FFB3C1; }
+  /* GODS §6: a gacha-only runner not yet owned in the sky */
+  .const .cn.cn-loom { font-size: 12px; line-height: 1.15; letter-spacing: 0.02em; white-space: normal; text-align: center; padding: 0 4px 6px; color: #F4EEFF;
+    text-shadow: -1px -1px 0 var(--cink), 1px -1px 0 var(--cink), -1px 1px 0 var(--cink), 1px 1px 0 var(--cink); }
 </style>
 </head>
 <body>

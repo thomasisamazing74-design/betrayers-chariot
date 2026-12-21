@@ -748,7 +748,12 @@ window.G = window.G || {};
 
   const FIRST_RUNNER = 'alkaios';
   const FIRST_BOSS_RUNNER = 'deianira';
-  const RUNNER_ORDER = ['alkaios', 'deianira', 'atalanta', 'medea', 'circe', 'penthesilea', 'ariadne', 'pandora', 'orpheus'];
+  // GODS §1.1: the 9 road heroes, then the 11 gacha-only "Olympians and heroes" (rare, epic, legendary)
+  const RUNNER_ORDER = ['alkaios', 'deianira', 'atalanta', 'medea', 'circe', 'penthesilea', 'ariadne', 'pandora', 'orpheus',
+    'hermes', 'artemis', 'perseus', 'medusa', 'athena', 'ares', 'apollo', 'achilles', 'hades', 'poseidon', 'zeus'];
+  // GODS §1.1: the runners that can appear in the thrall / relay chain (the first 9). "Every playable runner" = RUNNER_ORDER.
+  const RELAY_ORDER = RUNNER_ORDER.slice(0, 9);
+  const GACHA_RUNNERS = RUNNER_ORDER.slice(9);
 
   const TRAITS = {
     lion_pelt: { id: 'lion_pelt', runner: 'alkaios', name: 'Lion Pelt', desc: 'Takes 15% less damage from enemy projectiles.', projectileDamageMult: 0.85 },
@@ -760,7 +765,23 @@ window.G = window.G || {};
     clew: { id: 'clew', runner: 'ariadne', name: 'Clew', desc: 'Every 4 s, all drachmae and XP within 400 u are reeled in along red threads.', every: 4, range: 400, threadColor: '#D3242E' },
     gift_bearer: { id: 'gift_bearer', runner: 'pandora', name: 'Gift-bearer', desc: 'The first level-up after she takes the lead offers 4 cards instead of 3 (her Betrayer\u2019s Due counts).', firstLevelUpCards: 4 },
     tempo: { id: 'tempo', runner: 'orpheus', name: 'Tempo', desc: 'Every 4th hit of each of his weapons is a critical hit.', everyNth: 4 },
+    // GODS §1.5: the 11 gacha-only runners. fx = the generic traitFx keys weapons.js makeTrait returns (core consumes them)
+    king_of_gods: { id: 'king_of_gods', runner: 'zeus', name: 'King of the Gods', desc: '+8% damage.', fx: { damageBonus: 0.08 } },
+    tidebound: { id: 'tidebound', runner: 'poseidon', name: 'Tidebound', desc: 'Takes 8% less damage.', fx: { damageTakenMult: 0.92 } },
+    wealth_below: { id: 'wealth_below', runner: 'hades', name: 'Wealth Below', desc: '+20% drachmae from kills and pickups.', fx: { coinMult: 1.2 } },
+    owl_eyed: { id: 'owl_eyed', runner: 'athena', name: 'Owl-Eyed', desc: '+15% XP.', fx: { xpMult: 1.15 } },
+    war_lust: { id: 'war_lust', runner: 'ares', name: 'War-Lust', desc: '+8% critical hit chance.', fx: { critAdd: 0.08 } },
+    healer_god: { id: 'healer_god', runner: 'apollo', name: "Healer's Light", desc: 'Regenerates 1 HP per second.', fx: { regenAdd: 1 } },
+    near_invulnerable: { id: 'near_invulnerable', runner: 'achilles', name: 'Dipped in the Styx', desc: 'Takes 12% less damage (all but the heel).', fx: { damageTakenMult: 0.88 } },
+    fleet_herald: { id: 'fleet_herald', runner: 'hermes', name: 'Fleet Herald', desc: '+12% move speed.', fx: { moveMult: 1.12 } },
+    huntress: { id: 'huntress', runner: 'artemis', name: 'Huntress', desc: '+6% critical hit chance.', fx: { critAdd: 0.06 } },
+    gods_favour: { id: 'gods_favour', runner: 'perseus', name: 'Favoured of the Gods', desc: '+15 luck.', fx: { luckAdd: 15 } },
+    stone_skin: { id: 'stone_skin', runner: 'medusa', name: 'Stone Skin', desc: '+3 armour.', fx: { armorAdd: 3 } },
   };
+  // GODS §1.5: every generic traitFx key core must honour (the existing 7 plus the 9 new ones; abilityChargeMult is reserved)
+  const TRAIT_FX_KEYS = ['damageBonus', 'dodgeChance', 'projDamageTakenMult', 'summonKillXp', 'pigCoinBonus', 'charmCoinBonus', 'firstLevelUpCards',
+    'critAdd', 'moveMult', 'damageTakenMult', 'coinMult', 'xpMult', 'regenAdd', 'armorAdd', 'luckAdd', 'abilityChargeMult'];
+  for (const tid in TRAITS) if (TRAITS[tid].fx) for (const k in TRAITS[tid].fx) if (TRAITS[tid][k] === undefined) TRAITS[tid][k] = TRAITS[tid].fx[k];   // also flat, as the old traits
 
   const ABILITIES = {
     nemean_roar: {
@@ -833,6 +854,86 @@ window.G = window.G || {};
       sec: 3, vuln: 0.30, musicDuck: 0.30,
       auto: { enemiesWithin: { count: 10, range: 330 }, bossOnScreen: true, hpBelow: 0.35 },
       autoText: '10+ enemies within 330 u, a boss on screen, or HP below 35%',
+    },
+
+    /* GODS §1.5: the ultimates of the 11 gacha-only runners. Elites: half duration of any petrify/stun and no execute; bosses follow
+     * applyStatus's boss handling; the heart runner (ENEMIES[].heartRunner) is immune to every control and pull, and never executed. */
+    wrath_of_olympus: {
+      id: 'wrath_of_olympus', runner: 'zeus', name: 'Wrath of Olympus', charge: 22,
+      desc: 'A 5 s storm: 14 lightning strikes (one every 0.35 s) on the densest crowds, 70 damage in r 70 and a 0.5 s stun; every 3rd strike hits the boss if one is up.',
+      duration: 5, strikes: 14, every: 0.35, damage: 70, radius: 70, stun: 0.5, bossEvery: 3, maxAlive: 3, tint: 'storm', loop: 'storm',
+      auto: { enemiesOnScreen: 12, bossOnScreen: true, hpBelow: 0.35 },
+      autoText: '12+ enemies on screen, a boss on screen, or HP below 35%',
+    },
+    earthshaker_flood: {
+      id: 'earthshaker_flood', runner: 'poseidon', name: 'Earthshaker', charge: 22,
+      desc: 'Three quake rings roll out from the runner to r 360 (45 damage and a 0.6 s stun each), then the sea floods the road for 4 s: enemies are slowed 50% and take 12 dps.',
+      rings: 3, ringGap: 0.3, radius: 360, ringSpeed: 720, damage: 45, stun: 0.6, floodSec: 4, floodSlow: 0.5, floodDps: 12,
+      auto: { enemiesWithin: { count: 8, range: 300 }, hpBelow: 0.35 },
+      autoText: '8+ enemies within 300 u, or HP below 35%',
+    },
+    gates_of_hades: {
+      id: 'gates_of_hades', runner: 'hades', name: 'Gates of Hades', charge: 20,
+      desc: 'A rift opens ahead (r 140) for 4 s: it pulls enemies in at 140 u/s, deals 30 dps and takes regular enemies below 15% HP straight to the Underworld.',
+      ahead: 220, radius: 140, duration: 4, pull: 140, dps: 30, tick: 0.5, executeBelow: 0.15,
+      auto: { enemiesWithin: { count: 8, range: 360 }, hpBelow: 0.35 },
+      autoText: '8+ enemies within 360 u, or HP below 35%',
+    },
+    owl_strategy: {
+      id: 'owl_strategy', runner: 'athena', name: "Owl's Counsel", charge: 20,
+      desc: 'For 5 s a ward (r 260) deletes enemy shots that enter it and the runner deals +25% damage; 6 owls dive at the 6 nearest enemies for 30 each.',
+      duration: 5, radius: 260, damageBonus: 0.25, owls: 6, owlDamage: 30, clearsShots: true,
+      auto: { shotsWithin: { count: 4, range: 260 }, enemiesWithin: { count: 8, range: 260 }, hpBelow: 0.35 },
+      autoText: '4+ enemy shots within 260 u, 8+ enemies within 260 u, or HP below 35%',
+    },
+    bloodlust: {
+      id: 'bloodlust', runner: 'ares', name: 'Bloodlust', charge: 18,
+      desc: 'A war roar (40 damage in r 200, knockback 160), then 6 s of +50% damage, +30% attack speed and 2 HP healed per kill.',
+      duration: 6, damageBonus: 0.5, fireRateBonus: 0.3, healPerKill: 2, roarDamage: 40, roarRadius: 200, knock: 160,
+      auto: { enemiesWithin: { count: 6, range: 220 }, eliteOrBossAhead: 300 },
+      autoText: '6+ enemies within 220 u, or an elite or boss within 300 u ahead',
+    },
+    noonday_sun: {
+      id: 'noonday_sun', runner: 'apollo', name: 'High Noon', charge: 22,
+      desc: 'A blinding sun flare: every enemy on screen is stunned for 2 s and burns for 12 dps over 4 s; a boss takes 60 and burns, but is not stunned.',
+      stun: 2, burnDps: 12, burnSec: 4, bossDamage: 60,
+      auto: { enemiesOnScreen: 12, bossOnScreen: true, hpBelow: 0.35 },
+      autoText: '12+ enemies on screen, a boss on screen, or HP below 35%',
+    },
+    wrath_of_achilles: {
+      id: 'wrath_of_achilles', runner: 'achilles', name: 'Wrath of Achilles', charge: 20,
+      desc: 'For 5 s he takes only 20% damage and deals +40%; a shockwave (60 damage, r 220) starts and ends it.',
+      duration: 5, damageTakenMult: 0.2, damageBonus: 0.4, shockDamage: 60, shockRadius: 220,
+      auto: { enemiesWithin: { count: 6, range: 220 }, eliteOrBossAhead: 300, hpBelow: 0.40 },
+      autoText: '6+ enemies within 220 u, an elite or boss within 300 u ahead, or HP below 40%',
+    },
+    winged_sprint: {
+      id: 'winged_sprint', runner: 'hermes', name: 'Winged Sprint', charge: 12,
+      desc: 'For 4 s he runs 80% faster, invulnerable for the first second; running into enemies deals 40 and knocks them back 200 (each enemy at most every 0.5 s).',
+      duration: 4, moveMult: 1.8, invuln: 1, damage: 40, knock: 200, hitEvery: 0.5,
+      auto: { danger: 120, bodiesWithin: { count: 3, range: 80 } },
+      autoText: 'danger at the runner above 120, or 3+ enemy bodies within 80 u',
+    },
+    moonfall: {
+      id: 'moonfall', runner: 'artemis', name: 'Moonfall', charge: 20,
+      desc: '24 moon arrows rain on the nearest enemies over 2 s, 25 damage each (a boss takes every 3rd); every hit marks its target (+20% damage taken for 5 s).',
+      arrows: 24, duration: 2, damage: 25, markBonus: 0.2, markSec: 5, bossEvery: 3,
+      auto: { enemiesWithin: { count: 8, range: 400 }, bossOnScreen: true },
+      autoText: '8+ enemies within 400 u, or a boss on screen',
+    },
+    gorgons_gaze: {
+      id: 'gorgons_gaze', runner: 'perseus', name: "Gorgon's Gaze", charge: 22,
+      desc: 'He lifts Medusa\u2019s head: in a 90\u00b0 cone 600 u ahead, regular enemies turn to stone for 3 s and take 50; a boss takes 120 and is slowed 40% for 3 s.',
+      angle: 90, range: 600, petrify: 3, damage: 50, bossDamage: 120, bossSlow: 0.4, bossSlowSec: 3,
+      auto: { enemiesWithin: { count: 8, range: 500 }, eliteOrBossAhead: 500 },
+      autoText: '8+ enemies within 500 u, or an elite or boss within 500 u ahead',
+    },
+    gorgon_shriek: {
+      id: 'gorgon_shriek', runner: 'medusa', name: "Gorgon's Shriek", charge: 22,
+      desc: 'Every regular enemy on screen turns to stone for 2 s and takes +30% damage while stone; stone enemies that die shatter for 20 in r 60.',
+      petrify: 2, vuln: 0.3, shatterDamage: 20, shatterRadius: 60,
+      auto: { regularsOnScreen: 12, hpBelow: 0.35 },
+      autoText: '12+ regulars on screen, or HP below 35%',
     },
   };
 
@@ -1037,6 +1138,153 @@ window.G = window.G || {};
       constellation: [[0.50, 0.05], [0.67, 0.12], [0.63, 0.36], [0.84, 0.58], [0.82, 0.95], [0.18, 0.95], [0.16, 0.58], [0.33, 0.12]],
     },
   };
+  for (const id in RUNNERS) RUNNERS[id].gachaOnly = false;
+
+  /* GODS §1: the 11 gacha-only runners ("Olympians and heroes"). A start runner only: never a boss, never in the thrall, never
+   * betrays (betrayMove null, no betray_<id> sound). Slots C and D borrow existing passives (WEAPONS[w].sharedWith). */
+  const GOD_DEFS = [
+    { id: 'zeus', rarity: 'legendary', name: 'Zeus', epithet: 'Father of the Sky', fullName: 'Zeus, Father of the Sky',
+      myth: 'King of the gods, who split the world with his brothers and took the sky.',
+      role: 'lightning, chain damage, storm', weakness: 'bolts are single-target until they arc',
+      stats: { hp: 130, speed: 215, might: 1.05, haste: 1.0, armour: 2, magnet: 90, crit: 0.05, luck: 0 },
+      slots: { A: 'thunderbolt_cast', B: 'chain_lightning', C: 'corona_burst', D: 'olympic_discus' },
+      ability: 'wrath_of_olympus', trait: 'king_of_gods',
+      lines: { opening: 'The sky is mine. The road is next.', betrayed: 'Betrayed? I invented betrayal.', death: 'Thunder... fades.' },
+      headKey: 'storm_laurel', silhouetteKey: 'lightning laurel plus bolt',
+      palette: { banner: '#6FB6F0', skin: '#E3B38A', hair: '#F4F1EA', cloth: '#6FB6F0', cloth2: '#FFFFFF', belt: '#E8B23A', eye: '#4FC3FF', bolt: '#FFE36B' },
+      motif: { notes: ['C4', 'G4', 'C5', 'E5'], midi: [60, 67, 72, 76], fast: false },
+      constellation: [[0.50, 0.02], [0.70, 0.14], [0.58, 0.34], [0.86, 0.50], [0.62, 0.62], [0.80, 0.96], [0.20, 0.96], [0.24, 0.40]] },
+    { id: 'poseidon', rarity: 'legendary', name: 'Poseidon', epithet: 'Earth-Shaker', fullName: 'Poseidon, Earth-Shaker',
+      myth: 'Lord of the sea and the earthquake, who struck the ground and a horse leapt out.',
+      role: 'piercing trident, waves, crowd control', weakness: 'slow throws; close foes slip under the trident',
+      stats: { hp: 150, speed: 200, might: 1.05, haste: 1.0, armour: 3, magnet: 85, crit: 0.05, luck: 0 },
+      slots: { A: 'trident_throw', B: 'tidal_wave', C: 'fleece_ward', D: 'hoplon_bash' },
+      ability: 'earthshaker_flood', trait: 'tidebound',
+      lines: { opening: 'Every road ends at my shore.', betrayed: 'The tide always turns.', death: 'Back to the deep.' },
+      headKey: 'coral_crown', silhouetteKey: 'coral crown plus trident',
+      palette: { banner: '#1F4E8C', skin: '#C99572', hair: '#2E9C8F', cloth: '#1F4E8C', cloth2: '#EAF6FF', belt: '#E39A5B', eye: '#3FBF9F', trident: '#E8B23A' },
+      motif: { notes: ['A3', 'E4', 'A4', 'C5'], midi: [57, 64, 69, 72], fast: false },
+      constellation: [[0.50, 0.04], [0.30, 0.10], [0.70, 0.10], [0.50, 0.40], [0.80, 0.60], [0.70, 0.95], [0.30, 0.95], [0.20, 0.60]] },
+    { id: 'hades', rarity: 'epic', name: 'Hades', epithet: 'Lord of the Dead', fullName: 'Hades, Lord of the Dead',
+      myth: 'Ruler of the dead, wealthiest of the gods, unseen beneath his helm.',
+      role: 'bident sweeps, homing souls, drachma farmer', weakness: 'short bident reach',
+      stats: { hp: 135, speed: 205, might: 1.0, haste: 1.0, armour: 2, magnet: 100, crit: 0.05, luck: 10 },
+      slots: { A: 'bident_strike', B: 'soul_reap', C: 'moly_bloom', D: 'echo_choir' },
+      ability: 'gates_of_hades', trait: 'wealth_below',
+      lines: { opening: 'Everyone walks to me eventually. I\u2019ll drive.', betrayed: 'You\u2019ll be seeing me.', death: 'Home at last.' },
+      headKey: 'dark_helm', silhouetteKey: 'smoking helm plus bident',
+      palette: { banner: '#2C2A33', skin: '#AFC0CF', hair: '#1C1A22', cloth: '#2C2A33', cloth2: '#FF8A3D', eye: '#FFB347', helm: '#5A4A3A' },
+      motif: { notes: ['D4', 'F4', 'Eb4', 'A3'], midi: [62, 65, 63, 57], fast: false },
+      constellation: [[0.50, 0.04], [0.66, 0.16], [0.60, 0.40], [0.84, 0.62], [0.76, 0.96], [0.24, 0.96], [0.16, 0.62], [0.34, 0.16]] },
+    { id: 'athena', rarity: 'epic', name: 'Athena', epithet: 'Grey-Eyed', fullName: 'Athena, Grey-Eyed',
+      myth: 'Goddess of wisdom and war, sprung armoured from her father\u2019s head.',
+      role: 'piercing spears, stone shield, shot ward', weakness: 'modest area damage',
+      stats: { hp: 130, speed: 215, might: 1.0, haste: 0.95, armour: 3, magnet: 95, crit: 0.05, luck: 0 },
+      slots: { A: 'owl_spear', B: 'aegis_bash', C: 'hoplon_bash', D: 'hunters_mark' },
+      ability: 'owl_strategy', trait: 'owl_eyed',
+      lines: { opening: 'Plan first. Then win.', betrayed: 'I foresaw this. Annoying.', death: 'A lesson, then.' },
+      headKey: 'owl_helm', silhouetteKey: 'crested helm plus spear and aegis',
+      palette: { banner: '#7C8B4A', skin: '#D9A77F', hair: '#3A2A20', cloth: '#7C8B4A', cloth2: '#D8D2B8', cuirass: '#C9A24A', eye: '#9AA7B4' },
+      motif: { notes: ['E4', 'G4', 'B4', 'E5'], midi: [64, 67, 71, 76], fast: false },
+      constellation: [[0.50, 0.00], [0.64, 0.10], [0.62, 0.34], [0.88, 0.50], [0.82, 0.95], [0.18, 0.95], [0.12, 0.50], [0.38, 0.10]] },
+    { id: 'ares', rarity: 'epic', name: 'Ares', epithet: 'Bane of Mortals', fullName: 'Ares, Bane of Mortals',
+      myth: 'God of war, loved by none of the gods, but feared by all.',
+      role: 'melee sword, war hounds, berserker', weakness: 'must fight up close',
+      stats: { hp: 160, speed: 205, might: 1.05, haste: 1.0, armour: 3, magnet: 70, crit: 0.08, luck: 0 },
+      slots: { A: 'ares_sword', B: 'phobos_deimos', C: 'war_cry', D: 'pyre_of_oeta' },
+      ability: 'bloodlust', trait: 'war_lust',
+      lines: { opening: 'Finally, a fight!', betrayed: 'Coward!', death: 'Not... like this.' },
+      headKey: 'war_crest', silhouetteKey: 'red crest plus sword and shield',
+      palette: { banner: '#9E2A2A', skin: '#C08A62', hair: '#4A2A1A', cloth: '#9E2A2A', cuirass: '#B98B3E', crest: '#C8102E', eye: '#A0402A' },
+      motif: { notes: ['E4', 'E4', 'Bb4', 'A4'], midi: [64, 64, 70, 69], fast: true },
+      constellation: [[0.46, 0.02], [0.66, 0.12], [0.64, 0.36], [0.90, 0.56], [0.86, 0.95], [0.14, 0.95], [0.10, 0.56], [0.32, 0.18]] },
+    { id: 'apollo', rarity: 'epic', name: 'Apollo', epithet: 'the Far-Shooter', fullName: 'Apollo, the Far-Shooter',
+      myth: 'God of the sun, music and healing, whose arrows also carried plague.',
+      role: 'burning arrows, plague clouds, healing', weakness: 'fragile up close',
+      stats: { hp: 115, speed: 230, might: 1.0, haste: 0.95, armour: 1, magnet: 105, crit: 0.05, luck: 0 },
+      slots: { A: 'sun_arrows', B: 'plague_volley', C: 'hopes_light', D: 'dionysus_vine' },
+      ability: 'noonday_sun', trait: 'healer_god',
+      lines: { opening: 'Let\u2019s make this bright.', betrayed: 'That was out of tune.', death: 'The sun sets.' },
+      headKey: 'sun_disc', silhouetteKey: 'sun-disc headband plus bow',
+      palette: { banner: '#F2C14E', skin: '#E8BC92', hair: '#F2C14E', cloth: '#FFFFFF', cloth2: '#F2C14E', eye: '#E8A020' },
+      motif: { notes: ['G4', 'B4', 'D5', 'G5'], midi: [67, 71, 74, 79], fast: false, arpeggio: true },
+      constellation: [[0.50, 0.00], [0.72, 0.10], [0.80, 0.34], [0.62, 0.52], [0.80, 0.95], [0.20, 0.95], [0.38, 0.52], [0.20, 0.34]] },
+    { id: 'achilles', rarity: 'epic', name: 'Achilles', epithet: 'Swift-Footed', fullName: 'Achilles, Swift-Footed',
+      myth: 'The greatest of the Greeks, dipped in the Styx and safe everywhere but the heel.',
+      role: 'spear thrusts, hoplite allies, tank', weakness: 'short thrust reach',
+      stats: { hp: 150, speed: 235, might: 1.05, haste: 1.0, armour: 3, magnet: 75, crit: 0.08, luck: 0 },
+      slots: { A: 'pelian_spear', B: 'myrmidons', C: 'olympic_discus', D: 'war_cry' },
+      ability: 'wrath_of_achilles', trait: 'near_invulnerable',
+      lines: { opening: 'No one can touch me.', betrayed: 'Not the heel again!', death: 'Remember my name.' },
+      headKey: 'plumed_helm', silhouetteKey: 'plumed helm plus spear and shield',
+      palette: { banner: '#2C5DA8', skin: '#D8A27A', hair: '#E7C86A', cloth: '#2C5DA8', cuirass: '#C79B3B', bandage: '#FFFFFF', eye: '#3F7FD0' },
+      motif: { notes: ['A4', 'A4', 'E5', 'D5'], midi: [69, 69, 76, 74], fast: true },
+      constellation: [[0.50, 0.02], [0.68, 0.12], [0.64, 0.36], [0.86, 0.56], [0.88, 0.95], [0.12, 0.95], [0.14, 0.56], [0.36, 0.12]] },
+    { id: 'hermes', rarity: 'rare', name: 'Hermes', epithet: 'the Messenger', fullName: 'Hermes, the Messenger',
+      myth: 'Messenger of the gods, thief of Apollo\u2019s cattle on the day he was born.',
+      role: 'speed, homing bolts, stampedes', weakness: 'the most fragile runner',
+      stats: { hp: 105, speed: 285, might: 0.95, haste: 0.9, armour: 0, magnet: 130, crit: 0.05, luck: 10 },
+      slots: { A: 'caduceus_bolt', B: 'stolen_cattle', C: 'golden_apples', D: 'loom_threads' },
+      ability: 'winged_sprint', trait: 'fleet_herald',
+      lines: { opening: 'Already there. Keep up.', betrayed: 'Hey, that was MY trick.', death: 'Message... delivered.' },
+      headKey: 'petasos', silhouetteKey: 'winged hat plus caduceus',
+      palette: { banner: '#F08A2E', skin: '#D9A77F', hair: '#6A4428', cloth: '#F08A2E', cloth2: '#FFFFFF', wings: '#FFFFFF', eye: '#8A6A3A' },
+      motif: { notes: ['E5', 'D5', 'B4', 'G4'], midi: [76, 74, 71, 67], fast: true },
+      constellation: [[0.40, 0.04], [0.60, 0.04], [0.62, 0.34], [0.86, 0.52], [0.84, 0.95], [0.16, 0.95], [0.14, 0.52], [0.38, 0.34]] },
+    { id: 'artemis', rarity: 'rare', name: 'Artemis', epithet: 'Lady of the Hunt', fullName: 'Artemis, Lady of the Hunt',
+      myth: 'Goddess of the hunt and the moon, twin of Apollo.',
+      role: 'silver arrow fans, marks', weakness: 'fragile; weak against tough single foes early',
+      stats: { hp: 110, speed: 250, might: 1.0, haste: 0.9, armour: 1, magnet: 100, crit: 0.08, luck: 0 },
+      slots: { A: 'silver_arrows', B: 'hind_of_ceryneia', C: 'hunters_mark', D: 'golden_apples' },
+      ability: 'moonfall', trait: 'huntress',
+      lines: { opening: 'I never miss.', betrayed: 'The hunter becomes the hunted.', death: 'The moon will remember.' },
+      headKey: 'crescent_bun', silhouetteKey: 'high bun with crescent plus silver bow',
+      palette: { banner: '#3B3F8C', skin: '#E3B38A', hair: '#E8EEF5', cloth: '#3B3F8C', cloth2: '#C9D6E8', bow: '#C9D6E8', eye: '#B8C4D6' },
+      motif: { notes: ['B4', 'A4', 'F#4', 'E4'], midi: [71, 69, 66, 64], fast: true },
+      constellation: [[0.50, 0.02], [0.30, 0.20], [0.50, 0.40], [0.70, 0.20], [0.82, 0.60], [0.80, 0.96], [0.20, 0.96], [0.18, 0.60]] },
+    { id: 'perseus', rarity: 'rare', name: 'Perseus', epithet: 'Gorgon-Slayer', fullName: 'Perseus, Gorgon-Slayer',
+      myth: 'The hero who took Medusa\u2019s head using a mirrored shield.',
+      role: 'returning harpe, shot reflection', weakness: 'mid range only',
+      stats: { hp: 125, speed: 225, might: 1.0, haste: 1.0, armour: 2, magnet: 95, crit: 0.05, luck: 10 },
+      slots: { A: 'harpe_slash', B: 'mirror_shield', C: 'fleece_ward', D: 'hydra_darts' },
+      ability: 'gorgons_gaze', trait: 'gods_favour',
+      lines: { opening: 'Don\u2019t look. Just run.', betrayed: 'Should\u2019ve used the shield.', death: 'Tell my mother...' },
+      headKey: 'winged_cap', silhouetteKey: 'winged cap plus round mirror shield',
+      palette: { banner: '#B23A2E', skin: '#C99572', hair: '#2A1C14', cloth: '#B23A2E', cloth2: '#DDE6EE', shield: '#DDE6EE', eye: '#3A2A1A' },
+      motif: { notes: ['D4', 'A4', 'F4', 'E4'], midi: [62, 69, 65, 64], fast: false },
+      constellation: [[0.50, 0.04], [0.66, 0.14], [0.62, 0.38], [0.88, 0.40], [0.80, 0.95], [0.20, 0.95], [0.16, 0.60], [0.34, 0.14]] },
+    { id: 'medusa', rarity: 'rare', name: 'Medusa', epithet: 'the Gorgon', fullName: 'Medusa, the Gorgon',
+      myth: 'Once a priestess, cursed by Athena so her gaze turns all to stone.',
+      role: 'poison spit, stone gaze, control', weakness: 'low burst on bosses',
+      stats: { hp: 120, speed: 205, might: 1.0, haste: 1.0, armour: 1, magnet: 90, crit: 0.05, luck: 0 },
+      slots: { A: 'serpent_spit', B: 'stone_gaze', C: 'dionysus_vine', D: 'moly_bloom' },
+      ability: 'gorgon_shriek', trait: 'stone_skin',
+      lines: { opening: 'Look at me. I dare you.', betrayed: 'You couldn\u2019t even look me in the eye.', death: 'Finally... rest.' },
+      headKey: 'snake_crown', silhouetteKey: 'crown of snakes, hands raised',
+      palette: { banner: '#6A3E8C', skin: '#8DBF7A', hair: '#3E8C4A', cloth: '#6A3E8C', belt: '#E8B23A', snakes: '#3E8C4A', eye: '#F2E25A' },
+      motif: { notes: ['C#4', 'D4', 'A4', 'G#4'], midi: [61, 62, 69, 68], fast: false },
+      constellation: [[0.50, 0.04], [0.28, 0.12], [0.72, 0.12], [0.62, 0.40], [0.84, 0.62], [0.78, 0.96], [0.22, 0.96], [0.16, 0.62]] },
+  ];
+  for (const gid of GACHA_RUNNERS) {          // RUNNERS keys stay in RUNNER_ORDER order
+    const g = GOD_DEFS.find(d => d.id === gid);
+    const s = g.stats;
+    RUNNERS[g.id] = {
+      id: g.id, name: g.name, epithet: g.epithet, fullName: g.fullName, order: RUNNER_ORDER.indexOf(g.id),
+      rarity: g.rarity, gachaOnly: true,
+      myth: g.myth, role: g.role, weakness: g.weakness,
+      stats: { hp: s.hp, move: s.speed, speed: s.speed, might: s.might, haste: s.haste, armour: s.armour, armor: s.armour, magnet: s.magnet, crit: s.crit, luck: s.luck },
+      slots: Object.assign({}, g.slots),
+      startWeapon: g.slots.A, weaponPool: [g.slots.A, g.slots.B, g.slots.C, g.slots.D],
+      ability: ABILITIES[g.ability], trait: TRAITS[g.trait],
+      // thrall and freed are fallbacks only (never shown in normal play); a gacha-only runner never betrays (no `betray`)
+      lines: { opening: g.lines.opening, thrall: g.lines.opening, freed: g.lines.opening, betrayed: g.lines.betrayed, death: g.lines.death, noThrall: 'Woven at the Loom' },
+      betrayMove: null, boss: null, mountId: null, canBeBoss: false,
+      headKey: g.headKey, silhouetteKey: g.silhouetteKey,
+      palette: g.palette, motif: g.motif,
+      bossDamageMult: 1,
+      constellation: g.constellation,
+    };
+  }
 
   /* RESTYLE §3.1: the two mapped weapons of each runner's buttons (both are in the runner's slots). ULTIMATE is always
    * RUNNERS[id].ability.id. Every other weapon (and labrys_whirl, lament: always-on auras) stays a passive that auto-fires.
@@ -1051,6 +1299,18 @@ window.G = window.G || {};
     ariadne:     { attack: 'red_thread',      special: 'ghost_bull' },
     pandora:     { attack: 'jar_of_ills',     special: 'swarm_of_woes' },
     orpheus:     { attack: 'lyre_pulse',      special: 'skipping_song' },
+    // GODS §1.1: every gacha-only runner: ATTACK = slot A, SPECIAL = slot B
+    hermes:      { attack: 'caduceus_bolt',   special: 'stolen_cattle' },
+    artemis:     { attack: 'silver_arrows',   special: 'hind_of_ceryneia' },
+    perseus:     { attack: 'harpe_slash',     special: 'mirror_shield' },
+    medusa:      { attack: 'serpent_spit',    special: 'stone_gaze' },
+    athena:      { attack: 'owl_spear',       special: 'aegis_bash' },
+    ares:        { attack: 'ares_sword',      special: 'phobos_deimos' },
+    apollo:      { attack: 'sun_arrows',      special: 'plague_volley' },
+    achilles:    { attack: 'pelian_spear',    special: 'myrmidons' },
+    hades:       { attack: 'bident_strike',   special: 'soul_reap' },
+    poseidon:    { attack: 'trident_throw',   special: 'tidal_wave' },
+    zeus:        { attack: 'thunderbolt_cast', special: 'chain_lightning' },
   };
   for (const id in RUNNERS) RUNNERS[id].buttons = Object.assign({}, BUTTONS[id] || { attack: RUNNERS[id].slots.A, special: RUNNERS[id].slots.B });
 
@@ -1102,12 +1362,53 @@ window.G = window.G || {};
     pandora: { style: 'ranged', reach: 130, steps: [
       cFire(1, 4, 0.35), cFire(2, 4, 0.35),
       cFinal(1.4, 18, 0.55) ] },                                                                     // the jar's lid swung
+    // GODS §1.6: the 11 gacha-only runners (only keys the duel code already reads)
+    zeus: { style: 'ranged', reach: 170, steps: [
+      cFire(1, 5, 0.35), cFire(2, 5, 0.35),
+      cFinal(1.4, 20, 0.55, { reach: 170, extra: { shockR: 80, shockDmg: 0.5 } }) ] },               // bolt from the sky
+    poseidon: { style: 'mid', reach: 190, steps: [
+      cStrike(1, 0.9, 7, 0.32), cStrike(2, 0.9, 7, 0.32),
+      cFinal(1.4, 22, 0.55, { reach: 200, extra: { knockBoss: 25 } }) ] },                          // trident jab, jab, wave
+    hades: { style: 'mid', reach: 160, steps: [
+      cStrike(1, 0.9, 7, 0.32), cStrike(2, 1.0, 8, 0.32),
+      cFinal(1.4, 20, 0.55, { arc: 120 }) ] },                                                       // bident sweeps, soul burst
+    athena: { style: 'melee', reach: 140, steps: [
+      cStrike(1, 0.9, 7, 0.30), cStrike(2, 0.9, 8, 0.30), cStrike(3, 1.0, 10, 0.32, { lunge: 20 }),
+      cFinal(1.4, 22, 0.55, { extra: { knockBoss: 20 } }) ] },                                       // spear, spear, aegis bash
+    ares: { style: 'melee', reach: 125, steps: [
+      cStrike(1, 0.9, 8, 0.28), cStrike(2, 0.9, 8, 0.28), cStrike(3, 1.0, 10, 0.30),
+      cFinal(1.4, 24, 0.55, { lunge: 30 }) ] },
+    apollo: { style: 'ranged', reach: 150, steps: [
+      cFire(1, 4, 0.30), cFire(2, 4, 0.30),
+      cFinal(1.4, 18, 0.55, { extra: { burn: { dps: 0.15, sec: 2 } } }) ] },
+    achilles: { style: 'melee', reach: 135, steps: [
+      cStrike(1, 0.9, 8, 0.28), cStrike(2, 0.9, 8, 0.28), cStrike(3, 1.0, 11, 0.32, { lunge: 30 }),
+      cFinal(1.4, 24, 0.55, { reach: 160 }) ] },
+    hermes: { style: 'ranged', reach: 130, steps: [
+      cFire(1, 4, 0.22), cFire(2, 4, 0.22), cFire(3, 4, 0.22),
+      cFinal(1.4, 16, 0.50, { extra: { backstep: 80 } }) ] },
+    artemis: { style: 'ranged', reach: 120, steps: [
+      // fire gaps 0.30 (GODS §1.6 said 0.24): each fire step looses her whole 3-arrow volley, so at 0.24 she beat boss 1 in about
+      // 9-14 s against the 20-runner median of ~18 s with dmgMult already at its 0.7 floor (integration, DUEL §3.13 assert 3)
+      cFire(1, 4, 0.30), cFire(2, 4, 0.30), cFire(3, 4, 0.30),
+      cFinal(1.4, 16, 0.50, { reach: 120, extra: { backstep: 60 } }) ] },
+    perseus: { style: 'melee', reach: 120, steps: [
+      cStrike(1, 0.9, 7, 0.28), cStrike(2, 0.9, 7, 0.28),
+      cFinal(1.4, 20, 0.55, { extra: { slow: { mult: 0.2, sec: 1 } } }) ] },
+    medusa: { style: 'ranged', reach: 150, steps: [
+      cFire(1, 5, 0.32), cFire(2, 5, 0.32),
+      cFinal(1.4, 18, 0.55, { arc: 120, extra: { slow: { mult: 0.3, sec: 1 } } }) ] },
   };
   // D1b (DESIGN §18 "Duel tuning"): per-runner duel balance from test/duel_tuning.json (start 1 / 1; dmgMult in 0.7..1.4, DUEL §3.13 assert 3)
   const DUEL_RUNNER_TUNE = {
     alkaios: { dmgMult: 1.4, poiseMult: 1.5 }, deianira: { dmgMult: 1.05, poiseMult: 1 }, atalanta: { dmgMult: 0.7, poiseMult: 1 },
-    medea: { dmgMult: 0.7, poiseMult: 0.5 }, circe: { dmgMult: 0.8, poiseMult: 1 }, penthesilea: { dmgMult: 0.9, poiseMult: 1 },
+    medea: { dmgMult: 0.7, poiseMult: 0.5 }, circe: { dmgMult: 0.9, poiseMult: 1 }, penthesilea: { dmgMult: 0.9, poiseMult: 1 },
     ariadne: { dmgMult: 0.85, poiseMult: 1 }, pandora: { dmgMult: 0.7, poiseMult: 0.3 }, orpheus: { dmgMult: 0.7, poiseMult: 1 },
+    // GODS §1.6: tuned by the sim (G6, boss-1 median within ±25 % of the 20-runner median; 0.7..1.4 at 0.05 steps; test/duel_tuning.json)
+    hermes: { dmgMult: 0.7, poiseMult: 1 }, artemis: { dmgMult: 0.7, poiseMult: 1 }, perseus: { dmgMult: 1, poiseMult: 1 },
+    medusa: { dmgMult: 1.15, poiseMult: 1 }, athena: { dmgMult: 1, poiseMult: 1.3 }, ares: { dmgMult: 0.7, poiseMult: 1.4 },
+    apollo: { dmgMult: 0.85, poiseMult: 1 }, achilles: { dmgMult: 0.7, poiseMult: 1.4 }, hades: { dmgMult: 0.7, poiseMult: 1 },
+    poseidon: { dmgMult: 1, poiseMult: 1 }, zeus: { dmgMult: 0.8, poiseMult: 1 },
   };
   for (const id in RUNNERS) {
     const c = DUEL_COMBOS[id];
@@ -1126,6 +1427,18 @@ window.G = window.G || {};
     star_crown: { id: 'star_crown', runner: 'ariadne', desc: 'Ariadne\u2019s star crown' },
     flowers: { id: 'flowers', runner: 'pandora', desc: 'Pandora\u2019s flowers' },
     laurel_wreath: { id: 'laurel_wreath', runner: 'orpheus', desc: 'Orpheus\u2019 laurel wreath' },
+    // GODS §1.7
+    storm_laurel: { id: 'storm_laurel', runner: 'zeus', desc: 'Zeus\u2019 gold laurel with three lightning spikes over white curls' },
+    coral_crown: { id: 'coral_crown', runner: 'poseidon', desc: 'Poseidon\u2019s coral-gold three-point crown on wavy sea-green hair' },
+    dark_helm: { id: 'dark_helm', runner: 'hades', desc: 'Hades\u2019 Helm of Darkness with a plume of black smoke' },
+    owl_helm: { id: 'owl_helm', runner: 'athena', desc: 'Athena\u2019s crested helmet pushed up over a dark braid' },
+    war_crest: { id: 'war_crest', runner: 'ares', desc: 'Ares\u2019 bronze helmet with a red horsehair crest' },
+    sun_disc: { id: 'sun_disc', runner: 'apollo', desc: 'Apollo\u2019s sun-disc headband on golden curls' },
+    plumed_helm: { id: 'plumed_helm', runner: 'achilles', desc: 'Achilles\u2019 plumed bronze helmet over blond hair' },
+    petasos: { id: 'petasos', runner: 'hermes', desc: 'Hermes\u2019 winged petasos hat' },
+    crescent_bun: { id: 'crescent_bun', runner: 'artemis', desc: 'Artemis\u2019 high silver bun with a crescent-moon circlet' },
+    winged_cap: { id: 'winged_cap', runner: 'perseus', desc: 'Perseus\u2019 bronze winged cap' },
+    snake_crown: { id: 'snake_crown', runner: 'medusa', desc: 'Medusa\u2019s crown of cartoon snakes' },
   };
 
   /* ------------------------------------------------------------------ */
@@ -1158,7 +1471,8 @@ window.G = window.G || {};
     const levels = [derive(base)];
     for (const up of def.ups) levels.push(derive(Object.assign({}, levels[levels.length - 1], up.set)));
     const isArea = AREA_ARCHETYPES.indexOf(def.archetype) >= 0 || def.lands === 'zone' || def.areaBoss === true;
-    return {
+    // GODS §1.4: projectile / effect / ally = art hints for the new weapons (art_fx kinds), only set when given
+    return Object.assign({
       id: def.id, name: def.name, owner: def.owner, slot: def.slot,
       archetype: def.archetype, behaviour: def.archetype, lands: def.lands || null,
       targeting: def.targeting, desc: def.desc,
@@ -1171,7 +1485,7 @@ window.G = window.G || {};
       notes: def.notes || '',
       sound: 'fire_' + def.id,
       evolution: def.evolution ? Object.assign({ base: def.id }, def.evolution) : null,
-    };
+    }, def.projectile ? { projectile: def.projectile } : null, def.effect ? { effect: def.effect } : null, def.ally ? { ally: def.ally } : null);
   }
 
   const WEAPON_DEFS = [
@@ -1580,6 +1894,178 @@ window.G = window.G || {};
       ] },
   ];
 
+  /* GODS §1.4: the 22 slot-A and slot-B weapons of the gacha-only runners. One level-up pattern for all 22:
+   * L2 damage ×1.25; L3 the weapon's own count/pierce step; L4 cooldown ×0.85; L5 the weapon's own bonus.
+   * Status fields are seconds or fractions (petrify s, stun s, slow fraction, burn/poison dps and s); 0 = not used.
+   * Every one is implemented by weapons.js SPEC.<id> from the existing helpers only (G2). */
+  function godWeapon(def, l3, l5) {
+    const b = def.base;
+    def.ups = [
+      { text: 'Damage +25%', set: { damage: round2(b.damage * 1.25) } },
+      l3,
+      { text: 'Cooldown \u221215%', set: { cooldown: round2(b.cooldown * 0.85) } },
+      l5,
+    ];
+    return def;
+  }
+  const GOD_WEAPON_DEFS = [
+    /* ---------------- Zeus ---------------- */
+    godWeapon({ id: 'thunderbolt_cast', name: 'Thunderbolt', owner: 'zeus', slot: 'A', archetype: 'straight', targeting: 'nearest', projectile: 'bolt',
+      desc: 'A lightning bolt at the nearest enemy, piercing 1; each hit arcs to 1 more enemy within 90 u for 8.',
+      notes: 'arcCount = extra enemies each hit arcs to (an instant burstAt on nearestN, no new projectile); arcDamage per arc; arcRange u. critAdd = extra crit chance on this weapon.',
+      base: { damage: 20, cooldown: 0.9, speed: 1400, pierce: 1, radius: 7, count: 1, range: 600, arcCount: 1, arcDamage: 8, arcRange: 90, critAdd: 0 },
+      evolution: { id: 'king_of_the_sky', name: 'King of the Sky', blessing: 'apollo_light',
+        desc: 'Every 4th bolt also calls a sky strike: r 70, \u00d73 damage.',
+        stats: {}, params: { strikeEvery: 4, strikeR: 70, strikeMult: 3 } } },
+      { text: 'Each hit arcs to +1 enemy', set: { arcCount: 2 } }, { text: '+10% crit on this weapon', set: { critAdd: 0.10 } }),
+    godWeapon({ id: 'chain_lightning', name: 'Chain Lightning', owner: 'zeus', slot: 'B', archetype: 'ricochet', targeting: 'nearest', projectile: 'bolt',
+      desc: 'Lightning strikes the nearest enemy and jumps to the nearest unhit enemy within 220 u, 4 times; each jump deals 90% of the last.',
+      notes: 'jumps = jumps after the first hit (bounces = the same number, for the ricochet helper); jumpRange = bounceRange; falloff = damage kept per jump; stun = s on the first target.',
+      base: { damage: 30, cooldown: 3.5, speed: 1600, pierce: 0, radius: 8, count: 1, jumps: 4, bounces: 4, jumpRange: 220, bounceRange: 220, falloff: 0.9, stun: 0 } },
+      { text: '+2 jumps', set: { jumps: 6, bounces: 6 } }, { text: 'Stuns the first target for 0.3 s', set: { stun: 0.3 } }),
+    /* ---------------- Poseidon ---------------- */
+    godWeapon({ id: 'trident_throw', name: 'Trident of the Sea', owner: 'poseidon', slot: 'A', archetype: 'boomerang', targeting: 'nearest', projectile: 'trident',
+      desc: 'The trident flies 340 u at the nearest enemy and returns, piercing everything on the way out and back.',
+      notes: 'spread = degrees between tridents (count 2 = a 10\u00b0 fan); slow/slowSec = the L5 slow on hit.',
+      base: { damage: 22, cooldown: 1.3, speed: 900, pierce: PIERCE_ALL, area: 10, radius: 10, count: 1, spread: 10, range: 340, tick: 0.4, slow: 0, slowSec: 0 },
+      evolution: { id: 'lord_of_the_deep', name: 'Lord of the Deep', blessing: 'poseidon_tide',
+        desc: 'The trident leaves a 1.5 s water trail: 6 dps and slow 30%.',
+        stats: {}, params: { trailSec: 1.5, trailDps: 6, trailSlow: 0.3 } } },
+      { text: '+1 trident (10\u00b0 fan)', set: { count: 2 } }, { text: 'Hits slow enemies 20% for 1 s', set: { slow: 0.2, slowSec: 1 } }),
+    godWeapon({ id: 'tidal_wave', name: 'Tidal Wave', owner: 'poseidon', slot: 'B', archetype: 'sweep', targeting: 'lane_most', effect: 'wave_sweep',
+      desc: 'A wave 140 u wide sweeps the busiest lane left to right: enemies are knocked back 160 u and slowed 30% for 1.5 s.',
+      notes: 'width = band, u; slow/slowSec on hit.',
+      base: { damage: 34, cooldown: 6, speed: 700, pierce: PIERCE_ALL, radius: 70, count: 1, width: 140, knock: 160, slow: 0.3, slowSec: 1.5 } },
+      { text: 'Wave 40 u wider', set: { width: 180, radius: 90 } }, { text: 'Knockback +80', set: { knock: 240 } }),
+    /* ---------------- Hades ---------------- */
+    godWeapon({ id: 'bident_strike', name: 'Bident of Hades', owner: 'hades', slot: 'A', archetype: 'cone', targeting: 'nearest',
+      desc: 'A 40\u00b0 bident sweep 150 u toward the nearest enemy.',
+      notes: 'range/area = cone length; spread = cone angle, degrees. critAdd = extra crit chance on this weapon.',
+      base: { damage: 24, cooldown: 1.1, speed: 0, pierce: PIERCE_ALL, area: 150, count: 1, range: 150, spread: 40, critAdd: 0 },
+      evolution: { id: 'twin_forked_doom', name: 'Twin-Forked Doom', blessing: 'hades_helm',
+        desc: 'Every enemy it kills rises as a shade that bites once for the sweep\u2019s damage.',
+        stats: {}, params: { shadeBite: 1 } } },
+      { text: 'Sweep 20\u00b0 wider', set: { spread: 60 } }, { text: '+10% crit on this weapon', set: { critAdd: 0.10 } }),
+    godWeapon({ id: 'soul_reap', name: 'Soul Reap', owner: 'hades', slot: 'B', archetype: 'homing', targeting: 'nearest', projectile: 'soul',
+      desc: 'Three souls seek the nearest enemies (turn 6 rad/s).',
+      notes: 'homing = turn rate rad/s; healPerKill = HP healed per kill by a soul.',
+      base: { damage: 18, cooldown: 4, speed: 520, pierce: 0, radius: 7, count: 3, spread: 30, homing: 6, healPerKill: 0 } },
+      { text: '+2 souls', set: { count: 5 } }, { text: 'Heals 1 HP per soul kill', set: { healPerKill: 1 } }),
+    /* ---------------- Athena ---------------- */
+    godWeapon({ id: 'owl_spear', name: 'Spear of Athena', owner: 'athena', slot: 'A', archetype: 'straight', targeting: 'nearest', projectile: 'owl_spear',
+      desc: 'A spear thrown at the nearest enemy, piercing 2 (reach 420 u).',
+      notes: 'spread = fan angle for count 2.',
+      base: { damage: 16, cooldown: 0.85, speed: 1100, pierce: 2, radius: 6, count: 1, spread: 8, range: 420 },
+      evolution: { id: 'spear_of_wisdom', name: 'Spear of Wisdom', blessing: 'athena_aegis',
+        desc: 'Every 5th spear splits into 3 at its first hit.',
+        stats: {}, params: { splitEvery: 5, splitCount: 3 } } },
+      { text: 'Pierce +2', set: { pierce: 4 } }, { text: '+1 spear', set: { count: 2 } }),
+    godWeapon({ id: 'aegis_bash', name: 'Aegis Bash', owner: 'athena', slot: 'B', archetype: 'pulse', targeting: 'self', effect: 'aegis',
+      desc: 'The Aegis flashes a ring (r 120): knockback 220, and regular enemies turn to stone for 0.8 s.',
+      notes: 'speed = ring growth u/s. petrify = s, regular enemies only (elites, bosses and the heart runner are not petrified).',
+      base: { damage: 28, cooldown: 5, speed: 600, pierce: PIERCE_ALL, area: 120, count: 1, knock: 220, petrify: 0.8 } },
+      { text: 'Radius +30', set: { area: 150 } }, { text: 'Stone lasts +0.4 s', set: { petrify: 1.2 } }),
+    /* ---------------- Ares ---------------- */
+    godWeapon({ id: 'ares_sword', name: 'Sword of Ares', owner: 'ares', slot: 'A', archetype: 'cone', targeting: 'nearest',
+      desc: 'A wide 100\u00b0 sword slash 130 u toward the nearest enemy.',
+      notes: 'range/area = cone length; spread = cone angle, degrees. critAdd = extra crit chance on this weapon.',
+      base: { damage: 22, cooldown: 0.9, speed: 0, pierce: PIERCE_ALL, area: 130, count: 1, range: 130, spread: 100, critAdd: 0 },
+      evolution: { id: 'sword_of_war', name: 'Sword of War', blessing: 'ares_fury',
+        desc: 'Each kill within 2 s of the last stacks +5% damage, up to 6 stacks.',
+        stats: {}, params: { stackPct: 0.05, stackMax: 6, stackSec: 2 } } },
+      { text: 'Slash 30\u00b0 wider', set: { spread: 130 } }, { text: '+10% crit on this weapon', set: { critAdd: 0.10 } }),
+    godWeapon({ id: 'phobos_deimos', name: 'Fear and Terror', owner: 'ares', slot: 'B', archetype: 'summon', targeting: 'nearest', ally: 'hound',
+      desc: 'Phobos and Deimos, two spirit hounds, hunt for 4 s; each bite deals 26 and a hound\u2019s first bite stuns a regular enemy for 1 s.',
+      notes: 'count = hounds; duration = hound life, s; strikeCd = s between a hound\u2019s bites; stun = s on its first bite (not bosses); speed = hound run u/s.',
+      base: { damage: 26, cooldown: 6, speed: 320, pierce: 0, radius: 12, count: 2, duration: 4, strikeCd: 4, stun: 1 } },
+      { text: '+1 hound', set: { count: 3 } }, { text: 'Hounds hunt +2 s', set: { duration: 6 } }),
+    /* ---------------- Apollo ---------------- */
+    godWeapon({ id: 'sun_arrows', name: 'Arrows of the Sun', owner: 'apollo', slot: 'A', archetype: 'straight', targeting: 'nearest', projectile: 'sun_arrow',
+      desc: 'Golden arrows at the nearest enemy, piercing 1; each hit burns for 4 dps over 2 s.',
+      notes: 'burnDps/burnSec = burn status on hit; spread = fan angle for count 2.',
+      base: { damage: 12, cooldown: 0.6, speed: 1300, pierce: 1, radius: 5, count: 1, spread: 8, burnDps: 4, burnSec: 2 },
+      evolution: { id: 'sunlord_volley', name: 'Sunlord\u2019s Volley', blessing: 'artemis_aim',
+        desc: 'Burning enemies take +25% damage from his arrows.',
+        stats: {}, params: { burnBonus: 0.25 } } },
+      { text: '+1 arrow (8\u00b0 fan)', set: { count: 2 } }, { text: 'Burn +4 dps', set: { burnDps: 8 } }),
+    godWeapon({ id: 'plague_volley', name: 'Plague Arrows', owner: 'apollo', slot: 'B', archetype: 'lob', lands: 'zone', targeting: 'densest', damageType: 'poison', effect: 'plague',
+      desc: 'A volley arcs onto the densest crowd: 10 on landing and a plague cloud (r 80) that poisons for 10 dps over 3 s.',
+      notes: 'flight = lob time, s; area = cloud radius; poisonDps/poisonSec = the poison status; duration = cloud life.',
+      base: { damage: 10, cooldown: 4, speed: 0, pierce: PIERCE_ALL, area: 80, count: 1, duration: 3, flight: 0.6, poisonDps: 10, poisonSec: 3 } },
+      { text: 'Cloud radius +20', set: { area: 100 } }, { text: '+1 volley (next-densest crowd)', set: { count: 2 } }),
+    /* ---------------- Achilles ---------------- */
+    godWeapon({ id: 'pelian_spear', name: 'Pelian Spear', owner: 'achilles', slot: 'A', archetype: 'strip', targeting: 'nearest',
+      desc: 'A lightning-fast spear thrust: everything in a 200 \u00d7 40 u line toward the nearest enemy is hit.',
+      notes: 'length \u00d7 width line from the runner, hits once (duration = how long the thrust shows, s). critAdd = extra crit chance on this weapon.',
+      base: { damage: 26, cooldown: 1.0, speed: 0, pierce: PIERCE_ALL, count: 1, duration: 0.15, length: 200, width: 40, critAdd: 0 },
+      evolution: { id: 'wrath_of_peleus', name: 'Wrath of Peleus', blessing: 'hephaestus_forge',
+        desc: 'Every thrust ends in a shock ring (r 80) for 60% of its damage.',
+        stats: {}, params: { ringR: 80, ringMult: 0.6 } } },
+      { text: 'Thrust 60 u longer', set: { length: 260 } }, { text: '+10% crit on this weapon', set: { critAdd: 0.10 } }),
+    godWeapon({ id: 'myrmidons', name: 'Myrmidons', owner: 'achilles', slot: 'B', archetype: 'summon', targeting: 'nearest', ally: 'myrmidon',
+      desc: 'Three Myrmidon hoplites join the fight for 5 s, each striking for 14 every 0.8 s.',
+      notes: 'count = hoplites per cast (maxAlive alive at once); duration = life, s; strikeCd = s between strikes; speed = run u/s; hp = hoplite HP.',
+      base: { damage: 14, cooldown: 10, speed: 260, pierce: 0, radius: 12, count: 3, maxAlive: 3, duration: 5, strikeCd: 0.8, hp: 60 } },
+      { text: '+1 hoplite', set: { count: 4, maxAlive: 4 } }, { text: 'Hoplites stay +2 s', set: { duration: 7 } }),
+    /* ---------------- Hermes ---------------- */
+    godWeapon({ id: 'caduceus_bolt', name: 'Caduceus Bolts', owner: 'hermes', slot: 'A', archetype: 'homing', targeting: 'nearest', projectile: 'caduceus',
+      desc: 'Two winged bolts seek the nearest enemy (turn 8 rad/s).',
+      notes: 'homing = turn rate rad/s; spread = launch fan, degrees.',
+      base: { damage: 7, cooldown: 0.6, speed: 700, pierce: 0, radius: 6, count: 2, spread: 20, homing: 8 },
+      evolution: { id: 'herald_of_olympus', name: 'Herald of Olympus', blessing: 'hermes_sandals',
+        desc: 'Bolts fly 50% faster and ricochet once.',
+        stats: {}, params: { speedMult: 1.5, ricochet: 1 } } },
+      { text: '+1 bolt', set: { count: 3 } }, { text: 'Cooldown \u221215% again', set: { cooldown: round2(0.6 * 0.85 * 0.85) } }),
+    godWeapon({ id: 'stolen_cattle', name: 'Stolen Cattle', owner: 'hermes', slot: 'B', archetype: 'sweep', targeting: 'lanes', effect: 'cattle',
+      desc: 'Four phantom cattle stampede left to right, staggered across the lanes, 20 damage each.',
+      notes: 'count = cattle; width = each one\u2019s band, u; gap = s between cattle; knock = knockback, u.',
+      base: { damage: 20, cooldown: 6, speed: 760, pierce: PIERCE_ALL, radius: 30, count: 4, width: 60, gap: 0.15, knock: 0 } },
+      { text: '+2 cattle', set: { count: 6 } }, { text: 'Knockback 120', set: { knock: 120 } }),
+    /* ---------------- Artemis ---------------- */
+    godWeapon({ id: 'silver_arrows', name: 'Silver Arrows', owner: 'artemis', slot: 'A', archetype: 'straight', targeting: 'nearest', projectile: 'silver_arrow',
+      desc: 'A fan of 3 silver arrows (14\u00b0) at the nearest enemy, piercing 1.',
+      notes: 'spread = fan angle, degrees.',
+      base: { damage: 7, cooldown: 0.9, speed: 1300, pierce: 1, radius: 5, count: 3, spread: 14 },
+      evolution: { id: 'moonlit_hunt', name: 'Moonlit Hunt', blessing: 'demeter_harvest',
+        desc: 'Marked enemies are also hit by 2 extra homing arrows.',
+        stats: {}, params: { markArrows: 2 } } },
+      { text: 'Pierce +1', set: { pierce: 2 } }, { text: '+2 arrows', set: { count: 5 } }),
+    godWeapon({ id: 'hind_of_ceryneia', name: 'Hind of Ceryneia', owner: 'artemis', slot: 'B', archetype: 'sweep', targeting: 'lane_most', effect: 'hind',
+      desc: 'The golden hind runs the busiest lane: 30 damage, and every enemy it touches is marked (+20% damage taken for 3 s).',
+      notes: 'width = band, u; markBonus/markSec = the mark (a vulnerability of kind "mark").',
+      base: { damage: 30, cooldown: 6, speed: 820, pierce: PIERCE_ALL, radius: 35, count: 1, width: 70, markBonus: 0.2, markSec: 3 } },
+      { text: 'The hind\u2019s path is 30 u wider', set: { width: 100, radius: 50 } }, { text: 'Mark lasts +2 s', set: { markSec: 5 } }),
+    /* ---------------- Perseus ---------------- */
+    godWeapon({ id: 'harpe_slash', name: 'The Harpe', owner: 'perseus', slot: 'A', archetype: 'boomerang', targeting: 'nearest', projectile: 'harpe',
+      desc: 'The sickle-sword flies 220 u at the nearest enemy and returns, cutting everything on the way out and back.',
+      notes: 'spread = degrees between blades; critAdd = extra crit chance on this weapon.',
+      base: { damage: 14, cooldown: 0.75, speed: 800, pierce: PIERCE_ALL, area: 16, radius: 16, count: 1, spread: 15, range: 220, tick: 0.3, critAdd: 0 },
+      evolution: { id: 'sickle_of_kronos', name: 'Sickle of Kronos', blessing: 'tyche_coin',
+        desc: 'The harpe returns twice through every enemy it hit.',
+        stats: {}, params: { doubleReturn: 1 } } },
+      { text: '+1 blade', set: { count: 2 } }, { text: '+10% crit on this weapon', set: { critAdd: 0.10 } }),
+    godWeapon({ id: 'mirror_shield', name: 'Mirror Shield', owner: 'perseus', slot: 'B', archetype: 'special', targeting: 'self', areaBoss: true, effect: 'mirror',
+      desc: 'For 2 s the polished shield turns enemy shots back at \u00d71.5 their damage; then it flashes for 20 in r 110.',
+      notes: 'duration = reflect window, s (sets world.runner.reflectT; core reflects); reflectMult = reflected damage multiplier; damage/area = the closing flash.',
+      base: { damage: 20, cooldown: 7, speed: 0, pierce: PIERCE_ALL, area: 110, count: 1, duration: 2, reflectMult: 1.5 } },
+      { text: 'Reflects for +0.5 s', set: { duration: 2.5 } }, { text: 'Flash damage +20', set: { damage: 45 } }),
+    /* ---------------- Medusa ---------------- */
+    godWeapon({ id: 'serpent_spit', name: 'Serpent Spit', owner: 'medusa', slot: 'A', archetype: 'straight', targeting: 'nearest', projectile: 'spit', damageType: 'poison',
+      desc: 'Her snakes spit a fan of 3 venom globs (18\u00b0) at the nearest enemy; each poisons for 2 dps over 3 s.',
+      notes: 'spread = fan angle, degrees; poisonDps/poisonSec = the poison status on hit.',
+      base: { damage: 5, cooldown: 0.7, speed: 900, pierce: 0, radius: 5, count: 3, spread: 18, poisonDps: 2, poisonSec: 3 },
+      evolution: { id: 'gorgons_venom', name: 'Gorgon\u2019s Venom', blessing: 'dionysus_cup',
+        desc: 'Poisoned enemies that die burst into a poison cloud: r 40, 6 dps for 1 s.',
+        stats: {}, params: { cloudR: 40, cloudDps: 6, cloudSec: 1 } } },
+      { text: '+1 glob', set: { count: 4 } }, { text: 'Poison +2 dps', set: { poisonDps: 4 } }),
+    godWeapon({ id: 'stone_gaze', name: 'Stone Gaze', owner: 'medusa', slot: 'B', archetype: 'cone', targeting: 'nearest', effect: 'gaze_cone',
+      desc: 'Her gaze sweeps a 60\u00b0 cone 300 u long: regular enemies turn to stone for 1.2 s; elites are slowed 50%; bosses only take the damage.',
+      notes: 'range/area = cone length; spread = cone angle; petrify = s (regulars only); eliteSlow/eliteSlowSec for elites; the heart runner is immune.',
+      base: { damage: 18, cooldown: 5, speed: 0, pierce: PIERCE_ALL, area: 300, count: 1, range: 300, spread: 60, petrify: 1.2, eliteSlow: 0.5, eliteSlowSec: 1.2 } },
+      { text: 'Gaze 20\u00b0 wider', set: { spread: 80 } }, { text: 'Stone lasts +0.6 s', set: { petrify: 1.8 } }),
+  ];
+  for (const d of GOD_WEAPON_DEFS) WEAPON_DEFS.push(d);
+
   const WEAPONS = {};
   const EVOLUTIONS = {};
   for (const def of WEAPON_DEFS) {
@@ -1592,6 +2078,17 @@ window.G = window.G || {};
     }
   }
   const WEAPON_ORDER = WEAPON_DEFS.map(d => d.id);
+  // GODS §1.2: slots C and D of a gacha-only runner borrow an existing passive. owner stays the original runner (relic, icon and
+  // evolution ownership unchanged); sharedWith lists the other runners that may hold it (derived from their C/D slots).
+  for (const rid of RUNNER_ORDER) {
+    const r = RUNNERS[rid];
+    for (const sl of ['C', 'D']) {
+      const w = WEAPONS[r.slots[sl]];
+      if (!w || w.owner === rid) continue;
+      if (!w.sharedWith) w.sharedWith = [];
+      if (w.sharedWith.indexOf(rid) < 0) w.sharedWith.push(rid);
+    }
+  }
 
   /* Pandora's Borrowed Gift: weapons that work in update() lend something special (DESIGN §4.8) */
   const BORROWED_GIFT = {
@@ -1643,6 +2140,14 @@ window.G = window.G || {};
     BLESSINGS[b.id] = Object.assign({ maxLevel: 5, rarity: 'common', atLevels: null, at5: null, kind: 'blessing', icon: b.id }, b);
   }
   const BLESSING_ORDER = BLESSING_DEFS.map(b => b.id);
+  // GODS §1.4: a blessing may unlock up to two Apotheoses. pairs = the first weapon it evolves (as before); pairsAlso = the others.
+  for (const bid of BLESSING_ORDER) BLESSINGS[bid].pairsAlso = [];
+  for (const wid of WEAPON_ORDER) {
+    const ev = WEAPONS[wid].evolution, b = ev && BLESSINGS[ev.blessing];
+    if (!b) continue;
+    if (b.pairs === null) b.pairs = wid;
+    else if (b.pairs !== wid && b.pairsAlso.indexOf(wid) < 0) b.pairsAlso.push(wid);
+  }
 
   /* ------------------------------------------------------------------ */
   /* Rarity, level-ups and XP (DESIGN §10.1-§10.3)                       */
@@ -1799,11 +2304,65 @@ window.G = window.G || {};
       spawn: { weight: 0.6, perKm: 0.05, limit: 1.5 },
       params: { blinkEvery: 3, blinkSec: 0.4, blinkDist: 150, sweepAngle: 120, sweepSec: 0.7, sweepR: 120, sweepR0: 20, sweepDamage: 22, lowHpFrac: 0.5, lowHpSpeedMult: 1.3, lowHpBlinkEvery: 2 },
       colors: { robe: '#1A1420', skull: '#D9D2BC', eyes: '#5CF2D6', wings: '#1A1420', sickle: '#B8862E' } },
+    // GODS §4: the heart runner. Never chosen by the director (spawn weight 0, not in SPAWN.table): core's heart-runner scheduler
+    // spawns it (HEART_RUNNER). heartRunner: catch it -> +1 heart. noContact: never hurts the runner. maxHitFrac: per-hit cap as a
+    // fraction of its max HP (also per DoT tick). immune: applyStatus kinds it ignores; slowResist scales slow strength and time.
+    { id: 'teumessian_fox', name: 'Teumessian Fox', killerName: 'a fox', kind: 'elite',
+      heartRunner: true, hp: 360, speed: 640, damage: 0, radius: 32, size: 64, coins: 20, coinChance: 1, xp: 20,
+      minDist: 0, cost: 0, pack: 1, side: 'behind', flying: false, mass: 1, deathPop: 'tufts',
+      noContact: true, noExecute: true, immune: ['stun', 'charm', 'pig', 'petrify', 'root'], slowResist: 0.5,
+      maxHitFrac: 0.08,
+      // FIX round: per-runner fairness. minHitFrac: a direct (non-DoT) hit takes at least this share of its max HP, so a weak
+      // single-target ATTACK still wears it down; maxLossPerSec: it loses at most this share per second (a budget that refills,
+      // burst = one second's worth), so a crowd-clearing kit cannot shred it. Together: catching it is about staying on it.
+      minHitFrac: 0.075, maxLossPerSec: 0.098, lossBurstSec: 2.5,
+      spawn: { weight: 0, perKm: 0, limit: 0 },
+      // FIX round (verifiers): it never parks. enter: a sprint past the runner (enterSpeed over the ground, faster on screen than a
+      // unicorn charge); look1 / look2 are now DODGE phases (names kept for the tests and the sim): inside the mid-screen band
+      // (bandX, fractions of w, look1 then look2) it darts to a new spot and a new lane every dartEvery s at dartSpeed / laneSpeed
+      // (screen px/s), glancing back for glanceSec when it lands; dash: a sprint up to the look2 band; escape: the fastest |vx|
+      // of any foe. Catchability comes from staying in reach (band 0.40-0.64 w, inside every runner's ATTACK reach) and the
+      // damage rules in core (minHitFrac floor, maxLossPerSec budget), not from standing still.
+      params: { enterSpeed: 900, dashSpeed: 860, escapeSpeed: 760, look1X: 0.34, look2X: 0.42, lookSec: [5.2, 4.2],
+                bandX: [[0.30, 0.46], [0.36, 0.52]], dartEvery: [0.65, 1.05], dartSpeed: 420, laneSpeed: 620, glanceSec: 0.22,
+                staggerSec: 0.3, staggerMult: 0.5, lookScale: [0.45, 1.2],
+                weaveAmp: 60, weaveHz: 0.9, lifeSec: 13, escapeX: 60 },
+      colors: { coat: '#E8772E', chest: '#FFF1DC', socks: '#1A1020', heart: '#FF3B5C', glow: '#FFB3C1', eyes: '#1A1020' } },
   ];
   const ENEMIES = {};
   for (const e of ENEMY_DEFS) {
     ENEMIES[e.id] = Object.assign({ behaviour: e.id, weight: e.spawn.weight, heavy: e.cost >= 10, heavyElite: false, floats: false, shots: {}, sound: 'atk_' + e.id }, e);
   }
+
+  /* GODS §4.2: the heart runner (the Teumessian Fox). Core schedules it (§4.3): road stage only, only while hearts < heartsMax,
+   * at most maxPerLeg per leg; rolled in every setupLeg (retries included) with the run RNG; guaranteed after pityLegs dry legs.
+   * Its spawn point is uniform(window) × the leg's road length; it waits eventClearSec after an event and defers deferSec at a
+   * time. hpMult is the sim's tuning knob (0.6..1.6, G6; also test/duel_tuning.json HEART_RUNNER.hpMult). */
+  const HEART_RUNNER = {
+    enemyId: 'teumessian_fox',
+    legChance: 0.5,
+    pityLegs: 2,
+    window: [0.30, 0.70],
+    // integration: 4 s / 2 s (the first values) left a rolled fox almost no free road between the 25/50/75 % events: on retried
+    // legs (half length) 2 of 7 rolled foxes came; with props counted only until passed, 1.5 s / 1 s lets nearly all of them come
+    eventClearSec: 1.5, deferSec: 1,
+    maxPerLeg: 1,
+    hpMult: 1,
+    hpMultRange: [0.6, 1.6],
+    warnSec: 0.7, warnColor: '#FFC83D',
+    lanesY: [335, 405, 475], spawnX: -60,
+    firstTip: 'A heart! Catch the Teumessian Fox before it escapes!',
+    tipText: 'The Teumessian Fox was fated never to be caught. Prove the Fates wrong.',
+    caughtText: 'HEART RESTORED!', escapedText: 'IT GOT AWAY...',
+    fullHeartsCoins: 50,
+    immuneText: 'IMMUNE', immuneTextEvery: 1,
+    sounds: { appear: 'fox_appear', yip: 'fox_yip', escape: 'fox_escape', regain: 'heart_regain', fly: 'heart_fly' },
+    // §4.6 UI fly-up (ui.js on 'heart_gained'): pop 0.6 -> 1.3 -> 1.0 over popMs, then a flyMs quadratic arc (control point
+    // arcPx above the midpoint) to the heart slot; sparkles left on the way; the slot pulses and a gold ring grows on arrival.
+    fly: { sizePx: 28, pop: [0.6, 1.3, 1.0], popMs: 150, flyMs: 700, ease: 'easeInOutCubic', arcPx: 120, sparkles: 6,
+           landScale: [1, 1.35, 1], landMs: 220, ringMs: 300, ringScale: 2, ringColor: '#FFC83D', totalMs: 1000 },
+    restoredLabel: 'Hearts restored: {n}',
+  };
 
   /* Grave-touched elites (DESIGN §6.3, §15.5) */
   const GRAVE_TOUCHED = {
@@ -1836,7 +2395,7 @@ window.G = window.G || {};
 
   /* Spawn director (DESIGN §15.3-§15.6) */
   const SPAWN = {
-    table: ENEMY_DEFS.map(e => e.id),
+    table: ENEMY_DEFS.filter(e => !e.heartRunner).map(e => e.id),   // GODS §4: the heart runner is never in the director's table
     heavyElites: ['bone_chariot', 'hydra_spawn', 'ker_reaper'],
     sides: {
       behind: { xOffset: -40, nearChariotRange: 80, nearChariotChance: 0.6 },
@@ -2161,7 +2720,7 @@ window.G = window.G || {};
     first: 'deianira',
     pool: ['atalanta', 'medea', 'circe', 'penthesilea', 'ariadne', 'pandora', 'orpheus'],
     refill: ['deianira', 'atalanta', 'medea', 'circe', 'penthesilea', 'ariadne', 'pandora', 'orpheus'],
-    never: ['alkaios'],
+    never: ['alkaios'].concat(GACHA_RUNNERS),            // GODS §1.1: gacha-only runners are never bosses (belt and braces)
     earlyDragon: { runner: 'medea', weight: 3 },          // DUEL §4.6: ignored on leg 1 for every start runner
     starterEasy: ['atalanta', 'circe'],                    // DUEL §4.6: leg 1's boss (equal weight) when Deianira is the start runner
   };
@@ -2230,8 +2789,10 @@ window.G = window.G || {};
 
   /*
    * DUEL §2: the stare-down cut-in (ui.js plays it on #cutin inside #scr-boss_intro). Times are ms of REAL time from boss_intro.
-   * Geometry is CSS px of the #cutin canvas (W × H = the window): ph = round(phFrac·H); panels W + 2·bleed wide; top panel at
-   * y 0.5·H − ph − gap/2, bottom at 0.5·H + gap/2. Faces (G.ART.drawFaceCloseup) at dpr ≤ faceDpr.
+   * Geometry is CSS px of the #cutin canvas (W × H = the window). GODS §5 (full bleed, fill: true): the two panels fill the screen,
+   * half = round(H/2 − gap/2), ph = half + bleed (each panel runs off its screen edge by bleed), top panel y −bleed .. half,
+   * bottom panel y round(H/2 + gap/2) .. H + bleed; panels W + 2·bleed wide; only the seam edges are outlined.
+   * Faces (G.ART.drawFaceCloseup) at dpr ≤ faceDpr, face scale max(ph, 0.40·W).
    */
   const STAREDOWN = {
     totalMs: 1400, skipToMs: 1080, retryMult: 0.7,
@@ -2246,7 +2807,7 @@ window.G = window.G || {};
     exitMs: [1080, 1320], speedLines: 10,
     sounds: { sting: 'stare_sting', slam: 'stare_slam', glint: 'stare_glint', whoosh: 'stare_whoosh' },
     reduced: { topInMs: [0, 150], bottomInMs: [200, 150], tagsAtMs: 350, outAtMs: 1000, outMs: 200, totalMs: 1200 },
-    geometry: { phFrac: { portrait: 0.43, landscape: 0.46 }, bleed: 16, slantFrac: 0.02, gap: 8, seamInk: 2, outline: 4, ink: '#1A1020', seam: '#FFFFFF', canvasDpr: 2, faceDpr: 1.5 },
+    geometry: { fill: true, bleed: 16, slantFrac: 0.02, gap: 8, seamInk: 2, outline: 4, ink: '#1A1020', seam: '#FFFFFF', canvasDpr: 2, faceDpr: 1.5, faceMinWFrac: 0.40 },
     eyeLine: { down: 0.62, up: 0.40 },                 // §1.3 framing (fraction of ph from the panel's top)
     autoResumeSec: 1.5,                                // = BOSS_RULES.introSec (core's auto-resume with no UI hook)
   };
@@ -2297,7 +2858,33 @@ window.G = window.G || {};
       mods: { areaMult: 1.20, damageMult: 1.12 }, poiseMult: 1.2, tint: { main: '#FFD66B', glow: '#FFFFFF' }, decal: 'lyre_string' },
     { id: 'calliope_song', name: 'Song of Calliope', runner: 'orpheus', button: 'special', rarity: 'rare',
       mods: { damageMult: 1.10, cooldownMult: 0.92 }, tint: { main: '#5DA9E9', glow: '#E9F7EF' }, decal: 'lyre_string' },
+    // GODS §2: one relic per gacha-only runner. onHit may also be {petrify: {sec, chance}} (regular foes only; never elites,
+    // bosses or the heart runner). Names never repeat a charm name (the Offerings to Hermes, Hades, Athena, Poseidon exist).
+    { id: 'cyclopes_thunderbolt', name: 'Thunderbolt of the Cyclopes', runner: 'zeus', button: 'attack', rarity: 'legendary',
+      mods: { damageMult: 1.15, critAdd: 0.05 }, tint: { main: '#4FC3FF', glow: '#FFFFFF' }, decal: 'bolt' },
+    { id: 'trident_of_the_deep', name: 'Trident of the Deep', runner: 'poseidon', button: 'attack', rarity: 'legendary',
+      mods: { damageMult: 1.12, pierceAdd: 2 }, onHit: { slow: { mult: 0.25, sec: 1 } }, poiseMult: 1.2, tint: { main: '#2E9C8F', glow: '#BFF6EE' }, decal: 'wave' },
+    { id: 'chthonic_bident', name: 'Bident of the Underworld', runner: 'hades', button: 'attack', rarity: 'epic',
+      mods: { damageMult: 1.10, areaMult: 1.15 }, poiseMult: 1.1, tint: { main: '#2C2A33', glow: '#FF8A3D' }, decal: 'helm' },
+    { id: 'glaukopis_spear', name: 'Spear of the Grey-Eyed', runner: 'athena', button: 'attack', rarity: 'epic',
+      mods: { damageMult: 1.08, pierceAdd: 1 }, poiseMult: 1.3, tint: { main: '#C9A24A', glow: '#FFFFFF' }, decal: 'owl' },
+    { id: 'enyalios_blade', name: 'Blade of Enyalios', runner: 'ares', button: 'attack', rarity: 'epic',
+      mods: { damageMult: 1.10 }, poiseMult: 1.3, finisherExtra: { shockR: 70, shockDmg: 0.4 }, tint: { main: '#9E2A2A', glow: '#FFB08A' }, decal: 'bull_head' },
+    { id: 'pythian_bow', name: 'Pythian Bow', runner: 'apollo', button: 'attack', rarity: 'epic',
+      mods: { damageMult: 1.08, countAdd: 1 }, onHit: { burn: { dps: 4, sec: 2 } }, tint: { main: '#F2C14E', glow: '#FFF4D6' }, decal: 'star' },
+    { id: 'kerykeion', name: 'Kerykeion, the Herald\u2019s Staff', runner: 'hermes', button: 'attack', rarity: 'epic',
+      mods: { cooldownMult: 0.88, speedMult: 1.3 }, tint: { main: '#F08A2E', glow: '#FFF4D6' }, decal: 'wing' },
+    { id: 'head_of_medusa', name: 'Head of Medusa', runner: 'perseus', button: 'special', rarity: 'epic',
+      mods: { areaMult: 1.2, damageMult: 1.10 }, onHit: { petrify: { sec: 1, chance: 0.25 } }, poiseMult: 1.2, tint: { main: '#8DBF7A', glow: '#F2E25A' }, decal: 'gorgon' },
+    { id: 'ortygia_quiver', name: 'Quiver of Ortygia', runner: 'artemis', button: 'attack', rarity: 'rare',
+      mods: { pierceAdd: 1, critAdd: 0.05 }, tint: { main: '#C9D6E8', glow: '#FFFFFF' }, decal: 'moon' },
+    { id: 'spear_of_peleus', name: 'Spear of Peleus', runner: 'achilles', button: 'attack', rarity: 'rare',
+      mods: { damageMult: 1.12, critAdd: 0.05 }, poiseMult: 1.1, tint: { main: '#C79B3B', glow: '#FFF4D6' }, decal: 'star' },
+    { id: 'gorgon_blood', name: 'Gorgon\u2019s Blood', runner: 'medusa', button: 'attack', rarity: 'rare',
+      mods: { damageMult: 1.05 }, onHit: { poison: { dps: 3, sec: 3 } }, tint: { main: '#3E8C4A', glow: '#C9F27A' }, decal: 'serpent_coil' },
   ];
+  // GODS §2: the allowed onHit kinds of a relic
+  const VARIANT_ON_HIT_KINDS = ['burn', 'poison', 'slow', 'petrify'];
   const VARIANT_MOD_KEYS = ['damageMult', 'cooldownMult', 'speedMult', 'areaMult', 'countAdd', 'pierceAdd', 'critAdd'];
   const VARIANTS = {};
   for (const v of VARIANT_DEFS) {
@@ -2339,15 +2926,15 @@ window.G = window.G || {};
     pools: {
       common: [{ kind: 'mixed', share: 1, items: BLESSING_ORDER.map(b => 'c:' + b).concat(['p:pouch', 'p:fleece']) }],
       rare: [
-        { kind: 'runner', share: 0.4, items: ['r:alkaios', 'r:deianira', 'r:atalanta', 'r:circe', 'r:orpheus'] },
+        { kind: 'runner', share: 0.4, items: ['r:alkaios', 'r:deianira', 'r:atalanta', 'r:circe', 'r:orpheus', 'r:hermes', 'r:artemis', 'r:perseus', 'r:medusa'] },
         { kind: 'variant', share: 0.6, items: VARIANT_DEFS.filter(v => v.rarity === 'rare').map(v => 'w:' + v.id) },
       ],
       epic: [
-        { kind: 'runner', share: 0.4, items: ['r:pandora', 'r:ariadne', 'r:penthesilea'] },
+        { kind: 'runner', share: 0.4, items: ['r:pandora', 'r:ariadne', 'r:penthesilea', 'r:hades', 'r:athena', 'r:ares', 'r:apollo', 'r:achilles'] },
         { kind: 'variant', share: 0.6, items: VARIANT_DEFS.filter(v => v.rarity === 'epic').map(v => 'w:' + v.id) },
       ],
       legendary: [
-        { kind: 'runner', share: 0.5, items: ['r:medea'] },
+        { kind: 'runner', share: 0.5, items: ['r:medea', 'r:zeus', 'r:poseidon'] },
         { kind: 'variant', share: 0.5, items: VARIANT_DEFS.filter(v => v.rarity === 'legendary').map(v => 'w:' + v.id) },
       ],
     },
@@ -2355,7 +2942,7 @@ window.G = window.G || {};
     // the Legendary chance is the base until softFrom, then rises linearly to exactly 1 at `hard` (legendaryChance(n); the step
     // is derived, never stored). A ×10 always holds a Rare-or-better. The free first weave does not count toward pity.
     pity: { epic: 10, epicLegShare: 0.15, softFrom: 41, hard: 60 },
-    firstPull: { rarity: 'rare', kind: 'runner', items: ['r:deianira', 'r:atalanta', 'r:circe', 'r:orpheus'] },
+    firstPull: { rarity: 'rare', kind: 'runner', items: ['r:deianira', 'r:atalanta', 'r:circe', 'r:orpheus', 'r:hermes', 'r:artemis', 'r:perseus', 'r:medusa'] },
     // duplicates (§4.3): runners → hero stars (copies − 1, cap 5), relics → refine (copies − 1, cap R4), charms → charges (cap 3);
     // a copy beyond the cap becomes Fleece (by the item's rarity; charms chargeFleece each) and the count stays at the cap
     dupes: { starCap: 5, refineCap: 4, chargeCap: 3, chargeFleece: 2, fleece: { rare: 5, epic: 15, legendary: 50 }, starHp: 0.03, starDmg: 0.03, refineDmg: 0.04 },
@@ -2364,9 +2951,14 @@ window.G = window.G || {};
     titleDotThreads: 10,                                  // the title's gold dot: free weave unused, or ≥ 10 threads
     historyMax: 30, pityEpicMax: 9, pityLegMax: 59,
     backupKey: 'myth_chase_gacha_backup',                 // §4.9: the local backup (a new key; the save keys are untouched)
-    decals: ['oak_leaf', 'wing', 'serpent_coil', 'star', 'flame', 'moon', 'bull_head', 'lyre_string', 'jar_spout'],
+    decals: ['oak_leaf', 'wing', 'serpent_coil', 'star', 'flame', 'moon', 'bull_head', 'lyre_string', 'jar_spout', 'bolt', 'wave', 'helm', 'owl', 'gorgon'],
     variants: VARIANTS, variantOrder: VARIANT_ORDER, charms: CHARMS,
-    collection: { runners: RUNNER_ORDER.slice(), relics: VARIANT_ORDER.slice(), offerings: BLESSING_ORDER.slice(), total: RUNNER_ORDER.length + VARIANT_ORDER.length + BLESSING_ORDER.length },
+    collection: { runners: RUNNER_ORDER.slice(), relics: VARIANT_ORDER.slice(), offerings: BLESSING_ORDER.slice(), total: RUNNER_ORDER.length + VARIANT_ORDER.length + BLESSING_ORDER.length,
+      // GODS §6: the collection's two runner sections (road heroes, then the Olympians and heroes, legendary first)
+      sections: [
+        { id: 'road', title: 'Heroes of the Road', runners: RELAY_ORDER.slice() },
+        { id: 'olympians', title: 'Olympians and Heroes', runners: ['zeus', 'poseidon', 'hades', 'athena', 'ares', 'apollo', 'achilles', 'hermes', 'artemis', 'perseus', 'medusa'] },
+      ] },
     // §4.5 wording. Never: buy, purchase, price, cost, store, shop, pay, sale, deal, spin (D2/D7 grep every Loom string).
     text: {
       loom: 'Loom', collection: 'Collection', weave: 'Weave', weaveTen: 'Weave \u00d710', free: 'FREE', oneThread: '1 thread', tenThreads: '10 threads',
@@ -2375,6 +2967,12 @@ window.G = window.G || {};
       standard: 'Standard', none: 'None', run: 'RUN!', back: 'Back', threadsEarned: '+{n} Fate Threads', collected: 'Collected {n} / {total}',
       styles: { melee: 'Melee', mid: 'Mid', ranged: 'Ranged' }, tabs: { runners: 'Runners', relics: 'Relics', offerings: 'Offerings' },
       pity: 'Epic or better within {n} weaves \u00b7 Legendary within {m}',
+      // GODS §3.1 / §6: shown once on the Loom after this update (gacha.seenPoolNews); section headings; sky gallery / oath texts
+      poolNews: 'New at the Loom: Zeus, Poseidon and nine more heroes, and eleven new relics. Each item\u2019s odds are on the odds page.',
+      sectionRoad: 'Heroes of the Road ({n})', sectionOlympians: 'Olympians and Heroes ({n})',
+      relicGroupEmpty: '{name} \u00b7 0 / {n} relics', collectedOf: '{n} / {total}',
+      weaveThem: 'Weave them at the Loom', lockedHead: 'Weave at the Loom',
+      oathHint: 'Free heroes from the thrall, or weave them at the Loom, to swear their Oaths.',
     },
   };
   // the item catalogue: every pool item id -> {id, kind, ref, rarity, name}
@@ -2797,11 +3395,13 @@ window.G = window.G || {};
     'perfect_dodge', 'poise_break', 'opening', 'boss_swing', 'boss_strike_hit', 'interrupt', 'final_blow', 'footstep', 'armor_clank', 'clash_cue'];
   const GACHA_SOUNDS = ['loom_spin', 'thread_drop', 'urn_shake', 'urn_burst', 'reveal_common', 'reveal_rare', 'reveal_epic', 'reveal_legendary',
     'dupe_convert', 'ui_pull'];
+  /* GODS §4.7: the heart runner's sounds (heart_fly already exists and is reused) */
+  const HEART_RUNNER_SOUNDS = ['fox_appear', 'fox_yip', 'fox_escape', 'heart_regain'];
   const SOUNDS = (function buildSounds() {
-    const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS, RESTYLE_SOUNDS, DUEL_SOUNDS, GACHA_SOUNDS);
+    const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS, RESTYLE_SOUNDS, DUEL_SOUNDS, GACHA_SOUNDS, HEART_RUNNER_SOUNDS);
     for (const id of WEAPON_ORDER) s.push('fire_' + id);
     for (const id of RUNNER_ORDER) s.push('ability_' + id);
-    for (const id of RUNNER_ORDER) if (id !== FIRST_RUNNER) s.push('betray_' + id);
+    for (const id of RUNNER_ORDER) if (id !== FIRST_RUNNER && RUNNERS[id].betrayMove) s.push('betray_' + id);   // GODS §1.1: none for gacha-only
     for (const e of ENEMY_DEFS) s.push('atk_' + e.id);
     s.push('atk_siren_song');
     for (const bid of BOSS_ORDER) for (const aid in BOSSES[bid].attacks) {
@@ -3010,6 +3610,7 @@ window.G = window.G || {};
         firsts: { freed: [], legs: [] },                        // one-off thread grants already paid: union
         history: [],                                            // last 30 {id, at, item, rarity}, joined by id
         migratedAt: 0,                                          // max on merge
+        seenPoolNews: false,                                    // GODS §3.4: the Loom's pool-news line shown once (OR)
       },
       loadout: { runner: FIRST_RUNNER, variants: {}, charm: null, at: 0 },
       seenDuelTip: false,                                       // OR
@@ -3088,6 +3689,23 @@ window.G = window.G || {};
     const r = RUNNERS[runnerId];
     return r && r.slots ? r.slots[slot] || null : null;
   }
+  /** GODS §1.2: the slot letter a weapon occupies in a given runner's kit (a shared passive sits in that runner's C or D, which can
+   *  differ from its owner's slot); falls back to slotOf(weaponId). Core should key a runner's weapons by this, not by def.slot. */
+  function slotFor(runnerId, weaponId) {
+    const r = RUNNERS[runnerId];
+    let id = weaponId;
+    if (EVOLUTIONS[id]) id = EVOLUTIONS[id].base;
+    if (r && r.slots) for (const sl of SLOTS.order) if (r.slots[sl] === id) return sl;
+    return slotOf(weaponId);
+  }
+  /** GODS §1.1: true for the 11 runners only the Loom gives (start runners only; never bosses, never in the thrall). */
+  function isGachaOnly(runnerId) { return !!(RUNNERS[runnerId] && RUNNERS[runnerId].gachaOnly); }
+  /** GODS §1.2: may this runner hold this weapon (its own, or a passive shared with it)? */
+  function canHoldWeapon(runnerId, weaponId) {
+    const w = WEAPONS[weaponId] || (EVOLUTIONS[weaponId] && WEAPONS[EVOLUTIONS[weaponId].base]);
+    return !!w && (w.owner === runnerId || (w.sharedWith || []).indexOf(runnerId) >= 0);
+  }
+
   /** Distance in metres at which a leg's road starts (boss fights excluded; for UI estimates only). */
   function roadStart(leg, firstRunEver) {
     const n = Math.max(1, Math.floor(num(leg, 1)));
@@ -3104,16 +3722,16 @@ window.G = window.G || {};
     TITLE, SUBTITLE, TAGLINE,
     PIERCE_ALL,
     VIEW, CHARIOT, CAMERA, CARTOON, HEARTS, SLOTS, ARCHETYPES, AREA_BOSS_MULT, TARGETING, STATUS, RUNNER_RULES,
-    RUNNERS, RUNNER_ORDER, FIRST_RUNNER, FIRST_BOSS_RUNNER, TRAITS, ABILITIES, BETRAY_MOVES, HEAD_KEYS,
+    RUNNERS, RUNNER_ORDER, RELAY_ORDER, GACHA_RUNNERS, FIRST_RUNNER, FIRST_BOSS_RUNNER, TRAITS, TRAIT_FX_KEYS, ABILITIES, BETRAY_MOVES, HEAD_KEYS,
     WEAPONS, WEAPON_ORDER, EVOLUTIONS, BORROWED_GIFT,
     BLESSINGS, BLESSING_ORDER, RARITY, LEVELUP, XP,
-    ENEMIES, GRAVE_TOUCHED, CAPS, SPAWN, HAZARD_KILLERS,
+    ENEMIES, GRAVE_TOUCHED, CAPS, SPAWN, HAZARD_KILLERS, HEART_RUNNER,
     MOUNTS, BOSSES, BOSS_ORDER, BOSS_HP, BOSS_RULES, STARS, BOSS_BAG, FIRST_RUN,
     ROAD, BIOMES, BIOME_IDS, OVERLAYS, EVENTS, EVENT_ORDER, EVENT_RULES,
     HANDOFF, SHADES,
     UPGRADES, TEMPLE_ORDER, OATH_ORDER, OATH, OATH_LEVELS,
     STORY, OFFLINE, AUTOPILOT, CONTROLS,
-    DUEL, STAREDOWN, GACHA, VARIANTS: GACHA.variants, CHARMS: GACHA.charms,
+    DUEL, STAREDOWN, GACHA, VARIANTS: GACHA.variants, CHARMS: GACHA.charms, VARIANT_ON_HIT_KINDS,
     AUDIO, MUSIC, SOUNDS,
     FONTS, PALETTE, UI, TELEGRAPH, SCREENS, SETTINGS_DEFAULTS, SETTINGS_OPTIONS, JUICE, PERF, SAVE,
     // helpers (pure)
@@ -3125,7 +3743,7 @@ window.G = window.G || {};
     bossDrawScale, bossRadius, bossHoldX, drakonAirX, twinSweepSecondTelegraph, bossPhaseAt, bossAttack, bossBagWeight, bossTitle,
     milestoneCoins, xpToNext, xpForLevel, rarityOdds, rollRarity,
     costOf, rowCost, laurelsUnlocked, canBuyUpgrade, upgradeEffect, upgradeEffectText, oathCost, oathEffects, runConfigStats,
-    blessingEffect, weaponStats, slotOf, weaponInSlot,
+    blessingEffect, weaponStats, slotOf, weaponInSlot, slotFor, isGachaOnly, canHoldWeapon,
     momentum, chainBounty, shadeMult, stackDamageMult, stackCooldownMult, vulnerabilityMult, abilityDamageMult, effectiveCooldown,
     recentOPM, offlineRate, offlineCapMinutes, offlineCap, offlineCredit,
     runBpm, biomeForLeg, biomeCycle, overlayForLeg, takeCoins, pouchCoins,
