@@ -5719,17 +5719,17 @@ window.G = window.G || {};
     const F = '"Trebuchet MS", "Arial Rounded MT Bold", system-ui, sans-serif', two = n >= 2 && (hp > 0 || dm > 0);
     const t1 = 'BOSS ' + n, t2 = [hp > 0 ? '+' + hp + '% HP' : '', dm > 0 ? '+' + dm + '% DMG' : ''].filter(Boolean).join('  ');
     if (o.final) {   // PLAYTEST3 C3.5: FINAL BOSS over ONE CHANCE in gold, both framed by spear points
-      const f1 = 'FINAL BOSS', f2 = 'ONE CHANCE';
+      const f1 = 'FINAL BOSS', f2 = 'ONE CHANCE', fid = o.bossId || o.id, LK = o.look && o.look.panel ? o.look : fid && fid !== 'ares' && G.DATA && G.DATA.finalLook ? G.DATA.finalLook(fid) : null;   // WORLDS C: each world's own colours
       ctx.save(); ctx.font = '900 19px ' + F; const w1 = ctx.measureText(f1).width, W = w1 + 44, H = 52;
       ctx.translate(x, y); ctx.scale(k, k); ctx.translate(o.align === 'left' ? 0 : o.align === 'right' ? -W : -W / 2, 0);
       ctx.textBaseline = 'middle'; ctx.textAlign = 'center'; ctx.lineJoin = 'round';
       const box = () => { ctx.beginPath(); pP(ctx, [0, 14, 9, 0, W - 9, 0, W, 14, W, H - 14, W - 9, H, 9, H, 0, H - 14]); };
-      box(); ctx.fillStyle = '#2A0C12'; ctx.fill();
-      ctx.save(); box(); ctx.clip(); ctx.fillStyle = '#C3152A'; ctx.fillRect(0, 0, W, 29); ctx.fillStyle = 'rgba(255,255,255,0.2)'; ctx.fillRect(0, 0, W, 4); ctx.restore();
+      box(); ctx.fillStyle = LK ? hexShade(LK.panel, -0.5) : '#2A0C12'; ctx.fill();
+      ctx.save(); box(); ctx.clip(); ctx.fillStyle = LK ? (LK.ray === '#FFC83D' ? '#B8800E' : LK.ray) : '#C3152A'; ctx.fillRect(0, 0, W, 29); ctx.fillStyle = 'rgba(255,255,255,0.2)'; ctx.fillRect(0, 0, W, 4); ctx.restore();
       box(); ctx.strokeStyle = INK; ctx.lineWidth = 5; ctx.stroke(); ctx.strokeStyle = '#FFC83D'; ctx.lineWidth = 2.2; ctx.stroke();
       ctx.strokeStyle = INK; ctx.lineWidth = 4.2; ctx.strokeText(f1, W / 2, 16); ctx.fillStyle = '#FFFFFF'; ctx.fillText(f1, W / 2, 16);
       ctx.font = '900 14px ' + F; ctx.lineWidth = 3.4; ctx.strokeText(f2, W / 2, 40); ctx.fillStyle = '#FFC83D'; ctx.fillText(f2, W / 2, 40);
-      for (const sd of [-1, 1]) { ctx.save(); ctx.translate(W / 2 + sd * (W / 2 - 15), 40); ctx.beginPath(); pP(ctx, [-sd * 7, -4.4, sd * 6, 0, -sd * 7, 4.4]); ctx.strokeStyle = INK; ctx.lineWidth = 2.4; ctx.stroke(); ctx.fillStyle = '#FF5A2E'; ctx.fill(); ctx.restore(); }
+      for (const sd of [-1, 1]) { ctx.save(); ctx.translate(W / 2 + sd * (W / 2 - 15), 40); ctx.beginPath(); pP(ctx, [-sd * 7, -4.4, sd * 6, 0, -sd * 7, 4.4]); ctx.strokeStyle = INK; ctx.lineWidth = 2.4; ctx.stroke(); ctx.fillStyle = LK ? LK.tag : '#FF5A2E'; ctx.fill(); ctx.restore(); }
       ctx.restore();
       return { w: W * k, h: H * k };
     }
@@ -5901,9 +5901,175 @@ window.G = window.G || {};
       for (let i = 0; i < 7; i++) { const b = i * TAU / 7, g = gp(70 + Math.cos(b) * 95 * e, Math.sin(b) * 95 * e), up = 60 * Math.sin(Math.min(1, u * 1.5) * PI) * (0.5 + 0.6 * rnd(9, i)); if (i & 1) { ctx.save(); ctx.translate(g[0], g[1] - up); ctx.rotate(i + u * 5); ctx.beginPath(); pP(ctx, [-7, -4, 3, -7, 8, 1, 1, 7, -6, 5]); ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.stroke(); ctx.fillStyle = '#7A6660'; ctx.fill(); ctx.restore(); } else p3Puff(ctx, g[0], g[1] - 5, 19 * g[2] * (1 - u * 0.3), 1, i); }
     } else if (att === 'war_shout' || att === 'war_cry' || att === 'plant_spear') {
       for (let i = 0; i < 3; i++) { const v = clamp01(u * 1.5 - i * 0.22); if (v <= 0 || v >= 1) continue; const R = 30 + 150 * eOut(v); inkedRing(ctx, 0, -84, R, R * 0.62, 9 * (1 - v) + 2, i === 1 ? '#FFD98A' : P3.RED, (1 - v) * 1.1 > 1 ? 1 : (1 - v) * 1.1); }
+    } else worldStrike(ctx, att, u, e, s);
+    ctx.restore();
+  }
+
+  // ---- WORLDS C.1-C.3: the blows of Hades, Poseidon and Zeus. Low blows keep the blue of their warnings.
+  // a jagged bolt between two points: gold edge, ink, white core. n = zigzags, w = width, sd = shape
+  function w4Bolt(ctx, x0, y0, x1, y1, w, sd, col) {
+    const n = 5, dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L;
+    ctx.beginPath(); ctx.moveTo(x0, y0);
+    for (let i = 1; i < n; i++) { const q = i / n, o = ((i + sd) & 1 ? 1 : -1) * L * 0.055 * (0.4 + 1.1 * rnd(sd * 7 + 1, i)); ctx.lineTo(x0 + dx * q + nx * o, y0 + dy * q + ny * o); }
+    ctx.lineTo(x1, y1); const j = ctx.lineJoin; ctx.lineJoin = 'miter';
+    for (const q of [[INK, w + 5], [col || P3.GOLD, w], ['#FFFFFF', w * 0.42]]) { ctx.strokeStyle = q[0]; ctx.lineWidth = q[1]; ctx.stroke(); }
+    ctx.lineJoin = j;
+  }
+  // a shade: hood, trailing tail, two dark eyes and a wailing mouth. (x, y) = the middle of its head
+  function w4Soul(ctx, x, y, r, j, col) {
+    const w = Math.sin(NOW * 7 + j * 2.1) * r * 0.3;
+    ctx.beginPath(); ctx.moveTo(x - r, y + r * 0.2); ctx.quadraticCurveTo(x - r, y - r * 1.15, x, y - r * 1.15); ctx.quadraticCurveTo(x + r, y - r * 1.15, x + r, y + r * 0.2);
+    ctx.quadraticCurveTo(x + r * 0.9, y + r * 1.3, x + r * 0.6 + w, y + r * 2.5); ctx.lineTo(x + r * 0.2 + w * 0.6, y + r * 1.7); ctx.lineTo(x - r * 0.15 + w, y + r * 2.8); ctx.lineTo(x - r * 0.45, y + r * 1.6); ctx.lineTo(x - r * 0.9 + w * 0.5, y + r * 2.1); ctx.closePath();
+    ctx.strokeStyle = INK; ctx.lineWidth = Math.max(2, r * 0.3); ctx.stroke(); ctx.fillStyle = col || '#A98AF0'; ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.beginPath(); pE(ctx, x - r * 0.4, y - r * 0.62, r * 0.3, r * 0.2, -0.5); ctx.fill();
+    ctx.fillStyle = '#1E1040'; ctx.beginPath(); pE(ctx, x - r * 0.4, y - r * 0.1, r * 0.2, r * 0.32, 0.2); pE(ctx, x + r * 0.4, y - r * 0.1, r * 0.2, r * 0.32, -0.2); pE(ctx, x, y + r * 0.62, r * 0.22, r * 0.38, 0); ctx.fill();
+  }
+  // a column of water, r wide at its foot, h high, foam on top
+  function w4Spout(ctx, x, y, r, h, sd) {
+    if (h < 2) return; const wb = Math.sin(NOW * 20 + sd) * r * 0.08;
+    ctx.beginPath(); ctx.moveTo(x - r, y); ctx.quadraticCurveTo(x - r * 0.42 + wb, y - h * 0.3, x - r * 0.62, y - h); ctx.lineTo(x + r * 0.62, y - h); ctx.quadraticCurveTo(x + r * 0.42 + wb, y - h * 0.3, x + r, y); ctx.quadraticCurveTo(x, y + r * 0.42, x - r, y); ctx.closePath();
+    ctx.strokeStyle = INK; ctx.lineWidth = 4.4; ctx.stroke(); ctx.fillStyle = '#2F9AC8'; ctx.fill();
+    ctx.fillStyle = '#9FEBF6'; ctx.beginPath(); ctx.moveTo(x - r * 0.62, y - 2); ctx.quadraticCurveTo(x - r * 0.2 + wb, y - h * 0.35, x - r * 0.34, y - h); ctx.lineTo(x - r * 0.02, y - h); ctx.quadraticCurveTo(x + r * 0.02 + wb, y - h * 0.35, x - r * 0.22, y); ctx.closePath(); ctx.fill();
+    for (let p = 0; p < 2; p++) { ctx.fillStyle = p ? '#FFFFFF' : INK; ctx.beginPath(); for (let i = 0; i < 5; i++) pC(ctx, x + (i - 2) * r * 0.36, y - h - (i === 2 ? r * 0.3 : i & 1 ? r * 0.16 : 0) + Math.sin(NOW * 18 + i * 2) * 2, r * 0.32 + (p ? 0 : 2.4)); for (let i = 0; i < 4; i++) pC(ctx, x + (i - 1.5) * r * 0.62, y + r * 0.08, r * 0.24 + (p ? 0 : 2.2)); ctx.fill(); }
+  }
+  function w4Drops(ctx, x, y, n, u, R, H, cols, sd) {
+    ctx.strokeStyle = INK; ctx.lineWidth = 1.6;
+    for (let i = 0; i < n; i++) { const b = i / (n - 1) * 2 - 1, r = 4.6 * (1 - u * 0.6) * (0.7 + 0.6 * rnd(sd, i)); if (r < 0.5) continue; ctx.beginPath(); pC(ctx, x + b * R * eOut(u), y - Math.sin(Math.min(1, u * 1.15) * PI) * H * (0.5 + 0.6 * rnd(sd + 1, i)), r); ctx.stroke(); ctx.fillStyle = cols[i % cols.length]; ctx.fill(); }
+  }
+  function w4Arc(ctx, R, cols, e, u, sparkCol, spread) {   // a low reap from his left to his right, a hand above the road
+    const S = spread || 1.75, b1 = -S + 2 * S * eOut(clamp01(u * 2)), b0 = Math.max(-S, b1 - 2.7 * (1 - clamp01(u * 1.3 - 0.3)));
+    if (b1 > b0) for (const q of cols) { ctx.beginPath(); for (let i = 0; i <= 20; i++) { const b = lerp(b0, b1, i / 20), g = gp(Math.cos(b) * (R + q[2]), Math.sin(b) * (R + q[2])); ctx.lineTo(g[0], g[1] - 7); } ctx.strokeStyle = q[0]; ctx.lineWidth = q[1]; ctx.stroke(); }
+    const g = gp(Math.cos(b1) * R, Math.sin(b1) * R); p3Spark(ctx, g[0], g[1] - 7, 15, sparkCol); return b1;
+  }
+  function w4Cracks(ctx, e, u, glow, slab, sd) {
+    const o = gp(70, 0);
+    for (let i = 0; i < 9; i++) { const b = i * TAU / 9 + 0.2, L = (74 + 60 * rnd(sd, i)) * e, c = Math.cos(b), n = Math.sin(b), m = gp(70 + c * L * 0.55, n * L * 0.55 + (i & 1 ? 9 : -9)), g = gp(70 + c * L, n * L), w = 5 * m[2]; ctx.beginPath(); ctx.moveTo(o[0] - n * w, o[1] - w * 0.4); ctx.lineTo(m[0] + w * 0.7, m[1]); ctx.lineTo(g[0], g[1]); ctx.lineTo(m[0] - w * 0.7, m[1] + w * 0.5); ctx.lineTo(o[0] + n * w, o[1] + w * 0.4); ctx.closePath(); ctx.fillStyle = INK; ctx.fill(); ctx.strokeStyle = glow; ctx.lineWidth = 1.6; ctx.stroke(); }
+    if (slab) for (let i = 1; i < 7; i += 2) { const b = i * TAU / 7, g = gp(70 + Math.cos(b) * 95 * e, Math.sin(b) * 95 * e), up = 60 * Math.sin(Math.min(1, u * 1.5) * PI) * (0.5 + 0.6 * rnd(9, i)); ctx.save(); ctx.translate(g[0], g[1] - up); ctx.rotate(i + u * 5); ctx.beginPath(); pP(ctx, [-7, -4, 3, -7, 8, 1, 1, 7, -6, 5]); ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.stroke(); ctx.fillStyle = slab; ctx.fill(); ctx.restore(); }
+  }
+  function w4Rings(ctx, u, cols, y, R1, R0) { for (let i = 0; i < 3; i++) { const v = clamp01(u * 1.5 - i * 0.22); if (v <= 0 || v >= 1) continue; const R = (R0 || 30) + (R1 || 150) * eOut(v); inkedRing(ctx, 0, y, R, R * 0.62, 9 * (1 - v) + 2, cols[i % cols.length], Math.min(1, (1 - v) * 1.1)); } }
+  function w4Flame(ctx, x, y, w, h, cols, j) {
+    if (h < 4) return;
+    for (let p = 0; p < 3; p++) { const k = [1, 0.7, 0.38][p], lean = Math.sin(NOW * 9 + j * 1.7) * w * 0.3; ctx.beginPath(); ctx.moveTo(x - w * k * 0.5, y); ctx.quadraticCurveTo(x - w * k * 0.6, y - h * k * 0.5, x + lean * k, y - h * k); ctx.quadraticCurveTo(x + w * k * 0.62, y - h * k * 0.42, x + w * k * 0.5, y); ctx.closePath(); if (!p) { ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.stroke(); } ctx.fillStyle = cols[p]; ctx.fill(); }
+  }
+  const SOULF = ['#1FA878', '#5CF2A0', '#EFFFF0'];
+  function worldStrike(ctx, att, u, e, s) {
+    const still = !!s.reduced;
+    if (att === 'fork_lunge' || att === 'tide_lunge') {
+      const sea = att === 'tide_lunge', D = 300 * e, p = gp(D, 0), w = (sea ? 16 : 6.5) * Math.min(1.9, p[2]), tail = gp(D * Math.max(0, u * 1.8 - 0.5), 0), y0 = lerp(-58, 0, clamp01(u * 2)), ty = Math.max(y0, tail[1] - 20), C = sea ? ['#1C86C8', '#8CF5E4'] : ['#7B3FF2', '#C9B4FF'];
+      for (const ln of sea ? [0] : [-1, 1]) { const ox = ln * 11 * p[2], tx = ln * 5; for (const q of [[INK, 1.3, 7], [C[0], 1, 0], [C[1], 0.55, -3], ['#FFFFFF', 0.24, -6]]) { ctx.fillStyle = q[0]; ctx.beginPath(); ctx.moveTo(tx - 3 * q[1], ty); ctx.lineTo(ox - w * q[1], p[1] - 22 * p[2]); ctx.lineTo(ox, p[1] + 16 * p[2] + q[2]); ctx.lineTo(ox + w * q[1], p[1] - 22 * p[2]); ctx.lineTo(tx + 3 * q[1], ty); ctx.closePath(); ctx.fill(); } }
+      if (sea) w4Drops(ctx, p[0], p[1], 9, u, 58 * p[2], 60, ['#FFFFFF', '#8CF5E4'], 3);
+      else for (const sd of [-1, 1]) for (let i = 0; i < 2; i++) { const b = gp(D * (0.45 + 0.3 * i), sd * (30 + i * 8)); p3Spark(ctx, b[0], b[1] - 10, 8 * (1 - u * 0.5), '#7CFFE0'); }
+    } else if (att === 'bolt_lance') {
+      const D = 250 * eOut(clamp01(u * 5)), p = gp(D, 0), j = still ? 0 : Math.floor(u * 12);
+      w4Bolt(ctx, -8, -64, p[0], p[1], 12 * Math.min(1.6, p[2]) * (1 - u * 0.5), 31 + j);
+      if (u > 0.08) { const q = clamp01((u - 0.08) * 1.6); burstStar(ctx, p[0], p[1], 9, 11 * p[2], 27 * p[2] * eOut(q), j, 1); ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.stroke(); ctx.fillStyle = '#FFE36B'; ctx.fill(); burstStar(ctx, p[0], p[1], 7, 5 * p[2], 14 * p[2] * eOut(q), j + 1, 1); ctx.fillStyle = '#FFFFFF'; ctx.fill(); }
+    } else if (att === 'fork_reap') {
+      const b = w4Arc(ctx, 205, [[INK, 23, 0], [lowCol(), 16, 0], ['#FFFFFF', 5, 7]], e, u, '#7CFFE0');
+      for (let i = 1; i < 4; i++) { const g = gp(Math.cos(b - i * 0.42) * 205, Math.sin(b - i * 0.42) * 205); if (b - i * 0.42 > -1.75) w4Flame(ctx, g[0], g[1] - 8, 14 * (1 - u * 0.6), 34 * (1 - u * 0.6), SOULF, i); }
+    } else if (att === 'tide_reap') {
+      const b = w4Arc(ctx, 210, [[INK, 27, 0], [lowCol(), 20, 0], ['#FFFFFF', 7, 9]], e, u, '#FFFFFF');
+      for (let p = 0; p < 2; p++) { ctx.fillStyle = p ? '#FFFFFF' : INK; ctx.beginPath(); for (let i = 0; i < 8; i++) { const c = b - i * 0.2; if (c < -1.75) break; const g = gp(Math.cos(c) * 218, Math.sin(c) * 218); pC(ctx, g[0], g[1] - 12 - (i % 3) * 3, (8 - i * 0.6) * (1 - u * 0.4) + (p ? 0 : 2.2)); } ctx.fill(); }
+    } else if (att === 'sky_sweep') {
+      const b = w4Arc(ctx, 215, [[INK, 21, 0], [lowCol(), 14, 0], ['#FFFFFF', 5, 5]], e, u, '#FFE36B', 1.85), j = still ? 0 : Math.floor(u * 14);
+      for (let i = 0; i < 4; i++) { const c = b - 0.24 - i * 0.44; if (c < -1.85) break; const g = gp(Math.cos(c) * 200, Math.sin(c) * 200), h = gp(Math.cos(c - 0.16) * 246, Math.sin(c - 0.16) * 246); w4Bolt(ctx, g[0], g[1] - 26, h[0], h[1] - 2, 3.4, i + j * 5); }
+    } else if (att === 'cerberus_bites') {
+      const g = gp(18, -34); for (const sd of [-1, 0, 1]) p3Puff(ctx, g[0] + sd * 24, g[1], 14 * (1 - u * 0.4), 1 - u, sd + 1);
+    } else if (att === 'soul_tide' || att === 'breaker' || att === 'ground_current' || att === 'flood_road') {
+      const sea = att === 'breaker' || att === 'flood_road', C = sea ? ['#FFFFFF', '#8CF5E4', '#2F9AC8'] : att === 'soul_tide' ? ['#C9B4FF', '#8A5AE0', '#5CF2D6'] : ['#FFFFFF', '#FFE36B', '#BFEFFF'];
+      for (let i = 0; i < 2; i++) { const v = clamp01(u * 1.4 - i * 0.25); if (v <= 0 || v >= 1) continue; const g = gp(60, 0), R = 40 + 120 * eOut(v); inkedRing(ctx, 0, g[1], R, R * 0.34, 8 * (1 - v) + 2, C[i], 1 - v); }
+      if (sea) for (const sd of [-1, 0, 1]) { const g = gp(52, sd * 58); w4Spout(ctx, g[0], g[1], 17, (att === 'breaker' ? 46 : 70) * Math.sin(clamp01(u * 1.15) * PI), sd + 2); }
+      else if (att === 'soul_tide') for (const sd of [-1, 0, 1]) { const g = gp(40, sd * 56); ctx.save(); ctx.globalAlpha *= 1 - u; w4Soul(ctx, g[0], g[1] - 40 - 50 * u, 13, sd + 1); ctx.restore(); }
+      else { w4Cracks(ctx, e, u, '#FFE36B', null, 12); for (const sd of [-1, 1]) { const g = gp(70, sd * 30), h = gp(140 * e + 20, sd * 92); w4Bolt(ctx, g[0], g[1] - 4, h[0], h[1] - 4, 5 * (1 - u * 0.6), (still ? 0 : Math.floor(u * 12) * 3) + sd + 1); } }
+      if (att === 'flood_road') { const D = 420 * eOut(u), a = gp(D, -96), b = gp(D, 96); for (let p = 0; p < 2; p++) { ctx.fillStyle = p ? '#FFFFFF' : INK; ctx.beginPath(); for (let i = 0; i <= 9; i++) pC(ctx, lerp(a[0], b[0], i / 9), a[1] + Math.sin(i * 2 + NOW * 8) * 3, 9 * a[2] * 0.7 + (p ? 0 : 2.4)); ctx.fill(); } }
+    } else if (att === 'grave_quake' || att === 'open_graves') {
+      w4Cracks(ctx, e, u, '#5CF2A0', '#5E5870', 5);
+      const h = Math.sin(clamp01(u * 1.2) * PI);
+      if (att === 'grave_quake') for (let i = 0; i < 5; i++) { const b = i * TAU / 5 + 0.5, g = gp(70 + Math.cos(b) * 62, Math.sin(b) * 74); w4Flame(ctx, g[0], g[1], 20, 52 * h, SOULF, i); }
+      else for (const sd of [-1, 1]) for (let i = 5; i >= 0; i--) { const d = -150 + i * 72, v = clamp01(u * 2.6 - Math.abs(i - 2) * 0.16), g = gp(d, sd * 112); w4Flame(ctx, g[0], g[1], 24 * g[2], 74 * g[2] * Math.sin(v * PI * 0.8), SOULF, i + sd); }
+    } else if (att === 'earth_shaker') {
+      w4Cracks(ctx, e, u, '#8CF5E4', '#6A7A80', 8); const h = Math.sin(clamp01(u * 1.2) * PI);
+      for (let i = 0; i < 5; i++) { const b = i * TAU / 5 + 0.3, g = gp(70 + Math.cos(b) * 64, Math.sin(b) * 78); w4Spout(ctx, g[0], g[1], 11, 58 * h * (0.7 + 0.4 * rnd(4, i)), i); }
+    } else if (att === 'thunderclap') {
+      w4Cracks(ctx, e, u, '#FFE36B', '#8A84A8', 6); const R = 30 + 120 * e, g = gp(70, 0); inkedRing(ctx, 0, g[1] - 6, R, R * 0.4, 9 * (1 - u) + 2, '#FFFFFF', 1 - u * 0.6);
+      const j = still ? 0 : Math.floor(u * 12); for (let i = 0; i < 6; i++) { const b = i * TAU / 6, c = Math.cos(b), n = Math.sin(b); w4Bolt(ctx, n * R * 0.45, g[1] - 10 + c * R * 0.18, n * R * 1.12, g[1] - 8 + c * R * 0.46, 4 * (1 - u * 0.5), i * 3 + j); }
+    } else if (att === 'dead_wail') {
+      w4Rings(ctx, u, ['#8A5AE0', '#7CFFE0'], -84);
+      for (let i = 0; i < 6; i++) { const b = i * TAU / 6 + 0.4, R = 50 + 110 * eOut(u); w4Soul(ctx, Math.cos(b) * R, -74 + Math.sin(b) * R * 0.6, 11 + 4 * rnd(3, i), i, i & 1 ? '#A98AF0' : '#8FE8D8'); }
+    } else if (att === 'deep_call' || att === 'raise_tide') {
+      w4Rings(ctx, u, ['#2F9AC8', '#FFFFFF'], att === 'deep_call' ? -84 : -128, att === 'deep_call' ? 150 : 70, att === 'deep_call' ? 30 : 62);
+      const h = Math.sin(clamp01(u * 1.15) * PI);
+      if (att === 'raise_tide') for (const sd of [-1, 1]) for (let i = 2; i >= 0; i--) { const g = gp(-60 + i * 85, sd * (138 + i * 6)); w4Spout(ctx, g[0], g[1], 24 * g[2], 150 * h * (1 - i * 0.16) * g[2], i + sd); }
+      else w4Drops(ctx, 0, -60, 12, u, 150, 70, ['#FFFFFF', '#8CF5E4', '#2F9AC8'], 5);
+    } else if (att === 'falling_bolts' || att === 'gather_storm' || att === 'storm_lanes' || att === 'call_storm' || att === 'kings_wrath' || att === 'call_eagle') {
+      const j = still ? 0 : Math.floor(u * 10);
+      if (att === 'gather_storm' || att === 'kings_wrath') w4Rings(ctx, u, ['#FFE36B', '#FFFFFF'], -84, att === 'kings_wrath' ? 180 : 150);
+      if (att === 'call_eagle') { w4Rings(ctx, u, ['#FFFFFF', '#FFC83D'], -112, 70, 62); for (let i = 0; i < 6; i++) { const q = clamp01(u * 1.2 - i * 0.05), x = (i - 2.5) * 34 + Math.sin(q * 9 + i) * 10, y = -190 + q * 180; ctx.save(); ctx.translate(x, y); ctx.rotate(Math.sin(q * 9 + i) * 0.7); ctx.beginPath(); ctx.moveTo(0, -9); ctx.quadraticCurveTo(6, 0, 0, 10); ctx.quadraticCurveTo(-6, 0, 0, -9); ctx.strokeStyle = INK; ctx.lineWidth = 2.6; ctx.stroke(); ctx.fillStyle = i & 1 ? '#6A4A2E' : '#F4EFE2'; ctx.fill(); ctx.restore(); } }
+      else if (att === 'gather_storm') for (let i = 0; i < 5; i++) { const b = i * TAU / 5 + 0.3, R = 90 + 80 * eOut(u), x = Math.cos(b) * R, y = -20 + Math.sin(b) * R * 0.34; if (u < 0.75) w4Bolt(ctx, x + 14, y - 190, x, y, 6 * (1 - u), i + j * 5); }
+      else if (att === 'kings_wrath') { for (let i = 0; i < 7; i++) { const b = -PI / 2 + (i - 3) * 0.44, R = 60 + 90 * eOut(clamp01(u * 1.6)); w4Bolt(ctx, Math.cos(b) * 34, -112 + Math.sin(b) * 34, Math.cos(b) * R, -112 + Math.sin(b) * R, 6 * (1 - u * 0.6), i + j * 7); } }
+      else if (u < 0.8) {   // the sky answers the raised bolt; falling_bolts lands at the runner, so here only the bolt in his hand crackles
+        const f = att === 'falling_bolts', hx = f ? -26 : att === 'storm_lanes' ? -92 : -38, hy = f ? 14 : att === 'storm_lanes' ? -180 : -226, w = 1 - u * 0.6;
+        if (f) for (const sd of [-1, 0, 1]) w4Bolt(ctx, hx + sd * 8, hy - 4, hx + sd * 56, hy + 8 - Math.abs(sd) * 26, 4 * w, sd + 2 + j);
+        else { w4Bolt(ctx, hx + 46, hy - 240, hx, hy, 9 * w, 2 + j); if (att === 'call_storm') w4Bolt(ctx, hx - 70, hy - 220, hx, hy, 6 * w, 9 + j); }
+        p3Spark(ctx, hx, hy, 24 * (1 - u), '#FFFFFF');
+      }
+    } else if (att === 'don_helm' || att === 'helm_veil') {
+      w4Rings(ctx, u, ['#4A2E8A', '#7CFFE0'], -118, att === 'don_helm' ? 90 : 34, 52);
+      for (let i = 0; i < 8; i++) { const b = i * TAU / 8 + u, R = (att === 'don_helm' ? 74 : 60) * (1 - u) + 14; ctx.globalAlpha *= 1; ctx.fillStyle = i & 1 ? '#3A2A62' : '#7B5AC8'; ctx.beginPath(); pC(ctx, Math.cos(b) * R, -110 + Math.sin(b) * R * 0.7, 11 * (1 - u * 0.7)); ctx.fill(); }
+    }
+  }
+  // C.1: one lane of a whole-lane wave, standing on the road at (0, 0), s.w wide, seen by the runner it comes at. A strike lies along the
+  // whole lane instead: s.q holds its road rectangle (near-left, far-left, far-right, near-right in local units).
+  function drawLaneWave(ctx, att, u, s) {
+    if (!inited) initFx(); s = s || EMPTY; NOW = clock();
+    const f = G.CAM && G.CAM.frame ? G.CAM.frame() : null, half = num(s.w, 66) / 2 * num(f && f.latMul, 1.15), q = s.q, T = num(s.t, NOW), j = num(s.lane, 0);
+    ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    if (att === 'soul_tide') {
+      ctx.fillStyle = 'rgba(74,46,138,0.55)'; ctx.beginPath(); pE(ctx, 0, 0, half, half * 0.3, 0); ctx.fill();
+      for (let i = 0; i < 5; i++) { const o = [[-0.62, 52, 11], [0.6, 56, 11], [0, 66, 12], [-0.32, 34, 13], [0.34, 32, 13]][i]; w4Soul(ctx, o[0] * half + Math.sin(T * 5 + i) * 3, -o[1] + Math.sin(T * 8 + i * 2) * 4, o[2], i + j, ['#7B5AC8', '#7B5AC8', '#8FE8D8', '#A98AF0', '#B79CF6'][i]); }
+    } else if (att === 'breaker') {   // low: it comes up to the knee, so the jump over it reads
+      const h = 34 + 3 * Math.sin(T * 9 + j);
+      ctx.beginPath(); ctx.moveTo(-half - 1, 5); ctx.lineTo(-half - 1, -h); ctx.lineTo(half + 1, -h); ctx.lineTo(half + 1, 5); ctx.closePath(); ctx.fillStyle = '#176A8C'; ctx.fill();
+      ctx.fillStyle = '#2FB0D8'; ctx.beginPath(); ctx.moveTo(-half - 1, -h); ctx.lineTo(half + 1, -h); ctx.lineTo(half + 1, -h * 0.55); for (let i = 4; i >= 0; i--) ctx.quadraticCurveTo(lerp(-half, half, (i + 0.5) / 5), -h * 0.15 - 4 * Math.sin(T * 8 + i), lerp(-half, half, i / 5) - (i ? 0 : 1), -h * 0.55); ctx.closePath(); ctx.fill();
+      for (let p = 0; p < 2; p++) { ctx.fillStyle = p ? '#FFFFFF' : INK; ctx.beginPath(); for (let i = 0; i < 6; i++) { const x = lerp(-half, half, i / 5); pC(ctx, x, -h - 1 + Math.sin(T * 11 + i * 1.9 + j) * 2.4, 8.6 + (p ? 0 : 2.6)); } ctx.fill(); }
+      ctx.fillStyle = '#FFFFFF'; ctx.beginPath(); for (let i = 0; i < 6; i++) pC(ctx, lerp(-half, half, i / 5), 3 + Math.sin(T * 9 + i) * 1.4, 5.4); ctx.fill();
+      w4Drops(ctx, 0, -h, 4, (T * 1.8 + j * 0.3) % 1, half, 22, ['#FFFFFF', '#8CF5E4'], j + 2);
+    } else {
+      const a = u > 0.5 ? (1 - u) * 2 : 1, st = att === 'storm_lanes', k = s.reduced ? 0 : Math.floor(u * 8), Q = q && q.length === 8 ? q : [-half, 20, -half * 0.5, -60, half * 0.5, -60, half, 20];
+      const at = (g, l) => [lerp(lerp(Q[0], Q[2], g), lerp(Q[6], Q[4], g), l), lerp(Q[1], Q[3], g)]; ctx.globalAlpha *= clamp01(a);
+      ctx.beginPath(); ctx.moveTo(Q[0], Q[1]); ctx.lineTo(Q[2], Q[3]); ctx.lineTo(Q[4], Q[5]); ctx.lineTo(Q[6], Q[7]); ctx.closePath(); ctx.fillStyle = st ? '#FFE36B' : lowCol(); const g0 = ctx.globalAlpha; ctx.globalAlpha = g0 * (st ? 0.6 : 0.75); ctx.fill(); ctx.globalAlpha = g0;
+      if (st) for (let i = 2; i >= 0; i--) { const p = at([0.12, 0.45, 0.74][i], 0.5), z = Math.max(0.22, Math.abs(at([0.12, 0.45, 0.74][i], 1)[0] - at([0.12, 0.45, 0.74][i], 0)[0]) / (2 * half)); w4Bolt(ctx, p[0] + 26 * z, p[1] - 270 * z, p[0], p[1], 11 * z, i * 4 + k + j); burstStar(ctx, p[0], p[1], 8, 10 * z, 26 * z, i, 1); ctx.strokeStyle = INK; ctx.lineWidth = 2.4; ctx.stroke(); ctx.fillStyle = '#FFFFFF'; ctx.fill(); }
+      else for (const l of [0.3, 0.7]) { ctx.beginPath(); for (let i = 0; i <= 9; i++) { const g = Math.pow(i / 9, 1.7), p = at(1 - g, clamp01(l + (i & 1 ? 1 : -1) * (0.08 + 0.2 * rnd(k * 3 + 2, i)))); if (i) ctx.lineTo(p[0], p[1] - 3 * g); else ctx.moveTo(p[0], p[1]); } ctx.lineJoin = 'miter'; for (const c of [[INK, 8], ['#FFE36B', 5], ['#FFFFFF', 2]]) { ctx.strokeStyle = c[0]; ctx.lineWidth = c[1]; ctx.stroke(); } }
     }
     ctx.restore();
   }
+  const LW = { t: 0, w: 66, lane: 0, view: 'back', q: null, reduced: false }, LWQ = new Array(8), LWA = {}, LWB = {};
+  function laneShot(kind) {
+    return function (ctx, x, y, ang, s) {
+      LW.w = num(s.width, 66); LW.lane = num(s.lane, 0); LW.t = num(s.t, NOW); LW.q = null; LW.reduced = !!s.reduced;
+      let u = num(s.maxLife, 0) > 0 ? clamp01(1 - num(s.life, 0) / s.maxLife) : clamp01(num(s.t, 0) / 0.3);
+      if (s.strike && s.len > 0 && G.CAM && G.CAM.project) {
+        const b = G.CAM.project(+s.x, +s.y, 0, LWA), k = Math.max(1e-4, b.k), bx = b.sx, by = b.sy, c = [[-30, -1], [s.len, -1], [s.len, 1], [-30, 1]];
+        for (let i = 0; i < 4; i++) { const p = G.CAM.project(+s.x - s.len / 2 + c[i][0], +s.y + c[i][1] * LW.w / 2, 0, LWB); LWQ[i * 2] = (p.sx - bx) / k; LWQ[i * 2 + 1] = (p.sy - by) / k; }
+        LW.q = LWQ;
+      }
+      ctx.save(); ctx.translate(x, y + (s.view ? 22 : 0)); drawLaneWave(ctx, kind, u, LW); ctx.restore();   // shots are drawn 22 above the road
+    };
+  }
+  for (const k of ['soul_tide', 'breaker', 'storm_lanes', 'ground_current']) PJ[k] = laneShot(k);
+  // the blows that land at the runner: the columns stand where they hit; everything else is drawn by drawLordStrike at the boss
+  const NOFX = function () {};
+  for (const k of ['fork_lunge', 'fork_reap', 'grave_quake', 'dead_wail', 'helm_veil', 'don_helm', 'open_graves', 'tide_lunge', 'tide_reap', 'steed_charge', 'earth_shaker', 'deep_call', 'raise_tide', 'flood_road', 'bolt_lance', 'sky_sweep', 'eagle_dive', 'thunderclap', 'gather_storm', 'call_eagle', 'call_storm', 'kings_wrath']) FX[k] = NOFX;
+  FX.geysers = function (ctx, x, y, s, p, sd) { ctx.lineJoin = 'round'; const h = Math.sin(clamp01(p * 1.1 + 0.12) * PI * 0.92); w4Spout(ctx, x, y + 4, 40, 150 * h, sd & 7); w4Drops(ctx, x, y - 60, 8, p, 74, 90, ['#FFFFFF', '#8CF5E4'], sd & 15); };
+  FX.falling_bolts = function (ctx, x, y, s, p, sd) {
+    ctx.lineJoin = 'round'; ctx.globalAlpha *= p > 0.5 ? (1 - p) * 2 : 1; const j = s.reduced ? 0 : Math.floor(p * 5);
+    inkedRing(ctx, x, y, 74 * eOut(p) + 8, 30 * eOut(p) + 3, 6 * (1 - p) + 1.5, '#FFE36B', 1);
+    w4Bolt(ctx, x + 50, y - 420, x, y, 16 * (1 - p * 0.6), (sd & 7) + j); burstStar(ctx, x, y, 9, 14, 38 * eOut(clamp01(p * 3)), sd, 1); ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.stroke(); ctx.fillStyle = '#FFFFFF'; ctx.fill();
+  };
+  FX.cerberus_bites = function (ctx, x, y, s, p, sd) {   // two rows of teeth snap shut on the spot
+    ctx.lineJoin = 'round'; const g = 34 * (1 - eOut(clamp01(p * 3.4))), al = p > 0.55 ? (1 - p) / 0.45 : 1; ctx.globalAlpha *= al;
+    for (const f of [-1, 1]) { ctx.beginPath(); const yb = y - 34 + f * (g + 17); ctx.moveTo(x - 44, yb - f * 2); for (let i = 0; i < 5; i++) { ctx.lineTo(x - 44 + i * 17.6 + 8.8, yb - f * (i === 0 || i === 4 ? 27 : 19)); ctx.lineTo(x - 44 + (i + 1) * 17.6, yb - f * 2); } ctx.quadraticCurveTo(x, yb + f * 22, x - 44, yb - f * 2); ctx.closePath(); ctx.strokeStyle = INK; ctx.lineWidth = 5; ctx.stroke(); ctx.fillStyle = '#F6F0FF'; ctx.fill(); ctx.strokeStyle = '#7B3FF2'; ctx.lineWidth = 2; ctx.stroke(); }
+    for (let i = 0; i < 4; i++) p3Spark(ctx, x + (i & 1 ? 1 : -1) * (30 + 34 * p), y - 34 + (i > 1 ? 1 : -1) * 26 * p, 8 * (1 - p), '#7CFFE0'); void sd;
+  };
 
   // ---- §3.5 the reveal of an item: drawRevealItem(ctx, itemId, w, h, tSec, {still, mini})
   const RIT = { key: '', cv: null, s: 0 };   // the item painted once; one kept, freed by trimFxCaches
@@ -7892,6 +8058,7 @@ window.G = window.G || {};
   ART.drawBoom = guard3('drawBoom', drawBoom);
   ART.drawPortal = guard3('drawPortal', drawPortal);
   ART.drawLordStrike = guard3('drawLordStrike', drawLordStrike);
+  ART.drawLaneWave = guard3('drawLaneWave', drawLaneWave);
   ART.drawPickupIcon = drawPickupIcon;
   ART.drawAlly = drawAlly;
   ART.drawIcon = drawIcon;

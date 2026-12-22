@@ -449,7 +449,7 @@ window.G = window.G || {};
   /**
    * earnFromRun(save, result, prevEntry): ECONOMY §1.5 / §3. The run's Fate Threads = the threads picked up on the road
    * (result.fate, core's RunResult after flushFate) + first-time frees (firstFree each) + first-time RUN n milestones
-   * (legMilestone each, n = 2..10). Turnings no longer pay (the boss skein replaces it). One-off grants are guarded by
+   * (legMilestone each, n = 2..5) + the first clear of each world (worldClearThreads). Turnings no longer pay (the boss skein replaces it). One-off grants are guarded by
    * gacha.firsts; repeat calls for the same run id (a pendingRun re-bank, ui's `prev` path) grant only the difference over
    * prevEntry.fate (the old `threads` field of old entries is ignored). The run's recentRuns entry (found by result.id, else
    * prevEntry) stores `fate` and `fateFirsts`.
@@ -479,7 +479,7 @@ window.G = window.G || {};
     g.firsts.legs.sort((a, b) => a - b);
     if (!Array.isArray(g.firsts.worlds)) g.firsts.worlds = [];
     if (result.end === 'world_clear' && typeof result.worldId === 'string' && result.worldId && g.firsts.worlds.indexOf(result.worldId) < 0) {
-      g.firsts.worlds.push(result.worldId); out.firsts.worlds.push(result.worldId); firstThreads += int0(E.worldClear);
+      g.firsts.worlds.push(result.worldId); out.firsts.worlds.push(result.worldId); firstThreads += int0(typeof G.DATA.worldClearThreads === 'function' ? G.DATA.worldClearThreads(result.worldId) : E.worldClear);
     }
     const entry = (result.id && Array.isArray(save.recentRuns) ? save.recentRuns.find((e) => e && e.id === result.id) : null) || (isObj(prevEntry) ? prevEntry : null);
     const prevFate = int0(prevEntry && prevEntry.fate);

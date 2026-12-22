@@ -32,7 +32,8 @@ window.G = window.G || {};
   const MOUNT_OF = {
     deianira: 'nessus', atalanta: 'calydonian_boar', medea: 'colchian_drakon', circe: 'aiaian_lion',
     penthesilea: 'amazon_warhorse', ariadne: 'minotaur', pandora: 'pithos_of_ills', orpheus: 'cerberus',
-    ares: 'war_hounds'   // PLAYTEST3 C3: the final boss, on foot between his two hounds
+    ares: 'war_hounds',   // PLAYTEST3 C3: the final boss, on foot between his two hounds
+    hades: 'gate_hound', poseidon: 'sea_steeds', zeus: 'sky_eagle'   // WORLDS C: the final bosses of the other worlds
   };
   const MOVE_OF = {
     deianira: 'poisoned_robe', atalanta: 'golden_apple_trip', medea: 'cauldron_trick', circe: 'swine_flick',
@@ -2941,6 +2942,9 @@ window.G = window.G || {};
     pithos_of_ills: { r: rPithos, box: { x0: -100, y0: -172, w: 200, h: 180 }, rate: 2.8, size: 150, fate: 'crumble', body: [0, -90, 80, 80] },
     cerberus: { r: rCerberus, box: { x0: -150, y0: -168, w: 272, h: 176 }, rate: 2.4, size: 220, fate: 'flee', body: [-6, -84, 120, 64] },
     war_hounds: { r: rCerberus, box: { x0: -150, y0: -168, w: 272, h: 176 }, rate: 2.4, size: 230, fate: 'flee', body: [-6, -84, 120, 64] },
+    gate_hound: { r: rCerberus, box: { x0: -150, y0: -168, w: 272, h: 176 }, rate: 2.4, size: 230, fate: 'flee', body: [-6, -84, 120, 64] },
+    sea_steeds: { r: rCerberus, box: { x0: -150, y0: -168, w: 272, h: 176 }, rate: 2.4, size: 230, fate: 'flee', body: [-6, -84, 120, 64] },
+    sky_eagle: { r: rCerberus, box: { x0: -150, y0: -168, w: 272, h: 176 }, rate: 2.4, size: 230, fate: 'flee', body: [-6, -84, 120, 64] },
     generic: { r: rGeneric, box: { x0: -96, y0: -118, w: 200, h: 126 }, rate: 2.2, size: 180, fate: 'flee', body: [0, -60, 90, 50] }
   };
   function mountIdOf(id) {
@@ -5289,6 +5293,10 @@ window.G = window.G || {};
     ares: { skin: '#C08A62', hair: '#4A2A1A', cloth: '#9E2A2A', cloth2: '#9E2A2A', cape: '#C0392B', cuirass: '#B98B3E', belt: '#5A3418', boot: '#5A3418', eye: '#A0402A', build: 1.24, h: 1.05, dress: 0, key: 'war_crest', prop: 'sword', offProp: 'shield_ares' },
     // PLAYTEST3 C3.1: Ares as the final boss (his own figure and poses: lordPose)
     ares_lord: { skin: '#B07A56', hair: '#2A1A16', cloth: '#9E1B2A', cloth2: '#9E1B2A', cape: '#A8182C', cuirass: '#3A3238', belt: '#D8A83C', boot: '#3A3238', eye: '#FF5A2E', build: 1.32, h: 1.0, dress: 0, key: 'war_lord', prop: 'great_spear', offProp: 'shield_lord' },
+    // WORLDS C: the final bosses of the Underworld, the Ocean and Olympus. ownFace: the head key draws the whole face
+    hades_lord: { skin: '#B4AECB', hair: '#1C1626', cloth: '#4A1F6E', cloth2: '#4A1F6E', cape: '#2B2440', cuirass: '#3E3560', belt: '#C9A24A', boot: '#2B2440', eye: '#7CFFE0', build: 1.24, h: 1.06, dress: 1, key: 'under_lord', prop: 'lord_weapon', beard: '#2A2238', hem: '#C9A24A', ownFace: 1 },
+    poseidon_lord: { skin: '#C98F6C', hair: '#2E9C7A', cloth: '#1F5F7A', cloth2: '#1F5F7A', cape: '#0F4C6E', cuirass: '#C98F6C', belt: '#C98A3A', boot: '#C98A3A', eye: '#1FA890', build: 1.42, h: 1.04, dress: 0, key: 'sea_lord', prop: 'lord_weapon', beard: '#2E9C7A', hem: '#8CF5E4', ownFace: 1 },
+    zeus_lord: { skin: '#E0AC82', hair: '#F6F2E8', cloth: '#E9E2D0', cloth2: '#E9E2D0', cape: '#4A4F86', cuirass: '#FFF1CC', belt: '#FFC83D', boot: '#FFC83D', eye: '#BFEFFF', build: 1.5, h: 1.06, dress: 0, key: 'sky_lord', prop: 'lord_weapon', beard: '#F6F2E8', hem: '#FFC83D', ownFace: 1 },
     apollo: { skin: '#E8BC92', hair: '#F2C14E', cloth: '#FFFFFF', cloth2: '#F2C14E', cape: '#FFF8EA', belt: '#E8A020', boot: '#B07A3A', eye: '#E8A020', build: 1.0, h: 1.02, dress: 0, key: 'sun_disc', prop: 'sun_bow' },
     achilles: { skin: '#D8A27A', hair: '#E7C86A', cloth: '#2C5DA8', cloth2: '#2C5DA8', cape: '#3F78C8', cuirass: '#C79B3B', belt: '#6A4420', boot: '#7A4A22', eye: '#3F7FD0', build: 1.14, h: 1.04, dress: 0, key: 'plumed_helm', prop: 'spear', offProp: 'shield_achilles', heel: 1 },
     hermes: { skin: '#D9A77F', hair: '#6A4428', cloth: '#F08A2E', cloth2: '#FFFFFF', cape: '#E0742A', belt: '#A86A2A', boot: '#A86A2A', eye: '#8A6A3A', build: 0.94, h: 0.99, dress: 0, key: 'petasos', prop: 'caduceus', hold: 1, wings: 1 },
@@ -6171,6 +6179,7 @@ window.G = window.G || {};
   function toonKey(c, D, id, layer, front, P) {
     const fl = Math.sin((P.ph || 0) * TAU), sw = fl * 2.2;
     switch (D.key) {
+      case 'under_lord': case 'sea_lord': case 'sky_lord': if (front) LORD_KEY[D.key](c, D, layer, P, D.build); return;
       case 'war_lord': if (layer === 'back') lordCape(c, P); else if (layer === 'over') { lordDress(c, D.build); lordHelm(c, P); } return;
       case 'lion': {
         const TAW = '#E2A84A', MANE = '#A8642A';
@@ -6617,7 +6626,8 @@ window.G = window.G || {};
       c.fillStyle = col; c.fill();
       c.beginPath(); circ(c, 0, -61, r); c.strokeStyle = tink(); c.lineWidth = TLW * TLWK; c.stroke();
     } else toon(c, (cc) => circ(cc, 0, -61, 10.6), D.skin, { sh: 2.4, hl: front ? [-4.4, -66, 3, 2, -0.4] : null });
-    if (front && P.closeup && D.key !== 'war_lord') closeupFace(c, D, P.closeup);
+    if (front && D.ownFace) { /* drawn by the head key */ }
+    else if (front && P.closeup && D.key !== 'war_lord') closeupFace(c, D, P.closeup);
     else if (front) toonFace(c, D, P);
     toonKey(c, D, id, 'over', front, P);
   }
@@ -6843,6 +6853,7 @@ window.G = window.G || {};
       case 'trident': drawPole(c, x - Math.cos(pa) * 10, y - Math.sin(pa) * 10, pa, 26, 'trident', tint); dx = x + Math.cos(pa) * 18; dy = y + Math.sin(pa) * 18; break;
       case 'bident': drawPole(c, x - Math.cos(pa) * 10, y - Math.sin(pa) * 10, pa, 24, 'bident', tint); dx = x + Math.cos(pa) * 16; dy = y + Math.sin(pa) * 16; break;
       case 'spear': drawPole(c, x - Math.cos(pa) * 10, y - Math.sin(pa) * 10, pa, 26, 'spear', tint); dx = x + Math.cos(pa) * 18; dy = y + Math.sin(pa) * 18; break;
+      case 'lord_weapon': if (P.spear) drawLordWeapon(c, x, y, P.spear, D.key); return;
       case 'great_spear': if (P.spear) drawGreatSpear(c, x, y, P.spear); return;
       case 'sword': drawSword(c, x, y, pa, tint); dx = x + Math.cos(pa) * 11; dy = y + Math.sin(pa) * 11; break;
       case 'sun_bow': {
@@ -7595,14 +7606,14 @@ window.G = window.G || {};
   TMOUNT.cerberus = {
     box: { x0: -64, y0: -104, w: 128, h: 110 }, seat: [0, -80], h: 92,
     draw(c, L, P) {
-      const BODY = '#5E4E78', MUZ = '#9A8AB4';
+      const BODY = P.pal ? P.pal[0] : '#5E4E78', MUZ = P.pal ? P.pal[1] : '#9A8AB4', HACK = P.pal ? P.pal[2] : '#3E7A6A', TAIL = P.pal ? P.pal[3] : '#3E8A4A';
       if (L === 'back') {
         for (const sd of [-1, 1]) { const l = runLift(P, sd, 1.4); tLeg(c, [sd * 34, -40, sd * 37, -20 - l * 4, sd * 36, -3 - l * 7], 8.6, celOf(BODY), '#2A2238'); }
         toon(c, (cc) => ell(cc, 0, -58, 41, 24, 0), BODY, { sh: 3.6, hl: [-16, -68, 6, 2.4, -0.2] });
-        toon(c, (cc) => { cc.moveTo(-30, -72); for (let i = 0; i <= 10; i++) { const x = -30 + i * 6; cc.lineTo(x - 3, -78 - (i % 2 ? 5 : 10)); cc.lineTo(x, -76); } cc.lineTo(30, -72); cc.closePath(); }, '#3E7A6A', { sh: 1 });
+        toon(c, (cc) => { cc.moveTo(-30, -72); for (let i = 0; i <= 10; i++) { const x = -30 + i * 6; cc.lineTo(x - 3, -78 - (i % 2 ? 5 : 10)); cc.lineTo(x, -76); } cc.lineTo(30, -72); cc.closePath(); }, HACK, { sh: 1 });
         const tw = Math.sin(P.f / 6 * TAU) * 5;
-        tInkLine(c, (cc) => { cc.moveTo(34, -60); cc.quadraticCurveTo(54, -62, 48 + tw, -84); }, '#3E8A4A', 3.4);
-        toon(c, (cc) => ell(cc, 48 + tw, -87, 4.4, 3.4, -0.3), '#3E8A4A', { sh: 0.8 });
+        tInkLine(c, (cc) => { cc.moveTo(34, -60); cc.quadraticCurveTo(54, -62, 48 + tw, -84); }, TAIL, 3.4);
+        toon(c, (cc) => ell(cc, 48 + tw, -87, 4.4, 3.4, -0.3), TAIL, { sh: 0.8 });
         return null;
       }
       for (const sd of [-1, 1]) {
@@ -7888,14 +7899,14 @@ window.G = window.G || {};
   const LORD_BOX = { x0: -86, y0: -128, w: 172, h: 138 };
   const LORD_EYE = '#FF5A2E';
   const LORD_RUN = [0, 4, 8, 12];
-  function lordPose(pose, k) {
+  function lordPose(pose, k, fig) {
     const P = { by: 0, sx: 1, sy: 1, tilt: 0, ph: 0.2 + k * 0.25, eyes: 'open', mouth: 'grit', legs: 0, look: 0, slung: false, aura: 0, ghost: false, legPose: 'plant', lord: true, shield: 1 };
     const W = (ex, ey, hx, hy) => ({ side: -1, rel: true, ex, ey, hx, hy, prop: true }), O = (ex, ey, hx, hy) => ({ side: 1, rel: true, ex, ey, hx, hy });
     const UP = -Math.PI / 2;
     const guardArm = () => O(8, 9, 3, 17);
     switch (pose) {
       case 'run': default: {
-        runPose(P, LORD_RUN[k % 4], -1, 1, false, 'ares_lord'); P.slung = false;
+        runPose(P, LORD_RUN[k % 4], -1, 1, false, fig || 'ares_lord'); P.slung = false;
         const s = Math.sin(k * Math.PI / 2) * 1.6;
         P.arms = [W(-8, 9 + s, -12, 1 + s), O(8, 10 - s, 5, 18 - s)]; P.spear = { a: UP - 0.16, k: 1, g: 26 }; break;
       }
@@ -7913,11 +7924,23 @@ window.G = window.G || {};
       case 'plant': P.legPose = 'plant'; P.arms = [W(-11, 5, -17, 0), O(8, 10, 5, 18)]; P.spear = { a: UP, k: 1, g: 48 }; break;
       case 'raise': P.legPose = 'plant'; P.sy = 1.05; P.arms = [W(-7, -11, -7, -23), O(10, 6, 16, 6)]; P.spear = { a: Math.PI / 2 - 0.14, k: 0.95, g: 40, big: 1.25 }; break;
       case 'strike': P.legPose = 'lunge'; P.by = 6; P.sy = 0.93; P.mouth = 'open'; P.arms = [W(1, 12, 6, 20), O(11, 3, 17, -3)]; P.spear = { a: Math.PI / 2 - 0.05, k: 0.7, g: 16, big: 1.7 }; break;
+      // WORLDS C: the new lords' own poses. lift: the weapon held up to the sky; hurl: cocked back, then thrown; clap: arms wide,
+      // then together; cast: the free hand raised, then pushed at the runner; helm: the helmet lifted, then pulled down
+      case 'lift': P.legPose = 'wide'; P.sy = 1.05; P.mouth = 'open'; P.arms = [W(-7, -11, -5, -24), O(11, 3, 18, 8)]; P.spear = { a: UP + 0.12, k: 0.9, g: 36, big: 1.15 }; break;
+      case 'hurl0': P.legPose = 'crouch'; P.by = 2; P.tilt = -0.07; P.arms = [W(-13, -5, -12, -20), O(10, 0, 18, -5)]; P.spear = { a: 0.35, k: 0.86, g: 34, big: 1.1 }; break;
+      case 'hurl1': P.legPose = 'lunge'; P.by = 4; P.mouth = 'open'; P.arms = [W(-2, 10, 4, 19), O(12, 2, 19, -3)]; P.spear = fig === 'zeus_lord' ? null : { a: Math.PI / 2, k: 0.62, g: 8, big: 1.75 }; break;
+      case 'clap0': P.legPose = 'wide'; P.sy = 1.03; P.arms = [W(-13, -4, -25, -9), O(13, -4, 25, -9)]; P.spear = { a: UP - 0.5, k: 0.85, g: 26 }; break;
+      case 'clap1': P.legPose = 'wide'; P.by = 5; P.sy = 0.93; P.mouth = 'open'; P.arms = [W(-9, 9, 3, 11), O(9, 9, -3, 11)]; P.spear = null; break;
+      case 'cast0': P.legPose = 'crouch'; P.by = 3; P.sy = 0.96; P.arms = [W(-11, 5, -17, 0), O(12, -4, 15, -18)]; P.spear = { a: UP, k: 0.95, g: 45 }; break;
+      case 'cast1': P.legPose = 'lunge'; P.by = 3; P.mouth = 'open'; P.arms = [W(-12, 4, -18, 1), O(9, 6, 9, 15)]; P.spear = { a: UP - 0.2, k: 0.95, g: 40 }; break;
+      case 'helm0': P.legPose = 'plant'; P.helmUp = 13; P.arms = [W(-11, 5, -17, 0), O(12, -8, 9, -25)]; P.spear = { a: UP, k: 0.95, g: 45 }; break;
+      case 'helm1': P.legPose = 'crouch'; P.by = 3; P.sy = 0.95; P.arms = [W(-11, 6, -17, 1), O(12, -3, 11, -15)]; P.spear = { a: UP - 0.1, k: 0.95, g: 43 }; break;
       case 'hurt': P.legPose = 'lift'; P.by = -1; P.sy = k ? 0.98 : 1.03; P.tilt = k ? -0.05 : -0.13; P.eyes = 'shut'; P.arms = [W(-12, -1, -19, -6), O(12, 1, 18, -4)]; P.spear = { a: UP - 0.5, k: 0.9, g: 26 }; break;
       case 'broken': P.legPose = 'kneel'; P.by = 13; P.sy = 0.95; P.tilt = 0.1; P.eyes = 'shut'; P.headDrop = 3; P.arms = [W(-9, 9, -14, 15), O(7, 11, 4, 24)]; P.spear = { a: UP - 0.62, k: 0.86, g: 20 }; P.shield = 1.25; break;
       case 'knee': P.legPose = 'kneel'; P.by = 13; P.headDrop = 2; P.mouth = 'line'; P.arms = [W(-10, 4, -17, 0), O(7, 11, 4, 24)]; P.spear = { a: UP, k: 0.95, g: 35 }; P.shield = 1.25; break;
       case 'salute': P.legPose = 'kneel'; P.by = 13; P.mouth = 'line'; P.bare = 1; P.arms = [Object.assign(W(-10, -8, -13, -21), { prop: false }), O(7, 11, 4, 24)]; P.spear = null; P.shield = 1.25; break;
     }
+    if (fig) { P.lord = false; P.mood = pose; if (pose === 'broken') { P.bare = 1; if (P.spear) P.spear.dull = 1; } if (pose === 'salute') P.bare = 0; }
     return P;
   }
   // the great spear: a long ash-black shaft with bronze rings, a leaf blade with a crimson tassel. big: the head's scale (nearer)
@@ -8001,8 +8024,148 @@ window.G = window.G || {};
     }
     if (!TV.far) toon(c, (cc) => { cc.moveTo(0, -46); cc.lineTo(3.6, -42); cc.lineTo(0, -37); cc.lineTo(-3.6, -42); cc.closePath(); }, '#D8182E', { sh: 0, lw: 1.1 });
   }
+  // ---- WORLDS C.1-C.3: Hades, Poseidon and Zeus as final bosses: weapon, cape, dress and head, front view only ----
+  const LSH = { sh: 0, lw: 1.2 };
+  function drawLordWeapon(c, x, y, S, key) {
+    c.save(); c.translate(x, y); c.rotate(S.a);
+    const b = S.big || 1;
+    if (key === 'sky_lord') {   // the thunderbolt: a jagged bar held in its middle, pointed at both ends
+      const L = 25 * S.k * (0.75 + 0.25 * b), w = 1 + (b - 1) * 0.5, col = S.dull ? '#7E7A96' : '#FFC83D';
+      const B = (cc, q) => { const P = [[-L * 1.05, 1.4], [-L * 0.36, -5.6], [-L * 0.3, -1.4], [L * 0.32, -6.4], [L * 0.36, -1.8], [L * 1.35, -0.6], [L * 0.34, 6], [L * 0.28, 1.8], [-L * 0.32, 6.4], [-L * 0.36, 2.2]]; P.forEach((v, i) => (i ? cc.lineTo(v[0] * q, v[1] * w * q) : cc.moveTo(v[0] * q, v[1] * w * q))); cc.closePath(); };
+      toon(c, (cc) => B(cc, 1.12), col, { sh: S.dull ? 1 : 0, lw: 1.8 });
+      if (!S.dull) toon(c, (cc) => B(cc, 0.62), '#FFFFFF', { sh: 0, lw: 0, raw: true });
+      c.restore(); return;
+    }
+    const L = 78 * S.k, g = S.g * S.k, sea = key === 'sea_lord', M = sea ? '#FFC83D' : '#C9A24A';
+    tInkLine(c, (cc) => { cc.moveTo(-g, 0); cc.lineTo(L - g, 0); }, sea ? '#2F8A9A' : '#3A3052', 3);
+    if (!TV.far) toon(c, (cc) => { for (const u of [0.12, 0.62, 0.84]) cc.rect(-g + L * u - 1.4, -2.4, 2.8, 4.8); }, M, { sh: 0, lw: 1 });
+    toon(c, (cc) => { cc.moveTo(-g - 6, 0); cc.lineTo(-g + 1, -2.2); cc.lineTo(-g + 1, 2.2); cc.closePath(); }, M, LSH);
+    c.translate(L - g, 0); c.scale(b, b);
+    if (sea) {
+      toon(c, (cc) => { cc.moveTo(-3, -2.4); cc.quadraticCurveTo(-3, -11.6, 4, -12); cc.lineTo(20, -9.4); cc.lineTo(6, -5); cc.lineTo(6, -3.6); cc.lineTo(24, 0); cc.lineTo(6, 3.6); cc.lineTo(6, 5); cc.lineTo(20, 9.4); cc.lineTo(4, 12); cc.quadraticCurveTo(-3, 11.6, -3, 2.4); cc.closePath(); }, M, { sh: 1, lw: 1.3 });
+      if (!TV.far) toon(c, (cc) => circ(cc, 0.6, 0, 2.2), '#FF9E7A', { sh: 0, lw: 1 });
+    } else {
+      toon(c, (cc) => { cc.moveTo(-3, -2); cc.quadraticCurveTo(0, -8.4, 7, -7.4); cc.lineTo(19, -5); cc.quadraticCurveTo(8, -4, 6, -1.6); cc.lineTo(6, 1.6); cc.quadraticCurveTo(8, 4, 19, 5); cc.lineTo(7, 7.4); cc.quadraticCurveTo(0, 8.4, -3, 2); cc.closePath(); }, M, { sh: 1, lw: 1.5 });
+      toon(c, (cc) => circ(cc, 1, 0, 2.6), S.dull ? '#6A6488' : '#5CF2D6', { sh: 0, lw: 1, raw: true });
+    }
+    c.restore();
+  }
+  function lordCloak(c, P, col, collar) {
+    const s = Math.sin((P.ph || 0) * TAU) * 3, f = P.roar ? 8 : P.run != null ? 4 : 0, h = P.legPose === 'kneel' ? 13 : 0;
+    toon(c, (cc) => { cc.moveTo(-15, -50); cc.quadraticCurveTo(-28 - f, -34, -27 - f + s, -6 - h); cc.lineTo(-19 + s, -10 - h); cc.lineTo(-12 + s, -3 - h); cc.lineTo(-4, -9 - h); cc.lineTo(4, -3 - h); cc.lineTo(12 + s, -9 - h); cc.lineTo(19 + s, -3 - h); cc.lineTo(28 + f + s, -8 - h); cc.quadraticCurveTo(28 + f, -34, 15, -50); cc.closePath(); }, col, { sh: 3, lw: 2 });
+    if (collar) toon(c, (cc) => { cc.moveTo(-15, -46); cc.lineTo(-22, -73); cc.quadraticCurveTo(-12, -66, 0, -66); cc.quadraticCurveTo(12, -66, 22, -73); cc.lineTo(15, -46); cc.closePath(); }, collar, { sh: 2, lw: 2 });
+  }
+  function lordShoulders(c, bw, plate, spike) {
+    for (const sd of [-1, 1]) {
+      if (spike) toon(c, (cc) => { for (const q of [[10, -53, 13, -61, 13.4, -52], [13, -51, 18.4, -57, 16, -48.6]]) { cc.moveTo(sd * q[0] * bw, q[1]); cc.lineTo(sd * q[2] * bw, q[3]); cc.lineTo(sd * q[4] * bw, q[5]); cc.closePath(); } }, spike, LSH);
+      toon(c, (cc) => { cc.moveTo(sd * 6 * bw, -51); cc.quadraticCurveTo(sd * 12 * bw, -56.4, sd * 16.4 * bw, -47.4); cc.lineTo(sd * 15 * bw, -41.6); cc.quadraticCurveTo(sd * 11 * bw, -46, sd * 7.2 * bw, -45); cc.closePath(); }, plate, { sh: 1.4, lw: 1.6 });
+      if (!TV.far) tLine(c, (cc) => { cc.moveTo(sd * 8.6 * bw, -49.6); cc.quadraticCurveTo(sd * 12.4 * bw, -51.6, sd * 14.6 * bw, -45.6); }, '#FFC83D', 1.2, true);
+    }
+  }
+  // two slanted lit eyes without pupils (Hades: green, Zeus: white-blue)
+  function litEyes(c, P, col, core) {
+    if (P.eyes === 'shut') { tLine(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 7.4, -59.6); cc.quadraticCurveTo(sd * 4.6, -57.8, sd * 2, -59.2); } }, col, 1.5, true); return; }
+    toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 8.6, -62.6); cc.lineTo(sd * 1.9, -59.8); cc.quadraticCurveTo(sd * 4.6, -56.4, sd * 8, -58.6); cc.closePath(); } }, col, { sh: 0, lw: 1.2, raw: true });
+    c.fillStyle = core; c.beginPath(); for (const sd of [-1, 1]) ell(c, sd * 5.5, -59.7, P.closeup ? 1.5 : 1.7, P.closeup ? 0.8 : 1.1, -sd * 0.3); c.fill();
+  }
+  const lordMouth = (P) => P.mouth === 'open' || P.roar;
+  function hadesHelm(c, P) {
+    const IRON = '#453A66', GD = '#C9A24A';
+    // two horns, swept back and up
+    toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 8.6, -72); cc.quadraticCurveTo(sd * 21, -73, sd * 25, -84); cc.quadraticCurveTo(sd * 26, -93, sd * 20, -101); cc.quadraticCurveTo(sd * 20.6, -90, sd * 16, -84.4); cc.quadraticCurveTo(sd * 12, -80.6, sd * 5, -80); cc.closePath(); } }, '#D8CDB8', { sh: 1.6, lw: 1.8 });
+    toon(c, (cc) => { cc.moveTo(-12.6, -50); cc.lineTo(-13.6, -64); cc.quadraticCurveTo(-13, -79, 0, -80); cc.quadraticCurveTo(13, -79, 13.6, -64); cc.lineTo(12.6, -50); cc.lineTo(8.8, -53.4); cc.lineTo(9.6, -63.4); cc.quadraticCurveTo(4, -67.6, 0, -62.6); cc.quadraticCurveTo(-4, -67.6, -9.6, -63.4); cc.lineTo(-8.8, -53.4); cc.closePath(); }, IRON, { sh: 2.6, lw: 2, hl: TV.far ? null : [-6, -74, 3.2, 1.6, -0.4] });
+    if (!TV.far) { tLine(c, (cc) => { cc.moveTo(-11.6, -65.6); cc.quadraticCurveTo(-5, -70.4, 0, -65.6); cc.quadraticCurveTo(5, -70.4, 11.6, -65.6); }, GD, 1.6); toon(c, (cc) => { cc.moveTo(0, -80.6); cc.lineTo(3, -74.6); cc.lineTo(0, -69); cc.lineTo(-3, -74.6); cc.closePath(); }, '#5CF2D6', { sh: 0, lw: 1.1, raw: true }); }
+  }
+  function stache(c, y, w) { c.moveTo(0, y - 0.9); c.quadraticCurveTo(w * 0.55, y - 2.2, w, y + 1.6); c.quadraticCurveTo(w * 0.45, y + 1.9, 0, y + 0.8); c.quadraticCurveTo(-w * 0.45, y + 1.9, -w, y + 1.6); c.quadraticCurveTo(-w * 0.55, y - 2.2, 0, y - 0.9); c.closePath(); }
+  function seaCrown(c) {
+    const yb = -69; toon(c, (cc) => { for (const q of [[-10, 13, -0.34, 2.2], [-5.2, 21, -0.14, 2.6], [0, 28, 0, 3], [5.2, 21, 0.14, 2.6], [10, 13, 0.34, 2.2]]) { const T = (u, v) => { const ca = Math.cos(q[2]), sa = Math.sin(q[2]); return [q[0] + v * ca + u * sa, yb + v * sa - u * ca]; }, h = q[1], r = q[3]; [[0, -r], [h * 0.42, -r * 0.7], [h * 0.6, -r * 2.1], [h * 0.62, -r * 0.6], [h, 0], [h * 0.8, r * 1.6], [h * 0.56, r * 0.7], [0, r]].forEach((p2, i) => { const z = T(p2[0], p2[1]); if (i) cc.lineTo(z[0], z[1]); else cc.moveTo(z[0], z[1]); }); cc.closePath(); } }, '#FF8A6E', { sh: 0, lw: 1.5 });
+    toon(c, (cc) => { cc.moveTo(-12.6, -64); cc.quadraticCurveTo(0, -70.6, 12.6, -64); cc.lineTo(12.2, -70); cc.quadraticCurveTo(0, -76, -12.2, -70); cc.closePath(); }, '#FFC83D', { sh: 1, lw: 1.5 });
+    if (!TV.far) toon(c, (cc) => { circ(cc, 0, -70.4, 2); circ(cc, -7.4, -68.8, 1.5); circ(cc, 7.4, -68.8, 1.5); }, '#7CE6E0', { sh: 0, lw: 0.9 });
+  }
+  function skyLaurel(c) {
+    tInkLine(c, (cc) => { cc.moveTo(-12, -65); cc.quadraticCurveTo(0, -72.6, 12, -65); }, '#FFC83D', 2);
+    const n = 5; for (let i = n - 1; i >= 0; i--) toon(c, (cc) => { for (const sd of [-1, 1]) { const u = i / (n - 1), x = sd * (12.6 - u * 10.4), y = -65.6 - Math.sin(u * 1.4) * 5.4, a = sd * (1.25 - u * 0.75); ell(cc, x + sd * 1.4, y - 2.6, 1.9, 4.4, a); } }, '#FFC83D', { sh: 0, lw: 1.1 });
+  }
+  const LORD_KEY = {
+    under_lord(c, D, layer, P, bw) {
+      if (layer === 'back') { lordCloak(c, P, D.cape, '#5E3A8E'); return; }
+      if (layer !== 'over') return;
+      if (!TV.far) tLine(c, (cc) => { for (const y of [-41.6, -37.4]) for (let i = -2; i <= 2; i++) { const x = i * 4.6 * (bw * 0.86); cc.moveTo(x - 2.2, y); cc.quadraticCurveTo(x, y + 2.8, x + 2.2, y); } }, '#6E629C', 1, true);   // iron scale
+      lordShoulders(c, bw, '#453A66', '#C9A24A');
+      const cu = !!P.closeup;
+      // the short beard, then a face kept in the helmet's shadow
+      toon(c, (cc) => { cc.moveTo(-9.6, -57); cc.quadraticCurveTo(-8.6, -47.6, 0, -44.4); cc.quadraticCurveTo(8.6, -47.6, 9.6, -57); cc.quadraticCurveTo(5.6, -51.2, 0, -51.4); cc.quadraticCurveTo(-5.6, -51.2, -9.6, -57); cc.closePath(); }, D.beard, { sh: 1, lw: 1.4 });
+      c.fillStyle = 'rgba(30,20,56,' + (cu ? 0.62 : 0.5) + ')'; c.beginPath(); c.moveTo(-10, -59); c.arc(0, -61, 10.2, Math.PI - 0.2, TAU + 0.2); c.quadraticCurveTo(5, -54.6, 0, -57); c.quadraticCurveTo(-5, -54.6, -10, -59); c.fill();
+      litEyes(c, P, D.eye, '#FFFFFF');
+      tLine(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 9, -65); cc.lineTo(sd * 1.6, -61.6); } }, D.hair, cu ? 2.2 : 1.9, true);
+      tLine(c, (cc) => { cc.moveTo(0.2, -58); cc.quadraticCurveTo(1.8, -55.8, 0, -55.4); }, TINK, 1, true);
+      if (lordMouth(P)) toon(c, (cc) => ell(cc, 0.4, -52.4, 2.8, 2.2, 0), '#3A0E2E', LSH);
+      else tLine(c, (cc) => { cc.moveTo(-2.6, -53); if (P.eyes === 'shut') cc.lineTo(2.6, -53); else cc.quadraticCurveTo(2, -51.8, 4.4, -54.6); }, TINK, 1.3, true);   // half a smile
+      if (P.bare) {
+        hairCapFront(c, { hair: D.hair }, true);
+        c.save(); c.translate(38, -27); c.rotate(1.9); c.scale(0.8, 0.8); c.translate(0, 64); hadesHelm(c, P); c.restore();   // it has rolled off to his left
+      } else if (P.helmUp) { hairCapFront(c, { hair: D.hair }, true); c.save(); c.translate(0, -P.helmUp); hadesHelm(c, P); c.restore(); } else hadesHelm(c, P);
+    },
+    sea_lord(c, D, layer, P, bw) {
+      const sw = Math.sin((P.ph || 0) * TAU) * 1.4;
+      if (layer === 'back') {
+        lordCloak(c, P, D.cape, null);
+        toon(c, (cc) => { cc.moveTo(-12, -70); cc.quadraticCurveTo(-21, -58, -18 + sw, -40); cc.quadraticCurveTo(-13, -44, -9, -38); cc.lineTo(9, -38); cc.quadraticCurveTo(13, -44, 18 + sw, -40); cc.quadraticCurveTo(21, -58, 12, -70); cc.closePath(); }, D.hair, { sh: 2, lw: 1.8 }); return;
+      }
+      if (layer !== 'over') return;
+      if (!TV.far) tLine(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 1.6, -38); cc.lineTo(sd * 5, -37.4); cc.moveTo(sd * 1.6, -35.8); cc.lineTo(sd * 4.6, -35.4); } }, celOf(tc(D.skin)), 1.2, true);
+      lordShoulders(c, bw, '#C98A3A', '#FF8A6E');
+      hairCapFront(c, D, false);
+      // the beard, down to the chest, in three locks
+      toon(c, (cc) => { cc.moveTo(-10.6, -61); cc.quadraticCurveTo(-14.4, -48, -9.4, -38 + sw * 0.4); cc.quadraticCurveTo(-6.4, -32, -4.4, -36); cc.quadraticCurveTo(-2.4, -28.6 + sw, 0, -34); cc.quadraticCurveTo(2.4, -28.6 + sw, 4.4, -36); cc.quadraticCurveTo(6.4, -32, 9.4, -38 + sw * 0.4); cc.quadraticCurveTo(14.4, -48, 10.6, -61); cc.lineTo(8.8, -58.4); cc.quadraticCurveTo(8, -53.6, 4.6, -52.4); cc.quadraticCurveTo(0, -50.4, -4.6, -52.4); cc.quadraticCurveTo(-8, -53.6, -8.8, -58.4); cc.closePath(); }, D.beard, { sh: 1.8, lw: 1.7, hl: TV.far ? null : [-6.4, -48, 1.3, 3.4, 0.3] });
+      if (!TV.far) tLine(c, (cc) => { cc.moveTo(-4.4, -46); cc.quadraticCurveTo(-5.4, -41, -3.4, -37.6); cc.moveTo(4.4, -46); cc.quadraticCurveTo(5.4, -41, 3.4, -37.6); cc.moveTo(0, -47); cc.lineTo(0, -37.4); }, '#1F7A5E', 1.1, true);
+      if (lordMouth(P)) toon(c, (cc) => ell(cc, 0, -52.4, 3, 2.4, 0), '#5A1424', LSH);
+      toon(c, (cc) => stache(cc, -55.2, 6.4), D.beard, { sh: 0, lw: 1.1 });
+      // he looks down his nose: heavy lids half shut, the pupils low
+      if (P.eyes === 'shut') tLine(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 7.6, -60.4); cc.quadraticCurveTo(sd * 4.8, -58.4, sd * 2, -60); } }, TINK, 1.5, true);
+      else {
+        toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 8.2, -61.6); cc.lineTo(sd * 1.6, -60.8); cc.quadraticCurveTo(sd * 4.6, -55.8, sd * 8.2, -61.6); cc.closePath(); } }, '#FFFFFF', { sh: 0, lw: 1.3, raw: true });
+        c.fillStyle = D.eye; c.beginPath(); for (const sd of [-1, 1]) circ(c, sd * 4.6, -59.4, 1.5); c.fill(); c.fillStyle = TINK; c.beginPath(); for (const sd of [-1, 1]) circ(c, sd * 4.6, -59.2, 0.75); c.fill();
+        tLine(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 9, -62); cc.lineTo(sd * 1.2, -61); } }, TINK, 1.4, true);
+      }
+      tLine(c, (cc) => { cc.moveTo(0.2, -60); cc.quadraticCurveTo(2.2, -57.4, 0, -56.8); }, TINK, 1.1, true);
+      toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 9.4, -65.2); cc.lineTo(sd * 1.6, -63.8); cc.lineTo(sd * 1.8, -62); cc.lineTo(sd * 9, -63); cc.closePath(); } }, '#1F7A5E', { sh: 0, lw: 1 });
+      if (P.bare) { c.save(); c.translate(4, -66); c.rotate(0.42); c.translate(0, 65); seaCrown(c); c.restore(); } else seaCrown(c);
+    },
+    sky_lord(c, D, layer, P, bw) {
+      const sw = Math.sin((P.ph || 0) * TAU) * 1.4;
+      if (layer === 'back') {
+        if (P.bare) { toon(c, (cc) => cc.rect(-34, -31, 68, 18), '#FBF2E6', { sh: 3, lw: 2 }); toon(c, (cc) => cc.rect(-38, -35, 76, 6), '#FFC83D', { sh: 1.4, lw: 1.8 }); }   // he sits on the temple's lowest step
+        lordCloak(c, P, D.cape, null);
+        toon(c, (cc) => { cc.moveTo(-11, -74); cc.quadraticCurveTo(-23, -66, -19 + sw, -46); cc.quadraticCurveTo(-15.4, -49, -12, -43); cc.lineTo(12, -43); cc.quadraticCurveTo(15.4, -49, 19 + sw, -46); cc.quadraticCurveTo(23, -66, 11, -74); cc.closePath(); }, D.hair, { sh: 2, lw: 1.8 }); return;
+      }
+      if (layer !== 'over') return;
+      // the storm-grey toga thrown over the left shoulder, then the shoulder guards
+      toon(c, (cc) => { cc.moveTo(13 * bw * 0.86, -50); cc.lineTo(2, -50.6); cc.quadraticCurveTo(-4, -40, -9 * bw, -34.6); cc.lineTo(-9.6 * bw, -27); cc.quadraticCurveTo(4, -32, 12.6 * bw * 0.9, -41); cc.closePath(); }, '#5A60A0', { sh: 1.8, lw: 1.6 });
+      lordShoulders(c, bw, '#FFC83D', null);
+      if (P.closeup) { c.fillStyle = 'rgba(42,30,84,0.2)'; c.beginPath(); c.arc(0, -61, 9.8, Math.PI, TAU); c.quadraticCurveTo(5, -55.4, 0, -57.6); c.quadraticCurveTo(-5, -55.4, -9.8, -61); c.fill(); }
+      litEyes(c, P, D.eye, '#FFFFFF');
+      tLine(c, (cc) => { cc.moveTo(0.2, -59); cc.quadraticCurveTo(2.2, -56.4, 0, -55.8); }, TINK, 1.1, true);
+      hairCapFront(c, D, true);
+      // a broad beard, squared off, with curls at the end
+      toon(c, (cc) => { cc.moveTo(-10.8, -62); cc.quadraticCurveTo(-16, -50, -12.4, -41); cc.quadraticCurveTo(-10.6, -35.4, -7.4, -38.6); cc.quadraticCurveTo(-5, -33, -2.4, -37); cc.quadraticCurveTo(0, -31.6, 2.4, -37); cc.quadraticCurveTo(5, -33, 7.4, -38.6); cc.quadraticCurveTo(10.6, -35.4, 12.4, -41); cc.quadraticCurveTo(16, -50, 10.8, -62); cc.lineTo(9, -58); cc.quadraticCurveTo(8, -53.6, 4.6, -52.6); cc.quadraticCurveTo(0, -50.6, -4.6, -52.6); cc.quadraticCurveTo(-8, -53.6, -9, -58); cc.closePath(); }, D.beard, { sh: 2, lw: 1.8 });
+      if (!TV.far) tLine(c, (cc) => { for (const x of [-7, -2.4, 2.4, 7]) { cc.moveTo(x, -48); cc.quadraticCurveTo(x + (x > 0 ? 1.4 : -1.4), -44, x * 0.92, -40.4); } }, '#BDB6C8', 1.1, true);
+      if (lordMouth(P)) toon(c, (cc) => ell(cc, 0, -51.8, 3, 2.4, 0), '#5A1424', LSH);
+      toon(c, (cc) => stache(cc, -54.8, 7), D.beard, { sh: 0, lw: 1.1 });
+      toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 9.8, -67); cc.lineTo(sd * 1.4, -63.6); cc.lineTo(sd * 1.6, -61.2); cc.lineTo(sd * 9.4, -63.8); cc.closePath(); } }, D.hair, { sh: 0, lw: 1.2 });
+      if (P.bare) { c.save(); c.translate(3, -67); c.rotate(0.36); c.translate(-1, 69); skyLaurel(c); c.restore(); } else skyLaurel(c);
+    }
+  };
+  const LORD_MID = { x0: -86, y0: -134, w: 172, h: 150 }, LORD_UP = { lift: 1, raise: 1, shout1: 1, clap0: 1, hurl0: 1, cast1: 1 };
+  const LORD_WIDE = { x0: -120, y0: -128, w: 202, h: 152 };   // the weapon drawn right back, the stagger, the fall
+  const lordBox = (pose) => pose === 'thrust1' || pose === 'strike' || pose === 'point' || pose === 'hurl1' ? LORD_LOW2 : pose === 'reap0' || pose === 'hurt' || pose === 'broken' ? LORD_WIDE : LORD_UP[pose] ? LORD_HIGH : LORD_MID;
+  const LORD_LOW2 = { x0: -74, y0: -122, w: 148, h: 192 };
+  const LORD_HIGH = { x0: -86, y0: -168, w: 172, h: 180 };
   const LORD_LOW = { x0: -60, y0: -122, w: 120, h: 180 };   // the blade reaches past his feet toward the camera
-  function lordSprite(pose, k, b, mode) {
+  function lordSprite(pose, k, b, mode, fig) {
+    if (fig) {
+      return sprite('toon:boss:' + fig + ':front:' + pose + ':' + k + ':' + b + ':' + mode, lordBox(pose), b, (c) => withToon(mode, 1.7, () => renderToon(c, fig, 'front', lordPose(pose, k, fig))));
+    }
     return sprite('toon:boss:ares_lord:front:' + pose + ':' + k + ':' + b + ':' + mode, pose === 'thrust1' || pose === 'strike' || pose === 'point' ? LORD_LOW : LORD_BOX, b, (c) => withToon(mode, 1.7, () => renderToon(c, 'ares_lord', 'front', lordPose(pose, k))));
   }
   // a war-hound seen from the front, feet at (0, 0), about 62 u tall: lean and deep-chested, a spiked bronze collar
@@ -8041,6 +8204,100 @@ window.G = window.G || {};
       return { eyes: P.pose === 'howl' ? null : [-5.6, -55 + dn, 5.6, -55 + dn] };
     }
   };
+  // WORLDS C.1: Cerberus at his master's knee: the Orpheus fight's three-headed dog in the dark palette
+  TMOUNT.gate_hound = {
+    lord: true, riderScale: 1.9, box: { x0: -64, y0: -104, w: 128, h: 110 }, seat: [0, 0], h: 160,
+    draw(c, L, P) {
+      if (L === 'back') return null;
+      const Q = Object.assign({}, P, { pal: ['#3B304E', '#6E5E8C', '#7B3FF2', '#3E5A3A'] });
+      TMOUNT.cerberus.draw(c, 'back', Q); return TMOUNT.cerberus.draw(c, 'front', Q);
+    }
+  };
+  // C.2: a hippocamp, front view: horse to the ribs, the rest of it a fish in the surf it runs in
+  TMOUNT.sea_steeds = {
+    lord: true, riderScale: 1.95, box: { x0: -46, y0: -112, w: 92, h: 120 }, seat: [0, 0], h: 160,
+    draw(c, L, P) {
+      if (L === 'back') return null;
+      const COAT = P.hound ? '#4498B4' : '#4FA8C0', MANE = '#E8FFFB', TAIL = '#1F5F7A', FIN = '#FF9E7A', a = P.f / 4 * TAU, run = P.pose === 'run', b = run ? Math.abs(Math.sin(a)) * 3 : 0, leap = P.pose === 'leap' ? 8 : 0, sw = Math.sin(a) * 3, y = -b - leap;
+      toon(c, (cc) => { cc.moveTo(12, -24 + y); cc.quadraticCurveTo(34, -26 + y, 32 + sw, -50 + y); cc.lineTo(26 + sw, -50 + y); cc.quadraticCurveTo(26, -34 + y, 8, -34 + y); cc.closePath(); }, TAIL, { sh: 1.6 });
+      toon(c, (cc) => { cc.moveTo(29 + sw, -48 + y); cc.lineTo(16 + sw, -63 + y); cc.lineTo(28 + sw, -58 + y); cc.lineTo(34 + sw, -70 + y); cc.lineTo(36 + sw, -57 + y); cc.lineTo(43 + sw, -58 + y); cc.closePath(); }, FIN, { sh: 1 });
+      toon(c, (cc) => ell(cc, 0, -30 + y, 17, 20, 0), COAT, { sh: 3.4, hl: [-7, -40 + y, 3.6, 2.4] });
+      if (!TV.far) tLine(c, (cc) => { for (const q of [-26, -19]) { cc.moveTo(-8, q + y); cc.quadraticCurveTo(0, q + 4 + y, 8, q + y); } }, TAIL, 1.4, true);
+      for (const sd of [-1, 1]) { const l = run ? Math.max(0, Math.sin(a + (sd > 0 ? 0 : Math.PI))) : leap ? 0.9 : 0; tLeg(c, [sd * 9, -24 + y, sd * 12, -13 - l * 9 + y * 0.5, sd * 10, -3 - l * 11], 7, COAT, TAIL, 5); }
+      for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 8, -76 + y); cc.lineTo(sd * 25, -90 + y); cc.lineTo(sd * 22, -76 + y); cc.lineTo(sd * 25, -64 + y); cc.lineTo(sd * 9, -62 + y); cc.closePath(); }, FIN, { sh: 1.2 });
+      toon(c, (cc) => { cc.moveTo(-9, -66 + y); cc.lineTo(-12, -42 + y); cc.lineTo(12, -42 + y); cc.lineTo(9, -66 + y); cc.closePath(); }, COAT, { sh: 2 });
+      for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 3, -84 + y); cc.lineTo(sd * 8.6, -100 + y); cc.lineTo(sd * 11, -82 + y); cc.closePath(); }, COAT, { sh: 0.8 });
+      toon(c, (cc) => { cc.moveTo(-10.6, -84 + y); cc.quadraticCurveTo(0, -92 + y, 10.6, -84 + y); cc.lineTo(8.6, -62 + y); cc.quadraticCurveTo(7, -50 + y, 0, -49 + y); cc.quadraticCurveTo(-7, -50 + y, -8.6, -62 + y); cc.closePath(); }, COAT, { sh: 2.4, hl: [-5, -80 + y, 2, 3.4] });
+      if (P.open) mouthOpen(c, 0, -49 + y, 5, 4.4, false);
+      toon(c, (cc) => ell(cc, 0, -57 + y, 8, 6, 0), '#A8E4EC', { sh: 1.2 }); c.fillStyle = TINK; c.beginPath(); ell(c, -3, -56.6 + y, 1.3, 1.7, 0.3); ell(c, 3, -56.6 + y, 1.3, 1.7, -0.3); c.fill();
+      toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 9.4, -76.6 + y); cc.lineTo(sd * 2.6, -72.4 + y); cc.quadraticCurveTo(sd * 5.8, -68.6 + y, sd * 9, -72 + y); cc.closePath(); } }, '#8CF5E4', { sh: 0, lw: 1.4, raw: true });
+      toon(c, (cc) => { cc.moveTo(-5, -80 + y); cc.lineTo(-8 + sw, -96 + y); cc.lineTo(-2, -91 + y); cc.lineTo(1 + sw, -107 + y); cc.lineTo(4, -91 + y); cc.lineTo(9 + sw, -96 + y); cc.lineTo(5, -80 + y); cc.lineTo(0, -73 + y); cc.closePath(); }, MANE, { sh: 1.4 });
+      if (!leap) { const ph = P.f * 1.6; toon(c, (cc) => { for (let i = 0; i < 6; i++) { const x = -29 + i * 11.6, r = 6.6 + 2 * Math.sin(ph + i * 2); cc.moveTo(x + r, -3); circ(cc, x, -3, r); } }, '#FFFFFF', { sh: 0, lw: 2 }); c.fillStyle = '#FFFFFF'; c.fillRect(-28, -6, 57, 6); }
+      return { eyes: [-6, -73 + y, 6, -73 + y] };
+    }
+  };
+  // C.3: the eagle, chest-high: 'run' = perched on the kerb with folded wings (it shuffles), 'fly' and 'leap' = on the wing
+  TMOUNT.sky_eagle = {
+    lord: true, riderScale: 2.05, box: { x0: -84, y0: -112, w: 168, h: 118 }, seat: [0, 0], h: 172,
+    draw(c, L, P) {
+      if (L === 'back') return null;
+      const FE = '#6A4A2E', WG = '#4A3322', HD = '#F4EFE2', AU = '#FFC83D', fly = P.pose === 'fly' || P.pose === 'leap', a = P.f / 4 * TAU, fl = fly ? Math.sin(a) : 0, y = fly ? 0 : Math.sin(a) * 1.2;
+      if (fly) for (const sd of [-1, 1]) {
+        const tip = -62 - fl * 30, X = (v) => sd * v;
+        toon(c, (cc) => { cc.moveTo(X(8), -58); cc.quadraticCurveTo(X(34), -82 - fl * 14, X(80), tip); cc.lineTo(X(70), tip + 14); cc.lineTo(X(72), tip + 24); cc.lineTo(X(56), tip + 24 + fl * 4); cc.lineTo(X(55), tip + 34 + fl * 8); cc.lineTo(X(38), -34 + fl * 2); cc.lineTo(X(34), -24); cc.lineTo(X(8), -28); cc.closePath(); }, WG, { sh: 3 });
+        toon(c, (cc) => { cc.moveTo(X(8), -56); cc.quadraticCurveTo(X(32), -76 - fl * 12, X(60), tip + 4); cc.quadraticCurveTo(X(38), -54, X(8), -40); cc.closePath(); }, FE, { sh: 0, lw: 1.6 });
+      }
+      toon(c, (cc) => { cc.moveTo(-9, -16 + y); cc.lineTo(-12, -1 - (fly ? 0 : 0)); cc.lineTo(0, -5); cc.lineTo(12, -1); cc.lineTo(9, -16 + y); cc.closePath(); }, HD, { sh: 1.4 });
+      for (const sd of [-1, 1]) { const ty = P.pose === 'leap' ? -2 : -4; tInkLine(c, (cc) => { cc.moveTo(sd * 7, -18 + y); cc.lineTo(sd * 8, ty); }, AU, 4); toon(c, (cc) => { for (const d of [-1, 0, 1]) { cc.moveTo(sd * 8 + d * 4 - 1.8, ty - 1); cc.lineTo(sd * 8 + d * 5.4, ty + 5); cc.lineTo(sd * 8 + d * 4 + 1.8, ty - 1); cc.closePath(); } }, AU, { sh: 0, lw: 1.2 }); }
+      toon(c, (cc) => ell(cc, 0, -40 + y, 18, 27, 0), FE, { sh: 3.6, hl: [-7, -54 + y, 3.4, 5] });
+      if (!TV.far) tLine(c, (cc) => { for (const q of [[-6, -44], [6, -44], [0, -37], [-6, -30], [6, -30]]) { cc.moveTo(q[0] - 3, q[1] + y); cc.quadraticCurveTo(q[0], q[1] + 4 + y, q[0] + 3, q[1] + y); } }, WG, 1.5, true);
+      if (!fly) for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 9, -62 + y); cc.quadraticCurveTo(sd * 27, -58 + y, sd * 25, -34 + y); cc.lineTo(sd * 20, -7); cc.lineTo(sd * 17, -16); cc.lineTo(sd * 13, -10); cc.quadraticCurveTo(sd * 12, -40, sd * 9, -62 + y); cc.closePath(); }, WG, { sh: 2.4 });
+      toon(c, (cc) => { cc.moveTo(-8, -92 + y); cc.lineTo(-13, -103 + y); cc.lineTo(-3, -96 + y); cc.lineTo(0, -106 + y); cc.lineTo(3, -96 + y); cc.lineTo(13, -103 + y); cc.lineTo(8, -92 + y); cc.closePath(); }, HD, { sh: 0, lw: 1.6 });
+      toon(c, (cc) => { cc.moveTo(-14, -84 + y); cc.quadraticCurveTo(-12, -98 + y, 0, -98 + y); cc.quadraticCurveTo(12, -98 + y, 14, -84 + y); cc.lineTo(12, -66 + y); cc.lineTo(7, -61 + y); cc.lineTo(3, -65 + y); cc.lineTo(0, -58 + y); cc.lineTo(-3, -65 + y); cc.lineTo(-7, -61 + y); cc.lineTo(-12, -66 + y); cc.closePath(); }, HD, { sh: 2.6, hl: [-5, -92 + y, 3, 1.6] });
+      if (P.open) toon(c, (cc) => { cc.moveTo(-5, -76 + y); cc.lineTo(5, -76 + y); cc.lineTo(0, -62 + y); cc.closePath(); }, '#8A1E2E', { sh: 0, lw: 1.4 });
+      toon(c, (cc) => { cc.moveTo(-6, -83 + y); cc.quadraticCurveTo(0, -87 + y, 6, -83 + y); cc.quadraticCurveTo(5, -75 + y, 0, (P.open ? -72 : -66) + y); cc.quadraticCurveTo(-5, -75 + y, -6, -83 + y); cc.closePath(); }, AU, { sh: 1.4, lw: 1.8 });
+      toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 12, -89 + y); cc.lineTo(sd * 4.4, -85.4 + y); cc.quadraticCurveTo(sd * 8, -80.4 + y, sd * 11.6, -84.6 + y); cc.closePath(); } }, '#BFEFFF', { sh: 0, lw: 1.5, raw: true });
+      tLine(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 13, -91.4 + y); cc.lineTo(sd * 3.6, -87 + y); } }, WG, 2.4, true);
+      return { eyes: [-8.4, -85 + y, 8.4, -85 + y] };
+    }
+  };
+  function drawMate(ctx, F, which, pose, f, open, x, y, s, a, flash, bite, alt) {
+    if (a <= 0.01) return;
+    const ps = pxScale(ctx) * s, far = isFar(ps), b = Math.min(4, lockedHob('b:' + F.mate, ps * LORD_FINE)), MT = TMOUNT[F.mate], n = pose === 'run' ? F.steps : pose === 'fly' ? 4 : 0, bi = bite != null ? bite : -1;
+    const fr = n ? f % n : 0, e = mountSprite(F.mate, MT, 'front', pose, fr, ':h' + (F.pair ? which : 0) + (open ? ':o' : '') + (bi >= 0 ? ':b' + bi : ''), b, far ? 'f' : 'n', { f: fr, pose, open: open ? 1 : 0, hound: which, bite: bi, rear: 0 });
+    ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.globalAlpha *= a; const up = alt || 0;
+    ctx.fillStyle = 'rgba(26,16,32,' + (up > 4 ? 0.22 : 0.32) + ')'; ctx.beginPath(); ell(ctx, 0, 0, F.mateW * (up > 4 ? 0.8 : 1), 6, 0); ctx.fill();
+    if (up) ctx.translate(0, -up);
+    blit(ctx, e, 0, 0, 1);
+    if (flash > 0.01) blitFlash(ctx, e, 0, 0, 1, flash);
+    const E = e.extra && e.extra.eyes; if (E) for (let i = 0; i < E.length; i += 2) glow(ctx, E[i], E[i + 1], 7, F.eye, 0.5);
+    ctx.restore();
+  }
+  // WORLDS C: what tells the four lords apart, for drawLordBoss. atk: [windup pose, active pose]; rush: attacks their animals run or
+  // fly themselves; lit: from this phase the head and the weapon burn (cols), at: where on the head; long: how many seconds a blow's
+  // effect lasts when it is not 0.42; mates: [side, x, y, scale] of each animal beside him
+  const FINAL_FIGS = { ares: ['ares_lord', 'war_hounds'], hades: ['hades_lord', 'gate_hound'], poseidon: ['poseidon_lord', 'sea_steeds'], zeus: ['zeus_lord', 'sky_eagle'] };
+  const LORD_FINE = 0.84;   // a sprite of these is drawn up to 1/0.84 larger than its pixels (Ares's are too): one bucket, a third fewer pixels
+  const LORDS = {
+    hades: { fig: 'hades_lord', mate: 'gate_hound', steps: 6, pair: 0, mateW: 40, eye: '#7CFFE0', eyes: 0.6, lit: 1, cols: ['#4A2E8A', '#8A5AE0', '#C9B4FF'], at: [0, 28, 8, 34], rim: '#7B3FF2', first: 'fork_lunge', rush: {}, mates: [[-1, -84, 8, 0.95]], long: { don_helm: 0.9, open_graves: 0.9, helm_veil: 0.6, dead_wail: 0.5, cerberus_bites: 0.5 },
+      atk: { fork_lunge: ['thrust0', 'thrust1'], fork_reap: ['reap0', 'reap1'], cerberus_bites: ['point', 'point'], soul_tide: ['cast0', 'cast1'], grave_quake: ['raise', 'strike'], dead_wail: ['shout0', 'shout1'], helm_veil: ['helm0', 'helm1'], from_the_dark: ['helm0', 'thrust1'], gate_of_teeth: ['point', 'point'], don_helm: ['helm0', 'helm1'], open_graves: ['raise', 'strike'], defeat_hades: ['raise', 'strike'] } },
+    poseidon: { fig: 'poseidon_lord', mate: 'sea_steeds', steps: 4, pair: 1, mateW: 34, eye: '#8CF5E4', eyes: 0, lit: 2, cols: ['#1F8FB0', '#8CF5E4', '#FFFFFF'], at: null, rim: '#2FB4EE', first: 'tide_lunge', rush: { steed_charge: 1, matched_pair: 1 }, mates: [[-1, -88, 9, 1], [1, 88, 9, 1]], long: { raise_tide: 0.9, flood_road: 0.9, breaker: 0.5, deep_call: 0.5, geysers: 0.5 },
+      atk: { tide_lunge: ['thrust0', 'thrust1'], tide_reap: ['reap0', 'reap1'], breaker: ['lift', 'cast1'], steed_charge: ['point', 'point'], geysers: ['plant', 'raise'], earth_shaker: ['raise', 'strike'], deep_call: ['shout0', 'shout1'], matched_pair: ['point', 'point'], flood_and_fork: ['lift', 'cast1'], raise_tide: ['lift', 'lift'], flood_road: ['raise', 'strike'], defeat_poseidon: ['raise', 'strike'] } },
+    zeus: { fig: 'zeus_lord', mate: 'sky_eagle', steps: 4, pair: 0, mateW: 26, eye: '#BFEFFF', eyes: 0.6, lit: 3, cols: ['#FFC83D', '#FFF3B0', '#FFFFFF'], at: [0, 17, 11, 26], rim: '#FFE36B', first: 'bolt_lance', rush: { eagle_dive: 1, wings_and_bolt: 1 }, mates: [[1, 98, 7, 0.86]], long: { call_eagle: 0.9, call_storm: 0.9, kings_wrath: 0.9, gather_storm: 0.5, falling_bolts: 0.5 },
+      atk: { bolt_lance: ['hurl0', 'hurl1'], sky_sweep: ['reap0', 'reap1'], eagle_dive: ['point', 'point'], falling_bolts: ['lift', 'strike'], storm_lanes: ['lift', 'cast1'], thunderclap: ['clap0', 'clap1'], ground_current: ['raise', 'strike'], gather_storm: ['shout0', 'lift'], wings_and_bolt: ['point', 'point'], sky_wrath: ['hurl0', 'hurl1'], last_judgement: ['lift', 'cast1'], call_eagle: ['point', 'lift'], call_storm: ['lift', 'lift'], kings_wrath: ['shout0', 'shout1'], defeat_zeus: ['lift', 'strike'] } }
+  };
+  // a new boss's sprites, one per frame before the fight (core calls it while the final boss is still coming)
+  function warmBoss(id) {   // 2.2 x the road camera's scale at his place: the size the duel camera settles at, upright and on its side
+    const F = LORDS[id]; if (!F) return 0;
+    let k = 1.55; try { if (G.CAM && G.CAM.project) k = 2.2 * num(G.CAM.project(520, 405, 0, {}).k, 1); } catch (e) { /* no camera yet */ }
+    const gc = typeof document !== 'undefined' && document.getElementById('game'), dpr = gc && gc.clientWidth > 0 ? clamp(gc.width / gc.clientWidth, 0.5, 3) : 1, RS = num((G.DATA && G.DATA.BOSSES && G.DATA.BOSSES[id] || T0).riderScale, TMOUNT[F.mate].riderScale), ps = Math.max(0.5, k * RS * dpr), b = Math.min(4, hob(ps * LORD_FINE)), mode = isFar(ps) ? 'f' : 'n', seen = {};
+    const add = (p, n) => { for (let i = 0; i < n; i++) if (!seen[p + i]) { seen[p + i] = 1; WARM.q.push(() => lordSprite(p, i, b, mode, F.fig)); } };
+    add('run', 4); add('plant', 1); const P0 = (((G.DATA && G.DATA.BOSSES && G.DATA.BOSSES[id] || T0).phases || [])[0] || T0).duel; for (const a of P0 && P0.length ? P0 : Object.keys(F.atk)) if (F.atk[a]) { add(F.atk[a][0], 1); add(F.atk[a][1], 1); }
+    const pm = Math.max(0.5, ps / RS * F.mates[0][3]), mb = Math.min(4, hob(pm * LORD_FINE)), mm = isFar(pm) ? 'f' : 'n', MT = TMOUNT[F.mate];
+    for (let h = 0; h < (F.pair ? 2 : 1); h++) for (let f = 0; f < F.steps; f++) WARM.q.push(() => mountSprite(F.mate, MT, 'front', 'run', f, ':h' + h, mb, mm, { f, pose: 'run', open: 0, hound: h, bite: -1, rear: 0 }));
+    if (F.mate === 'gate_hound') for (let q = 0; q < 3; q++) for (let f = 0; f < 4; f++) WARM.q.push(() => mountSprite(F.mate, MT, 'front', 'run', f, ':h0:o:b' + q, mb, mm, { f, pose: 'run', open: 1, hound: 0, bite: q, rear: 0 }));   // his bites, one head at a time
+    return WARM.q.length;
+  }
   function drawHound(ctx, which, pose, f, open, x, y, s, a, flash) {
     if (a <= 0.01) return;
     const ps = pxScale(ctx) * s, far = isFar(ps), b = Math.min(4, lockedHob('b:hound', ps)), MT = TMOUNT.war_hounds;
@@ -8059,25 +8316,27 @@ window.G = window.G || {};
     war_stomp: ['stomp0', 'stomp1'], war_shout: ['shout0', 'shout1'], plant_spear: ['plant', 'plant'], war_cry: ['shout0', 'shout1'], lords_onslaught: ['thrust0', 'thrust1'], defeat_ares: ['raise', 'strike']
   };
   const LORD_ANIM = { stand: 'plant', victory: 'plant', plant: 'plant', kneel: 'knee', knee: 'knee', salute: 'salute', helmet: 'salute', raise: 'raise', strike: 'strike', shout: 'shout1', howl: 'plant' };
-  function lordFlames(ctx, x, y, w, h, t, sd) {
+  function lordFlames(ctx, x, y, w, h, t, sd, cols) {
+    const FC = cols || ['#E8301E', '#FF8A2A', '#FFE07A'];
     // three flat tongues, inked once: crest and spear burning in his last phase
     const tongue = (k, col, ww, hh) => {
       ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x - ww, y);
       for (let i = 0; i < 3; i++) { const x0 = x - ww + i * ww * 2 / 3, x1 = x0 + ww * 2 / 3, tip = hh * (i === 1 ? 1 : 0.66) * (1 + 0.16 * Math.sin(t * 13 + i * 2.3 + sd + k)), xm = (x0 + x1) / 2 + Math.sin(t * 9 + i + sd) * ww * 0.18; ctx.quadraticCurveTo(x0, y - tip * 0.6, xm, y - tip); ctx.quadraticCurveTo(x1, y - tip * 0.55, x1, y - hh * (i < 2 ? 0.2 : 0)); }
       ctx.quadraticCurveTo(x, y + ww * 0.7, x - ww, y); ctx.closePath(); ctx.fill();
     };
-    tongue(0, '#E8301E', w, h); tongue(1, '#FF8A2A', w * 0.72, h * 0.72); tongue(2, '#FFE07A', w * 0.4, h * 0.42);
+    tongue(0, FC[0], w, h); tongue(1, FC[1], w * 0.72, h * 0.72); tongue(2, FC[2], w * 0.4, h * 0.42);
   }
   // one hound down the stripe towards the runner and past him, off to the verge, as it lands (a second one follows its own blow)
-  function lordHoundRun(ctx, which, u, f, s, sc) {
+  function lordHoundRun(ctx, which, u, f, s, sc, F) {
     let zb = 455, h = 140, lm = 1.15; const C = G.CAM;
     if (C && C.frame) { const F = C.frame(); h = num(F.height, 140) / 1.45 / sc; lm = num(F.latMul, 1.15) / 1.45 / sc; if (s.bx != null) zb = C.project(num(s.bx, 0), 405, 0, {}).z; }
     const sd = which ? 1 : -1, v = Math.min(1, u * 1.5), d = Math.min(zb - 150, 360 * v), k = zb / (zb - d), hx = (sd * 67 * (1 - v) + sd * Math.max(0, u - 0.55) * 420) * lm * k, hy = h * (k - 1) + 4, hs = 1.12 * Math.min(k, 2.4), a = 1 - seg(u, 0.82, 1);
     ctx.fillStyle = 'rgba(26,16,32,' + (0.3 * a) + ')'; ctx.beginPath(); ell(ctx, hx, hy, 26 * hs, 6 * hs, 0); ctx.fill();
-    for (let i = 1; i < 4; i++) { const q = 360 * Math.max(0, v - i * 0.12), kk = zb / (zb - Math.min(zb - 150, q)); if (q > 8) killDust(ctx, hx * 0.92, h * (kk - 1) + 2, clamp(u * 0.8 + i * 0.16, 0, 0.95), 2, 9 * kk, i); }
+    if (!F || F.mate !== 'sky_eagle') for (let i = 1; i < 4; i++) { const q = 360 * Math.max(0, v - i * 0.12), kk = zb / (zb - Math.min(zb - 150, q)); if (q > 8) killDust(ctx, hx * 0.92, h * (kk - 1) + 2, clamp(u * 0.8 + i * 0.16, 0, 0.95), 2, 9 * kk, i); }
+    if (F) { const air = F.mate === 'sky_eagle'; drawMate(ctx, F, which, air ? 'fly' : v < 0.85 ? 'run' : 'leap', Math.floor(u * 14), 1, hx, hy, hs * (air ? 0.8 : 0.9), a, 0, null, air ? 10 + 46 * Math.abs(1 - 1.6 * v) : 0); return; }
     drawHound(ctx, which, v < 0.85 ? 'run' : 'leap', f, 1, hx, hy, hs, a, 0);
   }
-  function drawLordBoss(ctx, id, MT, x, y, s) {
+  function drawAresBoss(ctx, id, MT, x, y, s) {
     const t = num(s.t, 0), sc = num(s.scale, 1), RS = num(s.riderScale, 0) > 0 ? num(s.riderScale, 1.9) : MT.riderScale;
     const flash = clamp(num(s.flash, 0), 0, 1), gone = clamp(num(s.mountGone, 0), 0, 1), dp = typeof s.duelPose === 'string' ? s.duelPose : null;
     let tel = clamp(num(s.telegraph, 0), 0, 1); const att = s.attack || null, at = clamp(num(s.attackT, 0), 0, 1), phase = num(s.phase, 0);
@@ -8147,6 +8406,96 @@ window.G = window.G || {};
     }
     const eu = (t - r.t) / 0.5;
     if (entry && eu < 1 && r.t > 0 && G.ART.drawLordStrike) G.ART.drawLordStrike(ctx, 'war_cry', eu, s);
+    if (s.enraged) glowCore(ctx, 0, -MT.h * 0.55, MT.h * 0.6, '#FF3A1E', 0.12 + 0.06 * Math.sin(t * 10));
+    ctx.restore();
+  }
+
+  function drawLordBoss(ctx, id, MT, x, y, s) {
+    const F = LORDS[id]; if (!F) { drawAresBoss(ctx, id, MT, x, y, s); return; }
+    const t = num(s.t, 0), sc = num(s.scale, 1), RS = num(s.riderScale, 0) > 0 ? num(s.riderScale, 1.9) : MT.riderScale;
+    const flash = clamp(num(s.flash, 0), 0, 1), gone = clamp(num(s.mountGone, 0), 0, 1), dp = typeof s.duelPose === 'string' ? s.duelPose : null;
+    let tel = clamp(num(s.telegraph, 0), 0, 1); const att = s.attack || null, at = clamp(num(s.attackT, 0), 0, 1), phase = num(s.phase, 0);
+    if (dp === 'windup' && tel <= 0) tel = 1;
+    let r = BOSS_PH.get(s);
+    if (!r) { r = { ph: s.phase, t: -9 }; BOSS_PH.set(s, r); }
+    if (s.phase !== r.ph) { r.ph = s.phase; r.t = t; }
+    const entry = t >= r.t && t - r.t < 0.9, burning = s.burning != null ? !!s.burning : phase >= F.lit, veil = clamp(num(s.veil01, 0), 0, 1), still = !!s.reduced;
+    // the figure
+    let pose = 'run', k = Math.floor(fract(t * 1.9) * 4), hp = 'run', open = 0;
+    const AT = F.atk[att] || (att ? F.atk[F.first] : null);
+    const held = s.pose && LORD_ANIM[s.pose] ? LORD_ANIM[s.pose] : s.anim && LORD_ANIM[s.anim] && !dp ? LORD_ANIM[s.anim] : null;
+    if (held) { pose = held; k = held === 'plant' ? Math.floor(fract(t * 1.2) * 2) : 0; hp = pose === 'plant' || pose === 'raise' || pose === 'strike' ? 'howl' : 'run'; }
+    else if (dp === 'broken') { pose = 'broken'; k = 0; hp = 'stand'; }
+    else if (dp === 'hit' || dp === 'clash') { pose = 'hurt'; k = s.hitT != null && num(s.hitT, 0) > 0.08 ? 0 : 1; }
+    else if (dp === 'recover') { pose = AT && AT[1] !== 'point' ? AT[1] : 'plant'; k = 0; }
+    else if (tel > 0 || dp === 'windup') { pose = (AT || F.atk[F.first])[0]; k = 0; open = tel > 0.5 ? 1 : 0; }
+    else if (dp === 'active' || (att && at < 0.9)) { pose = (AT || F.atk[F.first])[1]; k = 0; open = 1; }
+    else if (entry) { pose = phase >= 2 ? 'shout1' : 'plant'; k = 0; hp = 'howl'; }
+    const f = Math.floor(fract(t * 2.3) * 4), rush = !!F.rush[att];
+    ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc);
+    const lean = clamp(s.lean != null ? num(s.lean, 0) : num(s.vx, 0) / 300, -1, 1);
+    // contact shadow, then the ember rim: always in the last phase, else from the stage's escalation
+    ctx.fillStyle = 'rgba(26,16,32,0.34)'; ctx.beginPath(); ell(ctx, 0, 0, 44, 9, 0); ctx.fill();
+    // (he is always the last boss of his world, so the stage alone does not light him: the fire is his last phase's sign)
+    if (s.rider !== false && gone <= 0 && phase >= Math.max(2, F.lit) && !held && dp !== 'broken') glowCore(ctx, 0, -MT.h * 0.5, MT.h * 0.78, F.rim, still ? 0.3 : 0.3 + 0.06 * Math.sin(t * 7));
+    // the hounds at his knees: they flee past him up the road when the fight is lost (mountGone)
+    const rushing = rush && (dp === 'active' || (!dp && att && tel <= 0 && at < 0.6)) ? 1 : 0;
+    const which = s.hound != null ? (num(s.hound, 0) ? 1 : 0) : Math.floor(t / 1.5) % 2;
+    if (gone <= 0 && !held && s.duelPose !== 'broken') {   // what the scenery shows with him: Poseidon's sheet of water over the road, the light of Hades's and Zeus's shows
+      const M = ART._mood || (ART._mood = { sea: 0, dark: 0, at: 0 }); M.at = typeof performance !== 'undefined' ? performance.now() : 0;
+      M.sea = id === 'poseidon' && phase >= 2 ? (att === 'flood_road' ? clamp(num(s.entryT, 1), 0, 1) : 1) : 0;
+      M.dark = att === 'don_helm' || att === 'call_storm' ? Math.sin(clamp(num(s.entryT, 0), 0, 1) * Math.PI) : 0;
+    }
+    const hounds = () => {
+      for (let h = 0; h < F.mates.length; h++) {
+        const M = F.mates[h], sd = M[0]; let hx = M[1], hy = M[2], hs = M[3], ha = 1, po = 'run', alt = 0, bite = null;
+        const bird = F.mate === 'sky_eagle', steeds = F.mate === 'sea_steeds';
+        if (gone > 0) {   // the hound trots up the road to its gate; the steeds dive back into the sea wall; the eagle flies off up the road
+          const u = ease(gone);
+          if (steeds) { hx += sd * u * 190; hy -= u * 40; alt = Math.sin(u * Math.PI) * 34; hs *= 1 - 0.5 * u; po = u > 0.1 && u < 0.9 ? 'leap' : 'run'; }
+          else { hx += (bird ? sd * 30 : -hx * 0.7) * u; hy -= u * 130; hs *= 1 - 0.7 * u; if (bird) { po = 'fly'; alt = 70 * u; } }
+          ha = 1 - seg(gone, 0.75, 1);
+        } else if (rushing && s.houndHide !== false && (!F.pair || which === h)) continue;
+        else if (rush && tel > 0 && (!F.pair || which === h)) { if (bird) { po = 'fly'; alt = 14 + 26 * tel; } else hy += 6; }
+        else if (att === 'cerberus_bites' && dp === 'active') { bite = num(s.hitI, 0) % 3; hy += 12; hx += 14; }
+        else if (att === 'call_eagle') { po = 'fly'; alt = 40 * Math.sin(at * Math.PI); }
+        drawMate(ctx, F, h, po, f + h * 2, open && att !== 'call_storm' ? 1 : 0, hx, hy, hs, ha, flash * 0.6, bite, alt);
+      }
+    };
+    if (gone > 0) hounds();   // fleeing: behind him
+    if (s.rider !== false) {
+      ctx.save();
+      if (lean) ctx.transform(1, 0, -lean * 0.1, 1, 0, 0);
+      if (tel > 0 && !held) ctx.translate(Math.sin(t * 60) * 0.7, 0);
+      if (dp === 'active') ctx.scale(1.05, 1.05);
+      ctx.scale(RS, RS);
+      if (veil > 0) ctx.globalAlpha *= 1 - 0.93 * veil;   // the Helm of Darkness: his shadow stays on the road
+      const ps = pxScale(ctx), far = isFar(ps), b = Math.min(4, lockedHob('b:' + F.fig, ps * LORD_FINE));
+      const e = lordSprite(pose, k, b, far ? 'f' : 'n', F.fig);
+      blit(ctx, e, 0, 0, 1);
+      if (flash > 0.01) blitFlash(ctx, e, 0, 0, 1, flash * 0.8);
+      const X = e.extra;
+      if (X && X.eyes && F.eyes && pose !== 'broken') for (let i = 0; i < 4; i += 2) glow(ctx, X.eyes[i], X.eyes[i + 1] + 1, 6 + tel * 4, F.eye, (F.eyes - 0.05 + 0.35 * tel) * (1 - veil));
+      if (X && burning && !held && pose !== 'broken') {
+        if (F.at) lordFlames(ctx, X.head[0] + F.at[0], X.head[1] - F.at[1] + 8, F.at[2], F.at[3], t, 0, F.cols);
+        if (X.tip && phase >= 2 && F.fig !== 'zeus_lord') lordFlames(ctx, X.tip[0], X.tip[1] + 4, 5, 19, t, 2, F.fig === 'hades_lord' ? ['#1FA878', '#5CF2A0', '#EFFFF0'] : F.cols);
+      }
+      ctx.restore();
+    }
+    if (gone <= 0) hounds();
+    if (veil > 0.02 && veil < 0.98) for (let i = 0; i < 9; i++) {   // smoke where he was
+      const p = fract(i * 0.37 + veil * 0.6), r = (9 + 13 * hash(i)) * (1 - 0.5 * Math.abs(veil - 0.5)); ctx.globalAlpha = Math.sin(veil * Math.PI) * 0.75; ctx.fillStyle = i % 3 ? '#3A2A62' : '#7B5AC8'; ctx.beginPath(); circ(ctx, (hash(i * 5.1) - 0.5) * 96, -14 - p * MT.h * 0.95, r); ctx.fill();
+    }
+    if (veil > 0) ctx.globalAlpha = num(s.alpha, 1);
+    // the blow as it lands (C3.3): 0.42 s from the first active frame, whatever the pose does after it
+    const act = !held && (dp === 'active' || (!dp && att && tel <= 0 && at < 0.6));
+    if (act && !r.act) { r.st = t; r.sa = att; r.sh = which; }
+    r.act = act;
+    const su = r.st != null && t >= r.st ? (t - r.st) / (F.rush[r.sa] ? 0.62 : F.long[r.sa] || 0.42) : 1;
+    if (su < 1 && !s.icon) {
+      if (F.rush[r.sa]) lordHoundRun(ctx, F.pair ? r.sh : F.mates[0][0] > 0 ? 1 : 0, su, f, s, sc, F);
+      else if (G.ART.drawLordStrike) G.ART.drawLordStrike(ctx, r.sa, su, s);
+    }
     if (s.enraged) glowCore(ctx, 0, -MT.h * 0.55, MT.h * 0.6, '#FF3A1E', 0.12 + 0.06 * Math.sin(t * 10));
     ctx.restore();
   }
@@ -8372,8 +8721,8 @@ window.G = window.G || {};
   // killVictim(killId, t01, o) -> {dx, dy, rot, sx, sy, alpha, sil, silColor, hide, anim, animT}: what core applies to the victim's
   // drawRunner (offsets in body units, feet as the origin). hide: this file draws the victim itself (a pig, a statue, a shade).
   // An unknown id plays the labrys swing in the boss's own colour. No blood anywhere; reduced motion holds the hit pose and fades.
-  const KILL_IDS = ['kill_robe', 'kill_boar', 'kill_drakon', 'kill_swine', 'kill_labrys', 'kill_thread', 'kill_jar', 'kill_lyre', 'defeat_ares'];
-  const KILL_HIT = { kill_robe: 0.4, kill_boar: 0.368, kill_drakon: 0.409, kill_swine: 0.35, kill_labrys: 0.417, kill_thread: 0.364, kill_jar: 0.333, kill_lyre: 0.435, defeat_ares: 0.306 };
+  const KILL_IDS = ['kill_robe', 'kill_boar', 'kill_drakon', 'kill_swine', 'kill_labrys', 'kill_thread', 'kill_jar', 'kill_lyre', 'defeat_ares', 'defeat_hades', 'defeat_poseidon', 'defeat_zeus'];
+  const KILL_HIT = { kill_robe: 0.4, kill_boar: 0.368, kill_drakon: 0.409, kill_swine: 0.35, kill_labrys: 0.417, kill_thread: 0.364, kill_jar: 0.333, kill_lyre: 0.435, defeat_ares: 0.306, defeat_hades: 0.306, defeat_poseidon: 0.306, defeat_zeus: 0.306 };
   function killHit(kid) {
     const K = G.DATA && G.DATA.BOSS_KILLS;
     if (K) for (const b in K) if (K[b].id === kid && K[b].dur > 0) return clamp(num(K[b].hitAt, 0.7) / K[b].dur, 0.05, 0.9);
@@ -8421,6 +8770,18 @@ window.G = window.G || {};
           V.anim = 'hurt'; V.animT = 0.6; V.sy = 1 - 0.24 * kn + 0.1 * fl; V.sx = 1 + 0.08 * kn; V.dy = 4 * kn; V.rot = 0.12 * kn + 1.4 * fl; V.dx = 20 * kn + 6 * fl;   // beside the blade, which lands in the road
           V.dy += -5 * fl; if (fl >= 1) { V.anim = 'killed'; V.animT = 0; V.rot = 1.36; }
         }
+        break;
+      }
+      case 'defeat_hades': {   // the hands have him: he shakes, then drawBossKill draws him going under
+        const w = seg(t, h * 0.5, h); if (t < h) { if (w > 0) { V.anim = 'hurt'; V.animT = 0.5; V.dx = Math.sin(t * 90) * 1.6 * w; } } else { V.hide = true; V.alpha = 0; }
+        break;
+      }
+      case 'defeat_poseidon': {   // the wave takes him and carries him off the road to the right
+        if (t >= h) { const e = ease(seg(u, 0, 0.42)); V.anim = 'hurt'; V.animT = 0.5; V.dx = 330 * e; V.dy = -26 * Math.sin(e * 9) * (1 - e) - 18 * e; spin(1.5 * e + 0.3 * Math.sin(e * 14), 1); V.hide = e >= 0.98; V.alpha = V.hide ? 0 : 1; }
+        break;
+      }
+      case 'defeat_zeus': {
+        if (t >= h - 0.012) { V.hide = true; V.alpha = 0; }
         break;
       }
       default: {   // kill_labrys
@@ -8639,6 +9000,54 @@ window.G = window.G || {};
         }
         break;
       }
+      case 'defeat_hades': {
+        const op = ease(seg(t, h * 0.45, h * 0.95)) * (1 - ease(seg(u, 0.6, 0.76))), R = 58 * op, r2 = R * 0.36;
+        if (!front) {   // the road opens: a black pit with a violet glow
+          if (R > 1) { ctx.fillStyle = TINK; ctx.beginPath(); ell(ctx, 0, 2, R + 4, r2 + 3, 0); ctx.fill(); ctx.fillStyle = '#4A2E8A'; ctx.beginPath(); ell(ctx, 0, 2, R, r2, 0); ctx.fill(); ctx.fillStyle = '#1E1040'; ctx.beginPath(); ell(ctx, 0, 5, R * 0.86, r2 * 0.74, 0); ctx.fill(); glow(ctx, 0, -8, 80 * op, '#7B3FF2', 0.5 * op); }
+          break;
+        }
+        const down = ease(seg(u, 0.05, 0.56)), clipPit = () => { ctx.beginPath(); ctx.rect(-140, -240, 280, 240); ctx.ellipse(0, 2, Math.max(1, R - 2), Math.max(1, r2 - 1), 0, 0, Math.PI); ctx.clip(); };
+        const hand = (x, y, a, L) => { ctx.save(); ctx.translate(x, y); ctx.rotate(a); for (const q of [[TINK, 5], ['#8A5AE0', 0], ['#D8C8FF', -5]]) { ctx.strokeStyle = ctx.fillStyle = q[0]; ctx.lineWidth = Math.max(2, 10 + q[1]); ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(-7, -L * 0.5, 0, -L); ctx.stroke(); ctx.lineWidth = Math.max(1.4, 5 + q[1] * 0.8); ctx.beginPath(); for (const f2 of [-0.8, -0.3, 0.2, 0.75]) { ctx.moveTo(0, -L); ctx.lineTo(Math.sin(f2) * 13, -L - Math.cos(f2) * 13); } ctx.stroke(); } ctx.restore(); };
+        const up = seg(t, h * 0.6, h), HD = [[-30, 5, 0.34, 60], [30, 5, -0.34, 64], [-14, 9, 0.12, 40], [15, 9, -0.12, 44]];
+        ctx.save(); if (t >= h && down < 1 && R > 2) { clipPit(); toonFigAt0(ctx, id, 'back', 'hurt', 1, Math.sin(T * 40) * 1.6 * (1 - down), 104 * down, { onFoot: true }); } ctx.restore();
+        ctx.save(); if (up > 0 && R > 2) { clipPit(); for (const q of HD) hand(q[0], q[1] + 100 * down, q[2], q[3] * ease(up)); } ctx.restore();
+        killDust(ctx, 0, 2, seg(u, 0.68, 0.9), 9, 60, 3);
+        for (let i = 0; i < 8; i++) { const p = fract(T * 0.45 + i / 8); ctx.globalAlpha = Math.sin(p * Math.PI) * 0.85 * op; ctx.fillStyle = i % 2 ? '#C9B4FF' : '#8A5AE0'; ctx.beginPath(); circ(ctx, (hash(i * 4.4) - 0.5) * 120, -p * 130, 3 * (1.2 - p)); ctx.fill(); } ctx.globalAlpha = 1;
+        break;
+      }
+      case 'defeat_poseidon': {
+        const e = seg(t, h * 0.55, h) * 0.5 + seg(u, 0, 0.4) * 0.5, x0 = lerp(-330, 420, e), rise = Math.sin(clamp(e * 1.05, 0, 1) * Math.PI);
+        if (!front) { if (t >= h) { const a = 1 - seg(u, 0.6, 1); ctx.globalAlpha = 0.5 * a; ctx.fillStyle = '#2F9AC8'; ctx.beginPath(); ell(ctx, 10, 3, 150 * ease(seg(u, 0, 0.2)), 26, 0); ctx.fill(); ctx.globalAlpha = 1; } break; }
+        if (e > 0 && e < 1) {   // one breaker from the left verge: dark body, a curling lip, foam
+          ctx.save(); ctx.translate(x0, 0); const hh = 60 + 86 * rise;
+          const bodyP = () => { ctx.beginPath(); ctx.moveTo(-230, 8); ctx.quadraticCurveTo(-120, -hh * 0.5, -40, -hh); ctx.quadraticCurveTo(26, -hh * 1.2, 62, -hh * 0.72); ctx.quadraticCurveTo(16, -hh * 0.84, 14, -hh * 0.42); ctx.quadraticCurveTo(16, -6, 74, 8); ctx.closePath(); };
+          bodyP(); ctx.fillStyle = '#1F6F9A'; ctx.fill(); ctx.strokeStyle = TINK; ctx.lineWidth = 3.4; ctx.stroke();
+          ctx.fillStyle = '#58C8E8'; ctx.beginPath(); ctx.moveTo(-190, 4); ctx.quadraticCurveTo(-90, -hh * 0.5, -20, -hh * 0.92); ctx.quadraticCurveTo(-60, -hh * 0.4, -90, 4); ctx.closePath(); ctx.fill();
+          const F0 = [[-44, -hh, 13], [-20, -hh * 1.06, 15], [8, -hh * 1.08, 16], [34, -hh * 0.98, 14], [56, -hh * 0.78, 11], [70, 2, 14], [48, 4, 12], [90, 4, 9]];
+          for (let p = 0; p < 2; p++) { ctx.fillStyle = p ? '#FFFFFF' : TINK; ctx.beginPath(); for (const q of F0) circ(ctx, q[0], q[1] + Math.sin(T * 9 + q[0]) * 2, q[2] + (p ? 0 : 2.6)); ctx.fill(); }
+          ctx.restore();
+        }
+        for (let i = 0; i < 12; i++) { const p = seg(u, 0.02 + 0.02 * i, 0.4 + 0.02 * i); if (p <= 0 || p >= 1 || t < h) continue; const x = lerp(-60, 200, hash(i * 2.3)) + p * 60, y = -Math.sin(p * Math.PI) * (60 + 70 * hash(i)); ctx.fillStyle = i % 2 ? '#FFFFFF' : '#8CF5E4'; ctx.strokeStyle = TINK; ctx.lineWidth = 1.6; ctx.beginPath(); circ(ctx, x, y, 4.4 * (1 - p * 0.5)); ctx.stroke(); ctx.fill(); }
+        break;
+      }
+      case 'defeat_zeus': {
+        const q = seg(t, h, h + 0.045), dark = ease(seg(t, h * 0.3, h * 0.95)) * (1 - ease(seg(u, 0.5, 0.9))), ash = seg(u, 0.38, 0.72);
+        if (!front) {   // the light goes out of the scene, then a scorched star on the road
+          if (dark > 0.01) { ctx.globalAlpha = 0.58 * dark; ctx.fillStyle = '#141238'; ctx.fillRect(-1400, -1600, 2800, 2600); ctx.globalAlpha = 1; }
+          if (t >= h) { ctx.globalAlpha = 0.8 * (1 - seg(u, 0.8, 1)); ctx.fillStyle = '#2A1E34'; ctx.save(); ctx.scale(1, 0.36); ctx.beginPath(); star(ctx, 0, 0, 62, 26, 9, 0.2); ctx.fill(); ctx.restore(); ctx.globalAlpha = 1; }
+          break;
+        }
+        if (t < h) { const f = seg(t, h * 0.55, h); if (f > 0) glow(ctx, 0, -40, 60 * f, '#FFE36B', 0.6 * f); break; }
+        // the smoking outline of a runner, which falls in as ash
+        if (ash < 1) { ctx.save(); ctx.globalAlpha = 1 - seg(ash, 0.7, 1); if (q < 1) { glow(ctx, 0, -36, 90, '#FFFFFF', 1 - q); } killStatue(ctx, id, 1, ash); ctx.restore(); }
+        if (q < 1) {
+          ctx.save(); ctx.globalAlpha = 1 - seg(q, 0.7, 1); const Z = [[-14, -420], [22, -300], [2, -292], [30, -170], [8, -164], [0, -6], [-18, -190], [2, -198], [-22, -300], [-4, -308], [-36, -420]];
+          ctx.beginPath(); Z.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); ctx.lineJoin = 'miter'; ctx.strokeStyle = '#FFC83D'; ctx.lineWidth = 12; ctx.stroke(); ctx.strokeStyle = TINK; ctx.lineWidth = 3; ctx.stroke(); ctx.fillStyle = '#FFFFFF'; ctx.fill(); ctx.restore();
+          killBurst(ctx, 0, -10, 40 + 36 * q, 1 - q, '#FFE36B', q);
+        }
+        for (let i = 0; i < 6; i++) { const p = fract(T * 0.4 + i / 6); ctx.globalAlpha = Math.sin(p * Math.PI) * 0.55 * (1 - seg(u, 0.75, 1)); ctx.fillStyle = i % 2 ? '#5A5268' : '#8A8298'; ctx.beginPath(); circ(ctx, Math.sin(T + i * 2) * 9 + (hash(i) - 0.5) * 24, -34 * (1 - ash) - p * 74, 5 + 8 * p); ctx.fill(); } ctx.globalAlpha = 1;
+        break;
+      }
       default: {   // kill_labrys
         const col = tint || '#D8F0FF', q = seg(t, h - 0.05, h + 0.12);
         if (!front) { for (let i = 0; i < 4; i++) killDust(ctx, (i - 1.5) * 12, -50 + i * 14, seg(t, h - 0.34 + i * 0.06, h - 0.02 + i * 0.05), 4, 15, i); break; }
@@ -8659,7 +9068,8 @@ window.G = window.G || {};
 
   // ---- cartoon portrait busts (HUD circle, cards, results) -------------------------------------------
   function renderToonPortrait(c, id, w, h, thr) {
-    const ban = /_lord$/.test(id) ? '#7A1420' : bannerOf(id);
+    const LK = /_lord$/.test(id) && LORDS[id.slice(0, -5)] && G.DATA && G.DATA.finalLook ? G.DATA.finalLook(id.slice(0, -5)) : null;
+    const ban = LK ? mix(LK.panel, LK.ray, 0.45) : /_lord$/.test(id) ? '#7A1420' : bannerOf(id);
     c.save();
     c.beginPath(); c.rect(0, 0, w, h); c.clip();
     c.fillStyle = thr ? '#2A2040' : ban; c.fillRect(0, 0, w, h);
@@ -8894,8 +9304,9 @@ window.G = window.G || {};
   }
   function closeupBg(c, w, h, cx, cy, down, thr, id, lord) {
     // PLAYTEST3 C3.5: the final boss glares out of crimson with red embers, not violet and teal
-    const base = lord ? '#4A0E18' : down || thr ? CU_DEEP : bannerOf(id);
-    const ray = lord ? '#C8182E' : down || thr ? CU_VIOLET : lt(bannerOf(id), 0.3);
+    const LK = lord && LORDS[id] ? (G.DATA && G.DATA.finalLook && G.DATA.finalLook(id)) || { panel: '#241C3E', ray: '#5A2EA6', embers: LORDS[id].eye } : null;   // WORLDS C: each world's own colours
+    const base = LK ? LK.panel : lord ? '#4A0E18' : down || thr ? CU_DEEP : bannerOf(id);
+    const ray = LK ? LK.ray : lord ? '#C8182E' : down || thr ? CU_VIOLET : lt(bannerOf(id), 0.3);
     c.fillStyle = base; c.fillRect(0, 0, w, h);
     const R = Math.hypot(Math.max(cx, w - cx), Math.max(cy, h - cy)) + 4;
     c.save(); c.translate(cx, cy);
@@ -8910,7 +9321,8 @@ window.G = window.G || {};
     c.fill();
     c.restore();
     // specks: teal (thrall) or orange
-    c.fillStyle = lord ? LORD_EYE : down || thr ? TEAL : '#FF9A3D';
+    if (id === 'zeus' && LK) { c.fillStyle = '#FFFFFF'; c.beginPath(); for (const sd of [-1, 1]) { const x = cx + sd * w * 0.36, q = h * 0.1; c.moveTo(x, -2); c.lineTo(x - sd * q * 1.1, h * 0.34); c.lineTo(x - sd * q * 0.2, h * 0.31); c.lineTo(x - sd * q * 1.5, h * 0.74); c.lineTo(x + sd * q * 0.5, h * 0.24); c.lineTo(x - sd * q * 0.3, h * 0.27); c.lineTo(x + sd * q * 0.8, -2); c.closePath(); } c.fill(); }   // lightning splits the panel behind him
+    c.fillStyle = LK ? LK.embers : lord ? LORD_EYE : down || thr ? TEAL : '#FF9A3D';
     c.globalAlpha = lord ? 0.95 : 0.7;
     c.beginPath();
     const r0 = Math.max(1, h * 0.007);
@@ -8967,6 +9379,8 @@ window.G = window.G || {};
     ctx.translate(0, 60.4 * D.h);
     const P = { by: 0, sx: 1, sy: 1, tilt: 0, ph: 0.25, eyes: 'open', mouth: 'grit', legs: 0, look: 0, slung: true, aura: 0, ghost: false,
       legPose: 'plant', arms: [{ side: -1, a: 0.22, e: 0.1 }, { side: 1, a: 0.22, e: 0.1 }], closeup: { look: down ? 'down' : 'up', thrall: thr, glare: shout ? 0.15 : glare, id, shout } };
+    if (lord && id === 'hades_lord') { ctx.translate(0, 1.6); P.tilt = 0; }   // head lowered
+    if (lord && id === 'poseidon_lord') ctx.translate(0, -1.4);
     const plk = TLWK;
     TLWK = 0.16; TV.cu = true;
     try { withToon(thr ? 't' : 'n', TOL, () => renderToon(ctx, id, 'front', P)); } finally { TLWK = plk; TV.cu = false; }
@@ -9487,10 +9901,12 @@ window.G = window.G || {};
   // Frees canvas memory between runs (art_world's G.ART.trimCaches calls it at run end and run start): drops
   // every sprite no draw call has used in the last `keepMs` (default 1 s), releasing its canvas and silhouette
   // at once (width = height = 0). Anything needed again is rebuilt on its next draw.
-  function trimCharsCaches(keepMs) {
-    const keep = Math.max(0, num(keepMs, 1000)), tn = nowMs();
+  // WORLDS F.1: with a world id, the final bosses of the other worlds (and their animals) go at once.
+  function trimCharsCaches(keepMs, world) {
+    const keep = Math.max(0, num(keepMs, 1000)), tn = nowMs(), WL = G.DATA && G.DATA.WORLDS, here = world && Array.isArray(WL) ? WL.find((w) => w && w.id === world) : null, gone = [];
+    if (here) for (const id in FINAL_FIGS) if (id !== here.final) for (const f of FINAL_FIGS[id]) gone.push('toon:boss:' + f + ':');
     for (const [k, e] of Array.from(CACHE)) {
-      if (tn - num(e.used, -1e9) < keep) continue;
+      if (tn - num(e.used, -1e9) < keep && !(gone.length && gone.some((g) => k.indexOf(g) === 0))) continue;
       CACHE.delete(k);
       pxAdd(k, -e.px);
       if (e.cv) { e.cv.width = 0; e.cv.height = 0; }
@@ -9504,6 +9920,17 @@ window.G = window.G || {};
     WARM.seen.clear();   // what was dropped may be pre-warmed again (a frame still cached costs nothing)
   }
   ART.initChars = initChars;
+  // core calls this when a world begins, minutes before its boss: held till then, his sprites would only fill the cache. They are
+  // built one a frame during his stare-down (below), when nothing else moves.
+  ART.warmBoss = function (id) { WARM.boss = LORDS[id] ? id : null; WARM.bossT = -1e9; return WARM.boss; };
+  function warmInStare(id) {
+    if (!LORDS[id]) return;
+    const tn = nowMs();
+    if (WARM.boss !== id || tn - WARM.bossT > 20000) { WARM.boss = id; WARM.bossT = tn; try { warmBoss(id); } catch (err) { report(err); } }
+    warmStep();
+  }
+  // test hook: one pose of a new final boss, straight into c, so a test can hold its extent against its sprite's box
+  ART._lordPose = (c, fig, pose, k) => { withToon('n', 1.7, () => renderToon(c, fig, 'front', lordPose(pose, k || 0, fig))); const B = lordBox(pose); return [B.x0, B.y0, B.w, B.h]; };
   ART.trimCharsCaches = trimCharsCaches;
   // RESTYLE: s.view 'back' | 'front' selects the third-person cartoon views; no view (or 'side') the old side view
   ART.drawVehicle = guard(function (ctx, x, y, s) { if (hasView(s)) drawToonVehicle(ctx, num(x, 0), num(y, 0), s); else drawVehicle(ctx, x, y, s); });
@@ -9526,7 +9953,7 @@ window.G = window.G || {};
   ART.BETRAYER_DX_DECK = TBETRAY_DX;        // the old deck offset (RESTYLE §2.5, +18 u), for s.onFoot === false
   ART.drawTitleArt = guard(drawTitleArt);
   // DUEL §1.2, §1.3, §5
-  ART.drawFaceCloseup = guard(function (ctx, id, w, h, o) { drawFaceCloseup(ctx, String(id || ''), w, h, o || {}); });
+  ART.drawFaceCloseup = guard(function (ctx, id, w, h, o) { drawFaceCloseup(ctx, String(id || ''), w, h, o || {}); warmInStare(id); });
   // GODS §4.1: the Teumessian Fox; the same signature as drawEnemy (core: drawCall('drawHeartRunner', ctx, e.id, 0, 0, s)
   // with s.anim 'run' | 'look' | 'hurt', s.animT, s.hpFrac, s.t, s.flash, s.lean, s.alpha, s.scale)
   ART.drawHeartRunner = guard(function (ctx, id, x, y, s) { drawHeartRunner(ctx, String(id || 'teumessian_fox'), num(x, 0), num(y, 0), s || {}); });

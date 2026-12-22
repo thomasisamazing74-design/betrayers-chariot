@@ -1256,9 +1256,10 @@
   #app.landscape .rs .acts-row.pt1 .btn.home { flex: 1.1 1 0; font-size: 15px; }
   .rs-k { text-align: center; font-family: var(--hud); font-size: 13px; letter-spacing: 0.06em; color: #6B5A72; margin: 8px 0 4px; }
   .rs-foe { display: flex; align-items: center; justify-content: center; gap: 16px; margin: 8px 0; }
-  .rs-foe canvas { width: 116px; height: 116px; border-radius: 50%; border: 3px solid var(--cink); box-shadow: 0 0 0 5px #C3152A; background: #6E1420; flex: 0 0 auto; }
+  .rs-foe canvas { width: 116px; height: 116px; border-radius: 50%; border: 3px solid var(--cink); box-shadow: 0 0 0 5px var(--foe-ray, #C3152A); background: var(--foe-panel, #6E1420); flex: 0 0 auto; }
   .rs-foe .nm { font-family: var(--hud); font-size: 19px; line-height: 1.15; color: var(--cink); }
   .rs-foe .hp { font-family: var(--hud); font-size: 15px; color: #C3152A; }
+  .rs-foe .cap { font-family: var(--hud); font-size: 13px; line-height: 1.2; letter-spacing: 0.03em; color: #6B5A72; margin-top: 2px; }
   .rs-foehp { height: 12px; border: 2.5px solid var(--cink); border-radius: 7px; background: #3A1030; overflow: hidden; margin: 6px 0 4px; min-width: 120px; }
   .rs-foehp i { display: block; height: 100%; background: linear-gradient(180deg, #FF7A5C, #E8202E 60%, #A80F20); }
   .rs.end-world_clear h2 { color: #0E9C86; }
@@ -1267,11 +1268,95 @@
   .rs-beaten canvas { width: 44px; height: 44px; border-radius: 50%; border: 2.5px solid var(--cink); box-shadow: 0 0 0 2px #FFC83D; background: #CDEFFF; display: block; margin: 2px auto 5px; }
   .rs-beaten em { position: absolute; right: 4px; top: -4px; font: 400 11px/16px var(--hud); padding: 0 5px; border-radius: 8px; background: #E8202E; color: #fff; }
   .rs-teaser { position: relative; margin: 12px auto; max-width: 420px; border: 3px solid var(--cink); border-radius: 16px; overflow: hidden; background: #20144A; }
-  .rs-teaser canvas { width: 100%; height: auto; aspect-ratio: 420 / 200; display: block; }
+  .rs-teaser canvas { width: 100%; height: auto; aspect-ratio: 420 / 160; display: block; }
   .rs-teaser .tt { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 9px 12px; color: #FFFFFF; font-family: var(--hud); font-size: 17px; background: #20144A; border-top: 3px solid var(--cink); }
   .rs-teaser b { font-weight: 400; }
+  .rs-teaser .tn { display: flex; flex-direction: column; gap: 1px; min-width: 0; line-height: 1.2; }
+  .rs-teaser .tn .k { font-size: 13px; letter-spacing: 0.06em; color: #FFC83D; }
+  .rs-teaser .tn b { font-size: 20px; }
+  .rs-teaser .tn .bl { font-family: var(--body); font-weight: 700; font-size: 14px; color: #E6DCFF; }
   .rs-teaser .soon { display: inline-flex; align-items: center; gap: 5px; font-size: 14px; color: #5CF2D6; }
   .rs-teaser .soon svg { width: 16px; height: 16px; }
+  /* WORLDS D.4: the way on after a clear: a full-width gold button over the usual row */
+  .rs-world { text-align: center; font-family: var(--hud); font-size: 14px; letter-spacing: 0.06em; color: #6B5A72; margin: 0 0 2px; }
+  .rs .acts-row.pt1 .btn.portal, #app.landscape .rs .acts-row.pt1 .btn.portal { flex: 0 0 100%; min-height: 58px; font-size: 20px; letter-spacing: 0.06em; }
+  .acts-row.pt1.has-gold .btn.again, .acts-row.pt1.has-gold .btn.home { min-height: 50px; font-size: 16px; }
+  #app.landscape .rs .acts-row.pt1.has-gold { flex-wrap: wrap; padding-top: 8px; }
+  #app.landscape .rs .acts-row.pt1.has-gold .btn { min-height: 44px; flex: 1 1 0; }
+  #app.landscape .rs .acts-row.pt1.has-gold .btn.portal { flex: 0 0 100%; min-height: 46px; font-size: 18px; }
+
+  /* ================================================================ WORLDS A.5: the world chip and sheet */
+  .world-chip { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 48px; margin-top: 10px; padding: 3px 10px 3px 8px; border-radius: 24px; background: #FFF8E6; border: 3px solid var(--cink);
+    box-shadow: 0 3px 0 var(--cink); color: var(--cink); font-family: var(--hud); text-align: left; cursor: pointer; touch-action: manipulation; }
+  .world-chip.hidden { display: none; }
+  .world-chip:active { transform: translateY(1px); }
+  .world-chip:focus-visible, .wcard:focus-visible, .ws-x:focus-visible { outline: 3px solid #2EA8FF; outline-offset: 2px; }
+  .world-chip canvas { width: 28px; height: 28px; display: block; flex: 0 0 28px; }
+  .world-chip .wc-t { display: flex; flex-direction: column; line-height: 1.1; white-space: nowrap; }
+  .world-chip .k { font-size: 12px; letter-spacing: 0.06em; color: #B4620A; }
+  .world-chip .nm { font-size: 17px; }
+  .world-chip .chev { width: 18px; height: 18px; flex: 0 0 18px; }
+  .world-chip .kr { display: flex; align-items: center; gap: 7px; min-height: 16px; }
+  .wc-new { font: 400 11px/15px var(--hud); padding: 0 6px; border-radius: 8px; background: #E8202E; color: #fff; }
+  .wc-new.hidden { display: none; }
+  @media (orientation: landscape) {
+    .title-col.pt1 .title-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; column-gap: 14px; }
+    .title-col.pt1 .title-head h1 { flex: 0 0 100%; }
+    .title-col.pt1 .title-head .world-chip { margin-top: 6px; }
+  }
+  .ws-wrap { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(6, 4, 14, 0.62);
+    padding: calc(12px + var(--sat-ui)) calc(12px + var(--sar)) calc(16px + var(--sab)) calc(12px + var(--sal)); }
+  .ws { width: min(440px, 100%); max-height: 100%; min-height: 0; display: flex; flex-direction: column; padding: 8px 10px 10px; }
+  .ws-head { flex: 0 0 auto; display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; margin-bottom: 6px; }
+  .ws-head h2 { grid-column: 2; font-size: 22px; }
+  .ws-x { width: 44px; height: 44px; padding: 0; display: grid; place-items: center; border: 0; background: none; color: var(--cink); cursor: pointer; touch-action: manipulation; }
+  .ws-x svg { width: 26px; height: 26px; }
+  .ws-list { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; display: flex; flex-direction: column; gap: 10px; padding: 3px 3px 5px; }
+  .wcard { flex: 0 0 auto; display: grid; grid-template-columns: 128px minmax(0, 1fr); align-items: stretch; min-height: 116px; padding: 0; overflow: hidden; text-align: left; color: var(--cink); background: #FFFFFF;
+    border: 3px solid var(--cink); border-radius: 16px; box-shadow: 0 3px 0 var(--cink); font-family: var(--hud); cursor: pointer; touch-action: manipulation; }
+  .wcard .pic { position: relative; overflow: hidden; border-right: 3px solid var(--cink); background: #20144A; }
+  .wcard .pic .wp { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 70%; display: block; }
+  .wcard .pic .face { position: absolute; left: 5px; bottom: 5px; width: 44px; height: 44px; border-radius: 50%; border: 2.5px solid var(--cink); box-shadow: 0 0 0 2px #FFC83D; background: #CDEFFF; }
+  .wcard .tx { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0; padding: 8px 10px; line-height: 1.2; }
+  .wcard .k { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; white-space: nowrap; font-size: 13px; letter-spacing: 0.06em; color: #8A4A08; }
+  .wcard .k em { font: 400 12px/18px var(--hud); letter-spacing: 0.02em; padding: 0 8px; border-radius: 9px; background: #E8202E; color: #FFFFFF; }
+  .wcard .k em.on { background: var(--cink); color: #FFE48A; }
+  .wcard b { font-weight: 400; font-size: 19px; }
+  .wcard .bl { font-family: var(--body); font-weight: 700; font-size: 14px; color: #4A3A52; }
+  .wcard .done { font-size: 13px; color: #0B6F62; }
+  .wcard.chosen { background: #FFF0B8; box-shadow: 0 0 0 3px #FFC83D, 0 4px 0 3px var(--cink); }
+  .wcard.locked { background: #E9E2EE; color: #5A4A62; cursor: default; }
+  .wcard.locked .pic .wp { filter: grayscale(0.55) brightness(0.72); }
+  .wcard.locked .k { color: #5A4A62; }
+  .wcard .lk { display: flex; align-items: center; gap: 5px; font-size: 14px; }
+  .wcard .lk svg { width: 16px; height: 16px; flex: 0 0 16px; }
+  @media (orientation: landscape) and (max-height: 520px) {
+    .ws { width: min(860px, 100%); padding: 4px 10px 10px; }
+    .ws-head { margin-bottom: 6px; }
+    .ws-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: stretch; }
+    .wcard { grid-template-columns: minmax(0, 1fr); grid-template-rows: 92px 1fr; }
+    .wcard .pic { border-right: 0; border-bottom: 3px solid var(--cink); }
+    .wcard .tx { justify-content: flex-start; }
+    .wcard b { font-size: 17px; }
+  }
+
+  /* ================================================================ WORLDS D.6: the ending */
+  #scr-ending { background: linear-gradient(180deg, #FFB84A, #FFF6D0 46%, #E9DCCB); padding: 0; overflow: hidden; }
+  .end-box { width: 100%; height: 100%; min-height: 0; display: flex; flex-direction: column; align-items: center; }
+  .end-pic { position: relative; flex: 1 1 0; min-height: 0; width: 100%; }
+  .end-pic canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .end-card { position: relative; z-index: 1; flex: 0 0 auto; width: min(440px, calc(100% - 24px - var(--sal) - var(--sar))); margin: -14px 0 calc(16px + var(--sab)); padding: 12px 14px 14px; text-align: center; }
+  .end-card h2 { font-size: clamp(26px, 8vw, 34px); }
+  .end-card .who { margin: 2px 0 8px; font-family: var(--hud); font-size: 17px; }
+  .end-lines .ln { display: flex; justify-content: space-between; align-items: baseline; padding: 4px 6px; font-size: 16px; border-top: 2px solid rgba(26, 16, 32, 0.12); }
+  .end-lines b { font-family: var(--hud); font-weight: 400; font-size: 18px; }
+  .end-card .btn { width: 100%; min-height: 58px; margin-top: 10px; font-size: 20px; letter-spacing: 0.08em; }
+  @media (orientation: landscape) and (max-height: 520px) {
+    .end-box { position: relative; flex-direction: row; justify-content: flex-end; }
+    .end-pic { position: absolute; inset: 0; }   /* the whole width: the stair must not stop at the card's edge */
+    .end-card { width: 360px; margin: calc(8px + var(--sat-ui)) calc(12px + var(--sar)) calc(8px + var(--sab)) 0; }
+    .end-card .btn { min-height: 50px; }
+  }
   /* the Loom's one footer line and the Collection link */
   .g-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .g-foot .g-note { flex: 1 1 160px; min-width: 0; font-size: 13px; }

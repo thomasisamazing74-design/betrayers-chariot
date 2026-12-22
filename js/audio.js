@@ -1629,6 +1629,72 @@ window.G = window.G || {};
   };
   Object.keys(PT3_SFX).forEach((n) => def(n, PT3_SFX[n][0], PT3_SFX[n][1]));
 
+  // ------------------------------------------------------------------ WORLDS C.1-C.3: Hades, Poseidon and Zeus
+  // As with Ares, each attack sound is the blow itself. The three share a voice each: hollow fifths and breath for the dead,
+  // filtered water for the sea, cracks and long low rolls for the sky.
+  const W4A = {
+    // a hollow, breathy wail gliding from f to f1
+    wail: (b, t, f, f1, d, g) => { b.tone({ t, type: 'triangle', f, f1, d, g: 0.3 * g, a: d * 0.35, sh: 'lin', vib: [6, 0.03] }); b.tone({ t, f: f * 1.5, f1: f1 * 1.5, d: d * 0.9, g: 0.12 * g, a: d * 0.4, sh: 'lin', vib: [5, 0.04] }); b.noise({ t, d, g: 0.3 * g, a: d * 0.4, sh: 'lin', filt: BP(f * 2.2, 2.4, f1 * 2.2) }); },
+    splash: (b, t, d, g) => { b.noise({ t, d, g: 0.9 * g, a: 0.012, filt: LP(4200, 500, 0.8, d * 0.8) }); b.noise({ t: t + d * 0.15, d: d * 0.8, g: 0.35 * g, a: 0.03, filt: HP(3200) }); },
+    swell: (b, t, d, g) => { b.noise({ t, d, g, a: d * 0.6, sh: 'swell', filt: LP(260, 1500, 0.9, d) }); b.tone({ t, f: 52, f1: 78, d, g: 0.4 * g, a: d * 0.6, sh: 'lin' }); },
+    quake: (b, t, g) => { b.tone({ t, f: 116, f1: 30, d: 0.65, g: 1.0 * g, a: 0.002 }); b.noise({ t, d: 0.13, g: 0.8 * g, a: 0.001, filt: LP(1500) }); b.noise({ t: t + 0.05, d: 0.6, g: 0.42 * g, a: 0.03, filt: LP(620, 150, 0.8, 0.6) }); },
+    bubbles: (b, t, n, g) => { for (let i = 0; i < n; i++) b.tone({ t: t + i * 0.055, f: 300 + (i * 197) % 420, f1: 620 + (i * 263) % 640, d: 0.06, g: g * 0.3, a: 0.004, sh: 'lin' }); },
+    roll: (b, t, d, g) => { rumble(b, t, d, g, 260, 9); b.tone({ t, f: 62, f1: 34, d: d * 0.8, g: 0.45 * g, a: 0.03, sh: 'lin' }); },
+    neigh: (b, t, f, g) => b.tone({ t, type: 'sawtooth', f, f1: f * 0.58, d: 0.42, g: 0.28 * g, a: 0.02, sh: 'lin', vib: [13, 0.05], filt: BP(1300, 1.1) }),
+    screech: (b, t, f, d, g) => { b.tone({ t, type: 'sawtooth', f, f1: f * 0.62, d, g: 0.22 * g, a: 0.02, sh: 'lin', vib: [24, 0.03], filt: BP(2600, 1.3) }); b.noise({ t, d: d * 0.8, g: 0.3 * g, a: 0.02, sh: 'lin', filt: BP(3400, 2) }); },
+    wing: (b, t, g) => b.noise({ t, d: 0.17, g: 0.8 * g, a: 0.07, sh: 'lin', filt: BP(420, 1, 190) }),
+  };
+  const ATKV = { vol: 0.8, prio: 3, gap: 0.2 }, ATKH = { vol: 0.88, prio: 4, gap: 0.2 };
+  const W24_SFX = {
+    // Hades
+    mount_gate_hound: [(b) => { [[0, 118], [0.13, 98], [0.27, 132]].forEach((q) => P3A.bark(b, q[0], q[1], 1.1)); b.tone({ t: 0.4, type: 'sawtooth', f: 62, f1: 48, d: 0.95, g: 0.5, a: 0.1, sh: 'lin', filt: BP(300, 1.3), am: [27, 0.7] }); P3A.howl(b, 0.55, 150, 0.8, 0.8); }, { vol: 0.85, prio: 4, gap: 0.8 }],
+    atk_fork_lunge: [(b) => { P3A.whoosh(b, 0, 0.16, 1, 520, 2400); P3A.blow(b, 0.12, 0.75, 466.16); b.tone({ t: 0.13, type: 'triangle', f: 698.46, d: 0.34, g: 0.16, a: 0.001 }); }, ATKV],
+    atk_fork_reap: [(b) => { P3A.whoosh(b, 0, 0.4, 1.1, 240, 1200); W4A.wail(b, 0.02, 220, 330, 0.4, 0.8); P3A.metal(b, 0.28, 0.3); }, ATKV],
+    atk_cerberus_bites: [(b) => { P3A.bark(b, 0, 130, 1); b.noise({ t: 0.09, d: 0.035, g: 1.0, a: 0.0008, filt: BP(1900, 1.6) }); b.tone({ t: 0.09, f: 190, f1: 70, d: 0.12, g: 0.8, a: 0.001 }); snarl(b, 0.12, 0.24, 0.6, 380, 26); }, ATKV],
+    atk_soul_tide: [(b) => { [[0, 330, 247], [0.09, 392, 294], [0.18, 294, 220]].forEach((q) => W4A.wail(b, q[0], q[1], q[2], 0.8, 0.8)); b.noise({ d: 0.95, g: 0.5, a: 0.35, sh: 'lin', filt: BP(500, 0.9, 1100), am: [9, 0.4] }); }, ATKH],
+    atk_grave_quake: [(b) => { W4A.quake(b, 0, 1); for (let i = 0; i < 6; i++) b.noise({ t: 0.14 + i * 0.06, d: 0.03, g: 0.5, a: 0.001, filt: BP(700 + (i * 431) % 900, 3) }); W4A.wail(b, 0.12, 196, 147, 0.6, 0.5); }, ATKH],
+    atk_dead_wail: [(b) => { [[0, 440, 349], [0.05, 523, 415], [0.1, 311, 233]].forEach((q) => W4A.wail(b, q[0], q[1], q[2], 0.85, 1.05)); b.tone({ f: 73.42, f1: 55, d: 0.9, g: 0.5, a: 0.06, sh: 'lin' }); }, ATKH],
+    atk_helm_veil: [(b) => { P3A.metal(b, 0, 0.5); b.noise({ t: 0.03, d: 0.55, g: 0.75, a: 0.05, sh: 'lin', filt: LP(2600, 200, 0.9, 0.5) }); b.tone({ t: 0.03, f: 392, f1: 98, d: 0.55, g: 0.28, a: 0.02, sh: 'lin' }); }, { vol: 0.75, prio: 4, gap: 0.3 }],
+    // Poseidon
+    mount_sea_steeds: [(b) => { W4A.neigh(b, 0, 760, 1); W4A.neigh(b, 0.18, 640, 0.9); W4A.splash(b, 0.3, 0.5, 0.7); W4A.bubbles(b, 0.42, 7, 0.8); }, { vol: 0.85, prio: 4, gap: 0.8 }],
+    atk_tide_lunge: [(b) => { P3A.whoosh(b, 0, 0.16, 1, 700, 2600); P3A.blow(b, 0.12, 0.7, 587.33); W4A.splash(b, 0.12, 0.32, 0.6); }, ATKV],
+    atk_tide_reap: [(b) => { P3A.whoosh(b, 0, 0.36, 0.9, 300, 1300); W4A.splash(b, 0.1, 0.42, 0.75); b.tone({ type: 'triangle', f: 147, f1: 247, d: 0.34, g: 0.3, a: 0.08, sh: 'lin' }); }, ATKV],
+    atk_breaker: [(b) => { W4A.swell(b, 0, 0.42, 0.9); W4A.splash(b, 0.4, 0.75, 1); b.tone({ t: 0.4, f: 96, f1: 36, d: 0.5, g: 0.8, a: 0.003 }); }, ATKH],
+    atk_steed_charge: [(b) => { W4A.neigh(b, 0, 700, 1); for (let i = 0; i < 6; i++) { b.tone({ t: 0.06 + i * 0.075, f: 130, f1: 70, d: 0.05, g: 0.45, a: 0.002 }); b.noise({ t: 0.06 + i * 0.075, d: 0.05, g: 0.35, a: 0.002, filt: HP(2400) }); } }, ATKV],
+    atk_geysers: [(b) => { W4A.bubbles(b, 0, 3, 0.9); b.noise({ t: 0.06, d: 0.5, g: 0.95, a: 0.03, sh: 'lin', filt: BP(600, 0.7, 2400) }); b.tone({ t: 0.05, f: 85, f1: 170, d: 0.3, g: 0.6, a: 0.01, sh: 'lin' }); }, ATKV],
+    atk_earth_shaker: [(b) => { W4A.quake(b, 0, 1.05); W4A.roll(b, 0.1, 0.8, 0.7); W4A.splash(b, 0.16, 0.45, 0.45); }, ATKH],
+    atk_deep_call: [(b) => { [[73.42, 0.5], [110, 0.34], [146.83, 0.2]].forEach((q) => b.tone({ type: 'sawtooth', f: q[0], f1: q[0] * 0.94, d: 0.95, g: q[1], a: 0.12, sh: 'hold', r: 0.35, vib: [4, 0.01], filt: LP(520, 900, 0.8, 0.4) })); b.noise({ d: 0.9, g: 0.3, a: 0.3, sh: 'lin', filt: BP(380, 1.1) }); W4A.bubbles(b, 0.3, 6, 0.6); }, ATKH],
+    // Zeus
+    mount_sky_eagle: [(b) => { W4A.screech(b, 0, 2300, 0.5, 1.2); W4A.screech(b, 0.38, 1950, 0.55, 1); [0.12, 0.34, 0.56].forEach((t) => W4A.wing(b, t, 0.9)); }, { vol: 0.85, prio: 4, gap: 0.8 }],
+    atk_bolt_lance: [(b) => { P3A.whoosh(b, 0, 0.1, 0.8, 1200, 4200); crack(b, 0.08, 0.95); W4A.roll(b, 0.14, 0.45, 0.4); }, ATKV],
+    atk_sky_sweep: [(b) => { P3A.whoosh(b, 0, 0.36, 1, 380, 1900); b.tone({ type: 'sawtooth', f: 98, d: 0.36, g: 0.26, a: 0.03, sh: 'lin', am: [58, 0.9], filt: LP(1900) }); crack(b, 0.26, 0.4); }, ATKV],
+    atk_eagle_dive: [(b) => { W4A.screech(b, 0, 2500, 0.42, 1.2); b.noise({ d: 0.44, g: 0.8, a: 0.34, sh: 'lin', filt: BP(600, 1.2, 2600) }); P3A.blow(b, 0.4, 0.7); W4A.wing(b, 0.44, 0.8); }, ATKV],
+    atk_falling_bolts: [(b) => { crack(b, 0, 1); crack(b, 0.05, 0.5); W4A.roll(b, 0.06, 0.55, 0.55); }, ATKV],
+    atk_storm_lanes: [(b) => { [0, 0.045, 0.1].forEach((t, i) => crack(b, t, 0.85 - i * 0.15)); W4A.roll(b, 0.08, 0.9, 0.8); }, ATKH],
+    atk_thunderclap: [(b) => { b.noise({ d: 0.1, g: 1.0, a: 0.0008, filt: HP(900) }); W4A.quake(b, 0, 1); W4A.roll(b, 0.08, 1.0, 0.9); }, ATKH],
+    atk_ground_current: [(b) => { b.tone({ type: 'sawtooth', f: 73.42, f1: 110, d: 0.6, g: 0.4, a: 0.02, sh: 'lin', am: [50, 0.95], filt: LP(1500) }); for (let i = 0; i < 7; i++) b.noise({ t: i * 0.07, d: 0.035, g: 0.6, a: 0.0008, filt: BP(2300 + (i * 617) % 1900, 1.6) }); b.tone({ f: 100, f1: 44, d: 0.3, g: 0.7, a: 0.002 }); }, ATKH],
+    atk_gather_storm: [(b) => { b.noise({ d: 0.55, g: 0.7, a: 0.5, sh: 'swell', filt: BP(280, 1.1, 2200), am: [11, 0.4] }); b.tone({ f: 55, f1: 110, d: 0.55, g: 0.5, a: 0.4, sh: 'lin' }); crack(b, 0.54, 0.9); W4A.roll(b, 0.6, 0.7, 0.7); }, ATKH],
+    // the three endings of the road: no joke in these
+    defeat_hades: [(b) => { const h = hitAt('hades', 1.1); // the ground opens, hands of the dead rise, one long fall, and it closes
+      if (!b.rider) b.duck(0, 0.02, 1.8, 0.7);
+      W4A.quake(b, h * 0.45, 0.8); b.tone({ t: h * 0.45, type: 'sawtooth', f: 48, f1: 70, d: 0.9, g: 0.4, a: 0.2, sh: 'lin', filt: LP(320), am: [15, 0.5] });
+      [[0, 349, 262], [0.12, 415, 311], [0.24, 294, 196]].forEach((q) => W4A.wail(b, h - 0.35 + q[0], q[1], q[2], 1.1, 0.9)); b.tone({ t: h, f: 220, f1: 41, d: 1.2, g: 0.55, a: 0.03, sh: 'lin' });
+      b.tone({ t: h + 1.45, f: 105, f1: 30, d: 0.6, g: 1.0, a: 0.002 }); b.noise({ t: h + 1.45, d: 0.2, g: 0.85, a: 0.001, filt: LP(1100) }); P3A.metal(b, h + 1.5, 0.6); }, KILLV],
+    defeat_poseidon: [(b) => { const h = hitAt('poseidon', 1.1); // the wave stands up, falls, drags back out over the stones
+      if (!b.rider) b.duck(0, 0.02, 1.8, 0.7);
+      W4A.swell(b, h - 0.75, 0.75, 1); W4A.splash(b, h, 1.1, 1.15); b.tone({ t: h, f: 110, f1: 30, d: 0.85, g: 1.0, a: 0.002 });
+      b.noise({ t: h + 0.6, d: 1.3, g: 0.4, a: 0.4, sh: 'lin', filt: BP(1500, 0.8, 420), am: [18, 0.35] }); W4A.bubbles(b, h + 0.9, 9, 0.7); [73.42, 110].forEach((f) => b.tone({ t: h + 0.1, type: 'sawtooth', f, d: 1.6, g: 0.12, a: 0.05, filt: LP(480, 200, 0.7, 1.4) })); }, KILLV],
+    defeat_zeus: [(b) => { const h = hitAt('zeus', 1.1); // the air goes still, one bolt, a long roll and ash falling
+      if (!b.rider) b.duck(0, 0.02, 1.8, 0.7);
+      b.noise({ t: h - 0.8, d: 0.78, g: 0.5, a: 0.7, sh: 'swell', filt: BP(300, 1.2, 3000) }); b.tone({ t: h - 0.8, f: 55, f1: 165, d: 0.78, g: 0.35, a: 0.6, sh: 'lin' });
+      crack(b, h, 1.2); crack(b, h + 0.03, 0.7); b.tone({ t: h, f: 130, f1: 28, d: 0.9, g: 1.0, a: 0.001 }); W4A.roll(b, h + 0.08, 1.9, 1); for (let i = 0; i < 8; i++) b.noise({ t: h + 1.15 + i * 0.09, d: 0.04, g: 0.34 - i * 0.03, a: 0.002, filt: BP(1200 + (i * 733) % 1500, 2.5) }); }, KILLV],
+    portal_arrive: [(b) => { // out of the light and onto new ground: the swirl unwinds, two feet land, an open fifth
+      b.noise({ d: 0.5, g: 0.8, a: 0.02, sh: 'lin', filt: BP(4600, 1.4, 420) }); b.tone({ f: 1480, f1: 240, d: 0.42, g: 0.24, a: 0.01, sh: 'lin', vib: [14, 0.04] });
+      b.tone({ t: 0.42, f: 130, f1: 52, d: 0.22, g: 0.9, a: 0.002 }); b.noise({ t: 0.42, d: 0.09, g: 0.5, a: 0.001, filt: LP(1400) }); [293.66, 440, 587.33, 880].forEach((f, i) => b.tone({ t: 0.5 + i * 0.05, type: 'triangle', f, d: 0.85, g: 0.17, a: 0.01 }));
+    }, { vol: 0.85, prio: 5, gap: 0.5 }],
+  };
+  Object.keys(W24_SFX).forEach((n) => def(n, W24_SFX[n][0], W24_SFX[n][1]));
+
   // ------------------------------------------------------------------ ECONOMY §1.3, §7.1: Fate Thread pickups, hero training
   // All under 0.7 s. fate_pickup honours the `pitch` opt (core raises it for a quick run of pickups).
   const ECON_SFX = {
@@ -2018,22 +2084,43 @@ window.G = window.G || {};
   const AIR_DRUM = ['D.......T.....s.', '....T.......T...']; // half time over two bars
   const chordTone = (ch, i) => { const k = i % 3; return ch[k] + 12 * Math.floor(i / 3); };
 
+  // ---- WORLDS: the same tracks in each world, with another scale, lead sound and drum colour. World 1 (null) plays as written.
+  // map: what each semitone above D becomes; lead: oscillator, filters, vibrato; thump / tek: drum pitches; bed: a quiet noise under it
+  const WMUSIC = {
+    underworld: { map: [0, 1, 2, 3, 3, 5, 6, 7, 8, 8, 10, 10], lead: ['triangle', 0.62, [LP(1500)], [4, 0.014]], thump: [52, 34, 420], tek: [1300, 210], jingle: BP(3200, 2), dec: 1.35, bed: 'drips' },
+    ocean: { map: [0, 2, 2, 4, 4, 5, 7, 7, 9, 9, 10, 10], lead: ['sine', 0.75, [LP(2600)], [5.5, 0.012]], thump: [58, 46, 700], tek: [1900, 430], jingle: HP(5200), dec: 1.5, bed: 'bubbles' },
+    olympus: { map: [0, 2, 2, 4, 4, 5, 7, 7, 9, 9, 11, 11], lead: ['sawtooth', 0.26, [LP(1500, 2900, 0.8, 0.1)], [5, 0.005]], thump: [74, 48, 1900], tek: [3200, 390], jingle: HP(8200), dec: 1.15, bed: 'wind' },
+  };
+  let WM = null;
+  const inScale = (m) => { if (!WM) return m; const o = Math.floor((m - 50) / 12); return 50 + o * 12 + WM.map[((m - 50) % 12 + 12) % 12]; };
+  // at most -30 dB on the music bus: wind, water or drips, one stretch a bar, overlapping the next
+  function mBed(inst, t, bar) {
+    if (!WM) return;
+    const T = stepDur(inst) * 16, d = T * 1.7, o = inst.g, r = Math.random;
+    if (WM.bed === 'wind') inst.b.noise({ t, d, g: 0.021, a: d * 0.45, sh: 'lin', filt: BP(420 + 160 * (bar % 3), 1.3, 700 - 120 * (bar % 2)), out: o });
+    else if (WM.bed === 'bubbles') { inst.b.noise({ t, d, g: 0.02, a: d * 0.45, sh: 'lin', filt: LP(340), out: o }); for (let i = 0; i < 5; i++) { const f = 260 + r() * 500; inst.b.tone({ t: t + r() * T, f, f1: f * 1.8, d: 0.07, g: 0.02, a: 0.01, sh: 'lin', out: o }); } }
+    else { inst.b.noise({ t, d, g: 0.016, a: d * 0.45, sh: 'lin', filt: LP(240), out: o }); for (let i = 0; i < 3; i++) { const f = 900 + r() * 900; inst.b.tone({ t: t + r() * T, f, f1: f * 0.7, d: 0.09, g: 0.026, a: 0.002, out: o }); } }
+  }
+
   function mThump(inst, t, v) {
+    if (WM) { const D = WM.thump; inst.b.tone({ t, f: D[0], f1: D[1], gt: 0.18, d: 0.32, g: 0.9 * v, a: 0.002, out: inst.drums }); inst.b.noise({ t, d: 0.04, g: 0.3 * v, a: 0.001, filt: BP(D[2], 0.9), out: inst.drums }); return; }
     inst.b.tone({ t, f: 64, f1: 44, gt: 0.18, d: 0.3, g: 0.9 * v, a: 0.002, out: inst.drums });
     inst.b.noise({ t, d: 0.035, g: 0.3 * v, a: 0.001, filt: BP(1500, 0.8), out: inst.drums });
   }
   function mTek(inst, t, v) {
+    if (WM) { const D = WM.tek; inst.b.noise({ t, d: 0.055, g: 0.6 * v, a: 0.001, filt: BP(D[0], 1.4), out: inst.drums }); inst.b.tone({ t, f: D[1], d: 0.04, g: 0.16 * v, a: 0.001, out: inst.drums }); return; }
     inst.b.noise({ t, d: 0.05, g: 0.6 * v, a: 0.001, filt: BP(2600, 1.4), out: inst.drums });
     inst.b.tone({ t, f: 330, d: 0.03, g: 0.12 * v, a: 0.001, out: inst.drums });
   }
-  function mJingle(inst, t, v) { inst.b.noise({ t, d: 0.04, g: 0.4 * v, a: 0.001, filt: HP(7000), out: inst.drum2 }); }
+  function mJingle(inst, t, v) { inst.b.noise({ t, d: 0.04, g: 0.4 * v, a: 0.001, filt: WM ? WM.jingle : HP(7000), out: inst.drum2 }); }
   function drum(inst, t, ch) {
     if (ch === 'D') mThump(inst, t, 1);
     else if (ch === 'T') mTek(inst, t, 0.8);
     else if (ch === 's') mTek(inst, t, 0.35);
   }
-  function mPluck(inst, t, m, v, dec) { inst.b.pluck({ t, f: mhz(m), dec: dec || 1.5, g: 0.6 * v, br: 0.7, out: inst.lyre }); }
+  function mPluck(inst, t, m, v, dec) { inst.b.pluck({ t, f: mhz(inScale(m)), dec: (dec || 1.5) * (WM ? WM.dec : 1), g: 0.6 * v, br: 0.7, out: inst.lyre }); }
   function mLead(inst, t, m, dur) {
+    if (WM) { const L = WM.lead; inst.b.tone({ t, type: L[0], f: mhz(inScale(m)), d: Math.max(0.08, dur), g: L[1], a: 0.035, sh: 'hold', r: 0.08, vib: L[3], filt: L[2], out: inst.lead }); return; }
     inst.b.tone({ t, type: 'square', f: mhz(m), d: Math.max(0.08, dur), g: 0.35, a: 0.03, sh: 'hold', r: 0.07, vib: [5, 0.006], filt: [BP(1200, 1.3), LP(3500)], out: inst.lead });
   }
   function mHorn(inst, t, dur) { hornPair(inst.b, t, dur, 0.22, 73.42, 110, 600); }
@@ -2083,6 +2170,7 @@ window.G = window.G || {};
             inst.phrase = inst.motifTurn ? motifPhrase(ms.runner || 'alkaios') : pick(PHRASES);
           }
         }
+        if (s === 0) mBed(inst, t, bar);
         drum(inst, t, RUN_DRUM[s]);
         const leadLive = inst.leadOn || t < inst.leadOffAt + 2.5;
         if (leadLive) {
@@ -2115,6 +2203,7 @@ window.G = window.G || {};
             inst.phrase = bossPhrase(ms.boss || ms.lastBoss || 'deianira');
           }
           mHorn(inst, t, Math.min(1.6, stepDur(inst) * 12));
+          mBed(inst, t, bar);
         }
         drum(inst, t, inst.air ? AIR_DRUM[bar % 2][s] : BOSS_DRUM[s]);
         if (ms.boss && ((G.DATA && G.DATA.FINAL_BOSSES) || ['ares']).includes(ms.boss)) {
@@ -2128,6 +2217,8 @@ window.G = window.G || {};
         }
       },
     },
+    // test only: a world's quiet bed alone
+    _bed: { drone: 0, pulse: 0, bpm: () => 120, step(E, inst, t, bar, s) { if (s === 0) mBed(inst, t, bar); } },
     betrayal: {
       drone: 0, pulse: 0,
       bpm: () => 60,
@@ -2311,7 +2402,9 @@ window.G = window.G || {};
           inst.bpm = spec.bpm(E);
           if (inst.pulseLfo) { try { inst.pulseLfo.frequency.setValueAtTime(inst.bpm / 120, inst.next); } catch (e) { /* ignore */ } }
         }
+        const wm = WM; if (inst.id === 'title' || inst.id === 'results') WM = null;
         try { spec.step(E, inst, inst.next, bar, s); } catch (e) { /* a bad step never stops the music */ }
+        WM = wm;
         inst.next += stepDur(inst);
         inst.step++;
       }
@@ -2459,6 +2552,8 @@ window.G = window.G || {};
         applyMusicOpts(live, o, live.ctx.currentTime);
       } catch (e) { /* ignore */ }
     },
+    // WORLDS: colours the run and boss music for a world; an unknown id (or none) is World 1. Title and results stay as they are.
+    setWorld(worldId) { WM = Object.prototype.hasOwnProperty.call(WMUSIC, worldId) ? WMUSIC[worldId] : null; },
     setVolumes(v) {
       try {
         if (!v || typeof v !== 'object') return;

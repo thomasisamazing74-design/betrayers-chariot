@@ -1018,7 +1018,7 @@ window.G = window.G || {};
           if (i === at.length - 1 && giftN < num(ER.minGiftsPerLeg, 1) && gifts.indexOf(ty) < 0) continue;
           if (forced && forced.id === eid) continue;
           let wgt = 0;
-          try { wgt = G.DATA.eventWeight ? G.DATA.eventWeight(eid, R.biome.id, dAt) : num(EV[eid].weight, 1); } catch (err) { wgt = 0; }
+          try { wgt = G.DATA.eventWeight ? G.DATA.eventWeight(eid, R.biome.id, dAt, R.worldId) : num(EV[eid].weight, 1); } catch (err) { wgt = 0; }
           if (wgt > 0) { cands.push([eid, wgt]); tot += wgt; }
         }
         if (cands.length) {
@@ -1046,10 +1046,12 @@ window.G = window.G || {};
     cfg = cfg || {};
     if (R && !R.ended) { cleanupLoops(); }
     // drop the art caches the last run built before this one builds its sprites (pairs with art's trimCaches)
-    if (G.ART && typeof G.ART.trimCaches === 'function') safe('ART.trimCaches', G.ART.trimCaches, G.ART);
-    readSettings(cfg);
     const DD = G.DATA;
     const sv = getSave();
+    const worldId = worldRow(cfg.worldId || (typeof DD.startWorld === 'function' ? safe('startWorld', DD.startWorld, DD, sv) : null)).id;
+    if (S.lastWorld !== worldId) { S.lastWorld = worldId; S.warmedEnemies = {}; }
+    if (G.ART && typeof G.ART.trimCaches === 'function') safe('ART.trimCaches', G.ART.trimCaches, G.ART, { world: worldId });
+    readSettings(cfg);
     const base = safe('runConfigStats', DD.runConfigStats, DD, {}) || {};
     const cs = Object.assign({}, base, cfg.stats || {});
     let seed = cfg.seed != null ? cfg.seed : S.nextSeed != null ? S.nextSeed : ((Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0);
@@ -1108,7 +1110,8 @@ window.G = window.G || {};
       fateRng: DD.makeRng ? DD.makeRng((seed ^ num(dget('GACHA.drops.rngSalt', 0x5F17), 0x5F17)) >>> 0) : Math.random,
       fate: 0, fateBy: { enemies: 0, bosses: 0 }, fateLeg: {}, fateDry: 0, fateSpawned: 0, fateFlushed: 0, fatePickT: [], trainHp: 1,
     };
-    R.worldId = worldRow(cfg.worldId || (typeof DD.startWorld === 'function' ? safe('startWorld', DD.startWorld, DD, sv) : null)).id;
+    R.worldId = worldId;
+    W.difficulty = null;   // the last run's world has its own numbers
     W.rng = R.rng;
     W.lastBoss = null;
     W.aim = null;
@@ -1139,10 +1142,53 @@ window.G = window.G || {};
     if (startLevel > 1) { R.level = startLevel; for (let i = 1; i < startLevel; i++) R.offers.push({ type: 'level' }); R.offerDelay = 0.6; }
     R.runner.hp = R.runner.maxHp;
     try { CAM().snap(R); } catch (err) { warn('CAM.snap', err); }
+    if (G.SFX && typeof G.SFX.setWorld === 'function') safe('SFX.setWorld', G.SFX.setWorld, G.SFX, R.worldId);
     music('run');
     musicState();
+    const row = worldRow();
+    if (num(row.n, 1) > 1) banner(fmt(dget('UI_TEXT.worlds.banner', 'WORLD {n}: {NAME}'), { n: row.n, NAME: upper(row.name) }), 'whisper', 2.2);
+    if (cfg.arrive) startArrival();
+    warmWorld();
     S.acc = 0;
     return true;
+  }
+  /* ---- WORLDS D.3: a run that starts out of a portal */
+  function AR(k, d) { return num(dget('ARRIVAL.' + k, d), d); }
+  /** The first moment after a portal: the runner runs out of it by themselves, no input, nothing is spawned and nothing hurts. */
+  function arriving() { return !!(R && R.arrive && R.arrive.t < AR('freeAt', 0.7)); }
+  function startArrival() {
+    const free = AR('freeAt', 0.7), WS = dget('WORLDS', []) || [], now = worldRow();
+    let from = now;   // the world the portal comes from; its colour fills the screen
+    for (let i = 0; i < WS.length; i++) { const nx = typeof G.DATA.nextWorld === 'function' ? G.DATA.nextWorld(WS[i].id) : null; if (nx && nx.id === now.id) from = WS[i]; }
+    clearButtons();
+    R.tapMove = null;
+    R.arrive = { t: 0, x: R.runner.x - 10, y: R.runner.y, sx: R.scrollX, portal: from.portal || EMPTY };
+    // the director's own pause only runs down once the runner is free
+    R.dir.pauseT = Math.max(num(R.dir.pauseT, 0), Math.max(0, AR('noSpawn', 2.5) - free));
+    sfx('portal_arrive');
+    emit({ type: 'portal', phase: 'arrive', worldId: now.id });
+  }
+  function updateArrival(dt) {
+    const a = R.arrive;
+    a.t += dt;
+    if (a.t >= Math.max(AR('sec', 1.6), AR('noSpawn', 2.5))) R.arrive = null;
+  }
+  /** A world with a roster of its own: its first two biomes, its foes and its final boss are built one per frame while the road is empty. */
+  function warmWorld() {
+    S.warmQ = null;
+    const w = worldRow(), A = G.ART;
+    if (!HAS_DOM || !A || !w.roster) return;
+    const q = [];
+    (w.biomes || []).slice(0, 2).forEach((id) => { if (typeof A.warmBiome === 'function') q.push(() => safe('ART.warmBiome', A.warmBiome, A, id)); });
+    Object.keys(w.roster).sort((a, b) => num(w.roster[a].from, 0) - num(w.roster[b].from, 0)).forEach((id) => q.push(() => warmEnemyType(id)));
+    if (w.final && typeof A.warmBoss === 'function') q.push(() => safe('ART.warmBoss', A.warmBoss, A, w.final));
+    S.warmQ = q;
+  }
+  function warmTick() {
+    const q = S.warmQ;
+    if (!q || !R || R.ended || R.modal) return;
+    const f = q.shift();
+    if (f) f(); else S.warmQ = null;
   }
   /** Puts runner rid at the reins. carry: null at run start, else the hand-off carry {slots, evolvedA}. */
   function takeReins(rid, carry) {
@@ -2301,7 +2347,7 @@ window.G = window.G || {};
     return I[e.behaviour] || I[e.id] || null;
   }
   /** PLAYTEST3: a win, a death or the victory is playing: no input, no damage either way, no spawns. */
-  function busySeq() { return !!R && !!(R.turning || R.death || R.victory); }
+  function busySeq() { return !!R && !!(R.turning || R.death || R.victory || arriving()); }
   /** PLAYTEST2 item 9: from the boss's arrival to the next stage's first step nothing but the boss may be on the road. */
   function bossOnly() { return !!R && (R.stage === 'boss' || busySeq() || !!(R.duel && R.duel.phase !== 'off')); }
   /** Creates an enemy of type id at (x, y) with spawn-time scaling (DESIGN §6, §15.2). */
@@ -2314,7 +2360,7 @@ window.G = window.G || {};
     if (!def) { warn('spawnEnemy', 'unknown enemy id ' + id); return null; }
     if (!opts.force && countEnemies() >= S.enemyCap) return null;
     let sc = null;
-    try { sc = G.DATA.enemyAt ? G.DATA.enemyAt(id, diffDist(), !!opts.touched) : null; } catch (err) { sc = null; }
+    try { sc = G.DATA.enemyAt ? G.DATA.enemyAt(id, diffDist(), !!opts.touched, R.worldId) : null; } catch (err) { sc = null; }
     if (!sc) sc = { hp: def.hp, damage: def.damage, speed: def.speed, coins: def.coins, coinChance: def.coinChance, xp: def.xp, radius: def.radius, size: def.size, cost: def.cost };
     const e = {
       uid: R.uid++, id, x: num(x, V().w + 40), y: num(y, 405), px: 0, py: 0, vx: 0, vy: 0, kx: 0, ky: 0,
@@ -2597,6 +2643,7 @@ window.G = window.G || {};
     }
     R.tgs.push(tg);
     // PLAYTEST2 item 13: a boss's low attack hums apart from the red warnings, and teaches the jump
+    if (tg.isBoss && !tg.info) duelTipOver(!!tg.low);
     if (tg.low && tg.isBoss && !tg.info) { sfx('wave_low', panOpts(tg.x, tg.y)); duelTip('jump'); }
     return tg;
   }
@@ -2609,14 +2656,14 @@ window.G = window.G || {};
   /** No regular Unicorn or Cyclops stripe while a Sentinel or roadblock is on screen or a boss stripe-like telegraph shows (DESIGN §15.6). */
   function regularStripeBlocked(tg) {
     const o = tg.owner || tg.follow;
-    const id = o && o.id ? o.id : tg.enemy || null;
+    const id = o && o.id ? o.behaviour || o.id : tg.enemy || null;   // WORLDS B.3: a borrowed behaviour counts as its source
     const list = dget('SPAWN.rules.noStripeWhileBlocker', ['monokeros', 'cyclops']);
     if (!id || list.indexOf(id) < 0 || !(tg.shape === 'stripe' || tg.shape === 'lane')) return false;
     for (let i = 0; i < R.tgs.length; i++) { const q = R.tgs[i]; if (q.isBoss && !q.done && STRIPE_SHAPES[q.shape] && q.wait <= 0) return true; }
     for (let i = 0; i < R.enemies.length; i++) {
       const e = R.enemies[i];
       if (e.dead || !onScreen(e, 0)) continue;
-      if (e.id === 'khalkeos' || e.id === 'roadblock') return true;
+      if (e.behaviour === 'khalkeos' || e.id === 'khalkeos' || e.id === 'roadblock') return true;
     }
     return false;
   }
@@ -4011,6 +4058,13 @@ window.G = window.G || {};
 
   /* ---- tips and banners (§3.11) */
   function finePointer() { try { return !!(HAS_DOM && window.matchMedia && window.matchMedia('(pointer: fine)').matches && !S.phone); } catch (err) { return false; } }
+  /** A boss's next warning asks for the other answer: the JUMP line goes at a red one, the DASH line at a blue one. */
+  function duelTipOver(low) {
+    const d = R.duel, was = low ? 'dash' : 'jump';
+    if (!d || d.tipUp !== was) return;
+    d.tipUp = null;
+    emit({ type: 'duel_tip_off', tip: was });
+  }
   function duelTip(which) {
     const d = R.duel;
     const sv = getSave();
@@ -4020,6 +4074,7 @@ window.G = window.G || {};
       R.jumpTipT = R.t; S.jumpTips = num(S.jumpTips, 0) + 1;
       const J = DU('tips', EMPTY) || EMPTY;
       if (which === 'jumpRoad') { emit({ type: 'duel_tip', tip: 'jump', road: true, text: finePointer() ? 'Press I to JUMP' : 'Swipe up to JUMP' }); return; }
+      d.tipUp = 'jump';
       emit({ type: 'duel_tip', tip: 'jump', text: finePointer() ? J.jumpKeys || 'Press I to JUMP the blue wave!' : J.jump || 'Swipe up to JUMP the blue wave!' });
       return;
     }
@@ -4028,7 +4083,7 @@ window.G = window.G || {};
     const T = DU('tips', EMPTY) || EMPTY;
     if (which === 'dash') {
       if (d.tipDash) return;
-      d.tipDash = true;
+      d.tipDash = true; d.tipUp = 'dash';
       emit({ type: 'duel_tip', tip: 'dash', text: finePointer() ? T.dashKeys || 'Shift to DASH out of the red!' : T.dash || 'Swipe to DASH out of the red!' });
       return;
     }
@@ -4081,7 +4136,8 @@ window.G = window.G || {};
       }
       if (near || dm.dodge !== 'jump') {
         const ring = near ? null : ringThreat(x, y);
-        if (!ring) return { id: dm.id, inSec: near ? Math.min(inSec, near.left) : inSec, inside: !!near, dodge: lowTg ? 'jump' : dm.dodge || 'any', clashable: !!dm.clashable, state: dm.state };
+        if (!ring) return near && near.tg.laneWave != null ? { id: dm.id, wave: near.tg.laneWave, inSec: near.left, inside: true, dodge: lowTg ? 'jump' : dm.dodge || 'any', clashable: false, state: dm.state }
+          : { id: dm.id, inSec: near ? Math.min(inSec, near.left) : inSec, inside: !!near, dodge: lowTg ? 'jump' : dm.dodge || 'any', clashable: !!dm.clashable, state: dm.state };
         return ring;
       }
       // the low move's own hit lasts through its active time
@@ -4155,6 +4211,7 @@ window.G = window.G || {};
   function autoLapse(tg) {
     const p = num(DU('auto.lapse', 0), 0);
     if (!(p > 0) || !tg || !tg.isBoss) return false;
+    if (tg.mark) tg = tg.mark;   // the lanes of one wave are seen, or missed, together
     if (tg.lapse == null) tg.lapse = R.rng() < p;
     return tg.lapse;
   }
@@ -4170,14 +4227,15 @@ window.G = window.G || {};
     if (th && th.inside && th.dodge === 'jump' && jumpReady()) {
       const W0 = Array.isArray(A.jumpWindow) ? A.jumpWindow : [0.08, 0.2];
       jumped = true;
-      const k = th.id + ':' + b.attackSerial;
+      const k = th.id + ':' + b.attackSerial + (th.wave != null ? ':' + th.wave : '');
       if (th.inSec <= num(W0[1], 0.2)) {
         if (!d.autoJump || d.autoJump.key !== k || R.t - d.autoJump.t > 1.5) d.autoJump = { key: k, t: R.t, miss: R.rng() < num(A.missRate, 0.1), done: false };
         if (!d.autoJump.done && !d.autoJump.miss) { d.autoJump.done = true; jump(); }
       }
     }
     if (!jumped && groundedNow() && th && th.inside && th.inSec <= 0.25 && dashReady()) {
-      if (!d.autoDash || d.autoDash.key !== th.id + ':' + (b.duelMove ? b.attackSerial : 0)) d.autoDash = { key: th.id + ':' + (b.duelMove ? b.attackSerial : 0), at: R.t + num(A.reactSec, 0.12), miss: R.rng() < num(A.missRate, 0.1) };
+      const dk = th.id + ':' + (b.duelMove ? b.attackSerial : 0) + (th.wave != null ? ':' + th.wave : b.final && b.hitI ? ':h' + b.hitI : '');   // each wave, and each hit of a final boss's move, is answered
+      if (!d.autoDash || d.autoDash.key !== dk) d.autoDash = { key: dk, at: R.t + num(A.reactSec, 0.12), miss: R.rng() < num(A.missRate, 0.1) };
       if (!d.autoDash.done && !d.autoDash.miss && R.t >= d.autoDash.at) { d.autoDash.done = true; screenDash(0, 0); }
     }
     const dm = b.duelMove;
@@ -4438,20 +4496,10 @@ window.G = window.G || {};
     addCoins(num((w.clear || EMPTY).coins, 0), 'other');
     const row = sv && sv.worlds && sv.worlds[w.id];
     const next = typeof G.DATA.nextWorld === 'function' ? safe('nextWorld', G.DATA.nextWorld, G.DATA, w.id) : null;
-    emit({ type: 'world_cleared', worldId: w.id, nextId: next ? next.id : null, first: !(row && num(row.cleared, 0) > 0), clear: Object.assign({}, w.clear) });
-    if (!next || !next.ships) { endRun('world_clear'); return; }
-    // the portal leads straight into the next world: the runner, the build, the hearts and the Shades go with it
-    dropBoss(tr.b);
-    clearStage();
-    R.turning = null; R.victory = null; R.gate = null; resetDuel();
-    R.worldId = next.id; R.plan = null; R.planState = []; R.lastBoss = null; W.lastBoss = null; R.leg = 0;
-    const r = R.runner;
-    r.x = r.px = num(dget('CHARIOT.startX', 0.3), 0.3) * V().w; r.invuln = winCfg('invulnSec', 3); r.anim = 'run';
-    R.ability.charge = 1;
-    nextStage();
-    syncShades(0);
-    flashSet(1, 0.6, '#E8FFF8');
-    try { CAM().snap(R); } catch (err) { warn('CAM.snap', err); }
+    R.firstClear = !(row && num(row.cleared, 0) > 0);
+    emit({ type: 'world_cleared', worldId: w.id, nextId: next ? next.id : null, first: R.firstClear, clear: Object.assign({}, w.clear) });
+    // the portal leads out of the run: the next world is a run of its own (RunConfig.worldId, RunConfig.arrive)
+    endRun('world_clear');
   }
 
   /* ================================================================== losing a life (PLAYTEST3 C1.1-C1.5) */
@@ -4579,7 +4627,7 @@ window.G = window.G || {};
     at('turn', num(F0.turnAt, 2.6), () => {
       if (b) b.duelPose = 'victory';
       compact(R.banners, q => q.kind !== 'caption');
-      banner(fmt(F0.caption || '{NAME} HOLDS THE ROAD', { NAME: upper((bossDef(d.bossId) || {}).name || d.bossId) }), 'caption', 2);
+      banner((typeof G.DATA.defeatCaption === 'function' && G.DATA.defeatCaption(R.worldId, d.bossId)) || fmt(F0.caption || '{NAME} HOLDS THE ROAD', { NAME: upper((bossDef(d.bossId) || {}).name || d.bossId) }), 'caption', 2);
     });
     if (b && f.turn) { b.duelPose = 'victory'; b.attack = null; }
   }
@@ -5476,11 +5524,12 @@ window.G = window.G || {};
   function sideOf(id) { const d = enemyDef(id); return d ? d.side || 'ahead' : 'ahead'; }
   function rollType() {
     let ws = null;
-    try { ws = G.DATA.spawnWeights ? G.DATA.spawnWeights(dkmNow()) : null; } catch (err) { ws = null; }
+    try { ws = G.DATA.spawnWeights ? G.DATA.spawnWeights(dkmNow(), R.worldId) : null; } catch (err) { ws = null; }
     if (!ws) {
       ws = {};
-      const T = dget('SPAWN.table', Object.keys(dget('ENEMIES', {})));
-      for (let i = 0; i < T.length; i++) { const w = G.DATA.spawnWeight ? G.DATA.spawnWeight(T[i], dkmNow()) : 1; if (w > 0) ws[T[i]] = w; }
+      const T = Object.keys(worldRow().roster || EMPTY);
+      if (!T.length) T.push.apply(T, dget('SPAWN.table', Object.keys(dget('ENEMIES', {}))));
+      for (let i = 0; i < T.length; i++) { const w = G.DATA.spawnWeight ? G.DATA.spawnWeight(T[i], dkmNow(), R.worldId) : 1; if (w > 0) ws[T[i]] = w; }
     }
     let tot = 0;
     const c = [];
@@ -5510,6 +5559,20 @@ window.G = window.G || {};
     m *= clamp(num(AP.budgetMult, 1), num(rg[0], 0.5), num(rg[1], 2)) * worldDiff('budget');
     return m;
   }
+  /** The foes that climb out of the ground in a Grave Ambush, or whose behaviour is borrowed from one of them. */
+  function risesInAmbush(id) {
+    const L = dget('EVENTS.grave_ambush.spawns', ['spartos', 'vrykolakas']), def = enemyDef(id);
+    return L.indexOf(id) >= 0 || !!(def && L.indexOf(def.behaviour) >= 0);
+  }
+  /** WORLDS B.3: a foe called in by another foe (the Bone Cart's horde) comes from this world's roster: the one of the same kind,
+   *  else the world's commonest. */
+  function worldForm(id) {
+    const ro = worldRow().roster;
+    if (!ro || ro[id] || !enemyDef(id)) return id;
+    const ids = Object.keys(ro);
+    for (let i = 0; i < ids.length; i++) if ((enemyDef(ids[i]) || EMPTY).behaviour === id) return ids[i];
+    return ids[0] || id;
+  }
   function updateDirector(dt) {
     if (bossOnly()) return;   // PLAYTEST2 item 9
     const d = R.dir;
@@ -5522,7 +5585,7 @@ window.G = window.G || {};
       else if (d.roadTime >= every && !R.warned) {
         d.roadTime -= every;
         d.surgeLeft = num(dget('SPAWN.surgeSec', 8), 8);
-        banner(dget('SPAWN.surgeCaption', 'THE DEAD SURGE'), 'whisper', 2.2);
+        banner((typeof G.DATA.surgeCaption === 'function' && G.DATA.surgeCaption(R.worldId)) || dget('SPAWN.surgeCaption', 'THE DEAD SURGE'), 'whisper', 2.2);
       }
     } else if (d.surgeLeft > 0) d.surgeLeft = 0;
     let rate = 1;
@@ -5551,7 +5614,7 @@ window.G = window.G || {};
     if (countEnemies() + incomingCount() + pack > S.enemyCap) return;
     if (!typeAllowed(d.pending)) { d.pending = null; return; }
     d.budget -= d.pendingCost;
-    if (R.ambushT > 0 && dget('EVENTS.grave_ambush.spawns', ['spartos', 'vrykolakas']).indexOf(d.pending) >= 0) ambushSpawn(d.pending, pack, d.touched);
+    if (R.ambushT > 0 && risesInAmbush(d.pending)) ambushSpawn(d.pending, pack, d.touched);
     else queueSideSpawn(d.pending, pack, d.touched);
     d.pending = null;
   }
@@ -5744,7 +5807,7 @@ window.G = window.G || {};
 
   /* ================================================================== events and set-pieces (DESIGN §8.4) */
   function evd(id) { return dget('EVENTS.' + id, EMPTY); }
-  function eventH() { return H(dkmNow()); }
+  function eventH() { return H(dkmNow()) * worldDiff('foeHp'); }
   /**
    * Unicorn Stampede layout (DESIGN §8.4), rolled once per stampede: a free gap of st.free u at a random
    * height, and st.per stripe centres (between roadTop + half a stripe and roadBottom - half a stripe) that
@@ -5807,7 +5870,7 @@ window.G = window.G || {};
           for (let i = 0; i < lanes.length; i++) {
             if (i === open) continue;
             if (segs.length >= num(E.lanesBlocked, 2)) break;
-            const seg = addProp('roadblock', x, lanes[i] + 14, { hp, radius: num(VV.laneHeight, 70) / 2, noTarget: false, killerId: 'roadblock', touch: num(E.damage, 15) * Dm(dkmNow()), push: num(E.push, 120), lane: i });
+            const seg = addProp('roadblock', x, lanes[i] + 14, { hp, radius: num(VV.laneHeight, 70) / 2, noTarget: false, killerId: 'roadblock', touch: num(E.damage, 15) * Dm(dkmNow()) * worldDiff('foeDmg'), push: num(E.push, 120), lane: i });
             seg.tick = propContact;
             segs.push(seg);
           }
@@ -6326,7 +6389,7 @@ window.G = window.G || {};
       breakdown: by, reason: reason || 'death', turnings: R.turnings, chainSpans: R.chainSpans.map(s => ({ id: s.id, from: Math.floor(s.from), to: Math.floor(s.to == null ? R.distance : s.to) })),
       seenBetrayal: Object.assign({}, R.seenBetrayal), met: R.met.slice(), seed: R.seed,
       // PLAYTEST3 D: how it ended, the world, the hearts, the bosses beaten (chain = who the player ran as)
-      end, worldId: R.worldId, stage: R.leg, hearts: R.hearts, heartsMax: R.heartsMax, heartsLost: R.heartsLost, heartsGained: R.heartsGained,
+      end, worldId: R.worldId, first: end === 'world_clear' && !!R.firstClear, stage: R.leg, hearts: R.hearts, heartsMax: R.heartsMax, heartsLost: R.heartsLost, heartsGained: R.heartsGained,
       beaten: R.beaten.slice(), finalHpLeft: end === 'final_loss' ? num(R.finalHpLeft, 1) : null,
       bossesBeaten: R.beaten.length, healed: healedOut(), foxCatches: num(R.foxCatches, 0), revivesUsed: num(R.revivesUsed, 0),
       // ECONOMY §1.5: Fate Threads picked up this run (after the flush), by source
@@ -6336,7 +6399,9 @@ window.G = window.G || {};
     music('results');
     if (reason !== 'quit' && reason !== 'world_clear') sfx('run_over');
     S.idleBiome = R.biome ? R.biome.id : S.idleBiome;
-    if (G.ART && typeof G.ART.trimCaches === 'function') safe('ART.trimCaches', G.ART.trimCaches, G.ART);
+    S.idlePick = null;   // the results stand in front of the road just run; the title sets its own backdrop again
+    S.warmQ = null;
+    if (G.ART && typeof G.ART.trimCaches === 'function') safe('ART.trimCaches', G.ART.trimCaches, G.ART, { world: R.worldId });
     const h = S.hooks && S.hooks.onRunEnd;
     if (typeof h === 'function') safe('hooks.onRunEnd', h, S.hooks, result);
     return result;
@@ -6672,7 +6737,7 @@ window.G = window.G || {};
     if (r.anim !== 'run' && r.anim !== 'killed' && r.animT > animHold(r)) { r.anim = 'run'; r.animT = 0; r.animHold = null; }
     if (R.manualT > 0) R.manualT -= dt;
     if (R.tapMove && (R.turning || R.runnerDead || R.ultSeq || r.status.stun || r.status.root || r.status.bind || r.status.petrify)) R.tapMove = null;
-    if (R.turning || R.runnerDead) { r.vx *= Math.max(0, 1 - 8 * dt); r.vy *= Math.max(0, 1 - 8 * dt); return; }
+    if (R.turning || R.runnerDead || arriving()) { r.vx *= Math.max(0, 1 - 8 * dt); r.vy *= Math.max(0, 1 - 8 * dt); return; }
     const C = dget('CHARIOT', EMPTY);
     const accel = num(C.accel, 2200), drag = num(C.drag, 10);
     const sp = runnerSpeedNow() * (R.jump && R.jump.on ? JC('steerMult', 0.7) : 1);   // PLAYTEST2 item 13: steering in the air
@@ -6773,10 +6838,11 @@ window.G = window.G || {};
     if (foxOn) { hx = clamp(fox.x - num(A.foxGap, 60), box.x0, box.x1); hy = clamp(fox.y, box.y0, box.y1); }
     const magR = num(r.stats.magnet, 80) * num(A.pickupRangeMult, 3);
     // the safe lane under a green chevron, and any push band
-    let safeY = null, band = false;
+    let safeY = null, band = false, goalY = null;
     for (let i = 0; i < R.tgs.length; i++) {
       const tg = R.tgs[i];
       if (tg.done || tg.wait > 0) continue;
+      if (tg.goal) { if (goalY == null && !(tg.mark && autoLapse(tg.mark))) goalY = tg.y; continue; }   // WORLDS C.1: the lane a boss leaves open
       if (tg.safe) { safeY = tg.shape === 'lane' && typeof tg.lane === 'number' ? (V().lanes || [335, 405, 475])[tg.lane | 0] : tg.y; }
       else if (tg.shape === 'band') band = true;
     }
@@ -6802,6 +6868,7 @@ window.G = window.G || {};
       }
       let score = -danger + num(A.pickupWeight, 0.25) * pull * 100 - 0 + cw * (-dist(cx, cy, hx, hy) / 100);
       if (safeY != null) score += num(A.safeWeight, 0.5) * (-Math.abs(cy - safeY) / 100);
+      if (goalY != null) score -= 6 * num(DG.lineTelegraph, 300) * Math.max(0, Math.abs(cy - goalY) - 8) / 100;
       if (band) score += 0.6 * (cx - r.x) / step;
       if (score > bs + 1e-6) { bs = score; best = { x: cx, y: cy }; }
     }
@@ -6844,7 +6911,7 @@ window.G = window.G || {};
       const tg = R.tgs[i];
       if (tg.done || tg.wait > 0 || tg.info || tg.safe || autoLapse(tg)) continue;
       const sh = tg.shape;
-      if (sh === 'band') continue;
+      if (sh === 'band' || tg.wholeRoad) continue;   // the whole road is jumped, not left
       const round = sh === 'circle' || sh === 'cone' || sh === 'arc' || sh === 'ring';
       const pd = round ? pad : lpad;
       if (!insideShape(sh, tg, x, y, pd)) continue;
@@ -6958,7 +7025,7 @@ window.G = window.G || {};
     W.coins = R.coins; W.kills = R.kills; W.stage = R.stage; W.turnings = R.turnings;
     W.view = V();
     if (!W.difficulty || R.stepId % 30 === 0) {
-      try { W.difficulty = G.DATA.difficulty ? G.DATA.difficulty(diffDist(), R.leg) : { hp: H(dkmNow()), damage: Dm(dkmNow()), speed: 1, budget: 1 }; } catch (err) { W.difficulty = { hp: 1, damage: 1, speed: 1, budget: 1 }; }
+      try { W.difficulty = G.DATA.difficulty ? G.DATA.difficulty(diffDist(), R.leg, R.worldId) : { hp: H(dkmNow()), damage: Dm(dkmNow()), speed: 1, budget: 1 }; } catch (err) { W.difficulty = { hp: 1, damage: 1, speed: 1, budget: 1 }; }
     }
   }
   /** Runs one subsystem of the step; an error is logged and the rest of the step still runs (never switched off). */
@@ -7040,6 +7107,7 @@ window.G = window.G || {};
       return;
     }
     if (R.boom || R.rise || R.flung.length) sub('boom', updateBoom, dt);
+    if (R.arrive) sub('arrival', updateArrival, dt);
     sub('buffs', updateBuffs, sdt);
     sub('jump', updateJump, sdt);
     sub('runner', updateRunner, sdt);
@@ -7116,7 +7184,7 @@ window.G = window.G || {};
       autopilot: !!R.autopilot, paused: !!R.modal || R.ended, rerolls: R.rerolls, revives: R.revives, kills: R.kills, turnings: R.turnings,
       chain: R.chain.slice(), chainMult: Math.round(chainMult() * 100) / 100, momentum: Math.round((G.DATA.momentum ? G.DATA.momentum(R.turnings) : 0) * 100),
       // PLAYTEST3 D: hearts, the world and its plan, the sequences
-      hearts: R.hearts, heartsMax: R.heartsMax, worldId: R.worldId, worldName: worldRow().name || '', stages: stagesN(), plan: planHud(), finalBoss: R.plan ? R.plan[R.plan.length - 1] || null : null,
+      hearts: R.hearts, heartsMax: R.heartsMax, heartsLost: R.heartsLost, worldId: R.worldId, worldName: worldRow().name || '', stages: stagesN(), plan: planHud(), finalBoss: R.plan ? R.plan[R.plan.length - 1] || null : null,
       death: R.death ? { kind: R.death.kind, phase: R.death.phase, t01: clamp01(R.death.t / deathSec(R.death)) } : null, victory: R.victory ? { t01: clamp01(R.victory.t / VC('sec', 5.2)) } : null,
       plannedBoss: R.plannedBoss, plannedBossName: pb ? pb.name : null, warned: !!R.warned, stage: R.stage, inHandoff: busySeq() || !!(R.modal && R.modal.type === 'handoff'),
       shades: R.shades.map(s2 => s2.runnerId), lowHp: r.hp < r.maxHp * num(dget('HEALTH.lowFrac', 0.3), 0.3), surge: R.dir.surgeLeft > 0, ended: !!R.ended,
@@ -7318,7 +7386,7 @@ window.G = window.G || {};
     const fr = c.frame();
     const w = { storm: 0, bridge: 0, distance: S.idleScroll / 10, speed: 120, focusX: st.x, focusY: st.y, cam: fr };
     setXf(ctx, false);
-    S.bgOk = !!drawCall('drawBackground', ctx, S.idleScroll, t, S.idleBiome, w);
+    S.bgOk = !!drawCall('drawBackground', ctx, S.idleScroll, t, S.idlePick || S.idleBiome, w);
     if (!S.bgOk) fallbackBackground(ctx, S.idleScroll, fr);
     // PLAYTEST1 §2.1 / §3: no boss and no enemies behind any menu (drawIdleBoss stays, uncalled). The SELECTED runner
     // from behind, running on foot (DUEL §1.4), with the 16-frame run cycle (§4.1)
@@ -7339,7 +7407,7 @@ window.G = window.G || {};
       if (!drawCall('drawRunner', ctx, idleRunnerId(), 0, 0, rs)) { ctx.fillStyle = '#E0A040'; ctx.strokeStyle = INK; ctx.lineWidth = 2.6; ctx.fillRect(-6, -62, 12, 30); ctx.strokeRect(-6, -62, 12, 30); }
       ctx.restore();
     }
-    drawCall('drawForeground', ctx, S.idleScroll, t, S.idleBiome, w);
+    drawCall('drawForeground', ctx, S.idleScroll, t, S.idlePick || S.idleBiome, w);
   }
   /** §4.1 pre-warm: the selected runner's run frames are queued on the title (one sprite per >= 8 ms in art). */
   function warmIdleRunner() {
@@ -7844,6 +7912,7 @@ window.G = window.G || {};
       try { drawItem(ctx, it, a); } catch (err) { warn('draw.item' + it.kind, err); }
     }
     ctx.globalAlpha = 1;
+    if (R.arrive) { try { drawArrival(ctx); } catch (err) { warn('draw.arrival', err); } }
     // something nearer the camera overlaps the chariot: draw the hero again over it, part-transparent (an x-ray), so the
     // player always reads through a crowd of pursuers
     if (R._heroOcc && CHAR_IT) { try { drawHeroXray(ctx, CHAR_IT, a); } catch (err) { warn('draw.heroXray', err); } }
@@ -7864,7 +7933,8 @@ window.G = window.G || {};
       if (vc) { ctx.globalAlpha = clamp01(R.hurtEdge / 0.3) * 0.6; ctx.drawImage(vc, -os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
     }
     if (R.flash > 0 && flashesOn()) { ctx.globalAlpha = clamp01(R.flash * 0.55); ctx.fillStyle = R.flashCol || '#FFFFFF'; ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
-    if (R.victory && num(R.victory.flash01, 0) > 0) { ctx.globalAlpha = smooth(R.victory.flash01); ctx.fillStyle = '#E6FFFA'; ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
+    if (R.victory && num(R.victory.flash01, 0) > 0) { ctx.globalAlpha = smooth(R.victory.flash01); ctx.fillStyle = paleOf((worldRow().portal || EMPTY).color, 0.85); ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
+    if (R.arrive && R.arrive.t < AR('flash', 0.5)) { ctx.globalAlpha = 1 - smooth(R.arrive.t / Math.max(0.05, AR('flash', 0.5))); ctx.fillStyle = paleOf(R.arrive.portal.color, 0.35); ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
     if (R.boss && R.boss.enrageFlashT > 0) { ctx.fillStyle = 'rgba(226,59,59,' + (R.boss.enrageFlashT * 0.25).toFixed(3) + ')'; ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); }
   }
   /** PLAYTEST1 §6.3: the aim ray projected on the ground (N points runner -> range or the lock) and its end ring. */
@@ -8070,7 +8140,9 @@ window.G = window.G || {};
     if (R.victory && b.final && b.duelPose === 'broken') { s.duelPose = 'broken'; s.broken01 = 1; s.anim = null; }   // C3.7: down on one knee
     if (R.death && b.duelPose === 'victory') { s.duelPose = undefined; s.anim = 'victory'; }   // C1.4: he holds the road
     s.hound = b.linkN != null ? b.linkN % 2 : undefined;
+    s.hitI = num(b.hitI, 0); s.veil01 = b.defeated ? 0 : clamp01(num(b.veil01, 0));   // WORLDS C.1
     if (!drawCall('drawBoss', ctx, b.id, 0, 0, s)) {
+      ctx.globalAlpha *= 1 - 0.9 * s.veil01;
       ctx.fillStyle = '#7B3FF2'; ctx.strokeStyle = INK; ctx.lineWidth = 3.2;
       ctx.beginPath(); ctx.arc(0, -b.radius, b.radius, 0, TAU); ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#5CF2D6'; ctx.beginPath(); ctx.arc(-b.radius * 0.35, -b.radius * 1.3, 5, 0, TAU); ctx.arc(b.radius * 0.35, -b.radius * 1.3, 5, 0, TAU); ctx.fill();
@@ -8260,6 +8332,28 @@ window.G = window.G || {};
         if (on) ctx.lineTo(e.sx, e.sy); else { ctx.moveTo(e.sx, e.sy); on = true; }
       }
       ctx.stroke();
+    }
+    ctx.restore();
+  }
+  /** A portal's colour mixed with white (k = the share of white): what fills the screen on the way in and out. */
+  function paleOf(col, k) {
+    const m = /^#([0-9a-f]{6})$/i.exec(col || '') || [0, '5CF2D6'], n = parseInt(m[1], 16);
+    const f = (v) => Math.round(v + (255 - v) * k);
+    return 'rgb(' + f(n >> 16) + ',' + f((n >> 8) & 255) + ',' + f(n & 255) + ')';
+  }
+  /** WORLDS D.3: the portal the runner has just left, on the road behind them; it slides off toward the camera. */
+  function drawArrival(ctx) {
+    const a = R.arrive, P = Array.isArray(dget('ARRIVAL.portal', null)) ? dget('ARRIVAL.portal') : [0, 1.3];
+    if (S.reducedMotion || a.t < P[0] || a.t >= P[1]) return;
+    const p = CAM().project(a.x - (num(R.scrollXDraw, R.scrollX) - a.sx), a.y, 0, PJ);
+    if (p.vis <= 0) return;
+    const u = clamp01((a.t - P[0]) / Math.max(0.1, P[1] - P[0]));
+    ctx.save();
+    // thin enough from the start that the runner in front of it is seen through it
+    ctx.globalAlpha = 0.6 * (1 - u) * p.vis;
+    const o = a.o || (a.o = { a: 1, color: a.portal.color, color2: a.portal.color2 });
+    if (!drawCall('drawPortal', ctx, p.sx, p.sy, 120 * p.k, 190 * p.k, R.tDraw, o)) {
+      ctx.fillStyle = a.portal.color || '#5CF2D6'; ctx.beginPath(); ctx.ellipse(p.sx, p.sy - 95 * p.k, 60 * p.k, 95 * p.k, 0, 0, TAU); ctx.fill();
     }
     ctx.restore();
   }
@@ -8548,6 +8642,7 @@ window.G = window.G || {};
         alpha = clamp01(S.acc / STEP);
       }
       S.lastSteps = n;
+      if (S.warmQ) warmTick();
       if (R && R.modal) alpha = 1;
       if (R && R.modal) dprStepAtModal();
     } else {
@@ -8711,7 +8806,7 @@ window.G = window.G || {};
     W.hitArea = function (shape, params, damage, opts) { return R ? hitArea(shape, params, damage, opts) : false; };
     W.hurtRunner = function (amount, source, opts) { return R ? hurtRunner(amount, source, opts) : null; };
     W.pushRunner = function (dx, dy, sec) { if (R) pushRunner(dx, dy, sec); };
-    W.spawnEnemy = function (id, x, y, opts) { return R ? spawnEnemyAt(id, x, y, Object.assign({ noBudget: true }, opts || {})) : null; };
+    W.spawnEnemy = function (id, x, y, opts) { return R ? spawnEnemyAt(worldForm(id), x, y, Object.assign({ noBudget: true }, opts || {})) : null; };
     // PLAYTEST1 §6.2: the hold-to-aim state (null, or {on, ang, lock, dirX, dirY, range}) for the ATTACK weapon, its range, +x
     W.aim = null;
     W.aimRange = function (w) { return R ? aimRangeOf(w) : num(AIMC('rangeDefault', 520), 520); };
@@ -8817,6 +8912,7 @@ window.G = window.G || {};
   /** The boss a debug call brings (§17 refusals). */
   function dbgBossPick(id) {
     let pick = id || R.plannedBoss;
+    if (pick && pick === R.plannedBoss && finalStage(R.leg)) return pick;   // the world's own final boss: never in the bag, and may be the runner's own god (WORLDS A.8)
     if (id && (!canBeBoss(id) || id === R.runnerId)) {
       dbgWarn((bossDef(id) ? id + ' cannot be the boss now' : 'unknown boss ' + id) + '; the planned boss comes instead');
       pick = R.plannedBoss;
@@ -8860,7 +8956,18 @@ window.G = window.G || {};
   const DEBUG = {
     getState,
     /** Tests only: the live world object (read it, do not keep references across runs). */
-    world() { return W; },
+    world(id, stage) {
+      if (id == null) return W;
+      // WORLDS E.6: the current run's config again in that world, unlocked or not, at that stage
+      if (!R || !dget('WORLDS', []).some((w) => w.id === id)) { dbgWarn('world: no run, or unknown world ' + id); return getState(); }
+      startRun(Object.assign({}, R.cfg, { worldId: id, arrive: false }));
+      if (num(stage, 1) > 1) DEBUG.gotoStage(stage);
+      return getState();
+    },
+    /** The same, then straight to that world's final boss. */
+    finalOf(id) { if (!dget('WORLDS', []).some((w) => w.id === id)) { dbgWarn('finalOf: unknown world ' + id); return getState(); } DEBUG.world(id, 1); return DEBUG.final(); },
+    /** Plays the arrival out of a portal now. */
+    arrive() { if (runOk('arrive') && !busySeq() && R.stage === 'road') startArrival(); return getState(); },
     setDistance(m) {
       if (!runOk('setDistance')) return getState();
       m = Math.max(0, num(m, 0));
@@ -9043,6 +9150,7 @@ window.G = window.G || {};
     /** Stage n of the world, at its start. */
     gotoStage(n) {
       if (!runOk('gotoStage')) return getState();
+      R.arrive = null;   // a jump ends the arrival
       if (busySeq()) { dbgWarn('gotoStage: a sequence is playing'); return getState(); }
       dbgClearModal(); dbgRemoveBoss(); clearStage();
       R.leg = clamp(Math.floor(num(n, 1)), 1, stagesN()) - 1;
@@ -9341,6 +9449,13 @@ window.G = window.G || {};
     aimEnd() { aimEnd(); },
     setIdleRunner(id) { if (id && runnerDef(id)) { S.idleRunner = id; } else if (!id) S.idleRunner = null; return S.idleRunner || idleRunnerId(); },
     skipUltSeq() { return skipUltSeq(); },
+    /** WORLDS F.1: the title's backdrop (a biome id), null = the last road's. A run's end clears it. Returns the biome shown. */
+    setIdleBiome(id) {
+      const B = dget('BIOMES', []) || [];
+      S.idlePick = id && B.some((x) => x && x.id === id) ? id : null;
+      if (S.idlePick && G.ART && typeof G.ART.warmBiome === 'function') safe('ART.warmBiome', G.ART.warmBiome, G.ART, S.idlePick);
+      return S.idlePick || S.idleBiome;
+    },
   };
   function setAutoFire(on) { S.autoFire = !!on; }
   function setOcclusion(rects) {

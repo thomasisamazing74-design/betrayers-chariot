@@ -311,30 +311,36 @@ window.G = window.G || {};
   /**
    * CONTRACT's difficulty(distance, leg): distance in METRES (as world.distance), leg 1-based.
    * Returns world.difficulty: {hp, damage, speed, budget} plus coin, xp, elite and Dkm.
+   * WORLDS B.5: worldId scales hp, damage and speed (diff.foeHp, foeDmg, foeSpeed) for hazards and summons. budget stays unscaled:
+   * core applies diff.budget itself. No worldId: the first world's numbers.
    */
-  function difficulty(distanceM, leg) {
+  function difficulty(distanceM, leg, worldId) {
     const Dkm = Math.max(0, num(distanceM, 0)) / 1000;
     return {
-      hp: H(Dkm), damage: Dm(Dkm), speed: Sp(Dkm), budget: budgetRate(Dkm, leg),
+      hp: H(Dkm) * worldDiff(worldId, 'foeHp'), damage: Dm(Dkm) * worldDiff(worldId, 'foeDmg'), speed: Sp(Dkm) * worldDiff(worldId, 'foeSpeed'), budget: budgetRate(Dkm, leg),
       coin: coinScale(Dkm), xp: xpScale(Dkm), elite: eliteChance(Dkm), Dkm,
     };
   }
 
-  /** Spawn weight of an enemy type at D km (0 while locked) (DESIGN §15.4). */
-  function spawnWeight(enemyId, Dkm) {
+  /** Spawn weight of an enemy type at D km (0 while locked) (DESIGN §15.4). WORLDS B.3: in a world with a roster only its enemies
+   *  have a weight, with the roster's numbers ({from, weight, perKm, limit}); a worldOnly enemy has none anywhere else. */
+  function spawnWeight(enemyId, Dkm, worldId) {
     const e = ENEMIES[enemyId];
     if (!e || !e.spawn) return 0;
+    const roster = worldOf(worldId).roster;
+    const s = roster ? (Object.prototype.hasOwnProperty.call(roster, enemyId) ? roster[enemyId] : null) : e.spawn;
+    if (!s) return 0;
+    const from = roster ? s.from : e.minDist;
     const dM = Math.max(0, num(Dkm, 0)) * 1000;
-    if (dM < e.minDist) return 0;
-    const km = (dM - e.minDist) / 1000;
-    const s = e.spawn;
+    if (dM < from) return 0;
+    const km = (dM - from) / 1000;
     const w = s.weight + s.perKm * km;
     return s.perKm < 0 ? Math.max(s.limit, w) : Math.min(s.limit, w);
   }
-  /** Spawn weights of every unlocked type at D km: {enemyId: weight}. */
-  function spawnWeights(Dkm) {
-    const out = {};
-    for (const id of SPAWN.table) { const w = spawnWeight(id, Dkm); if (w > 0) out[id] = w; }
+  /** Spawn weights of every unlocked type at D km: {enemyId: weight}. With a worldId: that world's roster, if it has one. */
+  function spawnWeights(Dkm, worldId) {
+    const out = {}, roster = worldOf(worldId).roster;
+    for (const id of roster ? Object.keys(roster) : SPAWN.table) { const w = spawnWeight(id, Dkm, worldId); if (w > 0) out[id] = w; }
     return out;
   }
 
@@ -754,10 +760,10 @@ window.G = window.G || {};
   /** Biome of leg n: biome (n − 1) mod 6 (DESIGN §8.3). Returns the biome object. */
   function biomeForLeg(leg) {
     const n = Math.max(1, Math.floor(num(leg, 1)));
-    return BIOMES[(n - 1) % BIOMES.length];
+    return BIOMES[(n - 1) % CYCLE_BIOMES];
   }
   /** Biome cycle of leg n: 1 for legs 1-6, 2 (Night) for 7-12, 3+ (Eclipse) after. */
-  function biomeCycle(leg) { return Math.floor((Math.max(1, Math.floor(num(leg, 1))) - 1) / BIOMES.length) + 1; }
+  function biomeCycle(leg) { return Math.floor((Math.max(1, Math.floor(num(leg, 1))) - 1) / CYCLE_BIOMES) + 1; }
   /** The overlay for a cycle: null, OVERLAYS.night or OVERLAYS.eclipse. */
   function overlayForLeg(leg) {
     const c = biomeCycle(leg);
@@ -842,6 +848,34 @@ window.G = window.G || {};
     if (!w || !w.ships) return false;
     const row = save && save.worlds && save.worlds[w.id];
     return w === WORLDS[0] || !!(row && row.unlocked === true);
+  }
+  /** WORLDS B.5: one number of a world's diff row (1 when missing; an unknown or missing worldId: the first world, all 1). */
+  function worldDiff(worldId, key) { const d = worldOf(worldId).diff; return num(d && d[key], 1); }
+  /** WORLDS E.5: Fate Threads for the first clear of a world. */
+  function worldClearThreads(worldId) { const c = worldOf(worldId).clear; return num(c && c.threads, GACHA.earn.worldClear); }
+  /** The caption of a surge on this world's road. */
+  function surgeCaption(worldId) { return worldOf(worldId).surge || SPAWN.surgeCaption; }
+  /** The caption after a lost final fight, e.g. 'HADES KEEPS THE DEAD'. */
+  function defeatCaption(worldId, bossId) {
+    const w = worldOf(worldId), id = bossId || w.final, b = BOSSES[id] || RUNNERS[id];
+    return fmt((w.text && w.text.defeatCaption) || FINAL_DEFEAT.caption, { NAME: String((b && b.name) || id).toUpperCase() });
+  }
+  /** WORLDS C.5: the colours of a final boss's stare-down, tag and loss screen: {panel, ray, embers, tag, eyes}. A boss without
+   *  `stare`: Ares's. */
+  function finalLook(bossId) {
+    const b = BOSSES[bossId], has = !!(b && b.stare), src = has ? b : BOSSES.ares;
+    return Object.assign({}, src.stare, { eyes: (src.look && src.look.eyes) || src.stare.tag });
+  }
+  /** WORLDS A.5: the rows of the world chip and sheet. needs: the boss to beat first (null when open). fresh: open, with its story
+   *  panel not yet shown (never the first world). chosen: the world RUN starts. */
+  function worldsView(save) {
+    const at = startWorld(save);
+    return WORLDS.map((w, i) => {
+      const row = (save && save.worlds && save.worlds[w.id]) || {}, open = worldUnlocked(save, w.id);
+      return { id: w.id, n: w.n, name: w.name, final: w.final, finalName: finalBossName(w.final), blurb: w.text.blurb, state: open ? 'open' : 'locked',
+        chosen: w.id === at, fresh: open && !!w.story && row.seen !== true, cleared: Math.max(0, num(row.cleared, 0)), bestSec: Math.max(0, num(row.bestSec, 0)),
+        needs: open || i === 0 ? null : WORLDS[i - 1].final };
+    });
   }
   /** The world id the next run starts in: save.world when it may be started, else the first world. */
   function startWorld(save) { return save && worldUnlocked(save, save.world) ? save.world : WORLDS[0].id; }
@@ -2483,6 +2517,36 @@ window.G = window.G || {};
                 weaveAmp: 60, weaveHz: 0.9, lifeSec: 13, escapeX: 60 },
       colors: { coat: '#E8772E', chest: '#FFF1DC', socks: '#1A1020', heart: '#FF3B5C', glow: '#FFB3C1', eyes: '#1A1020' } },
   ];
+  /* WORLDS B.3: the enemies of worlds 2 to 4. Each borrows another enemy's movement (behaviour) and copies its row, params and shot
+   * kinds included; only the listed fields differ. worldOnly: never in SPAWN.table, weight 0 without a world roster (WORLDS[..].roster).
+   * A params number that repeats the source's `damage` follows the new damage (foes.js scales attacks by e.damage / def.damage). */
+  function worldFoe(from, own) {
+    const src = ENEMY_DEFS.find(e => e.id === from), e = Object.assign(JSON.parse(JSON.stringify(src)), own, { behaviour: from, worldOnly: true, minDist: 0, spawn: { weight: 0, perKm: 0, limit: 0 } });
+    e.params = Object.assign(JSON.parse(JSON.stringify(src.params)), own.params);
+    return e;
+  }
+  ENEMY_DEFS.push(
+    // the Underworld
+    worldFoe('spartos', { id: 'shade_hoplite', name: 'Shade Hoplite', killerName: 'a shade hoplite', hp: 26, speed: 165, damage: 9, coins: 1, xp: 1, cost: 1.2, pack: 4, deathPop: 'dust',
+      colors: { body: '#7A7396', armour: '#4E4868', shield: '#6A5E8A', crack: '#2B2440', eyes: '#7CFFE0' } }),
+    worldFoe('harpy', { id: 'fury', name: 'Fury', killerName: 'a Fury', hp: 14, speed: 225, damage: 12, coins: 2, xp: 2, cost: 2, pack: 2, deathPop: 'feathers', params: { diveDamage: 12 },
+      colors: { wings: '#1E1A2A', body: '#A89AB0', snakes: '#3E6A4A', whip: '#B8862E', eyes: '#FF5A2E' } }),
+    worldFoe('hellhound', { id: 'empousa', name: 'Empousa', killerName: 'an empousa', hp: 30, speed: 275, damage: 13, coins: 2, xp: 3, cost: 4.6, pack: 2, deathPop: 'dust', params: { lungeDamage: 13 },
+      colors: { skin: '#C8A0B0', robe: '#4A1F3E', hair: '#FF7A2A', bronzeLeg: '#B8862E', eyes: '#FFD54A' } }),
+    // the Ocean
+    worldFoe('spartos', { id: 'crab_guard', name: 'Karkinos', killerName: 'a giant crab', hp: 34, speed: 135, damage: 10, radius: 14, size: 40, coins: 1, xp: 2, cost: 1.6, pack: 3, deathPop: 'scrap',
+      colors: { shell: '#E8553A', shellDark: '#A8322A', belly: '#FFC9A0', claw: '#FF7A5A', eyes: '#1A1020' } }),
+    worldFoe('centaur', { id: 'triton', name: 'Triton Hunter', killerName: 'a triton', hp: 48, speed: 200, damage: 11, coins: 3, xp: 5, cost: 5, pack: 1, deathPop: 'scales', params: { arrowDamage: 10 },
+      colors: { skin: '#4FA88E', scales: '#2A7A78', fins: '#8CF5E4', beard: '#2E6A4A', dart: '#F2EBC0', eyes: '#FFD54A' } }),
+    worldFoe('monokeros', { id: 'hippocamp', name: 'Wild Hippocamp', killerName: 'a hippocamp', hp: 66, speed: 570, damage: 19, coins: 4, xp: 5, cost: 5.2, pack: 1, deathPop: 'scales',
+      colors: { coat: '#5AA8C8', mane: '#E8FFFB', tail: '#2A7A98', fins: '#FF9E7A', spray: '#FFFFFF', eyes: '#1A1020' } }),
+    // Olympus
+    worldFoe('spartos', { id: 'cloud_guard', name: 'Cloud-born Guard', killerName: 'a cloud-born guard', hp: 38, speed: 175, damage: 11, coins: 2, xp: 2, cost: 1.8, pack: 4, deathPop: 'dust',
+      colors: { armour: '#F4EFE2', trim: '#FFC83D', crest: '#FFFFFF', shield: '#E0B84A', cloth: '#7FA6CC', eyes: '#BFEFFF' } }),
+    worldFoe('hellhound', { id: 'gold_hound', name: 'Golden Hound', killerName: 'a golden hound', hp: 32, speed: 285, damage: 14, coins: 3, xp: 3, cost: 4.8, pack: 3, deathPop: 'scrap', params: { lungeDamage: 14 },
+      colors: { body: '#E8B23A', dark: '#A8741E', joints: '#6E4A1A', highlight: '#FFF1B8', eyes: '#BFEFFF' } }),
+    worldFoe('stymphalian', { id: 'storm_eagle', name: 'Storm Eagle', killerName: 'a storm eagle', hp: 13, speed: 280, damage: 9, radius: 12, size: 32, coins: 2, xp: 2, cost: 4.4, pack: 4, deathPop: 'feathers', params: { featherDamage: 9 },
+      colors: { feathers: '#3E4468', head: '#F4EFE2', beak: '#FFC83D', sparks: '#FFE36B', eyes: '#BFEFFF' } }));
   const ENEMIES = {};
   for (const e of ENEMY_DEFS) {
     ENEMIES[e.id] = Object.assign({ behaviour: e.id, weight: e.spawn.weight, heavy: e.cost >= 10, heavyElite: false, floats: false, shots: {}, sound: 'atk_' + e.id }, e);
@@ -2554,7 +2618,7 @@ window.G = window.G || {};
 
   /* Spawn director (DESIGN §15.3-§15.6) */
   const SPAWN = {
-    table: ENEMY_DEFS.filter(e => !e.heartRunner).map(e => e.id),   // GODS §4: the heart runner is never in the director's table
+    table: ENEMY_DEFS.filter(e => !e.heartRunner && !e.worldOnly).map(e => e.id),   // GODS §4: never the heart runner; WORLDS B.3: nor a world's own enemies
     heavyElites: ['bone_chariot', 'hydra_spawn', 'ker_reaper'],
     // PLAYTEST1 §1.1: every director spawn enters AHEAD (x >= runner.x + approach.minAhead) and comes toward the runner.
     // xOffset is from the view's right edge (960): ahead 220 -> x 1180 (= approach.spawnX), sky_ahead 160 -> x 1120 (= skyX).
@@ -2618,6 +2682,13 @@ window.G = window.G || {};
     // PLAYTEST3 C3.1: not ridden. Phobos (black, left) and Deimos (rust, right) run at the war god's knees; the rider stands on the road
     war_hounds:      { id: 'war_hounds', name: 'Phobos and Deimos', boss: 'ares', size: 230, onFoot: true, riderScale: 1.9, seat: [0, 0], voice: 'mount_war_hounds', freed: 'flee',
                        palette: { phobos: '#1E1A22', deimos: '#8A4A2A', collar: '#B8862E', eyes: '#FF5A2E' } },
+    // WORLDS C.5: the companions of the other final bosses; none is ridden (size: the boss's, as for the war hounds)
+    gate_hound:      { id: 'gate_hound', name: 'Cerberus', boss: 'hades', size: 235, onFoot: true, riderScale: 1.9, seat: [0, 0], heads: 3, voice: 'mount_gate_hound', freed: 'flee',
+                       palette: { body: '#241E30', hackles: '#7B3FF2', collar: '#C9A24A', tail: '#3E5A3A', eyes: '#7CFFE0' } },
+    sea_steeds:      { id: 'sea_steeds', name: 'The Sea Steeds', boss: 'poseidon', size: 240, onFoot: true, riderScale: 1.95, seat: [0, 0], voice: 'mount_sea_steeds', freed: 'flee',
+                       palette: { coat: '#4FA8C0', mane: '#E8FFFB', tail: '#1F5F7A', fins: '#FF9E7A', surf: '#FFFFFF', eyes: '#8CF5E4' } },
+    sky_eagle:       { id: 'sky_eagle', name: 'The Eagle of Zeus', boss: 'zeus', size: 250, onFoot: true, riderScale: 2.05, seat: [0, 0], voice: 'mount_sky_eagle', freed: 'flee',
+                       palette: { feathers: '#6A4A2E', wings: '#4A3322', head: '#F4EFE2', beak: '#FFC83D', talons: '#FFC83D', eyes: '#BFEFFF' } },
   };
 
   /*
@@ -2828,6 +2899,7 @@ window.G = window.G || {};
     runner: 'ares', mountId: 'war_hounds', final: true, title: 'Ares, Lord of War', hpMult: 1.42, dmgMult: 1.0, size: 230, freed: 'flee',
     freedText: 'Ares drops to one knee on his shield. Phobos and Deimos whimper and flee past the towers.',
     look: { iron: '#2A2227', crimson: '#9E1B2A', eyes: '#FF5A2E' },
+    stare: { panel: '#6E1420', ray: '#C8182E', embers: '#FF5A2E', tag: '#FF5A2E' },   // read through finalLook(id)
     attacks: [
       atk('spear_thrust', 'Spear Thrust', 'war_hounds', 'rider', 3, { duel: true, tele: { shape: 'stripe', sec: 0.65, len: 300, width: 56 }, damage: 16, active: 0.15, recover: 0.8, knock: 120, lunge: 120, followTele: 0.6, clash: true, dodge: 'side' }),
       atk('shield_wall', 'Shield Wall', 'war_hounds', 'rider', 5, { duel: true, tele: { shape: 'arc', sec: 0.7, r: 180, r0: 30, spread: 110 }, damage: 14, active: 0.2, recover: 0.9, knock: 200, armor: true, clash: true, dodge: 'back' }),
@@ -2845,6 +2917,92 @@ window.G = window.G || {};
         duel: ['hounds_of_war', 'war_stomp', 'spear_thrust', 'war_shout'], duelMods: {} },
       { until: 0, attacks: [], signature: null, mods: {}, look: 'burning', cdMult: 0.6, entry: { id: 'war_cry', sec: 0.9, sound: 'atk_war_shout' },
         duel: ['lords_onslaught', 'hounds_of_war', 'war_stomp', 'spear_reap'], duelMods: {} },
+    ] });
+
+  /*
+   * WORLDS C: the final bosses of worlds 2 to 4, built like Ares: on foot, duel moves only, no minions, a jump move and a dash move in
+   * every phase. Two new kinds of move (foes.js):
+   * kind 'lanes': warns `lanes` whole lanes, then hits them; speed: something rolls down each lane; strike: the lane is hit at once.
+   *   lanes 2 leaves one lane safe, lanes 3 is always low. waves: a new pick each, `gap` s apart, each with its own warning; one hit per wave.
+   * kind 'veil': no damage and no tele.shape; the boss fades, changes lane and is back before the next chain link's warning.
+   * hpMult, dmgMult and the last phase's cdMult are the sim's knobs (WORLDS B.6); cooldown, recover, knock and lane widths are start values.
+   */
+  const duelMove = (mount, id, name, from, cooldown, o) => atk(id, name, mount, from, cooldown, Object.assign({ duel: true }, o));
+  BOSS_DEFS.push({
+    runner: 'hades', mountId: 'gate_hound', final: true, title: 'Hades, Lord of the Dead', hpMult: 1.30, dmgMult: 1.0, size: 235, freed: 'flee',
+    freedText: 'The helm rolls away. Hades kneels, and Cerberus slinks back through the gate.',
+    look: { iron: '#2B2440', cloth: '#4A1F6E', trim: '#C9A24A', eyes: '#7CFFE0' },
+    stare: { panel: '#1E1636', ray: '#5A2EA6', embers: '#5CF2D6', tag: '#7CFFE0' },
+    attacks: [
+      duelMove('gate_hound', 'fork_lunge', 'Bident Lunge', 'rider', 3, { tele: { shape: 'stripe', sec: 0.70, len: 310, width: 56 }, damage: 16, active: 0.15, recover: 0.8, knock: 120, lunge: 120, clash: true, dodge: 'side' }),
+      duelMove('gate_hound', 'fork_reap', 'Reaping Bident', 'rider', 5, { tele: { shape: 'arc', sec: 0.80, r: 220, r0: 30, spread: 200 }, damage: 16, active: 0.12, recover: 1.0, knock: 100, low: true, dodge: 'jump' }),
+      duelMove('gate_hound', 'cerberus_bites', 'Three Bites', 'mount', 4, { tele: { shape: 'circle', sec: 0.75, r: 62, at: 'runner' }, damage: 9, active: 0.12, recover: 0.9, knock: 0, lastKnock: 60, hits: 3, followTele: 0.62, dodge: 'side' }),
+      duelMove('gate_hound', 'soul_tide', 'Soul Tide', 'rider', 7, { kind: 'lanes', lanes: 2, waves: 1, gap: 0.8, speed: 620, width: 66, tele: { shape: 'lane', sec: 0.90 }, damage: 14, active: 0.15, recover: 0.9, knock: 80, dodge: 'side' }),
+      duelMove('gate_hound', 'grave_quake', 'Grave Quake', 'rider', 6, { tele: { shape: 'circle', sec: 0.90, r: 140, at: 'front' }, damage: 15, active: 0.12, recover: 1.2, knock: 120, armor: true, low: true, dodge: 'jump', ring: { speed: 300, maxR: 340, gaps: 0, gapDeg: 0, damage: 10, low: true } }),
+      duelMove('gate_hound', 'dead_wail', 'Wail of the Dead', 'rider', 8, { tele: { shape: 'circle', sec: 0.95, r: 200, at: 'boss' }, damage: 12, active: 0.12, recover: 1.0, knock: 140, interruptible: true, wisps: { count: 2, damage: 8, speed: 240 }, dodge: 'back' }),
+      duelMove('gate_hound', 'helm_veil', 'Helm of Darkness', 'rider', 6, { kind: 'veil', tele: { sec: 0.70 }, damage: 0, active: 0.3, recover: 0, knock: 0, dodge: 'any' }),
+      duelMove('gate_hound', 'from_the_dark', 'From the Dark', 'rider', 8, { chain: ['helm_veil', 'fork_lunge', 'fork_reap'], sound: 'atk_helm_veil' }),
+      duelMove('gate_hound', 'gate_of_teeth', 'Gate of Teeth', 'mount', 9, { chain: ['cerberus_bites', 'grave_quake'], sound: 'atk_cerberus_bites' }),
+    ],
+    phases: [
+      { until: 0.66, attacks: [], signature: null, mods: {}, look: 'bident', cdMult: 1,
+        duel: ['fork_lunge', 'fork_reap', 'cerberus_bites'], duelMods: {} },
+      { until: 0.33, attacks: [], signature: null, mods: {}, look: 'helm', cdMult: 1, entry: { id: 'don_helm', sec: 0.9, sound: 'mount_gate_hound' },
+        duel: ['from_the_dark', 'soul_tide', 'grave_quake', 'dead_wail'], duelMods: {} },
+      { until: 0, attacks: [], signature: null, mods: {}, look: 'gates', cdMult: 0.80, entry: { id: 'open_graves', sec: 0.9, sound: 'atk_grave_quake' },
+        duel: ['from_the_dark', 'gate_of_teeth', 'soul_tide', 'fork_reap'], duelMods: { soul_tide: { waves: 3 } } },
+    ] });
+  BOSS_DEFS.push({
+    runner: 'poseidon', mountId: 'sea_steeds', final: true, title: 'Poseidon, Lord of the Sea', hpMult: 1.24, dmgMult: 1.0, size: 240, freed: 'flee',
+    freedText: 'The tide goes out. Poseidon kneels, and his horses leap back into the sea.',
+    look: { iron: '#1F5F7A', cloth: '#0F4C6E', trim: '#FF9E7A', eyes: '#8CF5E4' },
+    stare: { panel: '#0B3A5E', ray: '#1C86C8', embers: '#8CF5E4', tag: '#8CF5E4' },
+    attacks: [
+      duelMove('sea_steeds', 'tide_lunge', 'Trident Lunge', 'rider', 3, { tele: { shape: 'stripe', sec: 0.65, len: 320, width: 66 }, damage: 17, active: 0.15, recover: 0.8, knock: 130, lunge: 130, clash: true, dodge: 'side' }),
+      duelMove('sea_steeds', 'tide_reap', 'Low Tide', 'rider', 5, { tele: { shape: 'arc', sec: 0.75, r: 225, r0: 30, spread: 200 }, damage: 16, active: 0.12, recover: 0.95, knock: 100, low: true, dodge: 'jump' }),
+      duelMove('sea_steeds', 'breaker', 'Breaker', 'rider', 7, { kind: 'lanes', lanes: 3, waves: 1, gap: 1.15, speed: 520, width: 66, low: true, tele: { shape: 'lane', sec: 0.90 }, damage: 14, active: 0.15, recover: 0.9, knock: 80, dodge: 'jump' }),
+      duelMove('sea_steeds', 'steed_charge', 'Sea Steed', 'mount', 4, { tele: { shape: 'stripe', sec: 0.75, len: 440, width: 66 }, damage: 14, active: 0.25, recover: 0.6, knock: 120, dodge: 'side' }),
+      duelMove('sea_steeds', 'geysers', 'Geysers', 'rider', 6, { tele: { shape: 'circle', sec: 0.80, r: 78, at: 'runner' }, damage: 10, active: 0.12, recover: 0.9, knock: 0, lastKnock: 60, hits: 3, followTele: 0.65, dodge: 'side' }),
+      duelMove('sea_steeds', 'earth_shaker', 'Earth-Shaker', 'rider', 7, { tele: { shape: 'circle', sec: 0.90, r: 150, at: 'front' }, damage: 16, active: 0.12, recover: 1.2, knock: 120, armor: true, low: true, dodge: 'jump', ring: { speed: 310, maxR: 360, gaps: 0, gapDeg: 0, damage: 11, low: true } }),
+      duelMove('sea_steeds', 'deep_call', 'Call of the Deep', 'rider', 8, { tele: { shape: 'circle', sec: 0.95, r: 200, at: 'boss' }, damage: 13, active: 0.12, recover: 1.0, knock: 160, interruptible: true, dodge: 'back' }),
+      duelMove('sea_steeds', 'matched_pair', 'Matched Pair', 'mount', 7, { chain: ['steed_charge', 'steed_charge'], sound: 'atk_steed_charge' }),
+      duelMove('sea_steeds', 'flood_and_fork', 'Flood and Fork', 'rider', 9, { chain: ['breaker', 'tide_lunge', 'tide_reap'], sound: 'atk_breaker' }),
+    ],
+    phases: [
+      { until: 0.66, attacks: [], signature: null, mods: {}, look: 'trident', cdMult: 1,
+        duel: ['tide_lunge', 'tide_reap', 'steed_charge'], duelMods: {} },
+      { until: 0.33, attacks: [], signature: null, mods: {}, look: 'tide', cdMult: 0.95, entry: { id: 'raise_tide', sec: 0.9, sound: 'atk_breaker' },
+        duel: ['matched_pair', 'breaker', 'geysers', 'deep_call', 'tide_lunge'], duelMods: { breaker: { waves: 2 } } },
+      { until: 0, attacks: [], signature: null, mods: {}, look: 'flood', cdMult: 0.75, entry: { id: 'flood_road', sec: 0.9, sound: 'atk_earth_shaker' },
+        duel: ['flood_and_fork', 'earth_shaker', 'matched_pair', 'geysers'], duelMods: { breaker: { waves: 2 } } },
+    ] });
+  BOSS_DEFS.push({
+    runner: 'zeus', mountId: 'sky_eagle', final: true, title: 'Zeus, King of the Gods', hpMult: 1.45, dmgMult: 1.0, size: 250, freed: 'flee',
+    freedText: 'The bolt goes dark. Zeus bows his head, and the eagle flies.',
+    look: { iron: '#E9E2D0', cloth: '#4A4F86', trim: '#FFC83D', eyes: '#BFEFFF' },
+    stare: { panel: '#4A3A0E', ray: '#FFC83D', embers: '#FFFFFF', tag: '#FFE36B' },
+    attacks: [
+      duelMove('sky_eagle', 'bolt_lance', 'Bolt Lance', 'rider', 3, { tele: { shape: 'stripe', sec: 0.65, len: 340, width: 56 }, damage: 17, active: 0.15, recover: 0.8, knock: 120, hits: 1, followTele: 0.62, clash: true, dodge: 'side' }),
+      duelMove('sky_eagle', 'sky_sweep', 'Sky Sweep', 'rider', 5, { tele: { shape: 'arc', sec: 0.75, r: 230, r0: 30, spread: 210 }, damage: 17, active: 0.12, recover: 0.9, knock: 100, low: true, dodge: 'jump' }),
+      duelMove('sky_eagle', 'eagle_dive', 'Eagle Dive', 'mount', 4, { tele: { shape: 'stripe', sec: 0.70, len: 440, width: 62 }, damage: 14, active: 0.25, recover: 0.6, knock: 110, dodge: 'side' }),
+      duelMove('sky_eagle', 'falling_bolts', 'Falling Bolts', 'rider', 6, { tele: { shape: 'circle', sec: 0.75, r: 74, at: 'runner' }, damage: 10, active: 0.12, recover: 0.9, knock: 0, lastKnock: 60, hits: 4, followTele: 0.62, dodge: 'side' }),
+      duelMove('sky_eagle', 'storm_lanes', 'Storm Lanes', 'rider', 7, { kind: 'lanes', lanes: 2, waves: 2, gap: 0.85, strike: true, width: 70, tele: { shape: 'lane', sec: 0.85 }, damage: 15, active: 0.15, recover: 0.9, knock: 80, dodge: 'side' }),
+      duelMove('sky_eagle', 'thunderclap', 'Thunderclap', 'rider', 7, { tele: { shape: 'circle', sec: 0.90, r: 150, at: 'front' }, damage: 16, active: 0.12, recover: 1.2, knock: 120, armor: true, low: true, dodge: 'jump', ring: { speed: 320, maxR: 360, gaps: 0, gapDeg: 0, damage: 11, low: true } }),
+      duelMove('sky_eagle', 'ground_current', 'Ground Current', 'rider', 7, { kind: 'lanes', lanes: 3, waves: 1, gap: 1.15, strike: true, width: 70, low: true, tele: { shape: 'lane', sec: 0.90 }, damage: 14, active: 0.12, recover: 0.9, knock: 80, dodge: 'jump' }),
+      duelMove('sky_eagle', 'gather_storm', 'Gather the Storm', 'rider', 8, { tele: { shape: 'circle', sec: 1.00, r: 210, at: 'boss' }, damage: 14, active: 0.12, recover: 1.0, knock: 160, interruptible: true, dodge: 'back' }),
+      duelMove('sky_eagle', 'wings_and_bolt', 'Wings and Bolt', 'mount', 7, { chain: ['eagle_dive', 'bolt_lance'], sound: 'atk_eagle_dive' }),
+      duelMove('sky_eagle', 'sky_wrath', 'Wrath of the Sky', 'rider', 9, { chain: ['bolt_lance', 'sky_sweep', 'thunderclap'], sound: 'atk_bolt_lance' }),
+      duelMove('sky_eagle', 'last_judgement', 'Last Judgement', 'rider', 9, { chain: ['storm_lanes', 'ground_current', 'bolt_lance'], sound: 'atk_storm_lanes' }),
+    ],
+    phases: [
+      { until: 0.75, attacks: [], signature: null, mods: {}, look: 'throne', cdMult: 1,
+        duel: ['bolt_lance', 'sky_sweep', 'eagle_dive'], duelMods: {} },
+      { until: 0.50, attacks: [], signature: null, mods: {}, look: 'eagle', cdMult: 0.9, entry: { id: 'call_eagle', sec: 0.9, sound: 'mount_sky_eagle' },
+        duel: ['wings_and_bolt', 'falling_bolts', 'thunderclap', 'gather_storm'], duelMods: {} },
+      { until: 0.22, attacks: [], signature: null, mods: {}, look: 'storm', cdMult: 0.7, entry: { id: 'call_storm', sec: 0.9, sound: 'atk_gather_storm' },
+        duel: ['sky_wrath', 'storm_lanes', 'eagle_dive', 'ground_current'], duelMods: { bolt_lance: { hits: 2 } } },
+      { until: 0, attacks: [], signature: null, mods: {}, look: 'king', cdMult: 0.70, entry: { id: 'kings_wrath', sec: 0.9, sound: 'atk_thunderclap' },
+        duel: ['last_judgement', 'sky_wrath', 'falling_bolts', 'wings_and_bolt'], duelMods: { bolt_lance: { hits: 2 }, storm_lanes: { waves: 3 }, ground_current: { waves: 2 } } },
     ] });
 
   /*
@@ -2912,30 +3070,62 @@ window.G = window.G || {};
   const FINAL_BOSSES = BOSS_DEFS.filter(d => d.final).map(d => d.runner);
 
   /*
-   * PLAYTEST3 C2.1: the worlds, one row each. Only `ships: true` rows can be started. stages: the rivals plus the final boss. biomes:
-   * by stage (stageBiome). final: the last stage's boss, finalGate: art's gate behind him, gateBanner: shown 150 m before him.
-   * diff: multiplies boss HP, boss damage and the road's spawn budget. clear: coins every time, threads only the first time (=
-   * GACHA.earn.worldClear). teaser: shown on the previous world's "World cleared" screen. text.loss / text.clear: the results lines.
-   * diff of worlds 2 to 4 is a placeholder.
+   * PLAYTEST3 C2.1, WORLDS B: the worlds, one row each, easiest first. Only `ships: true` rows can be started. stages: the rivals plus
+   * the final boss. biomes: by stage (stageBiome). final: the last stage's boss, finalGate: art's gate behind him, gateBanner: shown
+   * 150 m before him. teaser: shown on the previous world's "World cleared" screen.
+   * diff: hp, dmg: every boss of the world (core.spawnBoss); budget: the road's spawn budget (core.budgetMult); foeHp, foeDmg, foeSpeed:
+   * road enemies (enemyAt) and hazards (difficulty); pay: enemy coins (enemyAt). Each is applied once, there and nowhere else. The first
+   * row is all 1. Tuned with test/polish_balance_sim.js against WORLDS B.6.
+   * roster: {enemyId: {from (m of this run), weight, perKm, limit}} as ENEMIES[..].spawn, null = SPAWN.table. events: the road events
+   * that may happen, null = all. surge: the surge caption. clear: coins every time, threads only the first time (worldClearThreads).
+   * portal: the way OUT of this world, in the colours of the next. story: the UI_TEXT.worlds.panels key shown once before the first run.
    */
+  const foeRow = (from, weight, perKm, limit) => ({ from, weight, perKm, limit });
   const WORLDS = [
     { id: 'mortal_road', n: 1, name: 'The Mortal Road', ships: true, stages: 5, biomes: ['argos', 'thessaly', 'obsidian', 'groves', 'etna'],
-      pool: 'BOSS_BAG', final: 'ares', finalGate: 'war_camp', gateBanner: 'THE WAR CAMP', diff: { hp: 1, dmg: 1, budget: 1 }, clear: { coins: 300, threads: 100 },
-      portal: { color: '#5CF2D6', color2: '#7B3FF2' }, teaser: null,
-      text: { loss: 'He holds the Mortal Road. The Underworld stays shut.', clear: 'The Mortal Road is yours.' } },
-    { id: 'underworld', n: 2, name: 'The Underworld', ships: false, stages: 6, biomes: ['broken_gates'],
-      pool: 'BOSS_BAG', final: 'hades', finalGate: null, gateBanner: null, diff: { hp: 1.5, dmg: 1.25, budget: 1.2 }, clear: { coins: 300, threads: 100 },
-      portal: { color: '#5CF2D6', color2: '#7B3FF2' }, teaser: 'The Underworld awaits',
-      text: { loss: 'He holds the Underworld. The Ocean stays shut.', clear: 'The Underworld is yours.' } },
-    { id: 'ocean', n: 3, name: 'The Ocean', ships: false, stages: 6, biomes: [],
-      pool: 'BOSS_BAG', final: 'poseidon', finalGate: null, gateBanner: null, diff: { hp: 2.2, dmg: 1.5, budget: 1.4 }, clear: { coins: 300, threads: 100 },
-      portal: { color: '#2FB4EE', color2: '#5CF2D6' }, teaser: 'The Ocean awaits',
-      text: { loss: 'He holds the Ocean. Olympus stays shut.', clear: 'The Ocean is yours.' } },
-    { id: 'olympus', n: 4, name: 'Olympus', ships: false, stages: 7, biomes: [],
-      pool: 'BOSS_BAG', final: 'zeus', finalGate: null, gateBanner: null, diff: { hp: 3.0, dmg: 1.8, budget: 1.6 }, clear: { coins: 300, threads: 100 },
-      portal: { color: '#FFC83D', color2: '#FFFFFF' }, teaser: 'Olympus awaits',
-      text: { loss: 'He holds Olympus.', clear: 'Olympus is yours.' } },
+      pool: 'BOSS_BAG', final: 'ares', finalGate: 'war_camp', gateBanner: 'THE WAR CAMP',
+      diff: { hp: 1, dmg: 1, budget: 1, foeHp: 1, foeDmg: 1, foeSpeed: 1, pay: 1 },
+      roster: null, events: null, surge: 'THE DEAD SURGE', clear: { coins: 300, threads: 100 },
+      portal: { color: '#5CF2D6', color2: '#7B3FF2' }, teaser: null, story: null,
+      text: { loss: 'He holds the Mortal Road. The Underworld stays shut.', clear: 'The Mortal Road is yours.', clearTitle: 'WORLD CLEARED',
+        defeatCaption: '{NAME} HOLDS THE ROAD', enter: 'ENTER THE MORTAL ROAD', blurb: 'Sun, sand and Ares.' } },
+    { id: 'underworld', n: 2, name: 'The Underworld', ships: true, stages: 5, biomes: ['broken_gates', 'asphodel', 'styx', 'phlegethon', 'house_of_hades'],
+      pool: 'BOSS_BAG', final: 'hades', finalGate: 'hades_gate', gateBanner: 'THE HOUSE OF HADES',
+      diff: { hp: 1.18, dmg: 1.55, budget: 1.33, foeHp: 1.70, foeDmg: 1.70, foeSpeed: 1.03, pay: 1.15 },
+      roster: { shade_hoplite: foeRow(0, 10, -0.3, 5), vrykolakas: foeRow(0, 5, 0, 5), fury: foeRow(150, 5, 0.1, 6), hellhound: foeRow(700, 3, 0.15, 4.5),
+        empousa: foeRow(1200, 2.5, 0.2, 4), monokeros: foeRow(1500, 1.5, 0.1, 2.5), gorgon: foeRow(1800, 2, 0.15, 3.5), cyclops: foeRow(4500, 1, 0.1, 1.6),
+        bone_chariot: foeRow(6500, 0.5, 0.05, 0.8), ker_reaper: foeRow(8000, 0.4, 0.05, 0.7) },
+      events: ['grave_ambush', 'bridge', 'oracle_shrine', 'hermes_cart', 'tomb_hoard', 'cursed_amphora', 'dust_storm'],
+      surge: 'THE DEAD SURGE', clear: { coins: 450, threads: 150 },
+      portal: { color: '#2FB4EE', color2: '#5CF2D6' }, teaser: 'The Underworld awaits', story: 'world_underworld',
+      text: { loss: 'He holds the Underworld. The Ocean stays shut.', clear: 'The Underworld is yours.', clearTitle: 'WORLD CLEARED',
+        defeatCaption: '{NAME} KEEPS THE DEAD', enter: 'ENTER THE UNDERWORLD', blurb: 'The dead run faster here.' } },
+    { id: 'ocean', n: 3, name: 'The Ocean', ships: true, stages: 5, biomes: ['foam_shore', 'drowned_city', 'coral_deep', 'black_trench', 'sea_throne'],
+      pool: 'BOSS_BAG', final: 'poseidon', finalGate: 'sea_gate', gateBanner: 'THE SEA THRONE',
+      diff: { hp: 1.28, dmg: 1.95, budget: 1.34, foeHp: 1.72, foeDmg: 1.72, foeSpeed: 1.06, pay: 1.30 },
+      roster: { crab_guard: foeRow(0, 10, -0.3, 5), harpy: foeRow(100, 4, 0.1, 5), triton: foeRow(600, 3, 0.25, 5), hippocamp: foeRow(900, 2, 0.2, 3.5),
+        stymphalian: foeRow(1600, 3, 0.1, 4), gorgon: foeRow(2200, 2, 0.15, 3.5), khalkeos: foeRow(5000, 1, 0.1, 1.6), hydra_spawn: foeRow(6500, 0.6, 0.05, 0.9),
+        cyclops: foeRow(7000, 0.8, 0.05, 1.2) },
+      events: ['roadblock', 'sirens_rock', 'oasis', 'hermes_cart', 'tomb_hoard', 'golden_ram'],
+      surge: 'THE TIDE RISES', clear: { coins: 650, threads: 200 },
+      portal: { color: '#FFC83D', color2: '#FFFFFF' }, teaser: 'The Ocean awaits', story: 'world_ocean',
+      text: { loss: 'He holds the Ocean. Olympus stays shut.', clear: 'The Ocean is yours.', clearTitle: 'WORLD CLEARED',
+        defeatCaption: '{NAME} HOLDS THE SEA', enter: 'ENTER THE OCEAN', blurb: 'A dry road between two walls of water.' } },
+    { id: 'olympus', n: 4, name: 'Olympus', ships: true, stages: 5, biomes: ['cloud_stairs', 'muse_meadow', 'eagle_crags', 'storm_terrace', 'thunder_throne'],
+      pool: 'BOSS_BAG', final: 'zeus', finalGate: 'thunder_gate', gateBanner: 'THE HALL OF THUNDER',
+      diff: { hp: 1.40, dmg: 2.35, budget: 1.36, foeHp: 1.80, foeDmg: 1.76, foeSpeed: 1.09, pay: 1.50 },
+      roster: { cloud_guard: foeRow(0, 10, -0.2, 6), storm_eagle: foeRow(100, 3, 0.15, 5), pegasos: foeRow(500, 2.5, 0.2, 4), gold_hound: foeRow(700, 3, 0.2, 5),
+        centaur: foeRow(1000, 3, 0.2, 4.5), monokeros: foeRow(1500, 2, 0.15, 3), gorgon: foeRow(2000, 1.5, 0.1, 2.5), khalkeos: foeRow(4000, 1.2, 0.1, 1.8),
+        bone_chariot: foeRow(5500, 0.6, 0.05, 0.9), hydra_spawn: foeRow(7000, 0.5, 0.05, 0.8) },
+      events: ['roadblock', 'oracle_shrine', 'oasis', 'hermes_cart', 'golden_ram', 'cursed_amphora', 'unicorn_stampede'],
+      surge: 'THE SKY FALLS', clear: { coins: 1000, threads: 300 },
+      portal: { color: '#FFF3B0', color2: '#FFC83D' }, teaser: 'Olympus awaits', story: 'world_olympus',
+      text: { loss: 'He holds Olympus.', clear: 'The gods kneel. The road is run.', clearTitle: 'THE ROAD IS RUN',
+        defeatCaption: '{NAME} HOLDS OLYMPUS', enter: 'ENTER OLYMPUS', blurb: 'The last climb. Zeus waits.' } },
   ];
+  /* WORLDS D.3: a run that starts out of a portal (RunConfig.arrive), in s: the screen clears of the last world's portal colour over
+   * flash, the portal stands behind the runner over portal, control returns at freeAt, nothing spawns before noSpawn. */
+  const ARRIVAL = { sec: 1.6, flash: 0.5, portal: [0, 1.3], freeAt: 0.7, noSpawn: 2.5 };
 
   /* PLAYTEST3 C1.5: how each boss finishes the runner. dur s in all, the blow lands at hitAt, a tap after skipAfter jumps to the end.
    * Core stages the boss (windup, active 0.15 s, idle); art draws drawBossKill and killVictim by `id`. Read through bossKill(id). */
@@ -2949,6 +3139,9 @@ window.G = window.G || {};
     pandora:     { id: 'kill_jar',    dur: 2.1, hitAt: 0.7,  trauma: 0.45 },
     orpheus:     { id: 'kill_lyre',   dur: 2.3, hitAt: 1.0,  trauma: 0.35 },
     ares:        { id: 'defeat_ares', dur: 3.6, hitAt: 1.1,  trauma: 0.70, skipAfter: 1.0, sound: 'defeat_strike' },
+    hades:       { id: 'defeat_hades',    dur: 3.6, hitAt: 1.1, trauma: 0.70, skipAfter: 1.0, sound: 'defeat_hades' },
+    poseidon:    { id: 'defeat_poseidon', dur: 3.6, hitAt: 1.1, trauma: 0.70, skipAfter: 1.0, sound: 'defeat_poseidon' },
+    zeus:        { id: 'defeat_zeus',     dur: 3.6, hitAt: 1.1, trauma: 0.70, skipAfter: 1.0, sound: 'defeat_zeus' },
   };
   for (const id in BOSS_KILLS) BOSS_KILLS[id] = Object.assign({ skipAfter: 0.4, sound: 'kill_' + id }, BOSS_KILLS[id]);
 
@@ -2972,7 +3165,7 @@ window.G = window.G || {};
   // to win rates of about 90/70/55/45% for bosses 1-4), and a boss heals arrivalHeal of the HP the road took.
   const BOSS_FAIR = {
     damageByLeg: [1.5, 0.7, 0.8, 0.9, 0.95],
-    damageByBoss: { medea: 0.75, penthesilea: 0.75, pandora: 0.75, ariadne: 1.05, atalanta: 1.15, orpheus: 1.25 },
+    damageByBoss: { medea: 0.75, penthesilea: 0.75, pandora: 0.75, ariadne: 1.05, atalanta: 1.15, orpheus: 1.25, hades: 0.74, poseidon: 0.50, zeus: 0.41 },
     arrivalHealByLeg: [0.5],
   };
 
@@ -3397,8 +3590,66 @@ window.G = window.G || {};
       scene: 'Pale grey-green meadows of asphodel under a starless sky; on the horizon the vast burst gate of the Underworld spills teal mist.',
       palette: { skyTop: '#0B0A18', skyBottom: '#2A1E3A', sun: null, road: '#4A5248', ruts: '#3C443A', verge: '#3A4038', ground: '#3A4038', dust: '#6A7468', accent: '#F2EBC0', accent2: '#1A1420', mist: '#5CF2D6', mistAlpha: 0.25, far: '#1A1420', mid: '#2E3430' },
       events: ['grave_ambush', 'bridge'], props: ['asphodel', 'burst_gate', 'mist'] },
+    // WORLDS B.2: the Underworld (2 to 5), the Ocean (1 to 5) and Olympus (1 to 5). kerb, kerbDark: the road's edge. Everything stands on the ground
+    { id: 'asphodel', name: 'Fields of Asphodel', index: 6, length: 1,
+      scene: 'Pale meadows of asphodel under a violet sky, with groves of white, leafless poplars.',
+      palette: { skyTop: '#3B3F7A', skyBottom: '#B9A6D8', sun: null, road: '#B8B2C8', ruts: '#A39DB6', kerb: '#E9E2C0', kerbDark: '#3A3560', verge: '#5E6C7E', ground: '#6A7A8A', dust: '#D8D2E4', accent: '#F2EBC0', accent2: '#7CFFE0', far: '#5A5690', mid: '#7E86A0' },
+      events: ['grave_ambush', 'oracle_shrine'], props: ['poplar', 'bone_heap', 'urn_grave', 'soul_brazier', 'rock', 'spike', 'deadtree'] },
+    { id: 'styx', name: 'Banks of the Styx', index: 7, length: 1,
+      scene: 'A grey bank beside the black river; the ferry waits at its jetty under a green lantern.',
+      palette: { skyTop: '#16304A', skyBottom: '#4FA08E', sun: null, road: '#8E9AA2', ruts: '#7C8890', kerb: '#5CF2D6', kerbDark: '#1C2A3A', verge: '#2C444E', ground: '#35505A', dust: '#B4C0C4', accent: '#5CF2D6', accent2: '#C9A24A', far: '#1E3E50', mid: '#2E5A62' },
+      events: ['bridge', 'tomb_hoard'], props: ['ferry_post', 'soul_brazier', 'urn_grave', 'black_column', 'rock', 'spike', 'deadtree'] },
+    { id: 'phlegethon', name: 'River of Fire', index: 8, length: 1,
+      scene: 'Dark rock and a river of fire that runs along the verge; a volcano burns on the horizon.',
+      palette: { skyTop: '#3A0F2A', skyBottom: '#E0562E', sun: '#FFB14A', road: '#97868E', ruts: '#85747C', kerb: '#FF7A2A', kerbDark: '#2A1622', verge: '#3E2230', ground: '#4A2A3A', dust: '#C8A89A', accent: '#FF7A2A', accent2: '#FFD54A', far: '#5A1A2E', mid: '#7A2E34' },
+      events: ['bridge', 'dust_storm'], props: ['soul_brazier', 'bone_heap', 'black_column', 'rock', 'spike', 'deadtree'] },
+    { id: 'house_of_hades', name: 'The House of Hades', index: 9, length: 1,
+      scene: 'Violet dusk before a palace of black stone, its bronze doors lit by green torches.',
+      palette: { skyTop: '#1A1238', skyBottom: '#6A3FA8', sun: null, road: '#A9A0C4', ruts: '#968DB2', kerb: '#C9A24A', kerbDark: '#1E1636', verge: '#302852', ground: '#3A3060', dust: '#C4BCDC', accent: '#C9A24A', accent2: '#7CFFE0', far: '#2A1E54', mid: '#3E3070' },
+      events: ['grave_ambush', 'cursed_amphora'], props: ['black_column', 'soul_brazier', 'poplar', 'urn_grave', 'rock', 'spike', 'deadtree'] },
+    { id: 'foam_shore', name: 'The Foaming Shore', index: 10, length: 1,
+      scene: 'The sea stands back in low walls of water; a beached ship leans on wet sand.',
+      palette: { skyTop: '#39B8F0', skyBottom: '#D8F6FF', sun: '#FFF6D8', road: '#EBD3A0', ruts: '#D8BE8A', kerb: '#FFFFFF', kerbDark: '#2F86C8', verge: '#CDB47C', ground: '#DCC48E', dust: '#FFF3D6', accent: '#FF8FA0', accent2: '#7FD8C8', far: '#2FA0D8', mid: '#7CCDE8' },
+      events: ['oasis', 'golden_ram'], props: ['anchor', 'amphora_wreck', 'kelp', 'shell_lamp', 'rock', 'statue'] },
+    { id: 'drowned_city', name: 'The Drowned City', index: 11, length: 1,
+      scene: 'The streets of a sunken city, with a temple front that leans out of the sand.',
+      palette: { skyTop: '#1E86C4', skyBottom: '#9CE6EE', sun: '#E8FFFB', road: '#D9CDB0', ruts: '#C6B99A', kerb: '#7FD8C8', kerbDark: '#2C5A78', verge: '#8FA48C', ground: '#9FB49A', dust: '#EFE6CC', accent: '#7FD8C8', accent2: '#E9DDC2', far: '#1C6EA4', mid: '#5CB0C4' },
+      events: ['roadblock', 'tomb_hoard'], props: ['drowned_column', 'amphora_wreck', 'kelp', 'coral', 'rock', 'statue'] },
+    { id: 'coral_deep', name: 'The Coral Gardens', index: 12, length: 1,
+      scene: 'Pink and orange coral on both sides, joined by one great arch over the road.',
+      palette: { skyTop: '#1A6FB4', skyBottom: '#7FE0DC', sun: '#D8FFF6', road: '#EAD0B0', ruts: '#D8BC9A', kerb: '#FF8FA0', kerbDark: '#23507E', verge: '#BC9880', ground: '#C9A892', dust: '#FFE8D0', accent: '#FF8FA0', accent2: '#FFC24A', far: '#17609C', mid: '#4AA8BE' },
+      events: ['oasis', 'sirens_rock'], props: ['coral', 'kelp', 'shell_lamp', 'rock', 'statue'] },
+    { id: 'black_trench', name: 'The Black Trench', index: 13, length: 1,
+      scene: 'High black walls of water and the bones of a whale lying along the ground.',
+      palette: { skyTop: '#0A2348', skyBottom: '#2A6A98', sun: null, road: '#A6B2B8', ruts: '#94A0A6', kerb: '#5CF2D6', kerbDark: '#0E1E38', verge: '#3E5262', ground: '#4A6070', dust: '#C8D4D8', accent: '#5CF2D6', accent2: '#D9D2BC', far: '#0E2E58', mid: '#1E4E78' },
+      events: ['sirens_rock', 'tomb_hoard'], props: ['anchor', 'drowned_column', 'shell_lamp', 'kelp', 'rock', 'statue'] },
+    { id: 'sea_throne', name: 'Halls of Poseidon', index: 14, length: 1,
+      scene: 'A palace of shell and marble between two calm walls of deep blue water.',
+      palette: { skyTop: '#0E4C8A', skyBottom: '#58C8D8', sun: '#E8FFFB', road: '#E8DCC0', ruts: '#D6C8A8', kerb: '#FFC83D', kerbDark: '#1F4E8C', verge: '#7EA09C', ground: '#8FB0AC', dust: '#FFF6DE', accent: '#FFC83D', accent2: '#FF9E7A', far: '#125A9A', mid: '#3E9CB8' },
+      events: ['hermes_cart', 'golden_ram'], props: ['shell_lamp', 'drowned_column', 'coral', 'anchor', 'rock', 'statue'] },
+    { id: 'cloud_stairs', name: 'The Cloud Stairs', index: 15, length: 1,
+      scene: 'A wide marble stair between gate pillars, with the clouds lying below its edge.',
+      palette: { skyTop: '#58B8F4', skyBottom: '#FFF1D0', sun: '#FFE27A', road: '#EFE6D2', ruts: '#DDD3BC', kerb: '#FFFFFF', kerbDark: '#7FA6CC', verge: '#7CBA66', ground: '#8CCB74', dust: '#FFFBEE', accent: '#FFC83D', accent2: '#FFFFFF', far: '#9CCBEA', mid: '#C4E0EE' },
+      events: ['oasis', 'hermes_cart'], props: ['marble_column', 'laurel_tree', 'cloud_bank', 'olive', 'shrine'] },
+    { id: 'muse_meadow', name: 'Meadow of the Muses', index: 16, length: 1,
+      scene: 'Flowering meadows round a small circular temple, where petals drift over the road.',
+      palette: { skyTop: '#6FC4F6', skyBottom: '#FFE3EC', sun: '#FFF1B8', road: '#E9DDC2', ruts: '#D8CAAC', kerb: '#FFC83D', kerbDark: '#6E9A58', verge: '#62B25C', ground: '#72C46A', dust: '#FFF6E0', accent: '#FF9EC4', accent2: '#FFC83D', far: '#A8CFEA', mid: '#A6D89A' },
+      events: ['oracle_shrine', 'golden_ram'], props: ['laurel_tree', 'marble_column', 'gold_brazier', 'olive', 'shrine'] },
+    { id: 'eagle_crags', name: 'Eagle Crags', index: 17, length: 1,
+      scene: 'Bare grey crags and snow peaks, watched by a great stone eagle.',
+      palette: { skyTop: '#4A9BE0', skyBottom: '#FFD9A8', sun: '#FFD27A', road: '#D9D2C6', ruts: '#C8C0B2', kerb: '#C98A3A', kerbDark: '#56606E', verge: '#8A8C90', ground: '#9A9C9E', dust: '#F2ECE0', accent: '#C98A3A', accent2: '#FFFFFF', far: '#8AA4C0', mid: '#A8AEB8' },
+      events: ['roadblock', 'unicorn_stampede'], props: ['eagle_perch', 'cloud_bank', 'lightning_mast', 'olive', 'shrine'] },
+    { id: 'storm_terrace', name: 'Storm Terrace', index: 18, length: 1,
+      scene: 'A terrace under dark violet clouds, lined with tall bronze lightning masts.',
+      palette: { skyTop: '#3A4270', skyBottom: '#B9A8C8', sun: null, road: '#CFCBD6', ruts: '#BCB8C6', kerb: '#FFE36B', kerbDark: '#3E4468', verge: '#70789A', ground: '#7E86A0', dust: '#E8E4EE', accent: '#FFE36B', accent2: '#C98A3A', far: '#4E5684', mid: '#7A7CA0' },
+      events: ['roadblock', 'cursed_amphora'], props: ['lightning_mast', 'marble_column', 'cloud_bank', 'gold_brazier', 'olive', 'shrine'] },
+    { id: 'thunder_throne', name: 'The Hall of Thunder', index: 19, length: 1,
+      scene: 'The last terrace: gold braziers and white columns before the great temple of Zeus.',
+      palette: { skyTop: '#2A2F66', skyBottom: '#FFC97A', sun: '#FFE9A8', road: '#F0E4C4', ruts: '#DED0AC', kerb: '#FFC83D', kerbDark: '#4A3A78', verge: '#988CB4', ground: '#A89CC0', dust: '#FFF8E2', accent: '#FFC83D', accent2: '#BFEFFF', far: '#5A5494', mid: '#9A86B4' },
+      events: ['oracle_shrine', 'unicorn_stampede'], props: ['gold_brazier', 'marble_column', 'eagle_perch', 'cloud_bank', 'olive', 'shrine'] },
   ];
   const BIOME_IDS = BIOMES.map(b => b.id);
+  const CYCLE_BIOMES = 6;   // WORLDS F.1: biomeForLeg, biomeCycle and overlayForLeg cycle over the first six only
 
   const OVERLAYS = {
     night:   { id: 'night',   fromCycle: 2, color: '#0B1030', alpha: 0.35, stars: 60 },
@@ -3423,7 +3674,7 @@ window.G = window.G || {};
       sirens: 2, sirenHp: 50, sirenR: 16, pull: 60, healRadius: 200, healPerSec: 5, sirenCoins: 10, verge: 'far', sound: 'atk_siren_song', killerName: 'a siren' },
     bridge: { id: 'bridge', name: 'Narrow Bridge', type: 'terrain', weight: 2, from: 0,
       desc: 'The road narrows between railings.',
-      durationSec: 20, roadFrac: 0.6, roadTop: 342, roadBottom: 468, spawnMult: 0.8, biomes: ['obsidian', 'broken_gates'] },
+      durationSec: 20, roadFrac: 0.6, roadTop: 342, roadBottom: 468, spawnMult: 0.8, biomes: ['obsidian', 'broken_gates', 'styx', 'phlegethon'] },
     oasis: { id: 'oasis', name: 'Oasis', type: 'gift', weight: 3, from: 0,
       desc: 'Drive through the pool to heal 30% at once, then 2 HP/s for 10 s.',
       durationSec: 6, strip: { w: 200, h: 40, lane: 2 }, healFrac: 0.30, regen: 2, regenSec: 10 },
@@ -3928,6 +4179,18 @@ window.G = window.G || {};
       world_clear: { title: 'WORLD CLEARED', soon: 'Coming soon' },
       ranAs: 'You ran as', heartsLost: 'Hearts lost', heartsLeft: 'Hearts left', time: 'Time',
     },
+    // WORLDS D.7: the world chip and sheet, the start banner, the story panels (WORLDS[..].story) and the ending. {NAME} in locked: the
+    // boss's name as written; in banner: the world's name in capitals
+    worlds: { chip: 'WORLD {n}', sheetTitle: 'Choose your road', locked: 'Beat {NAME} to open', cleared: 'Cleared {n}x', best: 'Best {time}', fresh: 'NEW', chosen: 'Chosen',
+      banner: 'WORLD {n}: {NAME}', chooseRoad: 'CHOOSE A ROAD', endingTitle: 'THE ROAD IS RUN', continue: 'CONTINUE',
+      panels: {
+        world_underworld: 'Ares has fallen. Below his gate the dead keep their own road, and Hades keeps the dead.',
+        world_ocean: 'The dead let you pass. Poseidon has split the sea and laid a dry road down the middle.',
+        world_olympus: 'The sea closes behind you. Only the mountain is left, and Zeus is waiting on the top step.',
+        thunder_falls: 'The thunder stops. For the first time, Zeus looks up at someone.',
+        heroes_rest: 'Every hero who ran this road sits down on the marble. Nobody argues about who was first.',
+        road_run: 'The first mortal to reach the top becomes a god. The road stays open, for anyone quick enough.',
+      } },
     // PLAYTEST2 items 11 and 13
     stageN: 'STAGE {n}', bossesBeaten: 'Bosses beaten', healedLine: 'Health restored: {n}', healthLabel: 'Health',
     finalTip: 'If he beats you, the run ends.',
@@ -4022,8 +4285,10 @@ window.G = window.G || {};
    * (mount_war_hounds and the atk_ names come from MOUNTS and BOSSES below) */
   const PT3_SOUNDS = ['resurrect_rise', 'resurrect_boom'].concat(BOSS_ORDER.map(id => 'kill_' + id),
     ['defeat_strike', 'portal_open', 'portal_enter', 'portal_die', 'gate_open', 'gate_shut', 'world_clear', 'glass_shatter']);
+  /* WORLDS C.5: the three new defeats and the arrival (the atk_ and mount_ names come from BOSSES and MOUNTS) */
+  const W24_SOUNDS = ['defeat_hades', 'defeat_poseidon', 'defeat_zeus', 'portal_arrive'];
   const SOUNDS = (function buildSounds() {
-    const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS, RESTYLE_SOUNDS, DUEL_SOUNDS, GACHA_SOUNDS, HEART_RUNNER_SOUNDS, ECON_SOUNDS, PT1_SOUNDS, PT2_SOUNDS, PT3_SOUNDS);
+    const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS, RESTYLE_SOUNDS, DUEL_SOUNDS, GACHA_SOUNDS, HEART_RUNNER_SOUNDS, ECON_SOUNDS, PT1_SOUNDS, PT2_SOUNDS, PT3_SOUNDS, W24_SOUNDS);
     for (const id of WEAPON_ORDER) s.push('fire_' + id);
     for (const id of RUNNER_ORDER) s.push('ability_' + id);
     for (const id of RUNNER_ORDER) if (id !== FIRST_RUNNER && RUNNERS[id].betrayMove) s.push('betray_' + id);   // GODS §1.1: none for gacha-only
@@ -4259,7 +4524,8 @@ window.G = window.G || {};
       lastOpener: null,                                         // PLAYTEST2 I12.3: the boss that opened the last run (newer savedAt wins)
       // PLAYTEST3 C2.3 (both optional in old saves; SAVE.version unchanged). Merge: cleared, bestStage max; bestSec the lowest above 0;
       // firstAt the earliest above 0; unlocked true wins; world follows the newer savedAt. Clearing a world unlocks the next row at
-      // once, shipped or not. Read them through worldUnlocked(save, id) and startWorld(save).
+      // once, shipped or not. Read them through worldUnlocked(save, id) and startWorld(save). WORLDS E.1: a row may also carry
+      // seen: true (its story panel was shown; true wins on merge); worldsView(save) reads it.
       worlds: { [WORLDS[0].id]: { cleared: 0, bestSec: 0, bestStage: 0, firstAt: 0 }, [WORLDS[1].id]: { unlocked: false } },
       world: WORLDS[0].id,                                      // the world the next run starts in
     };
@@ -4336,17 +4602,18 @@ window.G = window.G || {};
     if (p && p.duelMods && p.duelMods[attackId]) Object.assign(a, JSON.parse(JSON.stringify(p.duelMods[attackId])));
     return applyTier(a, n);
   }
-  /** Spawn-time numbers of an enemy at a distance in metres (grave-touched optional) (DESIGN §6, §15.2). */
-  function enemyAt(enemyId, distanceM, touched) {
+  /** Spawn-time numbers of an enemy at a distance in metres (grave-touched optional) (DESIGN §6, §15.2). WORLDS B.5: worldId applies
+   *  that world's foeHp, foeDmg, foeSpeed and pay (coins); without it, the first world's numbers. */
+  function enemyAt(enemyId, distanceM, touched, worldId) {
     const e = ENEMIES[enemyId];
     if (!e) return null;
     const Dkm = Math.max(0, num(distanceM, 0)) / 1000;
     const g = touched ? GRAVE_TOUCHED : null;
     return {
-      hp: e.hp * H(Dkm) * (g ? g.hpMult : 1),
-      damage: e.damage * Dm(Dkm) * (g ? g.damageMult : 1),
-      speed: e.speed * Sp(Dkm),
-      coins: e.coins * coinScale(Dkm) * (g ? g.coinMult : 1),
+      hp: e.hp * H(Dkm) * (g ? g.hpMult : 1) * worldDiff(worldId, 'foeHp'),
+      damage: e.damage * Dm(Dkm) * (g ? g.damageMult : 1) * worldDiff(worldId, 'foeDmg'),
+      speed: e.speed * Sp(Dkm) * worldDiff(worldId, 'foeSpeed'),
+      coins: e.coins * coinScale(Dkm) * (g ? g.coinMult : 1) * worldDiff(worldId, 'pay'),
       coinChance: g ? 1 : e.coinChance,
       xp: (g ? XP.shards.large.xp : e.xp) * xpScale(Dkm),
       radius: e.radius * (g ? g.sizeMult : 1),
@@ -4354,10 +4621,10 @@ window.G = window.G || {};
       cost: e.cost * (g ? g.costMult : 1),
     };
   }
-  /** Event weight for a leg's roll: base × biome bias, 0 when not eligible (DESIGN §8.4). */
-  function eventWeight(eventId, biomeId, distanceM) {
-    const ev = EVENTS[eventId];
-    if (!ev) return 0;
+  /** Event weight for a leg's roll: base × biome bias, 0 when not eligible (DESIGN §8.4) or not in the world's own event list. */
+  function eventWeight(eventId, biomeId, distanceM, worldId) {
+    const ev = EVENTS[eventId], only = worldOf(worldId).events;
+    if (!ev || (only && only.indexOf(eventId) < 0)) return 0;
     if (num(distanceM, 0) < ev.from) return 0;
     if (ev.biomes && ev.biomes.indexOf(biomeId) < 0) return 0;
     const biome = BIOMES.find(b => b.id === biomeId);
@@ -4472,13 +4739,13 @@ window.G = window.G || {};
     WEAPONS, WEAPON_ORDER, EVOLUTIONS, BORROWED_GIFT,
     BLESSINGS, BLESSING_ORDER, RARITY, LEVELUP, XP,
     ENEMIES, GRAVE_TOUCHED, CAPS, SPAWN, HAZARD_KILLERS, HEART_RUNNER,
-    MOUNTS, BOSSES, BOSS_ORDER, FINAL_BOSSES, WORLDS, BOSS_KILLS, FINAL_DEFEAT, VICTORY, BOSS_HP, BOSS_RULES, STARS, BOSS_BAG, BOSS_TIERS, FIRST_RUN,
+    MOUNTS, BOSSES, BOSS_ORDER, FINAL_BOSSES, WORLDS, BOSS_KILLS, FINAL_DEFEAT, VICTORY, ARRIVAL, BOSS_HP, BOSS_RULES, STARS, BOSS_BAG, BOSS_TIERS, FIRST_RUN,
     ROAD, BIOMES, BIOME_IDS, OVERLAYS, EVENTS, EVENT_ORDER, EVENT_RULES,
     HANDOFF, SHADES,
     UPGRADES, TEMPLE_ORDER, OATH_ORDER, OATH, OATH_LEVELS,
     STORY, OFFLINE, AUTOPILOT, CONTROLS,
     RUN_ANIM, ULT_ANIM, TUTORIALS, TUTORIAL_SCREENS, TUTORIAL_STYLE, UI_TEXT, PT1_SOUNDS,   // PLAYTEST1 §7.1
-    REVEAL, BOSS_ESCALATION, PT2_SOUNDS, PT3_SOUNDS,   // PLAYTEST2 §11, PLAYTEST3 C6
+    REVEAL, BOSS_ESCALATION, PT2_SOUNDS, PT3_SOUNDS, W24_SOUNDS,   // PLAYTEST2 §11, PLAYTEST3 C6, WORLDS C.5
     HERO_TRAINING, DISTANCE_PAY, ECON_SOUNDS,
     DUEL, STAREDOWN, GACHA, VARIANTS: GACHA.variants, CHARMS: GACHA.charms, VARIANT_ON_HIT_KINDS,
     AUDIO, MUSIC, SOUNDS,
@@ -4491,6 +4758,7 @@ window.G = window.G || {};
     bossStars, bossBaseHp, bossHp, bossHpMult, bossHpTempleMult, bossDamageMult, duelDamageMult, bossHitCap, bossArrivalHeal, BOSS_FAIR, bossCoins, bossXp, freeingBonus,
     bossDrawScale, bossRadius, bossHoldX, drakonAirX, twinSweepSecondTelegraph, bossPhaseAt, bossPhaseTicks, bossPhases, bossTier, bossPosMult, bossAttack, bossSequence, bossTitle, healthDropChance,
     worldOf, nextWorld, stageCount, isFinalStage, stageBiome, worldPlan, finalBossName, worldUnlocked, startWorld, bossKill,   // PLAYTEST3 D
+    worldClearThreads, surgeCaption, defeatCaption, finalLook, worldsView,   // WORLDS F.1
     milestoneCoins, xpToNext, xpForLevel, rarityOdds, rollRarity,
     costOf, rowCost, laurelsUnlocked, canBuyUpgrade, upgradeEffect, upgradeEffectText, oathCost, oathEffects, runConfigStats,
     blessingEffect, weaponStats, slotOf, weaponInSlot, slotFor, isGachaOnly, canHoldWeapon,

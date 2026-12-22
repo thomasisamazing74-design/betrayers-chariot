@@ -504,7 +504,7 @@ window.G = window.G || {};
           e.alt = m.alt0 * (1 - k);
           setAnim(e, 'dive'); e.animT = k;
           if (k >= 1) {
-            hitA(world, 'circle', { x: m.tx, y: m.ty, r: N(P.shadowR, 35) }, N(P.diveDamage, 10) * eK(e, world), { source: 'harpy' });
+            hitA(world, 'circle', { x: m.tx, y: m.ty, r: N(P.shadowR, 35) }, N(P.diveDamage, 10) * eK(e, world), { source: e.id });
             fx(world, 'dust', m.tx, m.ty, { life: 0.4, r: 26 });
             m.state = 'climb'; m.stateT = 0;
           }
@@ -1075,7 +1075,7 @@ window.G = window.G || {};
           shape: 'circle', x: e.x + fxo, y: e.y + fyo, r: pr, delay: N(P.punchSec, 0.8), follow: e, fx: fxo, fy: fyo,
           onFire: (tg) => {
             if (e.dead) return;
-            hitA(world, 'circle', { x: tg.x, y: tg.y, r: pr }, N(P.punchDamage, 20) * eK(e, world), { source: 'khalkeos' });
+            hitA(world, 'circle', { x: tg.x, y: tg.y, r: pr }, N(P.punchDamage, 20) * eK(e, world), { source: e.id });
             shake(world, 0.15, 0.2);
             sfx(world, 'atk_khalkeos');
             m.atkT = 0.35;
@@ -1534,7 +1534,7 @@ window.G = window.G || {};
   const MOVING_FALLBACK = ['nessus_trample', 'boar_rush', 'thrall_dash', 'strafing_run', 'wing_gust', 'take_off', 'crash_landing',
     'tail_swipe', 'lion_pounce', 'warhorse_charge', 'horn_charge', 'double_charge', 'scuttle_stomp', 'triple_bite'];
   /** Rider seat offsets at k = 1 (the rider's hands), x toward the mount's facing. */
-  const RIDER_AT = { deianira: [-10, -150], atalanta: [0, -105], medea: [12, -110], circe: [0, -120], penthesilea: [0, -125], ariadne: [0, -195], pandora: [0, -150], orpheus: [-10, -125], ares: [0, -110] };
+  const RIDER_AT = { deianira: [-10, -150], atalanta: [0, -105], medea: [12, -110], circe: [0, -120], penthesilea: [0, -125], ariadne: [0, -195], pandora: [0, -150], orpheus: [-10, -125], ares: [0, -110], hades: [0, -112], poseidon: [0, -115], zeus: [0, -120] };
   const SPECS = {};
 
   function BR(key, d) { return dget('BOSS_RULES.' + key, d); }
@@ -1793,7 +1793,7 @@ window.G = window.G || {};
     if (S && S[id]) return S[id];
     // DUEL §3.8: duel-only moves run on the shared duel shapes (meleeSpec, chainSpec, the Drakon's dive)
     const B = bossDef(b.id), a = B && B.attacks && B.attacks[id];
-    if (a && a.duel) return a.chain ? CHAIN_SPEC : id === 'dive_strike' ? DIVE_SPEC : MELEE_SPEC;
+    if (a && a.duel) return a.chain ? CHAIN_SPEC : a.kind === 'lanes' ? LANES_SPEC : a.kind === 'veil' ? VEIL_SPEC : id === 'dive_strike' ? DIVE_SPEC : MELEE_SPEC;
     return null;
   }
   function setupPhase(b, world) {
@@ -2134,7 +2134,9 @@ window.G = window.G || {};
   }
   /** Is the runner in reach of a duel melee move (dist − radius ≤ reach + 40)? Existing moves and the air have no gate. */
   function duelInReach(b, world, a) {
-    if (!a || !a.duel || a.chain || bAir(b)) return true;
+    if (!a || !a.duel || a.chain || a.kind || bAir(b)) return true;   // lanes cover the whole road, a veil hits nothing
+    // a final boss's circles that open under the runner reach wherever the runner stands (Geysers, Falling Bolts)
+    if (b.final && a.tele && a.tele.shape === 'circle' && (a.tele.at || 'runner') === 'runner') return true;
     const r = runnerOf(world);
     return dist(r.x, r.y, b.x, b.y) - bRad(b) <= duelReach(a) + 40;
   }
@@ -2281,6 +2283,8 @@ window.G = window.G || {};
     const m = b.mem, r = runnerOf(world);
     if (!b.entering && !bAir(b) && !m.trans) b.x = Math.max(b.x, r.x + duelMinGap());
     b.feint01 = 0;
+    // WORLDS C.1: how far the boss has faded (helm_veil), and the index of the current hit or wave, both for the art
+    b.veil01 = 0; b.hitI = 0;
     if (b.lowNow && !(m.active.length && m.T <= N(b.lowNow.until, 0))) b.lowNow = null;
     if (m.brk) { b.duelMove = null; b.duelPose = 'broken'; return; }
     if (m.stun) {
@@ -2290,7 +2294,13 @@ window.G = window.G || {};
       return;
     }
     const run = duelCurrent(b);
-    if (run) { b.duelMove = run.dm; b.duelPose = run.dm.state; return; }
+    if (run) {
+      const q = run.sub || run;
+      b.duelMove = run.dm; b.duelPose = run.dm.state;
+      b.hitI = run.dm.state === 'windup' ? N(q.i, 0) : N(run.dm.hit, 0);
+      b.veil01 = clamp01(N(q.veil, 0));
+      return;
+    }
     b.duelMove = null;
     if (m.feint > 0) { const fs = N(DU('bossIdle.feintSec', 0.3), 0.3); b.feint01 = Math.sin(Math.PI * clamp01(1 - m.feint / fs)); b.duelPose = 'windup'; }
     else b.duelPose = 'idle';
@@ -2605,6 +2615,153 @@ window.G = window.G || {};
     run.sub = null; b.linkN = null;
     return false;
   }
+  /* ---- WORLDS C.1: whole lanes, and the helm of darkness */
+  /** Whole lanes (Soul Tide, Breaker, Storm Lanes, Ground Current). Wave i lands as its warning ends: `strike` hits each marked lane
+   *  at once, else something rolls down it from the boss and reaches the runner at that moment. Each later wave is warned when
+   *  the one before it lands. lanes 1 marks the runner's lane, 2 leaves one safe (green chevron), 3 is low: jump it. */
+  const LANES_SPEC = {
+    exclusive: true, moves: true, isDuel: true,
+    start(b, run, world) {
+      const a = run.a;
+      run.n = clamp(Math.round(N(a.lanes, 2)), 1, 3);
+      run.hits = Math.max(1, Math.round(N(a.waves, 1)));
+      run.i = 0;
+      run.w = N(a.width, 66);
+      run.sec1 = spaced(b, a, Math.max(minTele(), N(a.tele && a.tele.sec, 0.9)));
+      run.gap = Math.max(N(a.gap, 0.8), a.low ? 1.1 : 0.7, minTele());
+      run.act = Math.max(0.05, N(a.active, 0.15));
+      run.rec = Math.max(0, N(a.recover, 0.9)) * tempo(b, 'recoverMult', 1);
+      if (run.last === false) run.rec = Math.min(run.rec, tempo(b, 'linkRecover', 0.35));
+      run.safe = null; run.waves = [];
+      run.dm = mkDm(run, a);
+      run.dm.T = run.sec1;
+      run.ph = 'windup'; run.teleAt = 0; run.p0 = 0;
+      run.cur = laneWarn(b, world, run, run.sec1);
+    },
+    update(b, run, dt, world) {
+      const a = run.a, dm = run.dm;
+      b.x = approach(b.x, bHoldX(b, world), N(DU('followSpeed', 220), 220) * dt);
+      for (let i = 0; i < run.waves.length; i++) laneRoll(b, world, run, run.waves[i]);
+      if (run.ph === 'windup') {
+        const c = run.cur;
+        dm.state = 'windup'; dm.t = run.t - run.teleAt; dm.T = c.T;
+        run.tel = clamp01(dm.t / dm.T) || 0.01; run.at = 0;
+        if (!a.strike && !c.shots) laneLaunch(b, world, run, c);
+        if (dm.t < dm.T) return false;
+        // the wave lands; the next one's warning starts now
+        dm.hit = run.i;
+        impactMark(b, a.low);
+        run.waves.push(c);
+        c.until = run.t + (a.strike ? run.act : 0.6);
+        c.rects = c.lanes.map((k) => ({ shape: 'rect', x0: -40, x1: c.x0, y0: lanes(world)[k] - run.w / 2, y1: lanes(world)[k] + run.w / 2 }));
+        if (a.strike) for (let i = 0; i < c.lanes.length; i++) laneShow(b, world, run, c, i, { x: c.x0 / 2, len: c.x0, vx: 0, life: 0.3, strike: true });
+        if (a.low) b.lowNow = { shape: 'rect', x0: -40, x1: c.x0, y0: roadTop(world) - 20, y1: roadBot(world) + 20, until: b.mem.T + run.act };
+        laneRoll(b, world, run, c);
+        run.ph = 'active'; run.p0 = run.t; run.tel = 0;
+        dm.state = 'active'; dm.t = 0; dm.T = run.act;
+        if (run.i < run.hits - 1) { run.i++; run.teleAt = run.t; run.cur = laneWarn(b, world, run, run.gap); }
+        else run.cur = null;
+        return false;
+      }
+      const pt = run.t - run.p0;
+      if (run.ph === 'active') {
+        dm.t = pt; run.at = 0.5 * clamp01(pt / run.act);
+        if (pt < run.act) return false;
+        if (run.cur) { run.ph = 'windup'; return false; }
+        if (run.waves.some((c) => !c.over)) return false;   // the last wave is still on its way past
+        run.ph = 'recover'; run.p0 = run.t;
+        dm.state = 'recover'; dm.t = 0; dm.T = run.rec;
+        if (run.last !== false && run.rec > 0) b.opening = Math.max(N(b.opening, 0), run.rec);
+        return run.rec <= 0;
+      }
+      dm.t = pt; dm.T = run.rec;
+      run.at = 0.5 + 0.5 * clamp01(pt / Math.max(0.01, run.rec));
+      return pt >= run.rec;
+    },
+  };
+  /** Picks wave run.i's lanes and warns them for T seconds. Two safe lanes in a row lie at most one lane apart. */
+  function laneWarn(b, world, run, T) {
+    const L = lanes(world), a = run.a, r = runnerOf(world);
+    const c = { i: run.i, T, t0: run.t, lanes: [0, 1, 2], x0: frontX(b), hit: false, over: false };
+    if (run.n === 1) {
+      let k = 0;
+      for (let i = 1; i < 3; i++) if (Math.abs(L[i] - r.y) < Math.abs(L[k] - r.y)) k = i;
+      c.lanes = [k];
+    } else if (run.n === 2) {
+      const near = run.safe == null ? [0, 1, 2] : [0, 1, 2].filter((k) => Math.abs(k - run.safe) <= 1);
+      run.safe = near[Math.min(near.length - 1, Math.floor(rng(world) * near.length))];
+      c.safe = run.safe;
+      c.lanes = c.lanes.filter((k) => k !== run.safe);
+    }
+    const len = c.x0 + 20, inst = run.inst + ':' + run.i;
+    let mark = null;
+    for (let i = 0; i < c.lanes.length; i++) {
+      const tg = bTele(b, world, run, { shape: 'lane', lane: c.lanes[i], x: c.x0, y: L[c.lanes[i]], width: run.w, len, dir: -1, delay: T, laneWave: run.i, wholeRoad: run.n === 3, mark });
+      if (tg) { tg.instance = inst; if (!mark) mark = tg; }
+    }
+    if (c.safe != null) {
+      const tg = bInfo(b, world, run, { shape: 'lane', lane: c.safe, safe: true, low: false, goal: true, x: c.x0, y: L[c.safe], width: run.w, len, dir: -1, delay: T, life: 0.1, laneWave: run.i, mark });
+      if (tg) tg.instance = inst;
+    }
+    return c;
+  }
+  /** What the player sees in lane i of a wave: a shot without a hit of its own (art: drawLaneWave by its kind). */
+  function laneShow(b, world, run, c, i, o) {
+    const p = Object.assign({ kind: run.id, y: lanes(world)[c.lanes[i]], vy: 0, radius: run.w / 2, damage: 0, noHit: true, noPuff: true, attached: true, persist: true, fixedAngle: true, angle: Math.PI,
+      laneWave: c.i, lane: c.lanes[i], width: run.w, low: !!run.a.low, instance: run.inst + ':' + c.i }, o);
+    return bShot(b, world, run, p);
+  }
+  /** Sends the wave off so that its front edge meets the runner just as the warning ends. */
+  function laneLaunch(b, world, run, c) {
+    const r = runnerOf(world), left = c.T - (run.t - c.t0), way = Math.max(0, c.x0 - run.w / 2 - r.x - 10), sp = Math.max(60, N(run.a.speed, 520));
+    if (left > Math.min(way / sp, 0.65 * c.T)) return;   // a runner far back: later, and faster
+    const v = left > 0.02 ? Math.max(sp, way / left) : sp;
+    c.shots = c.lanes.map((k, i) => laneShow(b, world, run, c, i, { x: c.x0, vx: -v, life: 4 }));
+  }
+  /** The hits of a wave that has landed: once per wave, until it has passed the runner. */
+  function laneRoll(b, world, run, c) {
+    if (c.over || run.b.mem.brk) return;
+    const a = run.a, r = runnerOf(world);
+    const sh = !a.strike && c.shots && c.shots[0];
+    if (!a.strike && (!sh || sh.dead || sh.x < r.x - run.w / 2 - 14) || run.t > c.until + 1e-6) { c.over = true; return; }
+    if (c.hit) return;
+    const i0 = run.dm.hit;
+    for (let i = 0; i < c.rects.length && !c.hit; i++) {
+      const q = c.rects[i];
+      if (sh) { q.x0 = sh.x - run.w / 2; q.x1 = sh.x + run.w / 2; }
+      const keep = run.i; run.i = c.i;   // duelHit names the hit after run.i
+      c.hit = duelHit(b, world, run, q, N(a.damage, 14) * bDm(b, world), N(a.knock, 0));
+      run.i = keep;
+    }
+    run.dm.hit = i0;
+  }
+  /** Helm of Darkness: the boss fades in 0.3 s, steps into another lane unseen and is whole again `active` s before the next link's
+   *  warning. No damage; he can be hit all the while and his shadow stays on the road. */
+  const VEIL_SPEC = {
+    exclusive: true, moves: true, isDuel: true, noBeep: true,
+    start(b, run, world) {
+      const a = run.a, L = lanes(world);
+      run.sec = Math.max(0.6, N(a.tele && a.tele.sec, 0.7));
+      run.act = Math.max(0.3, N(a.active, 0.3));
+      run.fade = 0.3; run.i = 0; run.veil = 0;
+      run.dm = mkDm(run, a); run.dm.T = run.sec;
+      const to = L.filter((y) => Math.abs(y - b.y) >= 50);   // a lane he is clearly not in now
+      run.y0 = b.y; run.y1 = to[Math.min(to.length - 1, Math.floor(rng(world) * to.length))];
+      fx(world, run.id, b.x, b.y, { life: run.sec, r: 90, h: 120, hostile: true });
+    },
+    update(b, run, dt, world) {
+      const t = run.t, dm = run.dm, F = run.fade;
+      run.veil = t < F ? smooth(t / F) : t < run.sec - F ? 1 : 1 - smooth((t - run.sec + F) / F);
+      b.x = approach(b.x, bHoldX(b, world), N(DU('followSpeed', 220), 220) * dt);
+      b.y = lerp(run.y0, run.y1, smooth((t - 0.6 * F) / Math.max(0.1, run.sec - 1.2 * F)));
+      if (t < run.sec) { dm.state = 'windup'; dm.t = t; dm.T = run.sec; run.tel = clamp01(t / run.sec) || 0.01; run.at = 0; return false; }
+      run.veil = 0; run.tel = 0;
+      dm.state = 'recover'; dm.t = t - run.sec; dm.T = run.act; run.at = clamp01(dm.t / run.act);
+      return dm.t >= run.act;
+    },
+    abort(b, run) { run.veil = 0; b.veil01 = 0; },
+    finish(b, run) { run.veil = 0; },
+  };
   /** Medea's Dive (DUEL §3.8): telegraph at the runner, the descent (active) lands the hit, then grounded `recover` s
    *  (b.grounded, the head circle, an opening), then a 1.0 s take-off (invulnerable) back to the air. */
   const DIVE_SPEC = {
@@ -4193,7 +4350,10 @@ window.G = window.G || {};
   /* ================================================================== Ares, Lord of War: the final boss of the first world (PLAYTEST3 C3) */
   // his moves are all duel shapes (MELEE_SPEC, CHAIN_SPEC) and his phase entries come from the data (ENTRY_SPEC)
   makeBoss('ares');
-
+  // the final bosses of the later worlds (WORLDS C), built the same way: LANES_SPEC and VEIL_SPEC are theirs
+  makeBoss('hades');
+  makeBoss('poseidon');
+  makeBoss('zeus');
 
   /* ================================================================== exports */
   G.FOES_IMPL = FOES;

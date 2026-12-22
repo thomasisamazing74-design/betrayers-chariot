@@ -399,7 +399,7 @@ window.G = window.G || {};
   function biomeKey(id) {
     if (typeof id === 'number' && isFinite(id)) return BIOME_ORDER[((id % 6) + 6) % 6];
     if (id && typeof id === 'object' && id.id) id = id.id;
-    if (typeof id === 'string' && BIOMES[id]) return id;
+    if (typeof id === 'string' && (BIOMES[id] || CB[id])) return id;
     if (typeof id === 'string') {
       const lo = id.toLowerCase();
       for (const k of BIOME_ORDER) if (lo.indexOf(k.split('_')[0]) >= 0) return k;
@@ -1114,7 +1114,7 @@ window.G = window.G || {};
     const r = layer === 'far' ? Math.max(0.75, res * 0.75) : res;
     let anchors = null;
     const e = cache('bg:' + key + ':' + layer + ':' + v, TW + OV, L.y1 - L.y0, (c) => {
-      const B = BIOMES[key];
+      const B = BIOMES[key] || BIOMES.argos;
       if (layer === 'far') anchors = genFar(c, B, key);
       else if (layer === 'mid') anchors = genMid(c, B, key, v);
       else if (layer === 'near') anchors = genNear(c, B, key, v);
@@ -1460,6 +1460,7 @@ window.G = window.G || {};
   function readWeather(w, scrollX, t) {
     w = w || NO;
     WX.storm = clamp(+first(w.storm, w.dust, w.dustStorm, 0) || 0, 0, 1);
+    WX.reduced = !!w.reduced;
     let night = +first(w.night, 0) || 0;
     let ecl = +first(w.eclipse, 0) || 0;
     if (w.eclipse == null) {
@@ -1486,7 +1487,7 @@ window.G = window.G || {};
 
   // ---- whole scene for one biome (used twice while crossfading)
   function drawScene(ctx, key, scrollX, t, V, x0, x1, yTop, res) {
-    const B = BIOMES[key];
+    const B = BIOMES[key] || BIOMES.argos;
     drawSky(ctx, key, B, V, x0, x1, yTop, t, WX);
     drawLayer(ctx, key, 'far', scrollX, x0, x1, res, t, V.w);
     drawGround(ctx, B, V, x0, x1);
@@ -1618,7 +1619,7 @@ window.G = window.G || {};
     try {
       if (weather) readWeatherLite(weather);
       const key = biomeKey(biomeId);
-      const B = BIOMES[key];
+      const B = BIOMES[key] || BIOMES.argos;
       drawNearRailing(ctx, B, scrollX, x0, x1, WX.bridge);
       // the odd column fragment rushing past below the road (never over the chariot box)
       const fo = scrollX * 1.3, span = 1900;
@@ -3540,6 +3541,7 @@ window.G = window.G || {};
       ctx.restore();
       return;
     }
+    if (!EN[key] && VD[key]) { drawEnemyViewed(ctx, key, x, y, Object.assign({}, s, { view: 'front' })); return; }   // the new worlds' enemies have no side view
     if (EN[key]) {   // props and events (roadblock, sirens, urns...) and the 'side' view: the side sprite at depth 1
       const s2 = Object.assign({}, s, { depth: 1, alt: 0 });
       if (view !== 'side' && !EN[key].prop && !EN[key].face) s2.facing = view === 'back' ? 1 : -1;
@@ -3554,6 +3556,7 @@ window.G = window.G || {};
     if (!ctx) return;
     s = s || NO;
     x = +x || 0; y = +y || 0;
+    if (!s.view && VD[id] && !EN[id]) s = Object.assign({}, s, { view: 'front' });
     if (s.view) {   // RESTYLE D4: drawn at the ground point under core's projection; no y-derived depth, lift or shadow
       try { drawEnemyViewed(ctx, id, x, y, s); } catch (err) {
         VW.noShadow = false;
@@ -4435,6 +4438,243 @@ window.G = window.G || {};
     custom: true,
   });
 
+  // ================================================================== WORLDS B.3: the nine enemies of the new worlds
+  // Same kit, same frames and the same sizes as the enemy whose behaviour they borrow, so shadows, hit rings and bars fit.
+  // A foot soldier with shield and spear: legs, torso and arms as the skeleton's, the look in `o`
+  function footman(c, view, st, f, n, o) {
+    const g = gait(st, f, n), fr = view === 'front', by = -1.4 * g.bob + (st === 'hurt' ? 2 : 0), sh = fr ? 1 : -1, sw = g.sw * 2.5;
+    const atk = st === 'atk', tele = st === 'tele', up = atk ? (f ? -2 : -18) : tele ? -16 : -9;
+    if (o.back) o.back(c, fr, by, sw);
+    for (const s of [-1, 1]) {
+      const lift = s < 0 ? g.a : g.b, fy = -lift * 6.4;
+      kL(c, s * 3.4, -13 + by, s * 4.2, fy - 2, 2.5, 2.1, o.skin, { sd: 0.9 });
+      kP(c, [s * 4.2 - 2.4, fy - 7.4, s * 4.2 + 2.4, fy - 7.4, s * 4.4 + 2.2, fy - 1.4, s * 4.4 - 2.2, fy - 1.4], o.metal, { sd: 0.8, ink: 1.7 });
+      kE(c, s * 4.6, fy - 1, 3.4, 1.9, o.boot || o.metal, { sd: 0 });
+    }
+    const spx = -sh * 9.4, hand = [-sh * 8.6, -16 + by + sw + up * 0.35];
+    const spear = () => {
+      if (fr && atk && f) { kL(c, spx, hand[1] + 2, spx + 3, hand[1] + 8, 1.1, 1.1, o.shaft, { sd: 0 }); kP(c, [spx + 0.4, hand[1] + 8, spx + 6.4, hand[1] + 9, spx + 4, hand[1] + 16], o.tip, { sd: 0 }); return; }
+      const y1 = hand[1] - 24; kL(c, spx, hand[1] + 9, spx, y1, 1, 1, o.shaft, { sd: 0 }); kP(c, [spx - 2.8, y1, spx, y1 - 8, spx + 2.8, y1, spx, y1 + 2.6], o.tip, { sd: 0 });
+    };
+    if (!fr) spear();
+    kP(c, [-6.8, -17 + by, 6.8, -17 + by, 8.2, -9.4 + by, 4, -11 + by, 0, -8.8 + by, -4, -11 + by, -8.2, -9.4 + by], o.cloth, { sd: 1.4 });
+    kB(c, [-7, -27 + by, 0, -28.6 + by, 7, -27 + by, 6, -16 + by, 0, -14.6 + by, -6, -16 + by], o.chest, { sd: 1.8, hi: [-3, -24.4 + by, 1.8, 2.4] });
+    if (o.chestMark) o.chestMark(c, fr, by);
+    const hS = [sh * 9, -16 + by - sw];
+    kL(c, sh * 6, -25 + by, hS[0], hS[1], 2, 1.7, o.skin, { sd: 0 }); kL(c, -sh * 6, -25 + by, hand[0], hand[1], 2, 1.7, o.skin, { sd: 0 });
+    if (fr) { spear(); kC(c, hand[0], hand[1], 2, o.skin, { sd: 0 }); }
+    o.shield(c, sh * 9.8, -18.5 + by - sw * 0.5 + (st === 'hurt' ? -3 : 0), fr);
+    o.head(c, -34 + by, fr, sw, f, st);
+  }
+  const GHOST = '#7CFFE0';
+  defView('shade_hoplite', {
+    box: [-21, -56, 21, 3], head: [0, -41], shR: 11, fps: { mv: 12 },
+    draw(c, view, st, f, n) {
+      footman(c, view, st, f, n, { skin: '#A79FC8', metal: '#5E5684', cloth: '#4A3E78', chest: '#7A72A6', shaft: '#4A4060', tip: '#B9B4D6',
+        chestMark(q, fr, by) { kLine(q, [-4.6, -21 + by, 0, -19 + by, 4.6, -21 + by], CK.ow * 0.4); },
+        back(q, fr, by, sw) { kP(q, [-6, -27 + by, 6, -27 + by, 9 + sw * 0.6, -6, 5 + sw * 0.6, -9, 1 + sw, -4.6, -4 + sw, -9, -9 + sw * 0.6, -5.6], '#3A3060', { sd: 1.4 }); },
+        shield(q, x, y, fr) {   // a round shield split by a crack, a bite out of its rim
+          const P = (z) => { z.moveTo(x + 9, y); for (let i = 1; i <= 16; i++) { const a = i / 16 * TAU, r = i === 14 ? 5.4 : 9; z.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r); } z.closePath(); };
+          cel(q, P, fr ? '#8E86B8' : '#5A4E7E', { sd: 2, hi: fr ? [x - 3, y - 3.4, 2.4, 1.6] : null }); if (fr) { kC(q, x, y, 3, '#5E5684', { sd: 0 }); kLine(q, [x + 3.6, y - 6.6, x + 1, y - 3, x + 3.4, y + 0.6, x - 1, y + 3.4, x + 0.6, y + 8], CK.ow * 0.55); } else kL(q, x - 4, y, x + 4, y, 1.1, 1.1, '#3A3060', { sd: 0 });
+        },
+        head(q, hy, fr) {
+          kP(q, [-2, hy - 6, -4.6, hy - 14, 0, hy - 16.4, 4.6, hy - 14, 2, hy - 6], '#3A3060', { sd: 1 });
+          kB(q, [-7.4, hy - 1, -6.8, hy - 7.4, 0, hy - 9.6, 6.8, hy - 7.4, 7.4, hy - 1, 6.8, hy + 5, 0, hy + 6.4, -6.8, hy + 5], '#7E76AC', { sd: 1.8, hi: [-3.4, hy - 6, 2.2, 1.2] });
+          if (fr) { q.fillStyle = '#1E1636'; q.beginPath(); poly(q, [-5.4, hy - 3.4, 5.4, hy - 3.4, 5, hy + 0.8, 1.8, hy + 1.2, 1.8, hy + 5.6, -1.8, hy + 5.6, -1.8, hy + 1.2, -5, hy + 0.8]); q.fill(); q.fillStyle = GHOST; q.beginPath(); ell(q, -2.9, hy - 1.2, 1.7, 1.3, 0.2); ell(q, 2.9, hy - 1.2, 1.7, 1.3, -0.2); q.fill(); q.fillStyle = '#FFFFFF'; q.beginPath(); circ(q, -2.9, hy - 1.2, 0.6); circ(q, 2.9, hy - 1.2, 0.6); q.fill(); }
+          else kLine(q, [0, hy - 8, 0, hy + 5], CK.ow * 0.4);
+        } });
+    },
+  });
+  defView('cloud_guard', {
+    box: [-21, -58, 21, 3], head: [0, -41], shR: 11, fps: { mv: 12 },
+    draw(c, view, st, f, n) {
+      const GOLD = '#FFC83D', WH = '#FFFDF4';
+      footman(c, view, st, f, n, { skin: '#F2C9A4', metal: GOLD, cloth: '#8FC7F2', chest: WH, shaft: '#C98A3A', tip: GOLD, boot: '#C98A3A',
+        chestMark(q, fr, by) { kP(q, [-6.6, -18 + by, 6.6, -18 + by, 6.6, -15.6 + by, -6.6, -15.6 + by], GOLD, { sd: 0, ink: 1.4 }); if (fr && !CK.far) kP(q, [0.8, -26 + by, -2.8, -22 + by, -0.4, -22 + by, -1.4, -19 + by, 2.8, -23 + by, 0.4, -23 + by], GOLD, { sd: 0, ink: 1 }); },
+        shield(q, x, y, fr) { kC(q, x, y, 8.8, fr ? WH : '#D8B070', { sd: 2, shadow: fr ? '#C9D6EA' : null, hi: fr ? [x - 3, y - 3.6, 2.2, 1.4] : null }); if (fr) { q.beginPath(); circ(q, x, y, 6.2); q.strokeStyle = GOLD; q.lineWidth = 2; q.stroke(); kP(q, [x + 1.4, y - 5.4, x - 3.6, y + 0.8, x - 0.4, y + 0.8, x - 1.6, y + 5.4, x + 3.6, y - 1, x + 0.6, y - 1], GOLD, { sd: 0, ink: 1.4 }); } else kL(q, x - 4, y, x + 4, y, 1.1, 1.1, '#8A5A2E', { sd: 0 }); },
+        head(q, hy, fr, sw, f2) {
+          const b = sw * 0.5;   // the crest is a small cloud
+          cel(q, (z) => { circ(z, -4.6 + b, hy - 10.4, 3.8); z.moveTo(3, hy - 13); circ(z, 0.4 + b, hy - 13.4, 4.8); z.moveTo(8, hy - 10); circ(z, 5 + b, hy - 10.6, 3.6); }, '#FFFFFF', { sd: 0 });
+          q.fillStyle = '#FFFFFF'; q.beginPath(); ell(q, 0.2 + b, hy - 11.2, 5.4, 3.2); q.fill();
+          kB(q, [-7.2, hy - 1, -6.6, hy - 7.2, 0, hy - 9.2, 6.6, hy - 7.2, 7.2, hy - 1, 6.6, hy + 4.6, 3, hy + 5, 2.6, hy + 0.8, -2.6, hy + 0.8, -3, hy + 5, -6.6, hy + 4.6], GOLD, { sd: 1.7, hi: [-3.4, hy - 6, 2.2, 1.2] });
+          if (fr) { q.fillStyle = '#F2C9A4'; q.beginPath(); poly(q, [-5.2, hy - 3, 5.2, hy - 3, 5, hy + 0.6, 2.4, hy + 0.8, 2.2, hy + 5, -2.2, hy + 5, -2.4, hy + 0.8, -5, hy + 0.6]); q.fill(); cink(q, CK.ow * 0.5); kEye(q, -2.6, hy - 1.2, 1.9, '#2F86C8', 0, 0.2, 0.95); kEye(q, 2.6, hy - 1.2, 1.9, '#2F86C8', 0, 0.2, 0.95); kLine(q, [-1.4, hy + 3.4, 1.4, hy + 3.4], CK.ow * 0.35); }
+          else { kB(q, [-7.2, hy - 1, -6.6, hy - 7.2, 0, hy - 9.2, 6.6, hy - 7.2, 7.2, hy - 1, 7.6, hy + 4.8, 0, hy + 3.8, -7.6, hy + 4.8], GOLD, { sd: 1.7 }); }
+        } });
+    },
+  });
+  // the Fury: black wings, snakes for hair, a bronze whip that cracks at the camera
+  defView('fury', {
+    box: [-36, -34, 36, 24], head: [0, -15], shR: 11, flyer: true, fps: { mv: 9 },
+    draw(c, view, st, f, n) {
+      const fr = view === 'front', flap = st === 'mv' ? [-1, -0.2, 0.8, 0.1][f % 4] : st === 'tele' ? -1 : st === 'atk' ? -0.6 : 0.4, SK = '#C9B4C4', WG = '#2E2A3E';
+      for (const s of [-1, 1]) kWing(c, s, s * 3.5, -7, 29, flap, WG, '#6A2A3E', { feathers: 5 });
+      const sw = st === 'mv' ? Math.sin(f / n * TAU) : 0;
+      kP(c, [-5.4, -1, 5.4, -1, 7 + sw, 11, 4 + sw, 9, 1.4 + sw * 1.6, 16, -1.6 + sw * 1.6, 10, -4.6 + sw, 14, -7 + sw, 8], '#7A1E34', { sd: 1.6 });
+      kB(c, [-5.8, -9, 0, -11.6, 5.8, -9, 5, 1, 0, 3, -5, 1], '#9E2A40', { sd: 1.6, hi: [-2.4, -6, 1.4, 2.2] });
+      kP(c, [-5.4, -1.6, 5.4, -1.6, 5.4, 1, -5.4, 1], BRONZE, { sd: 0, ink: 1.5 });
+      // arms; the whip coils from the raised hand
+      const d = fr ? -1 : 1, up = st === 'tele' || st === 'atk', hx = d * (up ? 11 : 9.6), hy2 = up ? -18 : -3;
+      kL(c, -d * 5, -8, -d * 9, 0, 1.8, 1.5, SK, { sd: 0 }); kL(c, d * 5, -8, hx, hy2, 1.8, 1.5, SK, { sd: 0 });
+      const wp = st === 'atk' && f ? [hx, hy2, hx + d * 8, hy2 - 6, hx + d * 4, 4, d * 2, 14, -d * 6, 19] : up ? [hx, hy2, hx + d * 9, hy2 - 5, hx + d * 14, hy2 + 4, hx + d * 8, hy2 + 11] : [hx, hy2, hx + d * 7, hy2 + 5 + sw, hx + d * 3, hy2 + 12, hx + d * 9, hy2 + 16 - sw];
+      kT(c, wp, wp.length > 8 ? [1.7, 1.6, 1.5, 1.4, 1] : [1.7, 1.6, 1.4, 1], BRONZE, { sd: 0 }); kC(c, hx, hy2, 1.9, SK, { sd: 0 });
+      const hy = -15;
+      for (let i = 0; i < 7; i++) {
+        const a = -Math.PI / 2 + (i - 3) * 0.44, w = Math.sin((st === 'mv' ? f / n * TAU : 0) + i * 1.4) * 0.28, L = 9.6 + (i % 2) * 2, x1 = Math.cos(a + w) * L, y1 = hy + Math.sin(a + w) * L;
+        kT(c, [Math.cos(a) * 4, hy + Math.sin(a) * 4, Math.cos(a) * L * 0.6 + Math.cos(a + 1.6) * 1.6, hy + Math.sin(a) * L * 0.6 + Math.sin(a + 1.6) * 1.6, x1, y1], [1.6, 1.4, 1.2], '#4E8A5A', { sd: 0, ink: CK.ow * 0.55 }); kE(c, x1, y1, 2, 1.5, '#4E8A5A', { sd: 0, ink: CK.ow * 0.5 }, a);
+      }
+      if (fr) {
+        kC(c, 0, hy, 5.6, SK, { sd: 1.3, hi: [-2, hy - 2.4, 1.4, 1] }); kEye(c, -2.2, hy - 0.4, 2, '#FFC83D', 0, 0.3); kEye(c, 2.2, hy - 0.4, 2, '#FFC83D', 0, 0.3); kBrow(c, -4.4, hy - 4, -0.8, hy - 2.4); kBrow(c, 4.4, hy - 4, 0.8, hy - 2.4);
+        if (!CK.far) { c.fillStyle = ct().ink; c.beginPath(); ell(c, 0, hy + 3.3, st === 'atk' ? 1.8 : 1.4, st === 'atk' ? 1.6 : 0.7); c.fill(); }
+      } else kC(c, 0, hy, 5.8, '#3E6E48', { sd: 1.4 });
+    },
+  });
+  // the Empousa: a two-legged runner with hair of fire and one leg of bronze; she crouches before she leaps
+  defView('empousa', {
+    box: [-20, -64, 20, 3], head: [0, -39], shR: 13, fps: { mv: 12 },
+    alias: { crouch: 'tele', lunge: 'atk', pounce: 'atk', leap: 'atk' },
+    draw(c, view, st, f, n) {
+      const g = gait(st, f, n), fr = view === 'front', SK = '#E8B79A', RED = '#8A2A5A', leap = st === 'atk' ? (f ? 3 : 8) : 0, cr = st === 'tele' ? 8 : 0, by = -1.6 * g.bob + cr - leap + (st === 'hurt' ? 2 : 0);
+      const fl = st === 'mv' ? f / n * TAU : st === 'atk' ? 2 : 0.6, hy = -33 + by;
+      const hair = (k, col) => { const w = (i) => 2 * Math.sin(fl + i * 1.9), P = [-9, 5, -13, -4, -12 + w(0), -14, -6.4, -10, -3 + w(1), -23, 3.4, -12, 8 + w(2), -18, 11.6, -5, 9, 5, 0, 8].map((v, i) => (i % 2 ? hy + v * k : v * k)); kP(c, P, col, { sd: 0, ink: k > 0.9 ? CK.ow * 0.8 : 0 }); };
+      // the bronze leg is hers from the knee down: a hoofed greave
+      const br = fr ? 1 : -1;
+      for (const s of [-1, 1]) {
+        const lift = st === 'atk' ? (s < 0 ? 0.9 : 0.4) : s < 0 ? g.a : g.b, fy = -lift * 8 - (st === 'atk' ? leap * 0.6 : 0), kx = s * (4.4 + cr * 0.5), ky = (-14 + by + fy) / 2 - cr * 0.2;
+        kT(c, [s * 3.2, -15 + by, kx, ky, s * 4.4, fy - 1.6], [2.8, 2.4, 2], s === br ? BRONZE : SK, { sd: 0.9 });
+        if (s === br) { kP(c, [s * 4.4 - 3, fy - 4.6, s * 4.4 + 3, fy - 4.6, s * 4.4 + 3.8, fy, s * 4.4 - 3.8, fy], '#B8782A', { sd: 0 }); kC(c, kx, ky, 2.6, BRONZE, { sd: 0.8 }); } else kE(c, s * 4.8, fy - 1, 3.2, 1.7, SK, { sd: 0 });
+      }
+      if (!fr) { const L = []; for (let i = 0; i <= 4; i++) L.push(-6 + i * 3, hy + 6 + (i % 2 ? 10 : 4) + Math.sin(fl + i) * 2); }
+      kP(c, [-6, -18 + by, 6, -18 + by, 8.6 + g.sw, -8 + by, 4.6, -10.6 + by, 1 + g.sw, -6 + by, -3.4, -10.6 + by, -8.6 + g.sw, -7.6 + by], RED, { sd: 1.6 });
+      kB(c, [-6, -26 + by, 0, -28 + by, 6, -26 + by, 4.6, -17 + by, 0, -15.6 + by, -4.6, -17 + by], RED, { sd: 1.6, hi: [-2.6, -23.6 + by, 1.4, 2.2] });
+      kP(c, [-5, -19 + by, 5, -19 + by, 5, -16.6 + by, -5, -16.6 + by], BRONZE, { sd: 0, ink: 1.4 });
+      const open = st === 'atk' ? 1 : 0;
+      for (const s of [-1, 1]) {
+        const hx = s * (open ? 13 : cr ? 9 : 9.4), h2 = open ? hy + 1 : cr ? -9 + by * 0.6 : -16 + by + s * g.sw * 3;
+        kL(c, s * 5.4, -24.6 + by, hx, h2, 2, 1.6, SK, { sd: 0 }); for (const d of [-1, 0, 1]) kLine(c, [hx, h2, hx + d * 2 + s, h2 + (open ? -4 : 4)], CK.ow * 0.55, true); kC(c, hx, h2, 2.1, SK, { sd: 0 });
+      }
+      hair(1.12, '#FF6A1E'); hair(0.78, '#FFC83D');
+      if (fr) {
+        kC(c, 0, hy + 0.6, 7.4, SK, { sd: 1.4, hi: [-2.4, hy - 2.8, 1.5, 1] }); c.fillStyle = '#FFFFFF'; c.beginPath(); ell(c, -3, hy, 2, 1.7); ell(c, 3, hy, 2, 1.7); c.fill(); c.fillStyle = '#C3152A'; c.beginPath(); circ(c, -2.7, hy + 0.1, 1.3); circ(c, 2.7, hy + 0.1, 1.3); c.fill(); kLine(c, [-5, hy - 4, -1.4, hy - 2.4], CK.ow * 0.6); kLine(c, [5, hy - 4, 1.4, hy - 2.4], CK.ow * 0.6);
+        c.fillStyle = ct().ink; c.beginPath(); ell(c, 0, hy + 3.4, 2.4, open ? 1.9 : 1); c.fill(); if (!CK.far) { c.fillStyle = '#FFFFFF'; c.beginPath(); for (const s of [-1, 1]) poly(c, [s * 1.9, hy + 2.6, s * 0.7, hy + 2.6, s * 1.3, hy + 4.6]); c.fill(); }
+      } else { hair(0.86, '#FF6A1E'); hair(0.5, '#FFC83D'); }
+    },
+  });
+  // Karkinos: a wide crab on six feet, one claw far bigger than the other
+  defView('crab_guard', {
+    box: [-34, -40, 34, 3], head: [0, -26], shR: 16, fps: { mv: 11 },
+    draw(c, view, st, f, n) {
+      const fr = view === 'front', p = st === 'mv' ? f / n * TAU : 0, bob = st === 'mv' ? Math.abs(Math.sin(p)) * 1.6 : st === 'tele' ? -2.4 : 0, by = -13 - bob + (st === 'hurt' ? 2 : 0), RED = '#F2603E', DK = '#C23E2C', BL = '#FFD9B0';
+      for (const s of [-1, 1]) for (let i = 0; i < 3; i++) {
+        const l = st === 'mv' ? Math.max(0, Math.sin(p + i * 2.1 + (s > 0 ? Math.PI : 0))) : 0, fx = s * (12 + i * 5.4), fy = -l * 5;
+        kT(c, [s * (7 + i * 2), by + 3, s * (12.6 + i * 5), by - 3 + i * 1.4 - l * 3, fx, fy - 0.8], [2.1, 1.9, 1.1], DK, { sd: 0.7 });
+      }
+      const d = fr ? 1 : -1, up = st === 'tele' ? -14 : st === 'atk' ? (f ? 9 : -12) : Math.sin(p) * 1.4;
+      const claw = (s, k, y, op) => {
+        const x = s * (k > 1.2 ? 20 : 17.6); kT(c, [s * 10, by, s * (k > 1.2 ? 19 : 16), by + 1, x, y], [2.6, 2.4, 2.4], DK, { sd: 0 });
+        kB(c, [x - s * 4 * k, y + 1 * k, x - s * 5 * k, y - 6 * k, x - s * 1 * k, y - 13 * k, x + s * 0.4 * k, y - 6.4 * k, x + s * op * 1.2 * k, y - 6.4 * k, x + s * (3 + op) * k, y - 12.4 * k, x + s * 6.6 * k, y - 5 * k, x + s * 3.6 * k, y + 2 * k], RED, { sd: 1.4 * k, hi: [x - s * 2.6 * k, y - 5 * k, 1.1 * k, 2 * k] });
+        kLine(c, [x + s * 0.2 * k, y - 6 * k, x + s * 0.6 * k, y - 2.6 * k], CK.ow * 0.6);
+      };
+      if (!fr) { claw(d, 1.7, by - 4 + up, 1.6); claw(-d, 0.95, by - 5 - up * 0.2, 1); }
+      kB(c, [-16, by + 3, -15, by - 6, -7, by - 11.4, 7, by - 11.4, 15, by - 6, 16, by + 3, 8, by + 8, -8, by + 8], RED, { sd: 2.8, hi: [-7, by - 7, 4, 1.8] });
+      if (fr) {
+        kB(c, [-10, by + 2.6, 10, by + 2.6, 7, by + 7.4, -7, by + 7.4], BL, { sd: 1.2 }); kLine(c, [-3.4, by + 4.6, 3.4, by + 4.6], CK.ow * 0.5);
+        for (const s of [-1, 1]) { kL(c, s * 4.6, by - 9, s * 5.4, by - 15, 1.4, 1.4, DK, { sd: 0 }); kEye(c, s * 5.6, by - 16.4, 3, '#FFC83D', -s * 0.2, 0.3); kBrow(c, s * 9, by - 21, s * 3, by - 19); }
+        claw(-d, 0.95, by - 1 - up * 0.2, 1); claw(d, 1.7, by - 1 + up, st === 'atk' && f ? 0.2 : 1.6);
+      } else for (const q of [[-7, -4], [0, -6.4], [7, -4], [-3.6, 0.6], [3.6, 0.6]]) kE(c, q[0], by + q[1], 1.7, 1.2, DK, { sd: 0, ink: 1.1 });
+    },
+  });
+  // the Triton Hunter: green beard, fins on arms and calves, a quiver of darts
+  defView('triton', {
+    box: [-28, -76, 28, 3], head: [0, -62], shR: 17, fps: { mv: 10 }, alias: { aim: 'tele', shoot: 'atk', dodge: 'hurt' },
+    draw(c, view, st, f, n) {
+      const g = gait(st, f, n), fr = view === 'front', SK = '#5FBFA8', DK = '#2F8A82', FIN = '#FF9E7A', BRD = '#2E8A4E', by = -2 * g.bob + (st === 'hurt' ? 3 : 0), aim = st === 'tele' || st === 'atk', rel = st === 'atk' && f;
+      for (const s of [-1, 1]) {
+        const lift = s < 0 ? g.a : g.b, fy = -lift * 9, kx = s * 7.6, ky = (-22 + by + fy) / 2 - lift * 3;
+        kP(c, [s * 8.6, ky - 2, s * 15.6, ky + 1, s * 13, ky + 5, s * 8.8, fy - 5], FIN, { sd: 0 });
+        kT(c, [s * 5, -24 + by, kx, ky, s * 7, fy - 3], [4.6, 3.8, 3], SK, { sd: 1.6 }); kP(c, [s * 7 - 3, fy - 4, s * 7 + 3, fy - 4, s * 13, fy - 0.4, s * 7, fy + 0.6, s * 3, fy], DK, { sd: 0 });
+      }
+      if (!fr) { kP(c, [3, -52 + by, 11, -49 + by, 6, -27 + by, -1, -30 + by], '#8A5A3A', { sd: 1.4 }); for (let i = 0; i < 3; i++) { kL(c, 5 + i * 2.4, -51 + by, 7.4 + i * 3, -60 + by + i, 0.7, 0.7, '#F2E6CC', { sd: 0 }); } }
+      kP(c, [-8.4, -29 + by, 8.4, -29 + by, 10 + g.sw, -17 + by, 5, -20 + by, 0 + g.sw, -15.6 + by, -5, -20 + by, -10 + g.sw, -16.6 + by], '#C9A063', { sd: 1.8 });
+      kB(c, [-11, -48 + by, 0, -51 + by, 11, -48 + by, 8, -28 + by, 0, -25.6 + by, -8, -28 + by], SK, { sd: 2.6, hi: [-5, -43 + by, 2.6, 3.4] });
+      if (fr) { kLine(c, [-5, -38 + by, 0, -36.4 + by, 5, -38 + by], CK.ow * 0.5); kLine(c, [0, -35 + by, 0, -30 + by], CK.ow * 0.45); kL(c, -8, -47 + by, 7, -31 + by, 1.3, 1.3, '#8A5A3A', { sd: 0 }); } else if (!CK.far) for (const q of [[-5, -41], [-1, -43], [-4, -35], [0, -37]]) { c.beginPath(); c.arc(q[0], q[1] + by, 2, 0.2, Math.PI - 0.2); cink(c, 1); }
+      // throwing arm (dart) and the other, both with an elbow fin
+      const d = fr ? -1 : 1, hx = d * (rel ? 9 : aim ? 17 : 14.4), h2 = rel ? -26 + by : aim ? -58 + by : -29 + by + g.sw * 3, ox = -d * (aim ? 16 : 14), oy = aim ? -42 + by : -29 + by - g.sw * 3;
+      for (const a of [[-d, ox, oy], [d, hx, h2]]) { const ex = (a[0] * 9.6 + a[1]) / 2 + a[0] * 3, ey = (-46 + by + a[2]) / 2 + 1; kP(c, [ex, ey - 3, ex + a[0] * 7, ey + 1, ex, ey + 5], FIN, { sd: 0 }); kT(c, [a[0] * 9.4, -46 + by, ex, ey, a[1], a[2]], [3.6, 3, 2.6], SK, { sd: 1.2 }); kC(c, a[1], a[2], 3, SK, { sd: 0.8 }); }
+      if (!rel) { const a = aim ? -0.35 * d : 0.2 * d; c.save(); c.translate(hx, h2); c.rotate(a); kL(c, 0, 8, 0, -12, 1, 1, '#F2E6CC', { sd: 0 }); kP(c, [-2.6, -12, 0, -19, 2.6, -12], BRONZE, { sd: 0 }); kP(c, [-2.6, 11, 0, 5, 2.6, 11], FIN, { sd: 0 }); c.restore(); }
+      const hy = -58 + by;
+      for (const s of [-1, 1]) kP(c, [s * 6, hy - 3, s * 14, hy - 9, s * 12.6, hy - 2, s * 13.6, hy + 3, s * 6.4, hy + 3], FIN, { sd: 1 });
+      kC(c, 0, hy, 8.6, SK, { sd: 2, hi: [-3.2, hy - 4, 2, 1.4] });
+      kP(c, [-7.6, hy - 4, -5, hy - 11, -2.6, hy - 7.4, 0, hy - 15, 2.6, hy - 7.4, 5, hy - 11, 7.6, hy - 4], FIN, { sd: 1.4 });
+      if (fr) {
+        const w = g.sw; kB(c, [-7.4, hy + 0.8, -3, hy + 2.4, 3, hy + 2.4, 7.4, hy + 0.8, 7.4, hy + 9, 4 + w, hy + 17, 0 + w * 1.4, hy + 20.4, -4 + w, hy + 17, -7.4, hy + 9], BRD, { sd: 2 }); kLine(c, [-3, hy + 8, -2 + w, hy + 15], CK.ow * 0.45); kLine(c, [3, hy + 8, 2 + w, hy + 15], CK.ow * 0.45);
+        if (!CK.far) { c.fillStyle = '#7A1E2A'; c.beginPath(); ell(c, 0, hy + 5.2, 2.2, aim ? 1.7 : 1); c.fill(); }
+        kEye(c, -3.3, hy - 1.6, 2.5, '#FFC83D', 0, 0.2); kEye(c, 3.3, hy - 1.6, 2.5, '#FFC83D', 0, 0.2); kBrow(c, -6.6, hy - 5.8, -1.2, hy - 4); kBrow(c, 6.6, hy - 5.8, 1.2, hy - 4);
+      } else { kB(c, [-7.8, hy + 1, -7, hy - 6, 0, hy - 8, 7, hy - 6, 7.8, hy + 1, 4, hy + 9, 0, hy + 7, -4, hy + 9], BRD, { sd: 1.6 }); kP(c, [-2, hy - 7, 0, hy - 15, 2, hy - 7, 0, hy + 5], FIN, { sd: 0 }); }
+    },
+  });
+  // the wild hippocamp: a horse to the ribs, a fish's tail coiling behind, spray at the hooves
+  defView('hippocamp', {
+    box: [-28, -80, 28, 5], head: [0, -60], shR: 22, fps: { mv: 10 }, alias: { charge: 'atk', paw: 'tele', aim: 'tele', idle: 'tele' },
+    draw(c, view, st, f, n) {
+      const g = qGait(st, f, n), fr = view === 'front', COAT = '#58B4CC', MANE = '#E8FFFB', TAIL = '#2F86A0', FIN = '#FF9E7A', dip = st === 'atk' ? 6 : st === 'tele' ? 3 : 0, bob = g.bob * 1.4, by = -30 + bob, sw = Math.sin(g.p) * 3;
+      const tail = (k) => { kT(c, [0, by + 3, -5 + sw, by + 14, 6, -9, 16 + sw * 0.6, -12, 17 + sw, -25], [9.4 * k, 8 * k, 6 * k, 4.4, 2.6], TAIL, { sd: 2.6, sx: 1 }); kP(c, [17 + sw, -23, 8 + sw, -36, 16.6 + sw, -32, 20 + sw, -41, 22 + sw, -31, 28, -31, 20 + sw, -22], FIN, { sd: 1.4 }); };
+      const spray = () => { if (st === 'tele') return; for (const s of [-1, 1]) { const l = s < 0 ? g.l : g.r; for (let i = 0; i < 3; i++) kC(c, s * (9 + i * 4.4), -2 - (1 - l) * (3 + i * 1.6), 3.4 - i * 0.6, '#FFFFFF', { sd: 0, ink: 1.5 }); } };
+      const legs = (y, w) => { for (const s of [-1, 1]) qLeg(c, s * 7, y, 25 + bob, w, st === 'tele' ? (s < 0 ? 0.9 : 0) : (s < 0 ? g.l : g.r), COAT, 'hoof', '#1F5F7A'); };
+      if (fr) {
+        tail(1); kE(c, 0, by, 11.8, 12.4, COAT, { sd: 2.8, hi: [-4.4, by - 5, 3, 2.4] }); for (const y of [2, 6.4]) kLine(c, [-5, by + y, 0, by + y + 1.8, 5, by + y], CK.ow * 0.45); legs(by + 6, 2.9); spray();
+        const hy = by - 17 + dip; for (const s of [-1, 1]) kP(c, [s * 4.4, hy - 2, s * 13, hy - 9, s * 11.4, hy - 1, s * 13, hy + 5, s * 5, hy + 5], FIN, { sd: 1.2 });
+        kB(c, [-5.8, hy - 6, 0, hy - 9, 5.8, hy - 6, 6.2, hy + 6, 0, hy + 14.4, -6.2, hy + 6], COAT, { sd: 2.2, hi: [-2.6, hy - 3, 1.6, 2.6] }); kE(c, 0, hy + 10, 4.8, 3.7, '#A8E4EC', { sd: 0.8 }); if (!CK.far) { c.fillStyle = ct().ink; c.beginPath(); circ(c, -1.7, hy + 10.4, 0.9); circ(c, 1.7, hy + 10.4, 0.9); c.fill(); }
+        for (const s of [-1, 1]) kP(c, [s * 2.4, hy - 7, s * 5.4, hy - 14, s * 6.4, hy - 5.6], COAT, { sd: 0 });
+        kEye(c, -3.3, hy + 0.6, 2.4, '#FFC83D', 0.3, 0.2); kEye(c, 3.3, hy + 0.6, 2.4, '#FFC83D', -0.3, 0.2); kBrow(c, -5.6, hy - 2.8, -1.2, hy - 1.2); kBrow(c, 5.6, hy - 2.8, 1.2, hy - 1.2);
+        kP(c, [-3, hy - 3, -4 + sw * 0.4, hy - 12, -1, hy - 9.6, 1 + sw * 0.4, hy - 18, 2.4, hy - 9.6, 4.4 + sw * 0.4, hy - 12, 3, hy - 3, 0, hy - 0.6], MANE, { sd: 1.2 });
+      } else {
+        const hy = by - 18 + dip * 0.5; kE(c, 0, hy, 5.4, 6, COAT, { sd: 1.4 }); for (const s of [-1, 1]) kP(c, [s * 1.8, hy - 4, s * 4.8, hy - 11, s * 5.4, hy - 2.6], COAT, { sd: 0 }); legs(by + 5, 2.8); kE(c, 0, by, 11.6, 12, COAT, { sd: 2.8, hi: [-5, by - 5, 2.8, 2] }); kP(c, [-5, hy - 3, -3 + sw * 0.4, hy - 11, 0, hy - 7, 3 + sw * 0.4, hy - 13, 5, hy - 3, 6, hy + 10, 0, hy + 16, -6, hy + 10], MANE, { sd: 1.2, ink: CK.ow * 0.8 }); spray(); tail(0.55);
+      }
+    },
+  });
+  // Hephaestus's golden hound: plates, joints and rivets
+  defView('gold_hound', {
+    box: [-18, -42, 18, 3], head: [0, -28], shR: 14, fps: { mv: 12 }, alias: { crouch: 'tele', lunge: 'atk', pounce: 'atk', leap: 'atk' },
+    draw(c, view, st, f, n) {
+      const g = qGait(st, f, n), fr = view === 'front', AU = '#FFC83D', DK = '#C98A1E', cr = st === 'tele' ? 4 : 0, leap = st === 'atk' ? (f ? 3 : 6) : 0, by = -16 + g.bob * 1.2 + cr - leap;
+      const leg = (x, y, w, l, col, k) => { const fy = -l * 5.4, ky = (y + fy) / 2 - l * 1.4; kL(c, x, y, x + k * 1.4, ky, w, w * 0.85, col, { sd: 0.8 }); kL(c, x + k * 1.4, ky, x, fy - 1, w * 0.85, w * 0.75, col, { sd: 0 }); kC(c, x + k * 1.4, ky, w * 0.9, DK, { sd: 0, ink: 1.4 }); kE(c, x, fy - 0.8, w * 1.2, w * 0.7, DK, { sd: 0 }); };
+      if (fr) {
+        for (const s of [-1, 1]) leg(s * 4.8, by + 3, 2.1, s < 0 ? g.r : g.l, DK, s);
+        kP(c, [-8, by - 5, -4, by - 8, 4, by - 8, 8, by - 5, 8.4, by + 3, 4, by + 7.4, -4, by + 7.4, -8.4, by + 3], AU, { sd: 2.2, hi: [-3.6, by - 4, 1.8, 1.2] }); kLine(c, [-4, by + 3, 0, by + 5, 4, by + 3], CK.ow * 0.5);
+        for (const s of [-1, 1]) leg(s * 6.6, by + 3, 2.5, st === 'atk' ? 0.8 : s < 0 ? g.l : g.r, AU, s);
+        const hy = by - 9 + cr * 0.5, open = st === 'atk' ? 5 : st === 'tele' ? 1.6 : 2.2;
+        for (const s of [-1, 1]) kP(c, [s * 1.4, hy - 5, s * 6.4, hy - 15.4, s * 9.6, hy - 2.6], AU, { sd: 0, ink: CK.ow * 0.75 });
+        kP(c, [-3.8, hy + 1.6, 3.8, hy + 1.6, 3, hy + 3 + open, -3, hy + 3 + open], DK, { sd: 0 }); if (!CK.far) { c.fillStyle = '#FF7A2A'; c.fillRect(-2.2, hy + 1.8, 4.4, open * 0.7); c.fillStyle = '#FFFFFF'; c.beginPath(); for (const s of [-1, 1]) poly(c, [s * 3.4, hy + 1.6, s * 1.8, hy + 1.6, s * 2.6, hy + 4]); c.fill(); }
+        kP(c, [-7.6, hy - 3.4, -4.6, hy - 7, 4.6, hy - 7, 7.6, hy - 3.4, 5, hy + 1.4, 3.4, hy + 3.2, -3.4, hy + 3.2, -5, hy + 1.4], AU, { sd: 1.7, hi: [-3, hy - 5, 1.8, 0.9] }); kLine(c, [0, hy - 7, 0, hy - 2.4], CK.ow * 0.45); kE(c, 0, hy + 0.4, 2, 1.3, ct().ink, { sd: 0, ink: 0 });
+        kEye(c, -3.6, hy - 2.8, 1.8, '#5CF2D6', 0.2, 0.2); kEye(c, 3.6, hy - 2.8, 1.8, '#5CF2D6', -0.2, 0.2); kBrow(c, -6, hy - 5.4, -1.8, hy - 4); kBrow(c, 6, hy - 5.4, 1.8, hy - 4);
+      } else {
+        const hy = by - 8; for (const s of [-1, 1]) kP(c, [s * 1, hy - 3, s * 5.6, hy - 13.4, s * 8.4, hy - 1], AU, { sd: 0, ink: CK.ow * 0.75 }); kE(c, 0, hy, 5.6, 4.8, AU, { sd: 1.2 });
+        for (const s of [-1, 1]) leg(s * 4.6, by + 2, 2.1, s < 0 ? g.l : g.r, DK, s);
+        kP(c, [-8.6, by - 1, -6, by - 7, 0, by - 5.6, 6, by - 7, 8.6, by - 1, 6, by + 6, -6, by + 6], AU, { sd: 2.2, hi: [-4, by - 3.6, 1.8, 1.2] }); kLine(c, [0, by - 5, 0, by + 5], CK.ow * 0.5); for (const s of [-1, 1]) kC(c, s * 4.6, by, 1.1, DK, { sd: 0, ink: 1 });
+        for (const s of [-1, 1]) leg(s * 6, by + 3, 2.6, s < 0 ? g.r : g.l, AU, s);
+        const tw = Math.sin(g.p * 2) * 2.4; let x = 0, y = by - 5; for (let i = 0; i < 4; i++) { kC(c, x, y, 2.3 - i * 0.3, i & 1 ? DK : AU, { sd: 0, ink: 1.6 }); x += tw * 0.5; y -= 3.6; }
+      }
+    },
+  });
+  // the storm eagle: dark, pale-headed, sparks at the tips of its wings
+  defView('storm_eagle', {
+    box: [-30, -22, 30, 18], head: [0, -8], shR: 9, flyer: true, fps: { mv: 12 }, states: { mv: 4, atk: 1, tele: 1, hurt: 1 }, alias: { drop: 'atk', feather: 'atk', shoot: 'atk' },
+    draw(c, view, st, f, n) {
+      const fr = view === 'front', flap = st === 'mv' ? [-1, -0.2, 0.9, 0.1][f % 4] : st === 'atk' ? -1 : 0.2, W = '#4E4A6E', BD = '#6A5E86', span = 23;
+      for (const s of [-1, 1]) kWing(c, s, s * 3, -2, span, flap, W, '#2E2C4A', { feathers: 5, arch: 0.7 });
+      const tx = 3 + span * (1 - Math.abs(flap) * 0.18), ty = -2 + span * 0.55 * flap - span * 0.1;
+      for (const s of [-1, 1]) { const j = (f + (s > 0 ? 1 : 0)) % 2 ? 1 : -1; kP(c, [s * (tx - 1), ty - 5 * j, s * (tx + 2.6), ty - 0.6, s * (tx + 0.6), ty + 0.4, s * (tx + 4.4), ty + 5 * j, s * (tx - 0.4), ty + 1.2, s * (tx + 1), ty], '#FFE36B', { sd: 0, ink: 1.3 }); }
+      if (!fr) kP(c, [-4.6, 4, -5.4, 13, 0, 11, 5.4, 13, 4.6, 4], '#F4EFE2', { sd: 1 });
+      kE(c, 0, 0, 5.8, 7, BD, { sd: 1.6, hi: [-2, -2.4, 1.2, 1.8] });
+      if (fr) {
+        for (const s of [-1, 1]) { const y = st === 'atk' ? 10 : 8.4; kL(c, s * 2.4, 5, s * 3, y, 1.2, 1, '#FFC83D', { sd: 0 }); for (const d of [-1, 0, 1]) kLine(c, [s * 3, y, s * 3 + d * 1.6, y + 2.6], CK.ow * 0.5, true); }
+        kP(c, [-4.4, -12, -2.4, -18, 0.4, -14.4, 3, -18.4, 4.6, -12], '#F4EFE2', { sd: 0, ink: CK.ow * 0.7 }); kC(c, 0, -9, 6.8, '#F4EFE2', { sd: 1.6, shadow: '#C9BCD6' }); for (const q of [-1, 1]) { c.fillStyle = '#FFC83D'; c.beginPath(); circ(c, q * 3.1, -9.8, 1.7); c.fill(); c.fillStyle = ct().ink; c.beginPath(); circ(c, q * 2.9, -9.6, 0.9); c.fill(); kLine(c, [q * 5.4, -12.6, q * 1.3, -10.9], CK.ow * 0.6); }
+        kP(c, [-2.4, -8, 2.4, -8, 0.7, -1.4, -0.7, -1.4], '#FFC83D', { sd: 0, ink: CK.ow * 0.6 });
+      } else kC(c, 0, -8, 4.8, '#F4EFE2', { sd: 1.2 });
+    },
+  });
+
+  const NEWFOE = { shade_hoplite: 1, fury: 1, empousa: 1, crab_guard: 1, triton: 1, hippocamp: 1, cloud_guard: 1, gold_hound: 1, storm_eagle: 1 };
   // ================================================================== RESTYLE P3: view-sprite runtime (RESTYLE §2.1 caching, D4)
   // Cache key: 'ev:<id>:<view>:<anim>:<frame>:<variant>@<pxBucket>' ('ef:' for the simplified far sprites, drawn when
   // k < CARTOON.farSpriteK CSS px per unit). pxBucket is the half-octave bucket of the device px per world unit
@@ -4792,6 +5032,52 @@ window.G = window.G || {};
       road: '#9AA8C0', roadDark: '#8696B0', lane: '#D8FFF6', kerb: ['#5CF2D6', '#2A2440'], stone: '#9A9AC0', leaf: '#3A6A6A', trunk: '#2A2440',
       accent: '#5CF2D6', fire: '#5CF2D6', props: ['gate', 'column', 'statue', 'deadtree', 'brazier', 'spike', 'rock'], feature: 'gates' },
   };
+  // WORLDS B.2: the fourteen biomes of the Underworld, the Ocean and Olympus. `amb`: what drifts in the foreground
+  // (ember, bubble, petal, snow, wisp, mote, spark); `river`: a band of fire or black water beside the left verge.
+  Object.assign(CB, {
+    asphodel: { sky: ['#3B3F7A', '#B9A6D8'], sun: null, cloud: '#8E88BE', ridge: ['#7E78B4', '#5F6A96'], ground: ['#6A7A8A', '#5E6C7E'],
+      road: '#B8B2C8', roadDark: '#A39DB6', lane: '#F2EBC0', kerb: ['#E9E2C0', '#3A3560'], stone: '#C4BEDA', leaf: '#8FA0A8', trunk: '#EFEAF4',
+      accent: '#F2EBC0', fire: '#5CF2A0', amb: 'wisp', flowers: '#F6F0D0', props: ['poplar', 'bone_heap', 'poplar', 'urn_grave', 'soul_brazier', 'rock', 'deadtree'], feature: 'grove' },
+    styx: { sky: ['#16304A', '#4FA08E'], sun: null, cloud: '#3E7078', ridge: ['#2E6068', '#24485A'], ground: ['#35505A', '#2C444E'],
+      road: '#8E9AA2', roadDark: '#7C8890', lane: '#D8E8E4', kerb: ['#5CF2D6', '#1C2A3A'], stone: '#8E9CA8', leaf: '#3A6A5E', trunk: '#5A5048',
+      accent: '#C9A24A', fire: '#5CF2A0', amb: 'wisp', water: 1, river: ['#0A1826', '#1E4656', '#6CC4B8'], props: ['ferry_post', 'soul_brazier', 'urn_grave', 'black_column', 'rock', 'spike', 'ferry_post'], feature: 'ferry' },
+    phlegethon: { sky: ['#3A0F2A', '#E0562E'], sun: null, cloud: '#6A2A3A', ridge: ['#8A2E34', '#5A2230'], ground: ['#4A2A3A', '#3E2230'],
+      road: '#97868E', roadDark: '#85747C', lane: '#FFD2A0', kerb: ['#FF7A2A', '#2A1622'], stone: '#7E6A78', leaf: '#5A4A3A', trunk: '#33202A',
+      accent: '#FF7A2A', fire: '#FF7A2A', amb: 'ember', river: ['#7A1E16', '#FF6A1E', '#FFD54A'], props: ['soul_brazier', 'spike', 'bone_heap', 'black_column', 'rock', 'spike', 'deadtree'], feature: 'volcano' },
+    house_of_hades: { sky: ['#1A1238', '#6A3FA8'], sun: null, cloud: '#3E2C70', ridge: ['#4A3488', '#2C2258'], ground: ['#3A3060', '#302852'],
+      road: '#A9A0C4', roadDark: '#968DB2', lane: '#F0E2B0', kerb: ['#C9A24A', '#1E1636'], stone: '#4A4070', leaf: '#4A6A6A', trunk: '#D8D0EC',
+      accent: '#C9A24A', fire: '#5CF2A0', amb: 'wisp', props: ['black_column', 'soul_brazier', 'black_column', 'poplar', 'urn_grave', 'spike', 'rock'], feature: 'palace' },
+    foam_shore: { sky: ['#39B8F0', '#D8F6FF'], sun: '#FFF6B8', cloud: '#FFFFFF', ridge: ['#2FA0D8', '#D2B87E'], ground: ['#DCC48E', '#CDB47C'],
+      road: '#EBD3A0', roadDark: '#D8BE8A', lane: '#FFFFFF', kerb: ['#FFFFFF', '#2F86C8'], stone: '#E4DCCB', leaf: '#4FA878', trunk: '#8A5A34',
+      accent: '#FF8FA0', fire: '#FFC24A', amb: 'bubble', wall: 0.8, props: ['anchor', 'amphora_wreck', 'kelp', 'shell_lamp', 'rock', 'kelp', 'statue'], feature: 'ship' },
+    drowned_city: { sky: ['#1E86C4', '#9CE6EE'], sun: '#F4FFEE', cloud: '#D8F6FA', ridge: ['#1C7AB4', '#8CAE9E'], ground: ['#9FB49A', '#8FA48C'],
+      road: '#D9CDB0', roadDark: '#C6B99A', lane: '#FFFBEA', kerb: ['#7FD8C8', '#2C5A78'], stone: '#E4DEC8', leaf: '#3F9A78', trunk: '#6A7A5A',
+      accent: '#E88A6A', fire: '#FFC24A', amb: 'bubble', wall: 1.15, props: ['drowned_column', 'amphora_wreck', 'kelp', 'drowned_column', 'coral', 'statue', 'rock'], feature: 'temple' },
+    coral_deep: { sky: ['#1A6FB4', '#7FE0DC'], sun: '#EFFFF0', cloud: '#A8ECEC', ridge: ['#17609C', '#B98E8C'], ground: ['#C9A892', '#BC9880'],
+      road: '#EAD0B0', roadDark: '#D8BC9A', lane: '#FFF4E4', kerb: ['#FF8FA0', '#23507E'], stone: '#D8B8A8', leaf: '#4FB08A', trunk: '#A86A6A',
+      accent: '#FF8FA0', fire: '#FFC24A', amb: 'bubble', wall: 1.25, props: ['coral', 'kelp', 'coral', 'shell_lamp', 'coral', 'rock', 'kelp'], feature: 'coral' },
+    black_trench: { sky: ['#0A2348', '#2A6A98'], sun: null, cloud: '#2A5684', ridge: ['#0E2E58', '#36566E'], ground: ['#4A6070', '#3E5262'],
+      road: '#A6B2B8', roadDark: '#94A0A6', lane: '#E8F4F0', kerb: ['#5CF2D6', '#0E1E38'], stone: '#8A98A8', leaf: '#3A7A72', trunk: '#4A5A5A',
+      accent: '#5CF2D6', fire: '#5CF2D6', amb: 'bubble', wall: 1.7, props: ['anchor', 'drowned_column', 'shell_lamp', 'kelp', 'rock', 'rock', 'anchor'], feature: 'whale' },
+    sea_throne: { sky: ['#0E4C8A', '#58C8D8'], sun: '#EFFFF0', cloud: '#8CD8E4', ridge: ['#125A9A', '#74A4A8'], ground: ['#8FB0AC', '#7EA09C'],
+      road: '#E8DCC0', roadDark: '#D6C8A8', lane: '#FFFDF0', kerb: ['#FFC83D', '#1F4E8C'], stone: '#F0E8E0', leaf: '#4FA890', trunk: '#8A7A6A',
+      accent: '#FF9E7A', fire: '#FFC83D', amb: 'bubble', wall: 1.35, props: ['shell_lamp', 'drowned_column', 'coral', 'shell_lamp', 'statue', 'anchor', 'coral'], feature: 'palace' },
+    cloud_stairs: { sky: ['#58B8F4', '#FFF1D0'], sun: '#FFE27A', cloud: '#FFFFFF', ridge: ['#A8CCF0', '#8CB8C8'], ground: ['#8CCB74', '#7CBA66'],
+      road: '#EFE6D2', roadDark: '#DDD3BC', lane: '#FFC83D', kerb: ['#FFFFFF', '#7FA6CC'], stone: '#FAF4EA', leaf: '#4FA856', trunk: '#8A5A34',
+      accent: '#FFC83D', fire: '#FF9A3A', amb: 'mote', props: ['marble_column', 'cloud_bank', 'laurel_tree', 'marble_column', 'olive', 'cloud_bank', 'shrine'], feature: 'stair' },
+    muse_meadow: { sky: ['#6FC4F6', '#FFE3EC'], sun: '#FFF1A8', cloud: '#FFFFFF', ridge: ['#A8CFEA', '#7CBE8C'], ground: ['#72C46A', '#62B25C'],
+      road: '#E9DDC2', roadDark: '#D8CAAC', lane: '#FFFFFF', kerb: ['#FFC83D', '#6E9A58'], stone: '#FAF2EC', leaf: '#3F9E54', trunk: '#8A5A34',
+      accent: '#FF9EC4', fire: '#FF9A3A', amb: 'petal', flowers: '#FF9EC4', props: ['laurel_tree', 'marble_column', 'laurel_tree', 'gold_brazier', 'olive', 'shrine', 'laurel_tree'], feature: 'tholos' },
+    eagle_crags: { sky: ['#4A9BE0', '#FFD9A8'], sun: '#FFD27A', cloud: '#FFF4E4', ridge: ['#8AA4C8', '#8E94A2'], ground: ['#9A9C9E', '#8A8C90'],
+      road: '#D9D2C6', roadDark: '#C8C0B2', lane: '#FFFFFF', kerb: ['#C98A3A', '#56606E'], stone: '#C2C2C8', leaf: '#5A8A5A', trunk: '#6A5240',
+      accent: '#C98A3A', fire: '#FF9A3A', amb: 'snow', props: ['eagle_perch', 'rock', 'cloud_bank', 'lightning_mast', 'olive', 'rock', 'shrine'], feature: 'eagle' },
+    storm_terrace: { sky: ['#3A4270', '#B9A8C8'], sun: null, cloud: '#6A6C98', ridge: ['#6E76A4', '#5E6690'], ground: ['#7E86A0', '#70789A'],
+      road: '#CFCBD6', roadDark: '#BCB8C6', lane: '#FFFFFF', kerb: ['#FFE36B', '#3E4468'], stone: '#DAD8E6', leaf: '#5A7A6A', trunk: '#5A4A4A',
+      accent: '#C98A3A', fire: '#FFB03A', amb: 'spark', storm: 1, props: ['lightning_mast', 'marble_column', 'cloud_bank', 'lightning_mast', 'gold_brazier', 'olive', 'shrine'], feature: 'masts' },
+    thunder_throne: { sky: ['#2A2F66', '#FFC97A'], sun: '#FFE9A8', cloud: '#B88CA8', ridge: ['#8C7CB4', '#8A76A8'], ground: ['#A89CC0', '#988CB4'],
+      road: '#F0E4C4', roadDark: '#DED0AC', lane: '#FFFFFF', kerb: ['#FFC83D', '#4A3A78'], stone: '#FBF2E6', leaf: '#5A9A6A', trunk: '#7A5A44',
+      accent: '#FFC83D', fire: '#FF9A3A', amb: 'mote', props: ['gold_brazier', 'marble_column', 'eagle_perch', 'marble_column', 'cloud_bank', 'gold_brazier', 'shrine'], feature: 'temple' },
+  });
   const BGV = { warned: 0, lastKey: '', ah: 0.85, rc: 0.55, lastT: null, lastScroll: null };
   function camConsts() {
     const C = (G.DATA && G.DATA.CAMERA) || NO;
@@ -4861,6 +5147,23 @@ window.G = window.G || {};
     etna: { fog: 0.13, far: 'volcano', marks: [['tower', 0.24, 0.2], ['tower', 0.74, 0.16]], tree: 'dead', trees: [0.12, 0.42, 0.56, 0.9] },
     broken_gates: { fog: 0.2, far: 'cliff', marks: [['gate', 0.28, 0.5], ['stumps', 0.66, 0.44]], tree: 'dead', trees: [0.1, 0.48, 0.86] },
   };
+  // WORLDS B.2. tall: the near tile's height (room for a tall landmark over the crest)
+  Object.assign(LAND, {
+    asphodel: { fog: 0.25, tall: 1.2, far: 'roll', marks: [['grove', 0.2, 0.62], ['stumps', 0.52, 0.3], ['grove', 0.82, 0.7]], tree: 'bare', trees: [0.06, 0.36, 0.42, 0.66] },
+    styx: { fog: 0.2, tall: 1.2, far: 'cliff', marks: [['ferry', 0.27, 0.74], ['stumps', 0.72, 0.34]], tree: 'dead', trees: [0.08, 0.5, 0.92] },
+    phlegethon: { fog: 0.16, tall: 1.1, far: 'volcano', marks: [['spikes', 0.2, 0.4], ['tower', 0.52, 0.17], ['spikes', 0.82, 0.46]], tree: 'dead', trees: [0.38, 0.68] },
+    house_of_hades: { fog: 0.2, tall: 1.5, far: 'cliff', marks: [['palace', 0.26, 1.02], ['palace', 0.76, 0.6]], tree: 'bare', trees: [0.05, 0.5, 0.56] },
+    foam_shore: { tall: 1.2, far: 'seawall', marks: [['ship', 0.26, 0.74], ['shells', 0.72, 0.36]], tree: 'kelp', trees: [0.08, 0.48, 0.9] },
+    drowned_city: { tall: 1.25, far: 'seawall', marks: [['leaning', 0.24, 0.56], ['stumps', 0.54, 0.36], ['leaning', 0.84, 0.4]], tree: 'kelp', trees: [0.08, 0.4, 0.68] },
+    coral_deep: { tall: 1.3, far: 'seawall', marks: [['coralarch', 0.27, 0.9], ['shells', 0.76, 0.36]], tree: 'coral', trees: [0.05, 0.54, 0.6, 0.92] },
+    black_trench: { fog: 0.2, tall: 1.2, far: 'seawall', marks: [['whale', 0.28, 1.0], ['stumps', 0.78, 0.3]], tree: 'kelp', trees: [0.06, 0.56, 0.94] },
+    sea_throne: { tall: 1.5, far: 'seawall', marks: [['shellpalace', 0.27, 0.96], ['shells', 0.76, 0.36]], tree: 'coral', trees: [0.05, 0.55, 0.92] },
+    cloud_stairs: { tall: 1.4, far: 'roll', marks: [['stair', 0.26, 0.8], ['temple', 0.74, 0.34]], tree: 'laurel', trees: [0.05, 0.5, 0.58, 0.92] },
+    muse_meadow: { tall: 1.3, far: 'roll', marks: [['tholos', 0.26, 0.5], ['temple', 0.62, 0.36], ['tholos', 0.88, 0.3]], tree: 'laurel', trees: [0.08, 0.42, 0.48, 0.76] },
+    eagle_crags: { tall: 1.45, far: 'snow', marks: [['eagle', 0.26, 0.56], ['shrine', 0.72, 0.24]], tree: 'pine', trees: [0.06, 0.46, 0.54, 0.92] },
+    storm_terrace: { fog: 0.25, tall: 1.4, far: 'snow', marks: [['masts', 0.24, 0.66], ['temple', 0.56, 0.36], ['masts', 0.85, 0.44]], tree: 'laurel', trees: [0.06, 0.42, 0.7] },
+    thunder_throne: { fog: 0.28, tall: 1.55, far: 'snow', marks: [['greattemple', 0.27, 1.0], ['masts', 0.77, 0.4]], tree: 'laurel', trees: [0.05, 0.56, 0.94] },
+  });
   const HILL = { probe: Object.create(null), fg: Object.create(null) };
   function farGround(key) {
     const B = CB[key] || CB.argos;
@@ -4881,7 +5184,38 @@ window.G = window.G || {};
     for (let x = -4; x <= TWd + 4; x += 2) { const y = crest(((x % TWd) + TWd) % TWd); if (x < -2) c.moveTo(x, y); else c.lineTo(x, y); }
     c.lineWidth = lw; c.strokeStyle = inkCol; c.lineJoin = 'round'; c.lineCap = 'butt'; c.stroke();
   }
+  // the parted sea: an opaque wall of water with a foam crest, light shafts and fish as shapes inside it. layer 0: the deep
+  // wall, layer 1: the paler, lower swell in front. Both wrap; camScene lets them drift sideways slowly.
+  function cSeawall(key, B, W, rh, res, layer) {
+    const TWd = Math.round(W * 1.2), H0 = rh * (B.wall || 1) * (layer ? 0.62 : 1), h = Math.round(H0 + rh * 0.14) + 4;
+    return cache('cb:far:' + key + ':sea' + layer + ':' + TWd + ':' + Math.round(rh), TWd, h, (c) => {
+      const seed = key.length * 11 + 3 + layer * 7, w0 = waveFn(TWd, [3, 7, 12], seed), lw = Math.max(1.4, rh * 0.026);
+      const top = layer ? mix(B.ridge[0], B.sky[1], 0.3) : B.ridge[0], deep = mix(B.ridge[0], '#071A34', layer ? 0.1 : 0.28);
+      const crest = (x) => h - H0 * (0.9 + 0.1 * w0(x));
+      const g = c.createLinearGradient(0, h - H0, 0, h); g.addColorStop(0, top); g.addColorStop(0.55, mix(top, deep, 0.7)); g.addColorStop(1, layer ? mix(deep, B.sky[1], 0.25) : deep);
+      hillBand(c, TWd, h, crest, g, mix(ct().ink, top, 0.25), lw);
+      const R = rng(seed);
+      c.save(); c.beginPath(); c.moveTo(-4, h); for (let x = -4; x <= TWd + 4; x += 2) c.lineTo(x, crest(((x % TWd) + TWd) % TWd) + lw * 0.5); c.lineTo(TWd + 4, h); c.closePath(); c.clip();
+      c.fillStyle = rgba(mix(B.sky[1], '#FFFFFF', 0.3), layer ? 0.16 : 0.13);   // light falling through the wall
+      for (let i = 0; i < 6; i++) { const x = TWd * (i + 0.2 + R() * 0.5) / 6, w = rh * (0.1 + R() * 0.14); for (const ox of [-TWd, 0, TWd]) { c.beginPath(); poly(c, [x + ox, h - H0, x + ox + w, h - H0, x + ox + w * 0.6 - rh * 0.3, h, x + ox - rh * 0.34, h]); c.fill(); } }
+      if (!layer) {   // fish and one whale, darker shapes in the water, never in the air
+        c.fillStyle = mix(deep, '#04101E', 0.35);
+        const fish = (x, y, s, d) => { c.beginPath(); ell(c, x, y, s, s * 0.42); poly(c, [x - d * s * 0.7, y, x - d * s * 1.5, y - s * 0.46, x - d * s * 1.3, y, x - d * s * 1.5, y + s * 0.46]); c.fill(); };
+        for (let i = 0; i < 7; i++) { const x = rh * 0.2 + (TWd - rh * 0.4) * (i + R() * 0.7) / 7, y = h - H0 * (0.3 + R() * 0.42), d = R() > 0.5 ? 1 : -1, s = rh * (0.045 + R() * 0.03); fish(x, y, s, d); if (R() > 0.4) fish(x - d * s * 2.4, y + s, s * 0.7, d); }
+        const wx = TWd * 0.62, wy = h - H0 * 0.56, ws = rh * 0.3 * Math.min(1.3, B.wall || 1);
+        c.beginPath(); c.moveTo(wx - ws, wy + ws * 0.05); c.quadraticCurveTo(wx - ws * 0.9, wy - ws * 0.34, wx - ws * 0.2, wy - ws * 0.32); c.quadraticCurveTo(wx + ws * 0.5, wy - ws * 0.26, wx + ws * 1.0, wy - ws * 0.05);
+        c.lineTo(wx + ws * 1.36, wy - ws * 0.3); c.lineTo(wx + ws * 1.24, wy + ws * 0.02); c.lineTo(wx + ws * 1.36, wy + ws * 0.24); c.lineTo(wx + ws * 0.96, wy + ws * 0.06); c.quadraticCurveTo(wx, wy + ws * 0.34, wx - ws, wy + ws * 0.05); c.fill();
+      }
+      // the foam crest: a white band with scallops hanging from it
+      c.fillStyle = mix('#FFFFFF', B.sky[1], layer ? 0.1 : 0.3); c.beginPath(); c.moveTo(-4, -4);
+      const n = Math.round(TWd / (rh * 0.2)), st = TWd / n; c.lineTo(-4, crest(0) + rh * 0.05);
+      for (let i = 0; i < n; i++) { const x0 = i * st, x1 = x0 + st, m = crest(((x0 + st / 2) % TWd)) + rh * (0.1 + 0.07 * hash(i * 3 + seed)); c.quadraticCurveTo(x0 + st / 2, m + rh * 0.03, x1, crest(x1 % TWd) + rh * 0.045); }
+      c.lineTo(TWd + 4, -4); c.closePath(); c.fill();
+      c.restore();
+    }, { res, ax: 0, ay: 0, rk: 'cb', bk: key });
+  }
   function cFar(key, B, W, rh, res) {
+    if (B.wall) return cSeawall(key, B, W, rh, res, 0);
     const TWd = Math.round(W * 1.2), h = rh + 4;
     return cache('cb:far:' + key + ':' + TWd + ':' + Math.round(rh), TWd, h, (c) => {
       const kind = (LAND[key] || LAND.argos).far, seed = key.length * 7 + 1;
@@ -4980,6 +5314,95 @@ window.G = window.G || {};
         pol([x + w * 0.16, y - w * 0.84, x + w * 0.24, y - w * 0.95, x + w * 0.42, y - w * 0.95, x + w * 0.42, y - w * 0.84], st);
         c.fillStyle = B.accent; c.fillRect(x - w * 0.19 + lw * 0.5, y - w * 0.56, w * 0.38 - lw, w * 0.42 - lw * 0.5); break;
       case 'stumps': [[-0.36, 0.34], [-0.1, 0.58], [0.16, 0.24], [0.38, 0.46]].forEach((q) => { const hh = q[1] * w; pol([x + q[0] * w - w * 0.07, y, x + q[0] * w - w * 0.07, y - hh, x + q[0] * w, y - hh * 0.88, x + q[0] * w + w * 0.07, y - hh * 1.05, x + q[0] * w + w * 0.07, y], st); }); break;
+      // WORLDS B.2: the landmarks of the three new worlds; (x, y) = the middle of the foundation line, as above
+      case 'grove': for (const q of [[-0.4, 0.62], [-0.2, 0.86], [0.02, 0.7], [0.22, 0.92], [0.42, 0.66]]) hillTree(c, 'bare', x + q[0] * w, y, w * q[1] * 0.62, B, lw * 0.9); break;
+      case 'ferry': {   // a jetty on posts, a lantern, the black ferry moored against it
+        const wd = mix('#6A5A50', B.sky[1], 0.12);
+        for (const q of [-0.46, -0.3, -0.12]) box(x + q * w, y - w * 0.12, w * 0.045, w * 0.12, wd);
+        box(x - w * 0.5, y - w * 0.16, w * 0.5, w * 0.05, wd); box(x - w * 0.16, y - w * 0.44, w * 0.035, w * 0.3, wd);
+        pol([x - w * 0.19, y - w * 0.52, x - w * 0.095, y - w * 0.52, x - w * 0.11, y - w * 0.42, x - w * 0.175, y - w * 0.42], B.fire);
+        pol([x - w * 0.02, y - w * 0.2, x + w * 0.06, y - w * 0.13, x + w * 0.38, y - w * 0.13, x + w * 0.44, y - w * 0.3, x + w * 0.52, y - w * 0.36, x + w * 0.42, y, x + w * 0.06, y], mix('#2A2440', B.sky[1], 0.12));
+        box(x + w * 0.28, y - w * 0.5, w * 0.025, w * 0.38, wd); break;
+      }
+      case 'palace': {   // the black palace: a stepped base, a front of six columns, two towers and tall green-lit doors
+        const bk = mix('#3A3060', B.sky[1], 0.14), bs = mix('#241C44', B.sky[1], 0.08), gd = mix('#C9A24A', B.sky[1], 0.1);
+        box(x - w * 0.5, y - w * 0.05, w, w * 0.05 + 1, bk); box(x - w * 0.45, y - w * 0.1, w * 0.9, w * 0.05, bk);
+        for (const d of [-1, 1]) { box(x + d * w * 0.38 - w * 0.07, y - w * 0.6, w * 0.14, w * 0.5, bk); pol([x + d * w * 0.38 - w * 0.09, y - w * 0.6, x + d * w * 0.38, y - w * 0.78, x + d * w * 0.38 + w * 0.09, y - w * 0.6], bs); c.fillStyle = B.fire; c.fillRect(x + d * w * 0.38 - w * 0.02, y - w * 0.5, w * 0.04, w * 0.09); }
+        box(x - w * 0.3, y - w * 0.42, w * 0.6, w * 0.32, bs);
+        c.fillStyle = B.fire; c.fillRect(x - w * 0.055, y - w * 0.32, w * 0.11, w * 0.22); c.fillStyle = mix(B.fire, '#FFFFFF', 0.6); c.fillRect(x - w * 0.02, y - w * 0.29, w * 0.04, w * 0.19);
+        for (const q of [-0.27, -0.17, -0.09, 0.09, 0.17, 0.27]) box(x + q * w - w * 0.022, y - w * 0.42, w * 0.044, w * 0.32, bk);
+        box(x - w * 0.32, y - w * 0.47, w * 0.64, w * 0.05, gd); pol([x - w * 0.34, y - w * 0.47, x, y - w * 0.64, x + w * 0.34, y - w * 0.47], bk); break;
+      }
+      case 'ship': {   // beached and leaning: the keel lies in the sand, the mast broken off half way
+        const wd = mix('#A8683A', B.sky[1], 0.1), dk = mix('#7A4426', B.sky[1], 0.1);
+        c.save(); c.translate(x, y); c.rotate(-0.09);
+        box(-w * 0.03, -w * 0.62, w * 0.05, w * 0.44, dk); pol([w * 0.02, -w * 0.58, w * 0.32, -w * 0.5, w * 0.28, -w * 0.3, w * 0.02, -w * 0.28], mix('#FFF6E4', B.sky[1], 0.1));
+        pol([-w * 0.52, -w * 0.4, -w * 0.4, -w * 0.22, w * 0.36, -w * 0.22, w * 0.5, -w * 0.42, w * 0.44, -w * 0.04, w * 0.34, w * 0.06, -w * 0.32, w * 0.06, -w * 0.44, -w * 0.06], wd);
+        c.lineWidth = lw * 0.7; for (const q of [-0.14, -0.05]) { c.beginPath(); c.moveTo(-w * 0.43, q * w); c.lineTo(w * 0.44, q * w); c.stroke(); }
+        c.fillStyle = '#FFFFFF'; c.beginPath(); circ(c, w * 0.38, -w * 0.18, w * 0.035); c.fill(); c.restore(); break;
+      }
+      case 'shells': for (const q of [[-0.28, 0.34, ac], [0.22, 0.46, st]]) { const sx = x + q[0] * w, r = q[1] * w; c.beginPath(); c.moveTo(sx, y); for (let i = 0; i <= 6; i++) { const a = Math.PI * (1.08 - 1.16 * i / 6); c.lineTo(sx + Math.cos(a) * r, y - Math.max(0, Math.sin(a)) * r * 1.1 - (i % 2 ? 0 : r * 0.05)); } c.closePath(); c.fillStyle = q[2]; c.fill(); c.stroke(); c.lineWidth = lw * 0.6; c.beginPath(); for (let i = 1; i < 6; i++) { const a = Math.PI * (1.08 - 1.16 * i / 6); c.moveTo(sx, y); c.lineTo(sx + Math.cos(a) * r * 0.86, y - Math.sin(a) * r * 0.94); } c.stroke(); c.lineWidth = lw; } break;
+      case 'leaning': c.save(); c.translate(x, y); c.rotate(0.14); c.translate(-x, -y); landmark(c, 'temple', x, y + w * 0.09, w * 0.94, B, hill, lw); c.restore(); break;
+      case 'coralarch': {   // one great arch, both feet on the hill
+        const co = mix('#FF7F92', B.sky[1], 0.08), c2 = mix('#FFB04A', B.sky[1], 0.08);
+        const stub = (px, py, a, l) => { for (let ps = 0; ps < 2; ps++) { c.strokeStyle = ps ? c2 : ink; c.lineWidth = w * 0.05 + (ps ? 0 : lw * 2); c.beginPath(); c.moveTo(px, py); c.lineTo(px + Math.cos(a) * l, py + Math.sin(a) * l); c.stroke(); } };
+        for (const q of [[-0.36, -0.36, -2.2, 0.2], [-0.42, -0.5, -1.5, 0.1], [-0.08, -0.55, -1.75, 0.14], [0.22, -0.5, -1.2, 0.22], [0.27, -0.63, -0.5, 0.1]]) stub(x + q[0] * w, y + q[1] * w, q[2], w * q[3]);
+        c.lineWidth = lw; c.strokeStyle = ink;
+        c.beginPath(); c.moveTo(x - w * 0.5, y); c.bezierCurveTo(x - w * 0.46, y - w * 0.8, x + w * 0.46, y - w * 0.8, x + w * 0.5, y); c.lineTo(x + w * 0.3, y); c.bezierCurveTo(x + w * 0.28, y - w * 0.52, x - w * 0.28, y - w * 0.52, x - w * 0.3, y); c.closePath(); c.fillStyle = co; c.fill(); c.stroke();
+        c.fillStyle = mix(co, '#FFFFFF', 0.4); c.beginPath(); for (const q of [[-0.39, 0.2], [-0.27, 0.44], [0, 0.52], [0.25, 0.46], [0.39, 0.22]]) circ(c, x + q[0] * w, y - q[1] * w, w * 0.022); c.fill(); break;
+      }
+      case 'whale': {   // a skeleton lying on the ground: skull, spine, ribs that stand in the sand
+        const bo = mix('#E9E2CC', B.sky[1], 0.12);
+        for (let ps = 0; ps < 2; ps++) { c.strokeStyle = ps ? bo : ink; c.lineWidth = w * 0.032 + (ps ? 0 : lw * 1.8); c.beginPath(); for (let i = 0; i < 7; i++) { const u = i / 6, bx0 = x - w * 0.14 + u * w * 0.44, hh = w * (0.36 - 0.2 * u); c.moveTo(bx0, y - hh); c.quadraticCurveTo(bx0 - w * 0.09, y - hh * 0.6, bx0 - w * 0.045, y); } c.stroke();
+          c.lineWidth = w * 0.045 + (ps ? 0 : lw * 1.8); c.beginPath(); c.moveTo(x - w * 0.2, y - w * 0.35); c.quadraticCurveTo(x + w * 0.2, y - w * 0.3, x + w * 0.44, y - w * 0.02); c.stroke(); }
+        c.lineWidth = lw; c.strokeStyle = ink;
+        pol([x - w * 0.5, y, x - w * 0.5, y - w * 0.1, x - w * 0.34, y - w * 0.33, x - w * 0.19, y - w * 0.37, x - w * 0.15, y - w * 0.2, x - w * 0.2, y], bo);
+        c.fillStyle = mix(ink, B.sky[1], 0.15); c.beginPath(); ell(c, x - w * 0.255, y - w * 0.22, w * 0.045, w * 0.055); c.fill(); c.beginPath(); c.moveTo(x - w * 0.48, y - w * 0.055); c.lineTo(x - w * 0.24, y - w * 0.09); c.stroke(); break;
+      }
+      case 'shellpalace': {   // a great scallop shell behind a marble front, two round towers with shell caps
+        const pk = mix('#FF9E7A', B.sky[1], 0.12), gd = mix('#FFC83D', B.sky[1], 0.1), r = w * 0.36, by = y - w * 0.18;
+        c.beginPath(); c.moveTo(x - r * 0.4, by + w * 0.1); for (let i = 0; i <= 8; i++) { const a = Math.PI * (1 - i / 8); c.quadraticCurveTo(x + Math.cos(a + 0.19) * r * 1.1, by - Math.sin(a + 0.19) * r * 1.3, x + Math.cos(a) * r, by - Math.sin(a) * r * 1.16); } c.lineTo(x + r * 0.4, by + w * 0.1); c.closePath(); c.fillStyle = pk; c.fill(); c.stroke();
+        c.lineWidth = lw * 0.7; c.beginPath(); for (let i = 1; i < 8; i++) { const a = Math.PI * (1 - i / 8); c.moveTo(x, by + w * 0.06); c.lineTo(x + Math.cos(a) * r * 0.9, by - Math.sin(a) * r * 1.04); } c.stroke(); c.lineWidth = lw;
+        for (const d of [-1, 1]) { box(x + d * w * 0.4 - w * 0.07, y - w * 0.42, w * 0.14, w * 0.42, st); c.beginPath(); c.moveTo(x + d * w * 0.4 - w * 0.095, y - w * 0.42); c.quadraticCurveTo(x + d * w * 0.4, y - w * 0.66, x + d * w * 0.4 + w * 0.095, y - w * 0.42); c.closePath(); c.fillStyle = gd; c.fill(); c.stroke(); }
+        box(x - w * 0.5, y - w * 0.05, w, w * 0.05 + 1, st); c.fillStyle = sh; c.fillRect(x - w * 0.26, y - w * 0.25, w * 0.52, w * 0.2);
+        for (const q of [-0.24, -0.12, 0, 0.12, 0.24]) box(x + q * w - w * 0.026, y - w * 0.25, w * 0.052, w * 0.2, st);
+        box(x - w * 0.3, y - w * 0.31, w * 0.6, w * 0.06, st); break;
+      }
+      case 'stair': {   // a wide stair climbing to two gate pillars with a gold lintel
+        const n = 6; for (let i = 0; i < n; i++) { const ww = w * (0.96 - i * 0.075); box(x - ww / 2, y - w * 0.045 * (i + 1), ww, w * 0.047, i & 1 ? mix(st, ink, 0.08) : st); }
+        const ty = y - w * 0.045 * n; for (const d of [-1, 1]) { box(x + d * w * 0.2 - w * 0.045, ty - w * 0.34, w * 0.09, w * 0.34, st); box(x + d * w * 0.2 - w * 0.065, ty - w * 0.38, w * 0.13, w * 0.045, st); }
+        box(x - w * 0.3, ty - w * 0.45, w * 0.6, w * 0.07, ac); break;
+      }
+      case 'tholos': {   // the round temple of the Muses
+        box(x - w * 0.5, y - w * 0.07, w, w * 0.07 + 1, st); box(x - w * 0.43, y - w * 0.14, w * 0.86, w * 0.07, st);
+        c.fillStyle = sh; c.fillRect(x - w * 0.34, y - w * 0.56, w * 0.68, w * 0.42);
+        for (const q of [-0.35, -0.23, 0, 0.23, 0.35]) box(x + q * w - w * 0.04, y - w * 0.56, w * 0.08, w * 0.42, st);
+        box(x - w * 0.43, y - w * 0.64, w * 0.86, w * 0.08, st);
+        c.beginPath(); c.moveTo(x - w * 0.45, y - w * 0.64); c.quadraticCurveTo(x - w * 0.3, y - w * 0.95, x, y - w * 0.97); c.quadraticCurveTo(x + w * 0.3, y - w * 0.95, x + w * 0.45, y - w * 0.64); c.closePath(); c.fillStyle = ac; c.fill(); c.stroke();
+        c.beginPath(); circ(c, x, y - w * 0.99, w * 0.045); c.fillStyle = B.kerb[0]; c.fill(); c.stroke(); break;
+      }
+      case 'eagle': {   // a crag, and on it a great stone eagle with half-open wings
+        const rk = mix(hill, ink, 0.14);
+        pol([x - w * 0.5, y, x - w * 0.36, y - w * 0.3, x - w * 0.18, y - w * 0.42, x + w * 0.2, y - w * 0.4, x + w * 0.34, y - w * 0.22, x + w * 0.5, y], rk);
+        const by = y - w * 0.4;
+        for (const d of [-1, 1]) pol([x + d * w * 0.08, by - w * 0.46, x + d * w * 0.3, by - w * 0.62, x + d * w * 0.46, by - w * 0.52, x + d * w * 0.4, by - w * 0.3, x + d * w * 0.3, by - w * 0.32, x + d * w * 0.26, by - w * 0.14, x + d * w * 0.1, by - w * 0.14], st);
+        pol([x - w * 0.15, by, x - w * 0.15, by - w * 0.4, x, by - w * 0.55, x + w * 0.15, by - w * 0.4, x + w * 0.15, by], st);
+        c.beginPath(); circ(c, x, by - w * 0.6, w * 0.12); c.fillStyle = st; c.fill(); c.stroke();
+        pol([x - w * 0.05, by - w * 0.62, x + w * 0.05, by - w * 0.62, x, by - w * 0.48], ac); break;
+      }
+      case 'masts': {   // bronze lightning masts on stone blocks, wired together
+        const bz0 = mix('#C98A3A', B.sky[1], 0.12); const P = [[-0.4, 0.7], [0, 0.95], [0.4, 0.6]];
+        for (const q of P) { const mx = x + q[0] * w, hh = q[1] * w * 0.72; box(mx - w * 0.07, y - w * 0.1, w * 0.14, w * 0.1 + 1, st); box(mx - w * 0.02, y - hh, w * 0.04, hh - w * 0.1, bz0); pol([mx - w * 0.05, y - hh, mx, y - hh - w * 0.13, mx + w * 0.05, y - hh], '#FFE36B'); for (const u of [0.4, 0.7]) box(mx - w * 0.045, y - w * 0.1 - (hh - w * 0.1) * u, w * 0.09, w * 0.025, bz0); }
+        c.lineWidth = lw * 0.8; c.beginPath(); for (let i = 0; i < 2; i++) { const a = P[i], b = P[i + 1]; c.moveTo(x + a[0] * w, y - a[1] * w * 0.6); c.quadraticCurveTo(x + (a[0] + b[0]) * w / 2, y - (a[1] + b[1]) * w * 0.2, x + b[0] * w, y - b[1] * w * 0.6); } c.stroke(); break;
+      }
+      case 'greattemple': {
+        const gd = mix('#FFC83D', B.sky[1], 0.08); for (let i = 0; i < 4; i++) box(x - w * (0.5 - i * 0.03), y - w * 0.03 * (i + 1), w * (1 - i * 0.06), w * 0.032, st);
+        const ty = y - w * 0.12, ch = w * 0.28; c.fillStyle = mix('#5A4A8A', B.sky[1], 0.1); c.fillRect(x - w * 0.36, ty - ch, w * 0.72, ch);
+        c.fillStyle = gd; c.fillRect(x - w * 0.06, ty - ch * 0.86, w * 0.12, ch * 0.86);
+        for (const q of [-0.35, -0.24, -0.125, 0.125, 0.24, 0.35]) box(x + q * w - w * 0.03, ty - ch, w * 0.06, ch, st);
+        box(x - w * 0.41, ty - ch - w * 0.055, w * 0.82, w * 0.055, gd); pol([x - w * 0.44, ty - ch - w * 0.055, x, ty - ch - w * 0.235, x + w * 0.44, ty - ch - w * 0.055], st);
+        pol([x + w * 0.02, ty - ch - w * 0.19, x - w * 0.045, ty - ch - w * 0.12, x - w * 0.005, ty - ch - w * 0.125, x - w * 0.02, ty - ch - w * 0.07, x + w * 0.045, ty - ch - w * 0.135, x + w * 0.008, ty - ch - w * 0.135], gd); break;
+      }
       default: house(x, w * 0.7, w * 0.4);
     }
   }
@@ -4990,11 +5413,14 @@ window.G = window.G || {};
     if (kind === 'cypress') { c.beginPath(); c.moveTo(x, y - h); c.quadraticCurveTo(x + h * 0.24, y - h * 0.35, x + h * 0.1, y); c.lineTo(x - h * 0.1, y); c.quadraticCurveTo(x - h * 0.24, y - h * 0.35, x, y - h); c.closePath(); c.fillStyle = lf; c.fill(); c.stroke(); }
     else if (kind === 'pine') { c.beginPath(); poly(c, [x, y - h, x + h * 0.2, y - h * 0.5, x + h * 0.12, y - h * 0.5, x + h * 0.28, y - h * 0.08, x + h * 0.05, y - h * 0.08, x + h * 0.05, y, x - h * 0.05, y, x - h * 0.05, y - h * 0.08, x - h * 0.28, y - h * 0.08, x - h * 0.12, y - h * 0.5, x - h * 0.2, y - h * 0.5]); c.fillStyle = lf; c.fill(); c.stroke(); }
     else if (kind === 'olive') { c.beginPath(); c.moveTo(x, y); c.lineTo(x, y - h * 0.4); c.lineWidth = lw * 2.2; c.stroke(); c.lineWidth = lw; c.beginPath(); ell(c, x, y - h * 0.55, h * 0.44, h * 0.32); c.fillStyle = lf; c.fill(); c.stroke(); }
+    else if (kind === 'laurel') { c.beginPath(); c.rect(x - h * 0.05, y - h * 0.4, h * 0.1, h * 0.4); c.fillStyle = tr; c.fill(); c.stroke(); c.beginPath(); ell(c, x, y - h * 0.64, h * 0.26, h * 0.36); c.fillStyle = lf; c.fill(); c.stroke(); }
+    else if (kind === 'kelp' || kind === 'coral') { const n = 3; c.lineCap = 'round'; for (let ps = 0; ps < 2; ps++) { c.strokeStyle = ps ? (kind === 'coral' ? mix(B.accent, B.sky[1], 0.12) : lf) : ct().ink; c.lineWidth = ps ? h * 0.09 : h * 0.09 + lw * 1.6; c.beginPath(); for (let i = 0; i < n; i++) { const q = i - 1, hh = h * (q ? 0.7 : 0.95); c.moveTo(x + q * h * 0.05, y); if (kind === 'coral') { c.lineTo(x + q * h * 0.3, y - hh * 0.6); c.lineTo(x + q * h * 0.3, y - hh); } else c.bezierCurveTo(x + q * h * 0.1 + h * 0.12, y - hh * 0.35, x + q * h * 0.2 - h * 0.12, y - hh * 0.65, x + q * h * 0.24, y - hh); } c.stroke(); } }
+    else if (kind === 'bare') { for (let ps = 0; ps < 2; ps++) { c.strokeStyle = ps ? tr : ct().ink; c.lineWidth = ps ? h * 0.07 : h * 0.07 + lw * 1.5; c.beginPath(); c.moveTo(x, y); c.lineTo(x, y - h * 1.15); for (const q of [[-1, 0.4], [1, 0.52], [-1, 0.68], [1, 0.8]]) { c.moveTo(x, y - h * q[1]); c.quadraticCurveTo(x + q[0] * h * 0.13, y - h * (q[1] + 0.06), x + q[0] * h * 0.15, y - h * (q[1] + 0.32)); } c.stroke(); } }
     else { c.lineWidth = lw * 1.5; c.strokeStyle = mix(tr, ct().ink, 0.45); c.beginPath(); c.moveTo(x, y); c.lineTo(x, y - h); c.moveTo(x, y - h * 0.45); c.lineTo(x - h * 0.26, y - h * 0.8); c.moveTo(x, y - h * 0.6); c.lineTo(x + h * 0.24, y - h * 0.92); c.stroke(); }
   }
   function nearColor(key, B) { return mix(B.ridge[1], B.ground[0], 0.3); }
   function cNear(key, B, W, rh, res) {
-    const TWd = Math.round(W * 1.45), h = Math.round(rh * 0.92) + 2;
+    const TWd = Math.round(W * 1.45), h = Math.round(rh * 0.92 * ((LAND[key] || LAND.argos).tall || 1)) + 2;
     return cache('cb:near:' + key + ':' + TWd + ':' + Math.round(rh), TWd, h, (c) => {
       const D = LAND[key] || LAND.argos, seed = key.length * 13 + 5, lw = Math.max(1, rh * 0.02);
       const w0 = waveFn(TWd, [2, 3, 5], seed);
@@ -5035,6 +5461,66 @@ window.G = window.G || {};
     cypress: [34, 130], pine: [44, 120], olive: [80, 84], column: [24, 108], statue: [40, 88], rock: [56, 34], shrine: [86, 80],
     brazier: [26, 52], spike: [34, 96], vent: [64, 30], gate: [100, 150], deadtree: [60, 96],
   };
+  Object.assign(PROP, {   // WORLDS B.2
+    poplar: [56, 150], bone_heap: [62, 34], urn_grave: [44, 62], soul_brazier: [34, 66], ferry_post: [56, 104], black_column: [34, 128],
+    coral: [70, 76], kelp: [46, 100], amphora_wreck: [72, 46], anchor: [70, 88], shell_lamp: [44, 58], drowned_column: [58, 92],
+    marble_column: [38, 132], laurel_tree: [68, 104], gold_brazier: [40, 70], eagle_perch: [62, 118], cloud_bank: [120, 44], lightning_mast: [44, 170],
+  });
+  // (0, 0) is the foot of every prop: each one ends in a base at y = 0
+  function drawWorldProp(c, kind, B) {
+    CK.ow = 3.2;
+    if (kind === 'poplar' || kind === 'laurel_tree' || kind === 'amphora_wreck' || kind === 'anchor') c.translate(0, -1.8);   // their mounds bulge a little under the line
+    const GOLD = '#FFC83D', MAR = '#FBF4EA', BLK = '#463C66', BNZ = '#C98A3A', GRN = '#5CF2A0';
+    const flame = (y, s, a, b) => { kB(c, [-10 * s, y, -7 * s, y - 14 * s, -2 * s, y - 8 * s, 2 * s, y - 24 * s, 7 * s, y - 9 * s, 10 * s, y], a, { sd: 0 }); kB(c, [-4.6 * s, y, -1 * s, y - 10 * s, 3 * s, y - 4 * s, 4.6 * s, y], b, { sd: 0, ink: 0 }); };
+    switch (kind) {
+      case 'poplar': kT(c, [0, -2, -2, -50, 2, -100, 0, -146], [6.4, 5, 3.4, 1.4], B.trunk, { sd: 2.4, sx: 1 });
+        for (const q of [[-1, -36, -16, -58, -18, -92], [1, -50, 16, -70, 17, -106], [0, -74, -11, -92, -12, -122], [1, -88, 11, -104, 11, -132]]) kT(c, q, [2.8, 2, 1.1], B.trunk, { sd: 0 });
+        for (const q of [[-1, -24], [1.4, -62], [-0.4, -96]]) kLine(c, [q[0] - 3, q[1], q[0] + 2, q[1] - 1], 1.6); kB(c, [-15, 0, -8, -8, 0, -6, 7, -9, 15, 0], cdark(B.ground[0], 0.12), { sd: 2 }); break;
+      case 'bone_heap': kB(c, [-30, 0, -24, -10, -4, -16, 16, -13, 30, 0], '#CFC6B2', { sd: 3 });
+        kL(c, -22, -4, 0, -13, 2.6, 2.6, '#EFE6CC', { sd: 0 }); kL(c, 22, -4, 4, -11, 2.6, 2.6, '#EFE6CC', { sd: 0 }); kL(c, -8, -3, 14, -4, 2.4, 2.4, '#EFE6CC', { sd: 0 });
+        for (const q of [[-10, -19, 8.4], [11, -17, 7.4]]) { kC(c, q[0], q[1], q[2], '#EFE6CC', { sd: 2, hi: [q[0] - 3, q[1] - 3, 2, 1.4] }); kP(c, [q[0] - 4, q[1] + q[2] * 0.6, q[0] + 4, q[1] + q[2] * 0.6, q[0] + 3, q[1] + q[2] + 3, q[0] - 3, q[1] + q[2] + 3], '#EFE6CC', { sd: 0, ink: 1.8 }); c.fillStyle = ct().ink; c.beginPath(); ell(c, q[0] - 3, q[1] + 1, 2.2, 2.6); ell(c, q[0] + 3, q[1] + 1, 2.2, 2.6); c.fill(); } break;
+      case 'urn_grave': kP(c, [-20, -9, 20, -9, 20, 0, -20, 0], '#7A7292', { sd: 2 }); kP(c, [-15, -16, 15, -16, 15, -9, -15, -9], '#8E86A6', { sd: 2 });
+        kB(c, [-6, -17, -14, -34, -8, -48, 8, -48, 14, -34, 6, -17], '#B0623A', { sd: 4, hi: [-6, -38, 2.4, 5] }); kP(c, [-9, -55, 9, -55, 6, -47, -6, -47], '#B0623A', { sd: 1 }); kP(c, [-11, -60, 11, -60, 10, -55, -10, -55], '#2A2036', { sd: 0 });
+        c.strokeStyle = '#2A2036'; c.lineWidth = 2; c.beginPath(); c.moveTo(-12, -34); c.lineTo(-7, -30); c.lineTo(-2, -34); c.lineTo(3, -30); c.lineTo(8, -34); c.lineTo(12, -31); c.stroke(); break;
+      case 'soul_brazier': for (const d of [-1, 1]) kL(c, d * 7, -28, d * 13, -2, 2.6, 2.6, '#3A3252', { sd: 0 }); kL(c, 0, -28, 0, -2, 2.6, 2.6, '#3A3252', { sd: 0 }); kB(c, [-15, -40, 15, -40, 10, -27, -10, -27], '#4E4470', { sd: 3 }); flame(-39, 1.05, GRN, '#EFFFF0'); break;
+      case 'ferry_post': kP(c, [-24, -8, 24, -8, 26, 0, -26, 0], '#5A4E48', { sd: 2 }); kP(c, [-5, -100, 5, -100, 6, -8, -6, -8], '#6E5E52', { sd: 3 }); for (const y of [-30, -62]) kP(c, [-7, y, 7, y - 2, 7, y + 5, -7, y + 7], '#C9B48A', { sd: 0, ink: 1.8 });
+        kL(c, 0, -92, 21, -92, 2.4, 2.4, '#6E5E52', { sd: 0 }); kLine(c, [19, -90, 19, -80], 2); kP(c, [12, -80, 26, -80, 24, -58, 14, -58], GRN, { sd: 0 }); kP(c, [10, -84, 28, -84, 26, -78, 12, -78], '#3A3252', { sd: 0 }); kP(c, [12, -58, 26, -58, 26, -54, 12, -54], '#3A3252', { sd: 0 }); c.fillStyle = '#FFFFFF'; c.beginPath(); ell(c, 19, -68, 2.4, 5); c.fill(); break;
+      case 'black_column': kP(c, [-17, -10, 17, -10, 17, 0, -17, 0], BLK, { sd: 2 }); kP(c, [-12, -112, 12, -112, 12, -10, -12, -10], BLK, { sd: 5, hi: [-6, -78, 2, 20] }); for (const x of [-4, 3]) kLine(c, [x, -108, x, -14], 1.6);
+        kP(c, [-13, -34, 13, -34, 13, -26, -13, -26], GOLD, { sd: 1, ink: 2 }); kP(c, [-17, -122, 17, -122, 13, -110, -13, -110], BLK, { sd: 2 }); kP(c, [-19, -128, 19, -128, 19, -121, -19, -121], GOLD, { sd: 1 }); break;
+      case 'coral': kB(c, [-24, 0, -16, -10, 14, -11, 26, 0], '#B98A8A', { sd: 3 });
+        for (let ps = 0; ps < 2; ps++) { c.lineCap = 'round'; c.lineJoin = 'round'; const br = (P, w, col) => { c.beginPath(); c.moveTo(P[0], P[1]); for (let i = 2; i < P.length; i += 2) c.lineTo(P[i], P[i + 1]); c.lineWidth = ps ? w : w + 6.4; c.strokeStyle = ps ? col : ct().ink; c.stroke(); };
+          for (const P of [[-2, -6, -4, -34, -10, -66], [-4, -30, -24, -42, -27, -62], [-14, -36, -14, -50], [0, -24, 12, -40, 11, -58]]) br(P, 8.6, '#FF7F92'); }
+        for (let ps = 0; ps < 2; ps++) for (const P of [[14, -4, 17, -22, 26, -38], [16, -18, 8, -28], [18, -20, 30, -22]]) { c.beginPath(); c.moveTo(P[0], P[1]); for (let i = 2; i < P.length; i += 2) c.lineTo(P[i], P[i + 1]); c.lineWidth = ps ? 6 : 12.4; c.strokeStyle = ps ? '#FFB04A' : ct().ink; c.stroke(); }
+        c.strokeStyle = 'rgba(255,255,255,0.55)'; c.lineWidth = 2; c.beginPath(); c.moveTo(-6, -36); c.lineTo(-11, -62); c.moveTo(-23, -46); c.lineTo(-27, -58); c.stroke(); break;
+      case 'kelp': kB(c, [-18, 0, -10, -8, 10, -8, 18, 0], '#8A8A7A', { sd: 2 });
+        for (const q of [[-8, -70, '#3F9A6A', 1], [7, -84, '#3F9A6A', -1], [0, -96, '#57B87E', 1]]) { const s = q[3]; kB(c, [q[0] - 3, -4, q[0] - 5 + s * 9, -30, q[0] - 4 - s * 5, -56, q[0] + s * 5, q[1], q[0] + 5 - s * 3, -54, q[0] + 5 + s * 9, -28, q[0] + 3, -4], q[2], { sd: 2 }); kLine(c, [q[0], -8, q[0] + s * 8, -30, q[0] - s * 3, -54, q[0] + s * 4, q[1] + 8], 1.4); } break;
+      case 'amphora_wreck': kB(c, [-34, 0, -26, -5, 10, -6, 36, 0], '#CDB88A', { sd: 1 });
+        c.save(); c.translate(-6, -15); c.rotate(-1.25); kB(c, [-5, -26, -14, -8, -11, 10, 0, 24, 11, 10, 14, -8, 5, -26], '#C8693A', { sd: 4, hi: [-7, -4, 2, 6] }); kP(c, [-7, -33, 7, -33, 6, -25, -6, -25], '#C8693A', { sd: 1 }); c.strokeStyle = '#4A2618'; c.lineWidth = 2.4; c.beginPath(); c.moveTo(-13, -4); c.lineTo(13, -4); c.moveTo(-12, 5); c.lineTo(12, 5); c.stroke(); c.restore();
+        kB(c, [10, 0, 13, -22, 20, -14, 26, -26, 32, 0], '#C8693A', { sd: 3 }); break;
+      case 'anchor': kB(c, [-32, 0, -20, -8, 20, -9, 34, 0], '#CDB88A', { sd: 1 }); c.save(); c.translate(0, -6); c.rotate(0.2);
+        for (let ps = 0; ps < 2; ps++) { c.strokeStyle = ps ? '#7A8496' : ct().ink; c.lineCap = 'round'; c.lineWidth = ps ? 8 : 14; c.beginPath(); c.moveTo(0, 0); c.lineTo(0, -62); c.moveTo(-17, -50); c.lineTo(17, -50); c.moveTo(-28, -20); c.quadraticCurveTo(-22, 0, 0, 2); c.quadraticCurveTo(22, 0, 28, -20); c.stroke(); }
+        for (const d of [-1, 1]) kP(c, [d * 34, -16, d * 28, -32, d * 19, -19], '#7A8496', { sd: 0 }); c.beginPath(); c.arc(0, -71, 8, 0, TAU); c.strokeStyle = ct().ink; c.lineWidth = 10; c.stroke(); c.strokeStyle = '#7A8496'; c.lineWidth = 4.6; c.stroke(); c.restore();
+        kB(c, [-24, 2, -16, -8, 0, -11, 14, -8, 24, 2], '#CDB88A', { sd: 1 }); break;
+      case 'shell_lamp': kP(c, [-9, -22, 9, -22, 13, 0, -13, 0], '#E9DDC2', { sd: 2 }); kP(c, [-12, -27, 12, -27, 9, -21, -9, -21], GOLD, { sd: 1 });
+        c.save(); c.translate(0, -26); { const P = (q) => { q.moveTo(-6, 0); for (let i = 0; i <= 5; i++) { const a = Math.PI * (1.04 - 1.08 * i / 5); q.quadraticCurveTo(Math.cos(a + 0.2) * 24, -Math.sin(a + 0.2) * 30, Math.cos(a) * 20, -Math.max(0, Math.sin(a)) * 27 - 1); } q.lineTo(6, 0); q.closePath(); }; cel(c, P, '#FFB4A0', { sd: 3 }); for (let i = 1; i < 5; i++) { const a = Math.PI * (1 - i / 5); kLine(c, [0, -1, Math.cos(a) * 18, -Math.sin(a) * 24], 1.5); } } kC(c, 0, -9, 6.4, '#FFF6C8', { sd: 0 }); c.restore(); break;
+      case 'drowned_column': kP(c, [-24, -9, 24, -9, 24, 0, -24, 0], B.stone, { sd: 2 }); kP(c, [-12, -80, -4, -90, 3, -76, 12, -84, 12, -9, -12, -9], B.stone, { sd: 4, hi: [-6, -50, 2, 14] }); for (const x of [-4, 3]) kLine(c, [x, -74, x, -13], 1.6);
+        kB(c, [-14, -8, -14, -40, -8, -26, -2, -44, 3, -20, 8, -8], '#4FA88A', { sd: 2, ink: 2.2 }); kC(c, 8, -44, 3.4, '#FFB4A0', { sd: 0, ink: 1.6 }); kC(c, 4, -53, 2.6, '#FFB4A0', { sd: 0, ink: 1.6 }); break;
+      case 'marble_column': kP(c, [-18, -9, 18, -9, 18, 0, -18, 0], MAR, { sd: 2 }); kP(c, [-14, -16, 14, -16, 14, -9, -14, -9], MAR, { sd: 1 }); kP(c, [-11, -112, 11, -112, 12, -16, -12, -16], MAR, { sd: 5, shadow: '#D3C8D8', hi: [-6, -76, 2, 20] }); for (const x of [-4, 3]) kLine(c, [x, -108, x, -20], 1.5);
+        kB(c, [-18, -120, -13, -114, 13, -114, 18, -120, 14, -126, -14, -126], GOLD, { sd: 1 }); kP(c, [-19, -132, 19, -132, 19, -125, -19, -125], MAR, { sd: 1 }); break;
+      case 'laurel_tree': kT(c, [0, -2, 3, -24, 0, -48], [6, 4.6, 4], B.trunk, { sd: 2 }); kB(c, [-16, 0, -8, -7, 0, -5, 8, -8, 16, 0], cdark(B.ground[0], 0.12), { sd: 2 });
+        kB(c, [-24, -40, -32, -62, -22, -88, 0, -101, 22, -88, 32, -62, 24, -40, 0, -32], B.leaf, { sd: 7, hi: [-12, -78, 7, 5] });
+        for (const q of [[-14, -58], [6, -48], [14, -72], [-4, -80], [-20, -74], [20, -54]]) { c.fillStyle = cdark(B.leaf, 0.3); c.beginPath(); ell(c, q[0], q[1], 5, 2, q[0] * 0.06); c.fill(); }
+        c.fillStyle = GOLD; c.beginPath(); for (const q of [[-8, -66], [10, -62], [2, -90], [-20, -50]]) circ(c, q[0], q[1], 2.6); c.fill(); break;
+      case 'gold_brazier': kP(c, [-15, -8, 15, -8, 15, 0, -15, 0], MAR, { sd: 2 }); kP(c, [-4, -32, 4, -32, 8, -8, -8, -8], GOLD, { sd: 2 }); kB(c, [-18, -44, 18, -44, 12, -30, -12, -30], GOLD, { sd: 3, hi: [-8, -39, 4, 2] }); flame(-43, 1.15, B.fire, '#FFF0A0'); break;
+      case 'eagle_perch': kP(c, [-22, -10, 22, -10, 22, 0, -22, 0], B.stone, { sd: 2 }); kP(c, [-14, -58, 14, -58, 16, -10, -16, -10], B.stone, { sd: 4 }); kP(c, [-19, -65, 19, -65, 19, -57, -19, -57], BNZ, { sd: 1 });
+        for (const d of [-1, 1]) kP(c, [d * 7, -102, d * 20, -108, d * 27, -92, d * 23, -72, d * 14, -66, d * 7, -70], '#C98A3A', { sd: 3 }); kB(c, [-9, -65, -11, -86, 0, -101, 11, -86, 9, -65], '#E0A63A', { sd: 3, hi: [-4, -86, 2, 4] }); kC(c, 0, -106, 8, '#F4E6C0', { sd: 2 }); kP(c, [-3.4, -106, 3.4, -106, 1, -96, -1, -96], GOLD, { sd: 0, ink: 1.8 }); kLine(c, [-6, -111, -2, -108.6], 1.8); kLine(c, [6, -111, 2, -108.6], 1.8); break;
+      case 'cloud_bank': { const P = (q) => { q.moveTo(-56, 0); q.bezierCurveTo(-64, -16, -48, -26, -38, -20); q.bezierCurveTo(-34, -42, -8, -46, -2, -30); q.bezierCurveTo(8, -44, 32, -38, 32, -20); q.bezierCurveTo(46, -26, 62, -14, 56, 0); q.closePath(); }; cel(c, P, B.storm ? '#C4C2DC' : '#FFFFFF', { sd: 7, shadow: B.storm ? '#9A98BC' : '#CFDDF2' }); break; }
+      case 'lightning_mast': kP(c, [-18, -14, 18, -14, 20, 0, -20, 0], B.stone, { sd: 2 }); kP(c, [-4, -146, 4, -146, 5, -14, -5, -14], BNZ, { sd: 2 }); for (const y of [-44, -78, -112]) kE(c, 0, y, 13 - (-y) * 0.04, 4, '#E0A63A', { sd: 1 }); kP(c, [0, -170, 7, -146, -7, -146], '#FFE36B', { sd: 0 });
+        kP(c, [-20, -140, -12, -147, -4, -140, -12, -133], BNZ, { sd: 0 }); kP(c, [20, -140, 12, -147, 4, -140, 12, -133], BNZ, { sd: 0 }); break;
+      default: return false;
+    }
+    CK.ow = ct().ow; return true;
+  }
   function drawProp(c, kind, B) {
     if (kind === 'palisade' || kind === 'spear_banner' || kind === 'camp_brazier' || kind === 'shield_stack') { drawCampProp(c, kind); return; }
     CK.ow = 3.2;
@@ -5066,7 +5552,7 @@ window.G = window.G || {};
         kC(c, 0, -143, 4, B.accent, { sd: 0 }); break;
       case 'deadtree': kT(c, [0, 0, -2, -40, 4, -70, 0, -92], [6, 4.4, 3, 1.6], tr, { sd: 2 });
         kT(c, [-1, -44, -18, -60, -26, -78], [2.6, 2, 1.2], tr, { sd: 0 }); kT(c, [2, -58, 18, -72, 24, -88], [2.4, 1.8, 1.1], tr, { sd: 0 }); break;
-      default: kB(c, [-20, 0, -16, -30, 16, -30, 20, 0], st, { sd: 3 });
+      default: if (drawWorldProp(c, kind, B)) return; CK.ow = 3.2; kB(c, [-20, 0, -16, -30, 16, -30, 20, 0], st, { sd: 3 });
     }
     CK.ow = ct().ow;
   }
@@ -5099,6 +5585,21 @@ window.G = window.G || {};
   }
   const ZSURF = 40000;
   const SCP = { hz: 0, roadEnd: 0, key: '', rh: 0, nearX: 0, nearY: 0, W: 0, res: 1 };   // for _sceneProbe
+  const LATER = {}; for (const id of ['asphodel', 'styx', 'phlegethon', 'broken_gates', 'house_of_hades', 'foam_shore', 'drowned_city', 'coral_deep', 'black_trench', 'sea_throne', 'cloud_stairs', 'muse_meadow', 'eagle_crags', 'storm_terrace', 'thunder_throne']) LATER[id] = 1;
+  // how many units from its foot up a strip of hills is opaque all along; read once per strip
+  function solidRows(e) {
+    if (!e || !e.canvas) return 0;
+    if (e.solid != null) return e.solid;
+    e.solid = 0;
+    try {
+      const w = e.canvas.width, h = e.canvas.height, q = document.createElement('canvas'); q.width = w; q.height = h;
+      const c = q.getContext('2d', { willReadFrequently: true }); c.drawImage(e.canvas, 0, 0);
+      const d = c.getImageData(0, 0, w, h).data; let y = h - 1;
+      for (let skip = 0; y >= 0; y--) { let ok = true; for (let i = (y * w + 1) * 4 + 3, n = ((y + 1) * w - 1) * 4; i < n; i += 4) if (d[i] < 250) { ok = false; break; } if (!ok && (y < h - 3 || ++skip > 2)) break; }
+      e.solid = Math.max(0, (h - 1 - y) / h * e.h - 1); q.width = q.height = 0;
+    } catch (err) { /* drawn whole */ }
+    return e.solid;
+  }
   function camScene(ctx, key, cam, scrollX, t) {
     const B = CB[key] || CB.argos;
     const W = cam.W, H = cam.H, ov = cam.overscan || 16, hz = cam.horizonY;
@@ -5111,12 +5612,12 @@ window.G = window.G || {};
     ctx.fillRect(L, T, R - L, hz - T + 2);
     // sun (or the underworld's pale moon)
     const sr = clamp(Math.min(W, H) * 0.07, 18, 60);
-    const sun = cSun(B, sr, res);
+    const sun = B.sun || B.moon ? cSun(B, sr, res) : NO;
     if (sun.canvas) ctx.drawImage(sun.canvas, W * 0.74 - sr * 1.3, hz * 0.32 - sr * 1.3, sr * 2.6, sr * 2.6);
     // 3 rows of puffy clouds drifting slowly, with a little parallax on camY
     const lat = (cam.camY - 405) * cam.latMul * (cam.kR || 1);
     const rh = Math.max(26, Math.min(Math.max(H * 0.1, Math.min(W, H) * 0.14), hz * 0.45));
-    const cloudLow = hz - 1.05 * rh;   // no cloud hangs lower than the mountain tops
+    const cloudLow = hz - Math.max(1.05, (B.wall || 0) * 1.05 + 0.1, ((LAND[key] || LAND.argos).tall || 1) * 0.9) * rh;   // no cloud hangs lower than the mountain tops
     for (let row = 0; row < 3; row++) {
       const cw = Math.min(clamp(Math.min(W, H * 1.2) * (0.13 + row * 0.04), 60, 190) * (B.feature === 'volcano' ? 1.2 : 1), hz * 0.55);
       const yy = hz * (0.12 + row * 0.24) + T * 0.2;
@@ -5130,13 +5631,21 @@ window.G = window.G || {};
     }
     // the far mountains, then the near hills with their landmarks; sideways with camY only
     const par = -(cam.camY - 405) * cam.latMul * (cam.kR || 1) * 4;
-    for (let i = 0; i < 2; i++) {
-      const e = i ? cNear(key, B, W, rh, res) : cFar(key, B, W, rh, res);
+    if (B.storm) skyBolt(ctx, W, hz, rh, t);
+    // the later worlds do not paint what the hills in front hide (their taller hills are paid for with it); while a biome fades only the far wave behind the near one is cut, so that its hills are 3 layers like everyone's
+    const thrift = ga0 > 0.999 && LATER[key], solidN = thrift ? solidRows(cNear(key, B, W, rh, res)) : 0;
+    for (let j = 0; j < (B.wall ? 3 : 2); j++) {
+      const i = j === (B.wall ? 2 : 1) ? 1 : 0;
+      const e = i ? cNear(key, B, W, rh, res) : j ? cSeawall(key, B, W, rh, res, 1) : cFar(key, B, W, rh, res);
       if (!e.canvas) continue;
-      let off = (par * (i ? 0.06 : 0.03) - e.w * 0.12) % e.w; if (off > 0) off -= e.w;
-      const y = hz - e.h + 2;
+      let off = (par * (i ? 0.06 : 0.03) - e.w * 0.12 + (B.wall && !i ? t * (j ? 5 : -3) : 0)) % e.w; if (off > 0) off -= e.w;
+      const y = hz - e.h + 2 + (B.wall && j === 1 ? Math.sin(t * 0.7) * rh * 0.02 + rh * 0.02 : 0);
       if (i) { SCP.nearX = off; SCP.nearY = y; }
-      for (let x = off; x < R; x += e.w) if (x + e.w > L) ctx.drawImage(e.canvas, x, y, e.w, e.h);
+      let hide = i ? 0 : solidN;
+      if (LATER[key] && B.wall && j === 0) hide = Math.max(hide, solidRows(cSeawall(key, B, W, rh, res, 1)) - rh * 0.04);
+      const sh = hide > 6 ? Math.min(e.canvas.height, Math.ceil((e.h - hide + 3) / e.h * e.canvas.height)) : 0, dh = sh / e.canvas.height * e.h;
+      if (thrift && i && solidN > 6) { ctx.fillStyle = B.ridge[1]; for (let x = off + e.w; x < R; x += e.w) ctx.fillRect(x - 1, hz + 2 - solidN, 2, solidN); }   // behind the joint of two tiles
+      for (let x = off; x < R; x += e.w) if (x + e.w > L) { if (sh > 0) ctx.drawImage(e.canvas, 0, 0, e.canvas.width, sh, x, y, e.w, dh); else if (!hide || hide < e.h) ctx.drawImage(e.canvas, x, y, e.w, e.h); }
     }
     SCP.hz = hz; SCP.key = key; SCP.rh = rh; SCP.W = W; SCP.res = res;
     // the ground starts in farGround (where the hills end) and reaches its own colour 5 % of H lower: this is the haze
@@ -5163,6 +5672,7 @@ window.G = window.G || {};
     }
     if (!farM) ctx.fill();
     ctx.globalAlpha = ga0;
+    if (B.river && WX.bridge < 0.99) drawRiver(ctx, B, cam, scrollX, t, zNear, zS, fg, ga0);
     // bridge: a chasm instead of the ground beside the road
     const br = WX.bridge;
     if (br > 0.01) {
@@ -5174,6 +5684,7 @@ window.G = window.G || {};
       ctx.fill();
       ctx.globalAlpha = ga0;
     }
+    if (B.flowers && br < 0.5) drawFlowers(ctx, B, cam, scrollX, xNear);
     // billboards beside the road, far to near (front view only)
     if (br < 0.99) { ctx.globalAlpha = ga0 * (1 - br); drawProps(ctx, key, B, cam, scrollX, xNear, bx(cam, PP.zFar), res); ctx.globalAlpha = ga0; }
     // the road: kerbs, surface, cross bands, lane dashes
@@ -5253,7 +5764,83 @@ window.G = window.G || {};
       ctx.moveTo(xN - a, sN); ctx.lineTo(xT - a * 0.8, sT); ctx.lineTo(xF - b, sF); ctx.lineTo(xF + b, sF); ctx.lineTo(xT + a * 0.8, sT); ctx.lineTo(xN + a, sN); ctx.closePath();
     }
     ctx.fill();
+    drawMood(ctx, cam, scrollX, t, ry0, ry1, zN, zS, ga0);
     if (br > 0.01) drawRails(ctx, cam, scrollX, xNear, bx(cam, PP.zFar), br);
+  }
+  // WORLDS C.2: what a final boss does to the place (art_chars sets ART._mood while it draws him; core draws the warnings later, on top):
+  // sea = the thin sheet of water over the road, at most 25 % alpha; dark = the light goes for a moment
+  const MOOD_OFF = { sea: 0, dark: 0, at: -1e9 };
+  function drawMood(ctx, cam, scrollX, t, y0, y1, zN, zS, ga) {
+    const M = ART._mood || MOOD_OFF; if (M.sea <= 0 && M.dark <= 0) return;
+    if ((typeof performance !== 'undefined' ? performance.now() : 0) - M.at > 250) { M.sea = M.dark = 0; return; }
+    if (M.dark > 0.01) { ctx.globalAlpha = ga * 0.42 * M.dark; ctx.fillStyle = '#120E2A'; ctx.fillRect(-60, -60, cam.W + 120, cam.H + 120); }
+    if (M.sea > 0.01) {
+      const zf = Math.min(zS, 2400), z0 = lerp(zf * 0.9, zN, M.sea);   // it runs in from the far end
+      ctx.globalAlpha = ga * 0.22; ctx.fillStyle = '#0F6FA8'; ctx.beginPath(); gquad(ctx, cam, y0, y1, z0, zf); ctx.fill();
+      ctx.globalAlpha = ga * 0.25; ctx.fillStyle = '#FFFFFF'; ctx.beginPath();
+      const sc = scrollX + t * 120, a0 = bx(cam, z0), a1 = bx(cam, 1500);
+      for (let k = Math.floor((a0 + sc) / 60); k * 60 - sc < a1; k++) { const x = Math.max(a0, k * 60 - sc), y = y0 + 8 + hash(k * 7) * 130; gquad(ctx, cam, y, y + 34 + hash(k) * 34, bz(cam, x), bz(cam, x + 5)); }
+      ctx.fill();
+    }
+    ctx.globalAlpha = ga;
+  }
+  // WORLDS B.2: a river beside the left verge (black water, or fire): two flat bands and drifting glints, between the props and the kerb
+  function drawRiver(ctx, B, cam, scrollX, t, zN, zS, fg, ga) {
+    const C = B.river, hz = cam.horizonY, H = cam.H;
+    ctx.globalAlpha = ga * (1 - WX.bridge);
+    if (B.water) { drawStyx(ctx, C, cam, scrollX, t, zN, fg); ctx.globalAlpha = ga; return; }
+    ctx.fillStyle = mix(C[0], fg, 0.2); ctx.beginPath(); gquad(ctx, cam, 30, 186, zN, zS); ctx.fill();
+    ctx.fillStyle = C[1]; ctx.beginPath(); gquad(ctx, cam, 44, 172, zN, 9000); ctx.fill();
+    ctx.fillStyle = C[2]; ctx.beginPath();
+    const sc = scrollX + t * 46, x0 = bx(cam, zN), x1 = bx(cam, 2000);
+    for (let k = Math.floor((x0 + sc) / 70); k * 70 - sc < x1; k++) {
+      const a = Math.max(x0, k * 70 - sc), y = 56 + hash(k * 3) * 84, l = 26 + hash(k * 5) * 26, z = bz(cam, a), z2 = bz(cam, a + l);
+      if (bsy(cam, z) - bsy(cam, z2) < 0.6) break;
+      gquad(ctx, cam, y, y + 9 + hash(k) * 16, z, z2);
+    }
+    ctx.fill(); ctx.globalAlpha = ga; void hz; void H;
+  }
+  // the Styx: water, so its banks wander and its ripples lie across the flow (straight edges and dashes along it read as a second road)
+  function drawStyx(ctx, C, cam, scrollX, t, zN, fg) {
+    const x0 = bx(cam, zN), Z = [zN], O = [scrollX + x0];
+    for (let k = Math.ceil((x0 + scrollX + 8) / 64), i = 0; i < 34; k++, i++) { const x = k * 64 - scrollX, z = bz(cam, x); if (z > 2600) break; Z.push(z); O.push(k * 64); }
+    Z.push(9000); O.push(O[O.length - 1]);
+    const N = Z.length, wob = (u, s) => Math.sin(u * 0.0105 + s) * 15 + Math.sin(u * 0.027 + s * 2.3) * 8;
+    for (let q = 0; q < 2; q++) {
+      const d = q ? 15 : 0; ctx.fillStyle = q ? C[1] : mix(C[0], fg, 0.2); ctx.beginPath();
+      for (let i = 0; i < N; i++) { const X = bsx(cam, 22 + d + wob(O[i], 1), Z[i]), Y = bsy(cam, Z[i]); if (i) ctx.lineTo(X, Y); else ctx.moveTo(X, Y); }
+      for (let i = N - 1; i >= 0; i--) ctx.lineTo(bsx(cam, 188 - d + wob(O[i], 4) * 0.6, Z[i]), bsy(cam, Z[i]));
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.fillStyle = C[2]; ctx.globalAlpha *= 0.6; ctx.beginPath();
+    const sc = scrollX + t * 22, x1 = bx(cam, 1500);
+    for (let k = Math.floor((x0 + sc) / 34); k * 34 - sc < x1; k++) {
+      const x = k * 34 + hash(k * 7) * 20 - sc; if (x < x0) continue;
+      const z = bz(cam, x), kk = cam.f / z, w = (16 + hash(k * 5) * 26) * kk, h = Math.max(0.6, 2.2 * kk), X = bsx(cam, 72 + hash(k * 3) * 70, z), Y = bsy(cam, z);
+      ctx.moveTo(X - w, Y); ctx.quadraticCurveTo(X, Y - h * 2.4, X + w, Y); ctx.quadraticCurveTo(X, Y - h * 0.4, X - w, Y);
+    }
+    ctx.fill();
+  }
+  // flowers on the meadows: small heads in one fill, each on the ground where it grows
+  function drawFlowers(ctx, B, cam, scrollX, xNear) {
+    ctx.fillStyle = B.flowers; ctx.beginPath();
+    const x1 = bx(cam, 1500);
+    for (let k = Math.floor((xNear + scrollX) / 46); k * 46 - scrollX < x1; k++) for (let sd = 0; sd < 2; sd++) {
+      const x = k * 46 + hash(k * 7 + sd) * 40 - scrollX; if (x < xNear) continue;
+      const z = bz(cam, x), kk = cam.f / z, sx = bsx(cam, sd ? 534 + hash(k * 3 + sd) * 330 : 276 - hash(k * 5 + sd) * 330, z), r = 2.6 * kk; if (sx < -20 || sx > cam.W + 20) continue;
+      const sy = bsy(cam, z) - 3 * kk; ctx.moveTo(sx + r, sy); ctx.ellipse(sx, sy, r, r * 0.7, 0, 0, TAU);
+    }
+    ctx.fill();
+  }
+  // storm_terrace: one bolt far off in the clouds, at most once in 4.6 s and small; none when flashes are reduced (weather.reduced or the device)
+  let RMQ = null;
+  function calm() { if (WX.reduced) return true; try { if (RMQ == null) RMQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : NO; return !!RMQ.matches; } catch (e) { return false; } }
+  function skyBolt(ctx, W, hz, rh, t) {
+    const n = Math.floor(t / 4.6), u = t - n * 4.6; if (u > 0.3 || calm()) return;
+    const x = W * (0.12 + 0.76 * hash(n * 7 + 3)), y0 = hz * 0.42, y1 = hz - rh * 0.7, ga = ctx.globalAlpha;
+    ctx.globalAlpha = ga * (1 - u / 0.3) * 0.9; drawGlow(ctx, '#FFE36B', x, y0, rh * 0.9, 0.5);
+    ctx.beginPath(); for (let i = 0; i <= 5; i++) { const q = i / 5, xx = x + (hash(n + i * 3) - 0.5) * rh * 0.34 * (i ? 1 : 0), yy = lerp(y0, y1, q); if (i) ctx.lineTo(xx, yy); else ctx.moveTo(xx, yy); }
+    ctx.lineJoin = 'miter'; ctx.strokeStyle = '#FFF6C8'; ctx.lineWidth = Math.max(2, rh * 0.045); ctx.stroke(); ctx.globalAlpha = ga;
   }
   // ---- props (PLAYTEST1 §4.2, §4.3): a pooled list of reused tuples; fade-in alpha smoothstep(zFar, zFar - 600, z),
   // fade-out near x (1 - smoothstep(1.2 H, 1.6 H, h)); the sprite bucket of each prop instance is chosen once from the
@@ -5266,7 +5853,7 @@ window.G = window.G || {};
     for (let i = 0; i < L.length; i++) if (L[i] * 1.25 >= need) return i;
     return L.length - 1;
   }
-  const PP = { list: [], n: 0, probe: [], pn: 0, ring: Object.create(null), changes: 0, fadeZ: 600, zFar: 4800, zOdd: 2500 };
+  const PP = { list: [], n: 0, probe: [], pn: 0, ring: Object.create(null), changes: 0, t: 0, fadeZ: 600, zFar: 4800, zOdd: 2500 };
   function propRing(key) {
     let r = PP.ring[key];
     if (!r) r = PP.ring[key] = { idx: new Float64Array(256).fill(NaN), b: new Int8Array(256) };
@@ -5304,7 +5891,7 @@ window.G = window.G || {};
         p.x = x;
         p.y = side ? 550 + hash(k * 3 + 11) * 100 : -140 + hash(k * 3 + 17) * 100;
         p.kind = B.props[(hash(k * 13 + side * 3 + 5) * B.props.length) | 0];
-        if (cp) { p.kind = CAMP[(((k + side * 3) % CAMP.length) + CAMP.length) % CAMP.length]; p.y = side ? 578 + hash(k * 3 + 11) * 40 : 232 - hash(k * 3 + 17) * 40; }
+        if (cp) { const V = GATE.verge || CAMP; p.kind = V[(((k + side * 3) % V.length) + V.length) % V.length]; p.y = side ? 578 + hash(k * 3 + 11) * 40 : 232 - hash(k * 3 + 17) * 40; }
         p.idx = k * 2 + side;
         n++;
       }
@@ -5351,7 +5938,11 @@ window.G = window.G || {};
       } else li = pickLadder(PBL, need);
       ring.idx[sl] = p.idx; ring.b[sl] = li;
       const e = cPropL(p.kind, key, B, li);
-      if (e.canvas) { ctx.globalAlpha = ga * a; ctx.drawImage(e.canvas, sx - e.ax * k, sy - e.ay * k, e.w * k, e.h * k); }
+      if (e.canvas) {
+        ctx.globalAlpha = ga * a;
+        if (p.kind === 'kelp' && hpx > 14) { ctx.save(); ctx.transform(1, 0, Math.sin(PP.t * 1.6 + p.idx) * 0.1, 1, sx, sy); ctx.drawImage(e.canvas, -e.ax * k, -e.ay * k, e.w * k, e.h * k); ctx.restore(); }   // rooted, it leans with the current
+        else ctx.drawImage(e.canvas, sx - e.ax * k, sy - e.ay * k, e.w * k, e.h * k);
+      }
       if (PP.pn < 192) {
         const q = PP.probe[PP.pn] || (PP.probe[PP.pn] = { key: '', idx: 0, alpha: 0, h: 0, b: 0, sy: 0, gy: 0 });
         q.key = key; q.idx = p.idx; q.alpha = ga * a; q.h = hpx; q.b = PBL[li]; q.sy = sy; q.gy = cam.horizonY + cam.height * cam.f / z;
@@ -5416,8 +6007,9 @@ window.G = window.G || {};
   // here); the doorway is 356 u wide. Above the doors a gap shows Mount Olympus. Four cached layers: vista, left door, right door, front.
   const GT = { half: 330, top: 372, dw: 178, dh: 178, lint: 274, lintH: 48 };
   function gateLayer(name, w, h, ax, ay, res, paint) {
-    return cache('cb:gate:' + name, w, h, paint, { res, ax, ay, rk: 'cb', bk: 'etna' });
+    return cache('cb:gate:' + name, w, h, paint, { res, ax, ay, rk: 'cb', bk: name.indexOf(':') < 0 ? 'etna' : GATE_BIOME[name.split(':')[0]] || '' });
   }
+  const GATE_BIOME = { hades_gate: 'house_of_hades', sea_gate: 'sea_throne', thunder_gate: 'thunder_throne' };
   // Mount Olympus as on the icon: sun and rays, the blue mountain, a green shoulder, the orange-roofed temple. (cx, y) = its foot line
   function olympus(c, cx, y, w, o) {
     o = o || NO;
@@ -5494,12 +6086,111 @@ window.G = window.G || {};
     for (const d of [-1, 1]) { kP(c, [d * 108 - 9, y0 - 3, d * 108 + 9, y0 - 3, d * 108 + 9, -GT.lint + 3, d * 108 - 9, -GT.lint + 3], '#4C4658', { sd: 3 }); kP(c, [d * 62, y0, d * 74, y0 - 34, d * 86, y0], '#4A2C18', { sd: 2 }); kP(c, [d * 128, y0, d * 140, y0 - 34, d * 152, y0], '#4A2C18', { sd: 2 }); }
     boarHelm(c, 0, -GT.lint - 26, 0.9);
   }
+  // WORLDS D.1: the gates of the other three worlds, on the same plan (GT): towers outside the kerbs, two leaves, a gap over the doors
+  function gateTowers(c, col, cap, base, body) {   // body(X, d, m): what stands on each tower; X(u) runs from the doorway (0) to the outer edge (1)
+    const T = GT.top;
+    c.fillStyle = 'rgba(26,16,32,0.36)'; for (const d of [-1, 1]) { c.beginPath(); ell(c, d * 256, 2, 96, 13); c.fill(); }
+    for (const d of [-1, 1]) {
+      const X = (u) => d * (GT.dw + (GT.half - GT.dw) * u);
+      kP(c, [X(-0.02), -T + 40, X(1.02), -T + 40, X(1.05), 0, X(-0.03), 0], col, { sd: d > 0 ? 12 : 9 });
+      body(X, d, X(0.5));
+      kP(c, [X(-0.12), -22, X(1.12), -22, X(1.16), 0, X(-0.14), 0], base, { sd: 4 });
+      kP(c, [X(-0.1), -T + 24, X(1.1), -T + 24, X(1.1), -T + 46, X(-0.1), -T + 46], cap, { sd: 4 });
+    }
+  }
+  function gateLeaf(c, sd, col, dark, band, stud) {
+    const w = GT.dw + 1, h = GT.dh, X = (v) => v * sd; CK.ow = 4;
+    kP(c, [X(0), -h, X(w), -h, X(w), 0, X(0), 0], col, { sd: 6 });
+    for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) kP(c, [X(16 + i * 78), -h + 26 + j * 78, X(84 + i * 78), -h + 26 + j * 78, X(84 + i * 78), -h + 88 + j * 78, X(16 + i * 78), -h + 88 + j * 78], dark, { sd: 0, ink: 2.6 });
+    for (const y of [-h + 12, -h * 0.5, -10]) { kP(c, [X(2), y - 6, X(w - 3), y - 6, X(w - 3), y + 6, X(2), y + 6], band, { sd: 2, ink: 2.6 }); c.fillStyle = stud; c.beginPath(); for (let i = 0; i < 6; i++) circ(c, X(14 + i * (w - 28) / 5), y, 2.6); c.fill(); }
+    return X;
+  }
+  function skull(c, x, y, r, col) { kC(c, x, y, r, col, { sd: r * 0.2, hi: [x - r * 0.4, y - r * 0.45, r * 0.2, r * 0.14] }); kP(c, [x - r * 0.52, y + r * 0.66, x + r * 0.52, y + r * 0.66, x + r * 0.4, y + r * 1.35, x - r * 0.4, y + r * 1.35], col, { sd: 0 }); c.fillStyle = ct().ink; c.beginPath(); ell(c, x - r * 0.4, y + r * 0.1, r * 0.27, r * 0.32); ell(c, x + r * 0.4, y + r * 0.1, r * 0.27, r * 0.32); poly(c, [x, y + r * 0.36, x - r * 0.12, y + r * 0.6, x + r * 0.12, y + r * 0.6]); c.fill(); }
+  const gateGap = (c, f) => { CK.ow = 2.6; c.save(); c.beginPath(); c.rect(-GT.dw - 4, -GT.lint - 4, GT.dw * 2 + 8, GT.lint + 6); c.clip(); f(); c.restore(); };
+  const skyFill = (c, a, b) => { const g = c.createLinearGradient(0, -GT.lint, 0, 0); g.addColorStop(0, a); g.addColorStop(1, b); c.fillStyle = g; c.fillRect(-190, -GT.lint - 4, 380, GT.lint + 8); };
+  const GATES = {
+    hades_gate: {
+      torch: ['#5CF2A0', '#EFFFF0', '#3A3252', 206, -120], verge: ['soul_brazier', 'black_column', 'urn_grave', 'black_column', 'soul_brazier', 'bone_heap'],
+      vista(c) { gateGap(c, () => { skyFill(c, '#1A1238', '#6A3FA8'); kP(c, [-190, 4, -190, -150, -140, -210, -96, -170, -50, -236, 0, -196, 44, -240, 92, -176, 140, -220, 190, -160, 190, 4], '#33246A', { sd: 8 }); for (const x of [-120, 0, 120]) kB(c, [x - 10, -186, x - 7, -206, x, -200, x + 3, -218, x + 9, -186], '#5CF2A0', { sd: 0, ink: 2 }); kP(c, [-120, 6, -14, -188, 14, -188, 120, 6], '#A9A0C4', { sd: 5 }); }); },
+      door(c, sd) { const X = gateLeaf(c, sd, '#B0752E', '#8A5620', '#6A3F1E', '#FFD98A'); for (const y of [-118, -40]) skull(c, X(89), y - 6, 13, '#E0A84A'); kC(c, X(GT.dw - 24), -GT.dh * 0.5 + 24, 12, '#E0A84A', { sd: 2 }); kC(c, X(GT.dw - 24), -GT.dh * 0.5 + 24, 5.4, '#5A3416', { sd: 0 }); },
+      front(c) {
+        CK.ow = 4.4;
+        gateTowers(c, '#463C66', '#5E5286', '#352C52', (X, d, m) => {
+          c.fillStyle = '#3A3158'; for (let i = 0; i < 9; i++) for (let j = 0; j < 3; j++) if (hash(i * 7 + j * 3 + d) > 0.55) { const u = 0.07 + j * 0.31 + (i & 1 ? 0.08 : 0); c.fillRect(Math.min(X(u), X(u + 0.2)), -GT.top + 62 + i * 34, 30, 13); }
+          kP(c, [m - 26, -286, m, -312, m + 26, -286, m + 26, -190, m - 26, -190], '#241C44', { sd: 0 }); skull(c, m, -250, 19, '#E9DFC8');
+          kP(c, [X(-0.1), -GT.top + 24, X(0.12), -GT.top - 34, X(0.3), -GT.top + 24], '#463C66', { sd: 4 }); kP(c, [X(0.36), -GT.top + 24, X(0.56), -GT.top - 14, X(0.72), -GT.top + 24], '#463C66', { sd: 4 }); kP(c, [X(0.78), -GT.top + 24, X(0.96), -GT.top - 34, X(1.1), -GT.top + 24], '#463C66', { sd: 4 });
+        });
+        const y0 = -GT.lint - GT.lintH;
+        kP(c, [-GT.dw - 22, y0, GT.dw + 22, y0, GT.dw + 22, -GT.lint, -GT.dw - 22, -GT.lint], '#5E5286', { sd: 9 });
+        for (const d of [-1, 1]) { kP(c, [d * GT.dw, -GT.lint + 40, d * GT.dw, -GT.lint, d * (GT.dw - 40), -GT.lint], '#463C66', { sd: 3 }); for (const x of [70, 108, 146]) kP(c, [d * x - 9, y0 + 14, d * x + 9, y0 + 14, d * x, y0 + 36], '#C9A24A', { sd: 1, ink: 2.6 }); }
+        kP(c, [-44, y0 - 26, 44, y0 - 26, 30, -GT.lint + 14, -30, -GT.lint + 14], '#463C66', { sd: 6 }); skull(c, 0, -GT.lint - 36, 25, '#E9DFC8');
+        c.fillStyle = '#5CF2A0'; c.beginPath(); for (const d of [-1, 1]) circ(c, d * 10, -GT.lint - 33, 3.6); c.fill();
+      },
+    },
+    sea_gate: {
+      torch: null, verge: ['shell_lamp', 'coral', 'anchor', 'shell_lamp', 'coral'],
+      vista(c) { gateGap(c, () => { skyFill(c, '#0E4C8A', '#58C8D8'); for (let i = 0; i < 3; i++) kB(c, [-230, 20, -210, -190 + i * 40, -120, -206 + i * 40, -40, -184 + i * 40, 40, -208 + i * 40, 130, -186 + i * 40, 220, -200 + i * 40, 230, 20], ['#1C78BE', '#1660A0', '#104A82'][i], { sd: 0, ink: 2 }); kP(c, [-120, 6, -16, -140, 16, -140, 120, 6], '#E8DCC0', { sd: 5 }); }); },
+      door(c, sd) {
+        const w = GT.dw + 1, h = GT.dh, X = (v) => v * sd; CK.ow = 4;
+        kP(c, [X(0), -h, X(w), -h, X(w), 0, X(0), 0], '#A8683A', { sd: 6 });
+        for (let i = 0; i < 6; i++) { const y = -h + i * h / 6; if (i & 1) { c.fillStyle = '#935628'; c.fillRect(Math.min(X(3), X(w - 3)), y, w - 6, h / 6); } kLine(c, [X(3), y, X(w - 3), y], 2.4); }   // ship's planks, clinker laid
+        for (const x of [34, 138]) kP(c, [X(x - 8), -h + 3, X(x + 8), -h + 3, X(x + 8), -3, X(x - 8), -3], '#7A4426', { sd: 2, ink: 3 });
+        kC(c, X(88), -h * 0.55, 25, '#7FD8C8', { sd: 4 }); kC(c, X(88), -h * 0.55, 15, '#1F5F7A', { sd: 0, ink: 3 }); c.fillStyle = 'rgba(255,255,255,0.7)'; c.beginPath(); ell(c, X(88) - 5, -h * 0.55 - 6, 5, 3); c.fill();
+      },
+      front(c) {
+        CK.ow = 4.4; const MA = '#EDE6DE';
+        gateTowers(c, MA, '#FFC83D', '#C9C2CE', (X, d, m) => {   // water falls down an open channel in each tower
+          kP(c, [m - 30, -300, m + 30, -300, m + 30, -20, m - 30, -20], '#1F5F9A', { sd: 0 }); c.fillStyle = '#58C8E8'; c.fillRect(m - 22, -297, 14, 275); c.fillRect(m + 4, -297, 9, 275); c.fillStyle = '#E8FFFB'; c.fillRect(m - 5, -297, 5, 275);
+          for (const q of [-24, -8, 9, 25]) kC(c, m + q, -26, 11, '#FFFFFF', { sd: 0, ink: 2.6 });
+          kC(c, m, -GT.top + 12, 22, '#FFB4A0', { sd: 4 }); kC(c, m, -GT.top + 10, 9, '#FFF6E4', { sd: 2 });
+        });
+        // a marble sea-horse against each inner corner, looking in
+        for (const d of [-1, 1]) {
+          const x = d * 172, y = -GT.lint + 70;
+          kT(c, [x, y - 34, x + d * 9, y, x - d * 2, y + 36, x - d * 20, y + 44, x - d * 20, y + 28], [15, 17, 11, 7, 4], '#FFF8F0', { sd: 5 }); for (let i = 0; i < 4; i++) kP(c, [x + d * 12, y - 30 + i * 14, x + d * 28, y - 32 + i * 14, x + d * 15, y - 19 + i * 14], '#FF9E7A', { sd: 0, ink: 2.6 });
+          kB(c, [x + d * 14, y - 50, x + d * 4, y - 68, x - d * 14, y - 60, x - d * 38, y - 46, x - d * 36, y - 36, x - d * 12, y - 36], '#FFF8F0', { sd: 4 }); c.fillStyle = ct().ink; c.beginPath(); circ(c, x - d * 9, y - 52, 3.6); c.fill();
+        }
+        // the shell arch: a scallop over the lintel
+        const y0 = -GT.lint - 30; c.save(); c.translate(0, y0);
+        cel(c, (q) => { q.moveTo(-GT.dw - 18, 0); for (let i = 0; i < 9; i++) { const a = Math.PI * (1 - (i + 1) / 9), am = Math.PI * (1 - (i + 0.5) / 9); q.quadraticCurveTo(Math.cos(am) * 226, -Math.sin(am) * 102, Math.cos(a) * 196, -Math.sin(a) * 78); } q.closePath(); }, '#FF9E7A', { sd: 8 });
+        for (let i = 1; i < 9; i++) { const a = Math.PI * (1 - i / 9); kLine(c, [Math.cos(a) * 24, -4, Math.cos(a) * 178, -Math.sin(a) * 70], 3); } c.restore();
+        kP(c, [-GT.dw - 22, y0 - 4, GT.dw + 22, y0 - 4, GT.dw + 22, -GT.lint, -GT.dw - 22, -GT.lint], '#FFF8F0', { sd: 7 }); for (let i = -4; i <= 4; i++) kC(c, i * 40, -GT.lint - 16, 7, '#FFC83D', { sd: 1.4, ink: 2.6 });
+        kC(c, 0, y0 - 18, 21, '#FFFDF4', { sd: 5, hi: [-7, y0 - 25, 5, 3.4] });
+      },
+    },
+    thunder_gate: {
+      torch: ['#FF9A3A', '#FFF0A0', '#C98A3A', 206, -96], verge: ['gold_brazier', 'marble_column', 'eagle_perch', 'marble_column', 'gold_brazier'],
+      vista(c) { gateGap(c, () => { skyFill(c, '#3A3A80', '#FFD98A'); c.fillStyle = 'rgba(255,246,200,0.6)'; for (let i = 0; i < 10; i++) { const a = i * TAU / 10; c.beginPath(); poly(c, [0, -196, Math.cos(a) * 340, -196 + Math.sin(a) * 340, Math.cos(a + 0.26) * 340, -196 + Math.sin(a + 0.26) * 340]); c.fill(); } kC(c, 0, -204, 30, '#FFE27A', { sd: 0 }); for (const d of [-1, 1]) kB(c, [d * 40, -150, d * 70, -196, d * 110, -184, d * 150, -214, d * 230, -170, d * 220, 10, d * 50, 0], '#FFFFFF', { sd: 6 }); for (let i = 0; i < 5; i++) kP(c, [-50 - i * 16, -170 + i * 22, 50 + i * 16, -170 + i * 22, 58 + i * 16, -148 + i * 22, -58 - i * 16, -148 + i * 22], '#F0E4C4', { sd: 3 }); }); },
+      door(c, sd) { const X = gateLeaf(c, sd, '#FFC83D', '#E8A420', '#C98A3A', '#FFF6C8'); const x = GT.dw - 28, y = -GT.dh * 0.5; kP(c, [X(x + 5), y - 48, X(x - 17), y + 6, X(x - 2), y + 3, X(x - 9), y + 46, X(x + 17), y - 11, X(x + 2), y - 7], '#FFFFFF', { sd: 0 }); },
+      front(c) {
+        CK.ow = 4.4; const MA = '#FBF2E6';
+        c.fillStyle = 'rgba(26,16,32,0.36)'; for (const d of [-1, 1]) { c.beginPath(); ell(c, d * 256, 2, 96, 13); c.fill(); }
+        const T0 = -GT.lint - GT.lintH;
+        for (const d of [-1, 1]) {
+          kP(c, [d * GT.dw, T0 + 4, d * GT.half, T0 + 4, d * GT.half, 0, d * GT.dw, 0], '#6A5A9A', { sd: 0 });
+          for (const x of [204, 298]) {   // two fluted columns a side
+            kP(c, [d * (x - 24), -276, d * (x + 24), -276, d * (x + 27), -24, d * (x - 27), -24], MA, { sd: 8, shadow: '#D8C8D8' }); for (const q of [-10, 0, 10]) kLine(c, [d * x + q, -270, d * x + q, -30], 2.4);
+            kP(c, [d * (x - 30), T0 + 26, d * (x + 30), T0 + 26, d * (x + 25), -274, d * (x - 25), -274], '#FFC83D', { sd: 4 });
+          }
+          kP(c, [d * (GT.dw - 8), -26, d * (GT.half + 6), -26, d * (GT.half + 14), 0, d * (GT.dw - 10), 0], '#E0D4E0', { sd: 4 });
+        }
+        kP(c, [-GT.half - 6, T0, GT.half + 6, T0, GT.half + 6, T0 + 28, -GT.half - 6, T0 + 28], MA, { sd: 6, shadow: '#D8C8D8' }); kP(c, [-GT.dw - 4, T0 + 26, GT.dw + 4, T0 + 26, GT.dw + 4, -GT.lint, -GT.dw - 4, -GT.lint], '#FFC83D', { sd: 5 });
+        for (let i = -4; i <= 4; i++) kP(c, [i * 38 + 4, T0 + 28, i * 38 - 6, T0 + 38, i * 38 - 1, T0 + 38, i * 38 - 4, T0 + 46, i * 38 + 6, T0 + 35, i * 38 + 1, T0 + 35], '#FFFFFF', { sd: 0, ink: 1.8 });
+        // the pediment and the gold eagle in it
+        kP(c, [-GT.half - 18, T0, 0, T0 - 98, GT.half + 18, T0], MA, { sd: 0 }); kP(c, [-GT.half + 58, T0 - 9, 0, T0 - 82, GT.half - 58, T0 - 9], '#4A3A78', { sd: 0 });
+        for (const d of [-1, 1]) kP(c, [d * 10, T0 - 50, d * 40, T0 - 46, d * 104, T0 - 26, d * 92, T0 - 14, d * 60, T0 - 16, d * 14, T0 - 18], '#FFC83D', { sd: 5 });
+        kB(c, [-14, T0 - 10, -15, T0 - 34, 0, T0 - 52, 15, T0 - 34, 14, T0 - 10], '#FFC83D', { sd: 4 }); kC(c, 0, T0 - 57, 11, '#FFF3C0', { sd: 2 }); kP(c, [-4, T0 - 56, 4, T0 - 56, 0, T0 - 43], '#C98A3A', { sd: 0, ink: 2.4 });
+      },
+    },
+  };
+  const WARC = { vista: paintGateVista, door: paintGateDoor, front: paintGateFront, torch: ['#FF6A1E', '#FFE07A', '#4C4658', 206, -120] };
   const GATE = { t: -1e9, x: 0, k0: null };
   function drawFinalGate(ctx, id, o) {
     o = o || NO;
     camConsts();
     // the camp's verge props replace the biome's from here on (see drawProps)
-    GATE.t = now(); GATE.dist = +o.dist || 0;
+    const D = Object.prototype.hasOwnProperty.call(GATES, id) ? GATES[id] : WARC, N = D === WARC ? '' : id + ':';   // unknown id = the war camp
+    GATE.t = now(); GATE.dist = +o.dist || 0; GATE.verge = D.verge || CAMP;
     const sx = +o.sx || 0, sy = +o.sy || 0, k = +o.k > 0 ? +o.k : 1, t = +o.t || 0;
     const res = clamp(resBucket(pxScale(ctx) * k, 2), 0.5, 2), open = clamp(+o.open01 || 0, 0, 1), por = clamp(+o.portal01 || 0, 0, 1), fl = clamp(+o.flicker01 || 0, 0, 1), ga = ctx.globalAlpha;
     ctx.save(); ctx.translate(sx, sy); ctx.scale(k, k);
@@ -5507,7 +6198,7 @@ window.G = window.G || {};
     const far = GATE.dist > 1500 ? smooth01((2500 - GATE.dist) / 800) : 1; if (far <= 0.01) { ctx.restore(); return; }
     ctx.globalAlpha = ga * far;
     const put = (e) => { if (e && e.canvas) ctx.drawImage(e.canvas, -e.ax, -e.ay, e.w, e.h); };
-    put(gateLayer('vista', 372, 292, 186, 284, res, paintGateVista));
+    put(gateLayer(N + 'vista', 372, 292, 186, 284, res, D.vista));
     if (por > 0) {
       // the light behind the opening doors: dark sky first, so the spiral burns
       ctx.fillStyle = rgba('#1C1240', 0.75 * por * (1 - fl * 0.6)); ctx.fillRect(-GT.dw, -GT.lint, GT.dw * 2, GT.lint);
@@ -5517,7 +6208,7 @@ window.G = window.G || {};
     // the leaves turn on their hinges away from the camera: narrower, and their free edge rises a little
     const cs = Math.max(0.13, Math.cos(open * 1.44)), rise = Math.sin(open * 1.44) * 0.1;
     for (const d of [-1, 1]) {
-      const e = gateLayer(d < 0 ? 'doorL' : 'doorR', 200, 214, d < 0 ? 8 : 192, 205, res, (c) => paintGateDoor(c, -d));
+      const e = gateLayer(N + (d < 0 ? 'doorL' : 'doorR'), 200, 214, d < 0 ? 8 : 192, 205, res, (c) => D.door(c, -d));
       ctx.save(); ctx.beginPath(); ctx.rect(-GT.dw, -GT.lint, GT.dw * 2, GT.lint + 10); ctx.clip();
       ctx.transform(cs, d * rise, 0, 1, d * GT.dw, 0); put(e);
       if (open > 0.02) { ctx.fillStyle = rgba('#1A1020', 0.4 * open); ctx.fillRect(d < 0 ? 0 : -GT.dw, -GT.dh, GT.dw, GT.dh); }
@@ -5525,13 +6216,13 @@ window.G = window.G || {};
     }
     // the light falls out onto the road
     if (por > 0 && fl < 1) { const a = por * (1 - fl), g = ctx.createLinearGradient(0, 0, 0, 64), c1 = (o.portal && o.portal.color) || TEAL; g.addColorStop(0, rgba(c1, 0.55 * a)); g.addColorStop(1, rgba(c1, 0)); ctx.fillStyle = g; ctx.beginPath(); poly(ctx, [-150, 0, 150, 0, 205, 64, -205, 64]); ctx.fill(); }
-    put(gateLayer('front', 720, 440, 360, 426, res, paintGateFront));
+    put(gateLayer(N + 'front', 720, 440, 360, 426, res, D.front));
     // two torches on the towers' inner corners
-    for (const d of [-1, 1]) {
-      const x = d * 206, y = -120, f = Math.sin(t * 11 + d) * 3;
+    if (D.torch) for (const d of [-1, 1]) {
+      const x = d * D.torch[3], y = D.torch[4], f = Math.sin(t * 11 + d) * 3;
       ctx.lineJoin = 'round'; ctx.strokeStyle = ct().ink; ctx.lineWidth = 4;
-      ctx.fillStyle = '#4C4658'; ctx.beginPath(); poly(ctx, [x - 9, y, x + 9, y, x + 4, y + 26, x - 4, y + 26]); ctx.stroke(); ctx.fill();
-      for (const q of [[1, '#FF6A1E', 1], [0.55, '#FFE07A', 0]]) { ctx.beginPath(); ctx.moveTo(x - 10 * q[0], y); ctx.quadraticCurveTo(x - 13 * q[0], y - 15 * q[0], x + f * 0.8, y - (32 + f) * q[0]); ctx.quadraticCurveTo(x + 14 * q[0], y - 14 * q[0], x + 10 * q[0], y); ctx.closePath(); if (q[2]) ctx.stroke(); ctx.fillStyle = q[1]; ctx.fill(); }
+      ctx.fillStyle = D.torch[2]; ctx.beginPath(); poly(ctx, [x - 9, y, x + 9, y, x + 4, y + 26, x - 4, y + 26]); ctx.stroke(); ctx.fill();
+      for (const q of [[1, D.torch[0], 1], [0.55, D.torch[1], 0]]) { ctx.beginPath(); ctx.moveTo(x - 10 * q[0], y); ctx.quadraticCurveTo(x - 13 * q[0], y - 15 * q[0], x + f * 0.8, y - (32 + f) * q[0]); ctx.quadraticCurveTo(x + 14 * q[0], y - 14 * q[0], x + 10 * q[0], y); ctx.closePath(); if (q[2]) ctx.stroke(); ctx.fillStyle = q[1]; ctx.fill(); }
     }
     ctx.restore();
   }
@@ -5562,7 +6253,7 @@ window.G = window.G || {};
     }
   }
   // C2: a closed gate with the next world's light behind it, for the results screen. (0, 0) to (w, h)
-  function drawTeaser(ctx, worldId, w, h, t) {
+  function drawTeaser(ctx, worldId, w, h, t, o) {
     t = +t || 0;
     const W = (G.DATA && G.DATA.WORLDS) || NO, L = Array.isArray(W) ? W : Object.keys(W).map((q) => Object.assign({ id: q }, W[q])), D = L.find((q) => q && q.id === worldId) || NO, P = D.portal || NO;
     const id = String(worldId || ''), c1 = P.color || TEAL, c2 = P.color2 || '#7B3FF2';
@@ -5579,14 +6270,19 @@ window.G = window.G || {};
     // the shut arch: two pillars, a lintel, a chain and a lock
     for (const d of [-1, 1]) { kP(ctx, [d * 84, -196, d * 122, -196, d * 126, 2, d * 80, 2], '#9A90B4', { sd: 6 }); kP(ctx, [d * 76, -210, d * 130, -210, d * 130, -194, d * 76, -194], '#B8AED0', { sd: 3 }); }
     kP(ctx, [-140, -244, 140, -244, 130, -209, -130, -209], '#B8AED0', { sd: 6 });
+    if (!(o && o.open)) {
     for (const q of [[-86, -170, 86, -62], [86, -170, -86, -62]]) for (let i = 0; i <= 9; i++) { const x = lerp(q[0], q[2], i / 9), y = lerp(q[1], q[3], i / 9) + Math.sin(i / 9 * Math.PI) * 9; ctx.beginPath(); ctx.ellipse(x, y, 10, 6, Math.atan2(q[3] - q[1], q[2] - q[0]) * (i & 1 ? 1 : 0.7), 0, TAU); ctx.strokeStyle = ct().ink; ctx.lineWidth = 8; ctx.stroke(); ctx.strokeStyle = '#C9862B'; ctx.lineWidth = 3.6; ctx.stroke(); }
     ctx.beginPath(); ctx.arc(0, -124, 17, Math.PI, TAU); ctx.strokeStyle = ct().ink; ctx.lineWidth = 13; ctx.stroke(); ctx.strokeStyle = '#D8DCE8'; ctx.lineWidth = 6.4; ctx.stroke();
     kB(ctx, [-26, -124, 26, -124, 28, -84, 0, -78, -28, -84], '#FFC83D', { sd: 6, hi: [-13, -114, 5, 3] }); kC(ctx, 0, -106, 5.4, ct().ink, { sd: 0, ink: 0 }); kP(ctx, [-2.6, -104, 2.6, -104, 4, -91, -4, -91], ct().ink, { sd: 0, ink: 0 });
+    }
+    if (/olymp/.test(id)) kP(ctx, [5, -243, -14, -222, -2, -223, -8, -208, 14, -231, 2, -230], '#FFC83D', { sd: 0, ink: 3 }); else if (/ocean|sea/.test(id)) kC(ctx, 0, -227, 12, '#7FD8C8', { sd: 3 }); else skull(ctx, 0, -232, 14, '#E9DFC8');
     CK.ow = ow; ctx.restore();
   }
   // C7: the story pictures: drawStory(ctx, key, w, h, t) for 'gates_burst', 'stolen_shears', 'heroes_in_thrall', 'alkaios_runs'; false = unknown key
   const STORYK = { gates_burst: 1, stolen_shears: 2, heroes_in_thrall: 3, alkaios_runs: 4 };
-  function drawStory(ctx, key, w, h, t) {
+  // o.runnerId: who won, for the ending's panels
+  function drawStory(ctx, key, w, h, t, o) {
+    if (WSTORY[key]) { drawWorldStory(ctx, WSTORY[key], w, h, +t || 0.35, o || NO); return true; }
     const n = STORYK[key]; if (!n) return false;
     t = +t || 0.35;
     const k = Math.max(w / 480, h / 300), W = w / k, H = h / k, cx = W / 2, hz = H * 0.5, ow = CK.ow, A = G.ART;
@@ -5619,10 +6315,91 @@ window.G = window.G || {};
     return true;
   }
 
+  // WORLDS D.7: six more pictures and the ending, on one stage: sky, a landmark on the horizon, ground, the road, then the people.
+  // o.steps: the ground is a marble stair, and everybody stands on a tread
+  const WSTORY = { world_underworld: 1, world_ocean: 2, world_olympus: 3, thunder_falls: 4, heroes_rest: 5, road_run: 6 };
+  function drawWorldStory(ctx, n, w, h, t, o) {
+    const k = Math.max(Math.min(w / 480, h / 300), Math.min(w / 260, h / 260)), W = w / k, H = h / k, cx = W * (n === 7 && o.cx || 0.5), hero = o.runnerId || 'alkaios', hz = n === 5 || n === 7 ? H * 0.46 : H * 0.5, ow = CK.ow, A = G.ART;
+    const SKY = [null, ['#1E1748', '#8A6AC0'], ['#1C86C8', '#C8F4FF'], ['#58B8F4', '#FFF1D0'], ['#3A3A72', '#FFC97A'], ['#58B8F4', '#FFF1D0'], ['#FF9A5A', '#FFF1B8'], ['#FFB84A', '#FFF6D0']][n];
+    const GR = [null, ['#4A4070', '#3E3560'], ['#DCC48E', '#CDB47C'], ['#8CCB74', '#7CBA66'], ['#A89CC0', '#988CB4'], ['#8CCB74', '#7CBA66'], ['#8CCB74', '#7CBA66'], ['#FBF2E6', '#E9DCCB']][n];
+    const RD = [null, ['#B8B2C8', '#F2EBC0'], ['#EBD3A0', '#FFFFFF'], ['#EFE6D2', '#FFC83D'], ['#F0E4C4', '#FFFFFF'], ['#EFE6D2', '#FFC83D'], ['#F0E0B8', '#FFFFFF'], null][n];
+    ctx.save(); ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip(); ctx.scale(k, k); ctx.lineJoin = 'round'; ctx.lineCap = 'round'; CK.ow = 3;
+    const g = ctx.createLinearGradient(0, 0, 0, hz + 30); g.addColorStop(0, SKY[0]); g.addColorStop(1, SKY[1]); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    const rays = (x, y, col) => { ctx.fillStyle = col; for (let i = 0; i < 14; i++) { const a = i * TAU / 14 + t * 0.05; ctx.beginPath(); poly(ctx, [x, y, x + Math.cos(a) * 700, y + Math.sin(a) * 700, x + Math.cos(a + 0.2) * 700, y + Math.sin(a + 0.2) * 700]); ctx.fill(); } };
+    const cloud = (x, y, s, col, sh) => { ctx.save(); ctx.translate(x, y); ctx.scale(s, s); CK.ow = 3 / s; cel(ctx, (q) => { q.moveTo(-56, 0); q.bezierCurveTo(-64, -16, -48, -26, -38, -20); q.bezierCurveTo(-34, -42, -8, -46, -2, -30); q.bezierCurveTo(8, -44, 32, -38, 32, -20); q.bezierCurveTo(46, -26, 62, -14, 56, 0); q.closePath(); }, col || '#FFFFFF', { sd: 6, shadow: sh || '#CFDDF2' }); CK.ow = 3; ctx.restore(); };
+    const prop = (kind, b, x, y, s) => { ctx.save(); ctx.fillStyle = 'rgba(26,16,32,0.26)'; ctx.beginPath(); ell(ctx, x, y, (PROP[kind] || [40])[0] * 0.55 * s, 5 * s); ctx.fill(); ctx.translate(x, y); ctx.scale(s, s); drawProp(ctx, kind, CB[b]); CK.ow = 3; ctx.restore(); };
+    const run = (id, x, y, s, ph, e) => { if (!A.drawRunner) return; ctx.save(); ctx.fillStyle = 'rgba(26,16,32,0.28)'; ctx.beginPath(); ell(ctx, x, y, 17 * s, 4.4 * s); ctx.fill(); ctx.translate(x, y); ctx.scale(s, s); A.drawRunner(ctx, id, 0, 0, Object.assign({ view: 'back', anim: 'run', onFoot: true, t, runPhase: (ph + t * 1.6) % 1, speed: 220, facing: 1, depth: 1, alt: 0, alpha: 1, lean: 0 }, e || {})); ctx.restore(); };
+    const foe = (id, x, y, s, v) => { ctx.save(); ctx.fillStyle = 'rgba(26,16,32,0.28)'; ctx.beginPath(); ell(ctx, x, y, 13 * s, 3.6 * s); ctx.fill(); ctx.translate(x, y); ctx.scale(s, s); drawEnemyViewed(ctx, id, 0, 0, { view: v || 'front', t, uid: x | 0, px: s }); CK.ow = 3; ctx.restore(); };
+    if (n === 3 || n === 5) { rays(cx, hz - 70, 'rgba(255,246,200,0.35)'); }
+    if (n === 6 || n === 7) { rays(cx, n === 7 ? H * 0.34 : hz - 6, 'rgba(255,255,255,0.4)'); kC(ctx, cx, n === 7 ? H * 0.3 : hz - 8, n === 7 ? 74 : 52, '#FFE27A', { sd: 0, ink: 3 }); }
+    if (n === 1) { for (let i = 0; i < 11; i++) { const x = W * (i + 0.5) / 11, d = 26 + 40 * hash(i + 3); kP(ctx, [x - 24, -8, x + 24, -8, x + 4, d], '#33246A', { sd: 4 }); } kP(ctx, [-6, hz + 6, -6, hz - 60, W * 0.16, hz - 88, W * 0.3, hz - 44, W * 0.42, hz - 62, W * 0.58, hz - 58, W * 0.74, hz - 40, W * 0.86, hz - 92, W + 6, hz - 56, W + 6, hz + 6], '#5A4A94', { sd: 8 }); }
+    if (n === 3) { olympus(ctx, cx, hz + 6, 128, { sky: false }); cloud(cx - 118, hz + 8, 1.1); cloud(cx + 120, hz + 10, 1.2); }
+    if (n === 4) { for (const d of [-1, 1]) { cloud(cx + d * W * 0.4, hz + 8, 1.4, '#C8BEDC', '#A398C4'); cloud(cx + d * W * 0.27, 50, 1.1, '#6A66A0', '#55518C'); } landmark(ctx, 'greattemple', cx, hz + 8, 230, CB.thunder_throne, '#A89CC0', 3); }
+    if (n === 5) { landmark(ctx, 'temple', cx, hz + 8, 170, CB.cloud_stairs, '#8CCB74', 3); for (const d of [-1, 1]) cloud(cx + d * W * 0.42, hz + 10, 1.3); }
+    if (n === 6) for (const d of [-1, 1]) { kB(ctx, [cx + d * 30, hz + 10, cx + d * 80, hz - 26, cx + d * 170, hz - 34, cx + d * 270, hz - 60, cx + d * 330, hz + 14], '#7CBA66', { sd: 6 }); }
+    if (n !== 7) {
+      ctx.fillStyle = GR[0]; ctx.fillRect(0, hz, W, H - hz); ctx.fillStyle = ct().ink; ctx.fillRect(0, hz - 1.5, W, 3);
+      ctx.fillStyle = GR[1]; for (let i = 0; i < 5; i++) ctx.fillRect(0, hz + 8 + i * i * 9, W, 4 + i * 5);
+      const wide = 230, hh = H + 12 - hz; kP(ctx, [cx - wide, H + 12, cx - 13, hz, cx + 13, hz, cx + wide, H + 12], RD[0], { sd: 0 });
+      ctx.fillStyle = RD[1]; for (let i = 0; i < 4; i++) { const u0 = [0.1, 0.24, 0.46, 0.76][i], u1 = u0 + [0.06, 0.1, 0.15, 0.2][i]; for (const d of [-0.34, 0.34]) { ctx.beginPath(); poly(ctx, [cx + d * wide * u0 - 5 * u0, hz + hh * u0, cx + d * wide * u0 + 5 * u0, hz + hh * u0, cx + d * wide * u1 + 5 * u1, hz + hh * u1, cx + d * wide * u1 - 5 * u1, hz + hh * u1]); ctx.fill(); } }
+    }
+    if (n === 1) {   // the dead keep their own road
+      drawFinalGate(ctx, 'hades_gate', { sx: cx, sy: hz + 18, k: 0.36, dist: 300, t, open01: 0.75, portal01: 0.9, portal: { color: '#5CF2A0', color2: '#7B3FF2' } });
+      for (const q of [[-0.42, 34, 0.62], [0.42, 38, 0.66], [-0.46, 84, 0.95], [0.47, 90, 1]]) prop('poplar', 'asphodel', cx + q[0] * W, hz + q[1], q[2]);
+      foe('shade_hoplite', cx - 92, hz + 62, 1.15, 'front'); foe('shade_hoplite', cx + 96, hz + 66, 1.15, 'front'); prop('soul_brazier', 'asphodel', cx - 150, hz + 98, 1); run('alkaios', cx, H - 22, 1.35, 0.2);
+    } else if (n === 2) {   // the split sea: a wall of water on each side, the dry road between
+      drawFinalGate(ctx, 'sea_gate', { sx: cx, sy: hz + 14, k: 0.24, dist: 300, t });
+      for (const d of [-1, 1]) {
+        const X = (v) => cx + d * v, w2 = W / 2 + 14, FO = [];
+        kP(ctx, [X(52), hz + 5, X(66), hz - 40, X(96), hz - 62, X(140), hz - 88, X(w2), hz - 132, X(w2), H + 14, X(w2 - 4), H * 0.86], '#1C78BE', { sd: 0 });
+        ctx.save(); ctx.beginPath(); poly(ctx, [X(52), hz + 5, X(66), hz - 40, X(96), hz - 62, X(140), hz - 88, X(w2), hz - 132, X(w2), H * 0.86]); ctx.clip();
+        ctx.fillStyle = '#1660A0'; ctx.beginPath(); poly(ctx, [X(50), hz + 5, X(100), hz - 24, X(w2), hz - 56, X(w2), H]); ctx.fill(); ctx.fillStyle = 'rgba(200,244,255,0.22)'; for (let i = 0; i < 3; i++) { ctx.beginPath(); poly(ctx, [X(90 + i * 52), hz - 130, X(108 + i * 56), hz - 130, X(96 + i * 50), H, X(76 + i * 46), H]); ctx.fill(); }
+        ctx.fillStyle = '#0E3E70'; for (const q of [[126, -22, 11], [172, -58, 15], [196, 4, 13]]) { const fx = X(q[0]), fy = hz + q[1]; ctx.beginPath(); ell(ctx, fx, fy, q[2], q[2] * 0.45); poly(ctx, [fx + d * q[2] * 0.7, fy, fx + d * q[2] * 1.6, fy - q[2] * 0.5, fx + d * q[2] * 1.6, fy + q[2] * 0.5]); ctx.fill(); } ctx.restore();
+        for (const q of [[66, -40, 9], [82, -52, 11], [102, -66, 13], [126, -80, 15], [154, -94, 17], [186, -108, 20], [222, -124, 23], [w2, -134, 26]]) FO.push(X(q[0]), hz + q[1], q[2], X(q[0] + q[2] * 0.7), hz + q[1] + 2, q[2] * 0.8);
+        for (let ps = 0; ps < 2; ps++) { ctx.fillStyle = ps ? '#FFFFFF' : ct().ink; ctx.beginPath(); for (let i = 0; i < FO.length; i += 3) circ(ctx, FO[i], FO[i + 1], FO[i + 2] * 0.8 + (ps ? 0 : 2.6)); ctx.fill(); }
+      }
+      foe('crab_guard', cx + 70, hz + 60, 1); prop('coral', 'coral_deep', cx - 168, H - 32, 1); run('alkaios', cx - 10, H - 22, 1.35, 0.2);
+    } else if (n === 3) {
+      for (const d of [-1, 1]) { prop('marble_column', 'cloud_stairs', cx + d * 74, hz + 36, 0.6); prop('marble_column', 'cloud_stairs', cx + d * 158, hz + 92, 1.05); } prop('laurel_tree', 'cloud_stairs', cx - 212, hz + 78, 1); prop('laurel_tree', 'cloud_stairs', cx + 216, hz + 70, 1);
+      run('alkaios', cx, H - 22, 1.35, 0.2);
+    } else if (n === 4) {   // Zeus is down, looking up at the runner who beat him
+      if (A.drawBoss) { ctx.save(); ctx.translate(cx + 44, hz + 78); ctx.scale(0.92, 0.92); A.drawBoss(ctx, 'zeus', 0, 0, { view: 'front', t, scale: 1, hp: 0, phase: 0, facing: -1, vx: 0, depth: 1, alt: 0, alpha: 1, uid: 'story', final: true, duelPose: 'broken', broken01: 1, mountGone: 1 }); ctx.restore(); CK.ow = 3; }
+      run(hero, cx - 82, H - 14, 1.75, 0.2, { anim: 'idle', speed: 0, t: 0 });
+    } else if (n === 5) {   // everybody on the marble, nobody in front
+      const L = ['pandora', 'orpheus', 'circe', 'atalanta', 'alkaios', 'penthesilea', 'deianira', 'medea'];
+      if (hero !== 'alkaios') { const at = L.indexOf(hero); if (at >= 0) L[at] = 'alkaios'; L[4] = hero; }   // the winner sits in the middle
+      const m = 3, st = (H - hz) * 0.62 / m; for (let i = 0; i < m; i++) kP(ctx, [cx - 190 - i * 14, hz + 14 + i * st, cx + 190 + i * 14, hz + 14 + i * st, cx + 197 + i * 14, hz + 14 + (i + 1) * st, cx - 197 - i * 14, hz + 14 + (i + 1) * st], i & 1 ? '#E9DCCB' : '#FBF4EA', { sd: 4 });
+      L.forEach((id, i) => { const r = i < 3 ? 0 : 1, c0 = r ? (i - 5) * 72 : (i - 1) * 92; run(id, cx + c0, hz + 12 + st * (r ? 2 : 0.85), r ? 1.14 : 0.98, 0, { view: 'front', anim: i === 4 || i === 1 ? 'victory' : 'idle', t: 0.3 + i }); });
+    } else if (n === 6) {
+      prop('marble_column', 'cloud_stairs', cx - 96, hz + 44, 0.7); prop('marble_column', 'cloud_stairs', cx + 96, hz + 44, 0.7); prop('gold_brazier', 'cloud_stairs', cx - 190, hz + 92, 1.1); prop('gold_brazier', 'cloud_stairs', cx + 190, hz + 92, 1.1);
+      run(hero, cx, H - 20, 1.45, 0.2); run(hero === 'atalanta' ? 'alkaios' : 'atalanta', cx + 58, hz + 70, 0.8, 0.6); run(hero === 'medea' ? 'alkaios' : 'medea', cx - 50, hz + 62, 0.72, 0.4);
+    } else {   // the ending: the winner on the top step under the gold light
+      for (const d of [-1, 1]) { cloud(cx + d * W * 0.46, H * 0.72, 1.6); cloud(cx + d * W * 0.3, H * 0.66, 1); }
+      const y0 = H * 0.68, m = 4, st = (H - y0) / m; for (let i = 0; i < m; i++) { const ww = 74 + i * 34; kP(ctx, [cx - ww, y0 + i * st, cx + ww, y0 + i * st, cx + ww + 6, y0 + (i + 1) * st + 3, cx - ww - 6, y0 + (i + 1) * st + 3], i & 1 ? '#E9DCCB' : '#FBF4EA', { sd: 4 }); ctx.fillStyle = '#FFC83D'; ctx.fillRect(cx - ww + 4, y0 + i * st + 4, ww * 2 - 8, 3); }
+      for (const d of [-1, 1]) prop('gold_brazier', 'thunder_throne', cx + d * 92, y0 + st * 1.6, 1);
+      const q = ctx.createLinearGradient(0, 0, 0, y0); q.addColorStop(0, 'rgba(255,240,170,0.75)'); q.addColorStop(1, 'rgba(255,240,170,0.1)'); ctx.fillStyle = q; ctx.beginPath(); poly(ctx, [cx - 26, -4, cx + 26, -4, cx + 66, y0 + 6, cx - 66, y0 + 6]); ctx.fill();
+      run(hero, cx, y0 + 7, Math.min(2.3, y0 / 112), 0, { view: 'front', anim: 'victory' });
+      ctx.fillStyle = '#FFC83D'; ctx.beginPath(); for (let i = 0; i < 12; i++) { const x = W * hash(i * 3), y = (hash(i * 3 + 1) * H + t * 24) % H, r = 2.4 + hash(i) * 2; ctx.moveTo(x, y - r * 2); ctx.quadraticCurveTo(x, y, x + r * 2, y); ctx.quadraticCurveTo(x, y, x, y + r * 2); ctx.quadraticCurveTo(x, y, x - r * 2, y); ctx.quadraticCurveTo(x, y, x, y - r * 2); } ctx.fill();
+    }
+    CK.ow = ow; ctx.restore();
+  }
+  function drawEnding(ctx, w, h, t, o) { camConsts(); drawWorldStory(ctx, 7, w, h, +t || 0, o || NO); return true; }
+  // the world chip's badge: (0, 0) to (size, size); readable at 28 px: one shape on a round field
+  function drawWorldIcon(ctx, worldId, size) {
+    const id = String(worldId || ''), k = (+size || 28) / 28, ow = CK.ow, n = /under/.test(id) ? 1 : /ocean|sea/.test(id) ? 2 : /olymp/.test(id) ? 3 : 0;
+    ctx.save(); ctx.scale(k, k); ctx.lineJoin = 'round'; ctx.lineCap = 'round'; CK.ow = 1.7;
+    ctx.beginPath(); circ(ctx, 14, 14, 12.6); ctx.save(); ctx.clip(); ctx.fillStyle = ['#7FD0F6', '#4A2E8A', '#7FDCEC', '#FFC83D'][n]; ctx.fillRect(0, 0, 28, 28);
+    if (n === 0) { kC(ctx, 14, 11.4, 4.6, '#FFD23E', { sd: 0 }); ctx.fillStyle = '#62B84E'; ctx.fillRect(0, 14.6, 28, 14); kP(ctx, [5, 28, 12.4, 14.6, 15.6, 14.6, 23, 28], '#F0C987', { sd: 0 }); }
+    else if (n === 1) { kB(ctx, [6.6, 21, 7, 13, 10.4, 15, 13.4, 4.6, 17.4, 13, 20.6, 10.6, 21.4, 21, 14, 25], '#5CF2A0', { sd: 0 }); kB(ctx, [11, 21, 12, 17, 14, 13.4, 16.6, 17.4, 17, 21, 14, 23], '#F4FFF4', { sd: 0, ink: 0 }); }
+    else if (n === 2) { kP(ctx, [-2, 30, -2, 17, 3, 11, 9, 7, 16, 7, 21, 11, 21.6, 16, 18.4, 14.4, 15, 15.4, 14.6, 19, 19, 21.6, 30, 20, 30, 30], '#1C78BE', { sd: 0 }); ctx.fillStyle = '#FFFFFF'; ctx.beginPath(); for (const q of [[9, 8.6, 1.7], [14, 7.8, 1.9], [18.6, 9.8, 1.8], [20.6, 13.6, 1.5]]) circ(ctx, q[0], q[1], q[2]); ctx.fill(); }
+    else { ctx.fillStyle = '#58B8F4'; ctx.fillRect(0, 0, 28, 28); kP(ctx, [16.4, 2.6, 7.4, 15.4, 13, 14.8, 10, 25.4, 21, 11.6, 15, 12.2], '#FFC83D', { sd: 0 }); }
+    ctx.restore(); ctx.beginPath(); circ(ctx, 14, 14, 12.6); ctx.strokeStyle = ct().ink; ctx.lineWidth = 2.4; ctx.stroke(); CK.ow = ow; ctx.restore();
+  }
+
   // build a biome's two hill tiles before its first frame (at the layout of the last frame drawn)
   function warmHills(key) {
     if (!SCP.W || !CB[key]) return;
-    cFar(key, CB[key], SCP.W, SCP.rh, SCP.res); cNear(key, CB[key], SCP.W, SCP.rh, SCP.res);
+    cFar(key, CB[key], SCP.W, SCP.rh, SCP.res); if (CB[key].wall) cSeawall(key, CB[key], SCP.W, SCP.rh, SCP.res, 1); cNear(key, CB[key], SCP.W, SCP.rh, SCP.res);
   }
   function drawBackgroundCam(ctx, scrollX, t, biomeId, weather) {
     const cam = weather.cam;
@@ -5630,7 +6407,7 @@ window.G = window.G || {};
     readWeather(weather, scrollX, t);
     const key = biomeKey(biomeId);
     const W = cam.W, H = cam.H, ov = cam.overscan || 16;
-    PP.pn = 0;
+    PP.pn = 0; PP.t = t;
     let from = null, blend = 1;
     if (weather.fromBiome != null && weather.blend != null && +weather.blend < 1) { from = biomeKey(weather.fromBiome); blend = clamp(+weather.blend, 0, 1); }
     if (from && from !== key) {
@@ -5645,7 +6422,7 @@ window.G = window.G || {};
     if (key !== BGV.lastKey) { BGV.lastKey = key; queueWarm(key); }
     // props: this biome's now (run start), the next one's once its boss is on the road (the previous leg's end)
     queuePropWarm(key);
-    if (now() - BG.bossT < 3000) queuePropWarm(BIOME_ORDER[(BIOME_ORDER.indexOf(key) + 1) % BIOME_ORDER.length]);
+    if (now() - BG.bossT < 3000 && BIOME_ORDER.indexOf(key) >= 0) queuePropWarm(BIOME_ORDER[(BIOME_ORDER.indexOf(key) + 1) % BIOME_ORDER.length]);
     runWarm();
     runPropWarm();
     runEnemyWarm();
@@ -5695,6 +6472,7 @@ window.G = window.G || {};
         else drawGlow(ctx, key === 'etna' ? '#FF7A2A' : TEAL, x, y, 4 + hash(i) * 4, Math.sin(ph * Math.PI) * 0.8);
       }
     }
+    if (B.amb) drawAmbient(ctx, B, cam, t, W, H, ov);
     // storm: wind-driven streaks and a darker rim
     if (WX.storm > 0.01) {
       const ns = Math.round(30 * WX.storm);
@@ -5712,6 +6490,28 @@ window.G = window.G || {};
       if (e.canvas) { ctx.globalAlpha = 0.5 * WX.storm; ctx.drawImage(e.canvas, -ov, -ov, W + 2 * ov, H + 2 * ov); ctx.globalAlpha = 1; }
     }
     if (WX.night > 0.01) { ctx.fillStyle = rgba('#1A2060', 0.1 * WX.night); ctx.fillRect(-ov, -ov, W + 2 * ov, H + 2 * ov); }
+  }
+  // WORLDS B.2: what drifts through the air of the new biomes, at most 16 small shapes in one or two fills
+  function drawAmbient(ctx, B, cam, t, W, H, ov) {
+    const k = B.amb, hz = cam.horizonY, m = Math.max(1, Math.min(W, H) / 390);
+    if (k === 'ember' || k === 'wisp') {
+      for (let i = 0; i < 14; i++) { const ph = (t * (0.08 + hash(i * 5) * 0.08) + hash(i * 5 + 1)) % 1; drawGlow(ctx, k === 'ember' ? '#FF7A2A' : TEAL, hash(i * 5 + 2) * (W + 40) - 20 + Math.sin(t + i) * 20, H + ov - ph * (H - hz * 0.4), (4 + hash(i) * 4) * m, Math.sin(ph * Math.PI) * 0.75); }
+      return;
+    }
+    if (k === 'bubble') {   // low over the sand: they rise a little way from the ground and burst
+      ctx.beginPath();
+      for (let i = 0; i < 12; i++) { const ph = (t * (0.35 + hash(i * 3) * 0.25) + hash(i * 3 + 1)) % 1, g = hz + (H - hz) * (0.2 + 0.75 * hash(i * 3 + 2)), r = (1.4 + 3.4 * (g - hz) / (H - hz)) * m, x = hash(i * 11 + Math.floor(t * 0.4 + hash(i * 3 + 1))) * W + Math.sin(t * 2 + i) * 4, y = g - ph * 60 * m * (g - hz) / (H - hz); ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, TAU); }
+      ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 1.2 * m; ctx.stroke(); return;
+    }
+    ctx.fillStyle = k === 'petal' ? '#FF9EC4' : k === 'snow' ? 'rgba(255,255,255,0.85)' : k === 'spark' ? '#FFE36B' : 'rgba(255,246,200,0.8)';
+    ctx.beginPath();
+    for (let i = 0; i < 14; i++) {
+      const ph = (t * (0.07 + hash(i * 5) * 0.07) + hash(i * 5 + 1)) % 1, x = ((hash(i * 5 + 2) + ph * 0.3) % 1) * (W + 40) - 20 + Math.sin(t * 1.3 + i) * 14, y = -ov + ph * (H + 2 * ov), r = (1.4 + hash(i) * 2) * m;
+      if (k === 'petal') { const a = t * 2 + i; ctx.moveTo(x + Math.cos(a) * r * 2, y + Math.sin(a) * r * 2); ctx.ellipse(x, y, r * 2, r * 0.95, a, 0, TAU); }
+      else if (k === 'spark') { if ((t * 3 + i * 0.37) % 1 < 0.5) { ctx.moveTo(x, y - r * 1.6); ctx.lineTo(x + r * 0.5, y); ctx.lineTo(x, y + r * 1.6); ctx.lineTo(x - r * 0.5, y); ctx.closePath(); } }
+      else { ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, TAU); }
+    }
+    ctx.fill();
   }
   // a radial dark rim for the storm (cached at a small size, stretched to the screen)
   function stormRim() {
@@ -5746,14 +6546,24 @@ window.G = window.G || {};
   // Frees canvas memory between runs (core calls it at run end and run start): every exact-size copy, the
   // background tiles and enemy frames of resolution steps no longer in use, and idle entries past the budget;
   // then the other art files' own trims. Anything needed again is rebuilt on its next draw.
-  ART.trimCaches = function () {
+  ART.trimCaches = function (o) {
+    try {
+      // WORLDS F.1: a run in another world begins: what only the old world shows goes now, not when it has been idle for long
+      const w = o && o.world, D = (G.DATA && G.DATA.WORLDS) || NO, L = Array.isArray(D) ? D : Object.keys(D).map((k) => Object.assign({ id: k }, D[k])), here = w && L.find((q) => q && q.id === w);
+      if (here && w !== CC.world) {
+        CC.world = w;
+        const mine = new Set(here.biomes || []), foes = Object.create(null); mine.add('');
+        for (const id of Object.keys(here.roster || NO)) foes[id] = 1;
+        for (const [k, e] of Array.from(CACHE)) if ((e.rk === 'cb' && !mine.has(e.bk)) || (e.rk === 'ev' && NEWFOE[k.split(':')[1]] && !foes[k.split(':')[1]])) { CACHE.delete(k); freeEntry(e); }
+      }
+    } catch (err) { console.warn('[art_world] trimCaches failed', err); }
     try {
       snapClear();
       for (const [k, e] of Array.from(CACHE)) if (staleRes(e)) { CACHE.delete(k); freeEntry(e); }
       evictCache(cacheBudget(), CC.keepMs);
     } catch (err) { console.warn('[art_world] trimCaches failed', err); }
     for (const fn of ['trimCharsCaches', 'trimFxCaches']) {
-      if (typeof ART[fn] === 'function') { try { ART[fn](); } catch (err) { console.warn('[art_world] ' + fn + ' failed', err); } }
+      if (typeof ART[fn] === 'function') { try { ART[fn](undefined, o && o.world); } catch (err) { console.warn('[art_world] ' + fn + ' failed', err); } }
     }
   };
   // for tests: what the world caches hold now
@@ -5780,6 +6590,8 @@ window.G = window.G || {};
   ART.drawFinalGate = safe3('drawFinalGate', drawFinalGate);
   ART.drawTeaser = safe3('drawTeaser', drawTeaser);
   ART.drawStory = safe3('drawStory', drawStory);
+  ART.drawEnding = safe3('drawEnding', drawEnding);
+  ART.drawWorldIcon = safe3('drawWorldIcon', drawWorldIcon);
   // PLAYTEST2 §8.3: the last frame's scene, in screen px. Landmarks: base = the foundation line, crest0/1 = the hill's crest
   // at both ends of the footprint (base must be on or below both); props: foot = where the sprite stands, ground = the
   // projected ground there; haze = translucent full-width fills over the horizon (always 0: there is no strip any more).
@@ -5800,6 +6612,10 @@ window.G = window.G || {};
   ART.util.lowLight = () => SCP.key === 'etna' || WX.night > 0.35 || WX.eclipse > 0.35;
   ART.util.tube = tube;
   ART.util.softDot = softDot;
+  // for test/w24_art_shot.js: one prop by kind and biome; the lowest drawn pixel row under its foot line, in world units; the gate layers built so far
+  ART._drawProp = (c, kind, biome) => { c.save(); drawProp(c, kind, CB[biomeKey(biome)] || CB.argos); c.restore(); };
+  ART._propBase = (kind, biome) => { const R = 4, d = PROP[kind], w = d[0] + 24, h = d[1] + 24, cv = makeCanvas(w * R, h * R), g = cv.getContext('2d'); g.setTransform(R, 0, 0, R, w * R / 2, (h - 12) * R); drawProp(g, kind, CB[biomeKey(biome)]); const q = g.getImageData(0, 0, cv.width, cv.height).data; for (let y = cv.height - 1; y >= 0; y--) for (let x = 0; x < cv.width; x++) if (q[(y * cv.width + x) * 4 + 3] > 128) return (y + 1) / R - (h - 12) - ct().owBoss / 2; return 1e3; };
+  ART._gateKeys = () => Array.from(CACHE.keys()).filter((k) => k.indexOf('cb:gate:') === 0);
   ART.util.biomes = BIOMES;
   ART.util.biomeKey = biomeKey;
   ART.util.weather = WX;
