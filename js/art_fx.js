@@ -2733,6 +2733,30 @@ window.G = window.G || {};
   const FX = Object.create(null);
   FX.hit = function (ctx, x, y, s, p, sd) {
     const R = num(s.r, 12), col = s.color || '#FFF3C0';
+    if (s.sky) {
+      // a hit on a flying enemy reads as an air burst: a sky-blue star inside an opening white-and-blue ring, with a few
+      // loose feathers drifting down (a ground hit is the yellow star and short spikes below)
+      flashDisc(ctx, x, y, R * (0.8 + 0.8 * p), (1 - p) * 0.9, '#E6FAFF');
+      ringStroke(ctx, x, y, R * (0.7 + 1.5 * eOut(p)), 3.2 * (1 - p) + 0.8, WHITE, 1 - p);
+      ringStroke(ctx, x, y, R * (0.5 + 1.2 * eOut(p)), 2.2 * (1 - p) + 0.6, '#39C6FF', 1 - p);
+      if (p < 0.5) {
+        const q = p / 0.5, ga = ctx.globalAlpha;
+        ctx.globalAlpha = ga * (1 - q * q);
+        burstStar(ctx, x, y, 4, R * 0.3, R * (0.9 + 0.4 * eOut(q)), Math.PI / 4 + sd * 0.07, sd);
+        ctx.fillStyle = '#7FE3FF'; ctx.fill();
+        ctx.lineJoin = 'round'; ctx.lineWidth = 1.8; ctx.strokeStyle = INK; ctx.stroke();
+        ctx.globalAlpha = ga;
+      }
+      const ga2 = ctx.globalAlpha;
+      ctx.globalAlpha = ga2 * (1 - p);
+      ctx.fillStyle = WHITE; ctx.strokeStyle = INK; ctx.lineWidth = 1;
+      for (let i = 0; i < 4; i++) {
+        const a0 = (sd % 7) + i * 1.7, fx = x + Math.cos(a0) * R * (0.5 + 1.1 * p), fy = y + Math.sin(a0) * R * 0.5 + p * p * R * 2.2;
+        ctx.beginPath(); ctx.ellipse(fx, fy, Math.max(1.5, R * 0.22), Math.max(0.8, R * 0.09), a0 + p * 3, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+      ctx.globalAlpha = ga2;
+      return;
+    }
     flashDisc(ctx, x, y, R * (0.7 + 0.6 * p), (1 - p) * 0.9, WHITE);
     if (p < 0.4) {
       // RESTYLE §2.1: a cartoon hit star with an ink outline, popping then gone

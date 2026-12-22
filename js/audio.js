@@ -462,18 +462,19 @@ window.G = window.G || {};
       b.tone({ f: 90, f1: 60, d: 0.14, g: 0.6, a: 0.002 });
     },
     // Deianira
-    robe_of_nessus: (b) => {
-      b.noise({ d: 0.2, g: 0.8, a: 0.04, sh: 'lin', filt: LP(600) });
-      for (let i = 0; i < 3; i++) b.tone({ t: 0.03 + i * 0.05, f: rnd(300, 600), d: 0.045, g: 0.14, a: 0.003 });
+    robe_of_nessus: (b) => { // a thrown bottle: a short rising arm-swing whoosh with a faint glass ring
+      b.noise({ d: 0.22, g: 0.75, a: 0.05, sh: 'lin', filt: BP(900, 0.9) });
+      b.noise({ t: 0.05, d: 0.14, g: 0.4, a: 0.03, sh: 'lin', filt: HP(2200) });
+      b.tone({ t: 0.02, f: 2600, f1: 3100, d: 0.07, g: 0.07, a: 0.004 });
     },
     hydra_darts: (b) => {
       b.noise({ d: 0.04, g: 0.32, a: 0.001, filt: HP(3000) });
       b.tone({ f: 1800, d: 0.02, g: 0.1, a: 0.001 });
     },
-    centaur_blood: (b) => {
-      b.tone({ f: 2400, d: 0.05, g: 0.09, a: 0.001 });
-      b.tone({ f: 3600, d: 0.05, g: 0.06, a: 0.001 });
-      for (let i = 0; i < 2; i++) b.tone({ t: 0.06 + i * 0.05, f: rnd(350, 450), f1: rnd(800, 1000), d: 0.035, g: 0.16, a: 0.002 });
+    centaur_blood: (b) => { // a thrown vial: a lighter, higher whoosh and a clink
+      b.noise({ d: 0.18, g: 0.6, a: 0.04, sh: 'lin', filt: BP(1300, 0.9) });
+      b.tone({ f: 3000, d: 0.05, g: 0.09, a: 0.001 });
+      b.tone({ t: 0.03, f: 3900, d: 0.05, g: 0.06, a: 0.001 });
     },
     // Atalanta
     calydonian_bow: (b) => {
@@ -1292,6 +1293,12 @@ window.G = window.G || {};
       b.noise({ d: 0.3, g: 0.5, a: 0.001, filt: HP(3000) });
       b.tone({ f: 60, d: 0.2, g: 0.8, a: 0.003 });
     }, { vol: 1.0, prio: 5, gap: 0.5 }],
+    glass_shatter: [(b) => { // a bottle breaking on the road: a sharp crack, a spray of high shards, a small wet thud
+      b.noise({ d: 0.03, g: 0.9, a: 0.0005, filt: HP(2000) });
+      for (let i = 0; i < 9; i++) b.tone({ t: rnd(0.005, 0.09), f: rnd(2400, 7000), d: rnd(0.06, 0.28), g: 0.06, a: 0.001 });
+      b.noise({ t: 0.02, d: 0.22, g: 0.4, a: 0.002, filt: HP(3500) });
+      b.tone({ f: 140, f1: 80, d: 0.09, g: 0.3, a: 0.002 });
+    }, { vol: 0.75, prio: 3, gap: 0.06 }],
     game_over_toll: [(b) => L5.bell(b, 0, 196, [[1, 0.4, 1], [2.76, 0.16, 0.7], [5.4, 0.06, 0.45]], 2.5, 1), { vol: 0.8, prio: 5, gap: 2 }],
   };
   Object.keys(HIT).forEach((n) => def(n, HIT[n][0], HIT[n][1]));

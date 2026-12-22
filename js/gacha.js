@@ -2121,6 +2121,16 @@ window.G = window.G || {};
     link.type = 'button';
     link.setAttribute('data-action', 'collection');
     link.addEventListener('click', () => { sfx('ui_click'); const e = X(); if (e.show) e.show('collection', { from: 'loom', hub: 'character' }); });
+    // the visible guarantee: "Legendary guaranteed in N weaves" (counts down from GACHA.pity.hard; resets on a Legendary)
+    {
+      const P = gd.pity || {}, left = Math.max(1, num(P.hard, 50) - int0(save && save.gacha && save.gacha.pityLeg));
+      const pc = el('div', 'g-row g-pity');
+      const pl = el('div', 'g-note g-pity-line', fmt(TEXT.pityCount || 'Legendary guaranteed in {n} {w}', { n: left, w: left === 1 ? 'weave' : 'weaves' }));
+      pl.setAttribute('data-pity-left', String(left));
+      pl.style.cssText = 'font-weight:700;text-align:center;width:100%';
+      pc.appendChild(pl);
+      side.appendChild(pc);
+    }
     // one footer line: the free first weave, else where Fate Threads come from (the pity count is on the Odds sheet)
     const foot = el('div', 'g-row g-foot');
     foot.appendChild(el('div', 'g-note', free ? TEXT.freeRule : fmt(UT.loomFooter || 'Fate Threads drop on the road: {n} a weave', { n: num(gd.weaveCost, 50) }).replace(/\b50\b/, String(num(gd.weaveCost, 50)))));

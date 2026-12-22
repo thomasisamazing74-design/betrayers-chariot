@@ -1488,6 +1488,7 @@ window.G = window.G || {};
       tx, ty, flight, kind: zo.lobKind || (c.kind + '_lob'), spin: zo.spin || 0,
       onLand: (p, world) => {
         zone(c, Object.assign({ x: tx, y: ty }, zo));
+        if (zo.shatter) csfx(c, 'glass_shatter');
         if (zo.landFx) fxAdd(world, zo.landFx, tx, ty, { r: zo.r * 0.6, life: 0.3, color: zo.color });
       },
     });
@@ -1512,7 +1513,7 @@ window.G = window.G || {};
         const ang = rnd(world) * TAU;
         lobZone(c, cell.x + Math.cos(ang) * off, cell.y + Math.sin(ang) * off * 0.5, {
           flight: num(Sx.flight, 0.5), r, dps: num(Sx.dps, 8), tick: num(Sx.tick, 0.5), life: num(Sx.duration, 3) * c.dm,
-          type: burn ? 'burn' : 'poison', follow: num(Sx.follow, 0) > 0, expireBurst: eb, spin: 6,
+          type: burn ? 'burn' : 'poison', follow: num(Sx.follow, 0) > 0, expireBurst: eb, spin: 6, shatter: true,
           scale: r / (l1Size(c.base, 'area') || 100),
         });
       }
@@ -1558,7 +1559,7 @@ window.G = window.G || {};
         const t = targets[i % targets.length];
         lobZone(c, t.x, t.y, {
           flight: num(Sx.flight, 0.6), r, dps: num(Sx.dps, 10), tick: num(Sx.tick, 0.5), life: num(Sx.duration, 4) * c.dm,
-          type: 'poison', slow: num(Sx.slow, 0), spin: 10, landFx: c.kind + '_burst',
+          type: 'poison', slow: num(Sx.slow, 0), spin: 10, landFx: c.kind + '_burst', shatter: true,
           scale: r / (l1Size(c.base, 'area') || 68),
         });
       }

@@ -1135,10 +1135,13 @@ window.G = window.G || {};
   // met on the road, or owned through the Loom. A road hero woven before being met (the free first weave gives one) is
   // runnable from the loadout, so the Training Grounds, the Oaths and the runner card treat them as known too
   function metOrOwned(rid) { return !!save && (save.met.indexOf(rid) >= 0 || ownsRunner(rid)); }
+  // permanent unlocks come only from the Loom: a hero, their Training and their Oaths open once you have woven them
+  // (Alkaios is yours from the start). Meeting or playing as a rival mid-run lights their stars but unlocks nothing.
+  function unlockedRunner(rid) { return !!save && ownsRunner(rid); }
   function canBuy(id) {
     const u = upgradeOf(id);
     if (!u || !save) return false;
-    if (u.runner) return oathLevel(u.runner) < u.maxLevel && metOrOwned(u.runner);
+    if (u.runner) return oathLevel(u.runner) < u.maxLevel && unlockedRunner(u.runner);
     try { if (typeof D().canBuyUpgrade === 'function') return !!D().canBuyUpgrade(id, save.upgrades, save.met); } catch (e) { /* fallback */ }
     return upLevel(id) < u.maxLevel;
   }
@@ -1146,7 +1149,7 @@ window.G = window.G || {};
   function affordable(id) { return canBuy(id) && save.bank >= priceOf(id); }
   function anyAffordable() {
     if (!save) return false;
-    const ids = (D().TEMPLE_ORDER || []).concat(save.met.map((rid) => 'oath_' + rid));
+    const ids = (D().TEMPLE_ORDER || []).concat(RUNNER_IDS().filter(unlockedRunner).map((rid) => 'oath_' + rid));
     return ids.some((id) => upgradeOf(id) && affordable(id));
   }
   const lastBuy = { id: null, at: 0 };
@@ -2562,7 +2565,7 @@ window.G = window.G || {};
   function renderOaths(body) {
     const list = el('div', 'oaths');
     const levels = D().OATH_LEVELS || [];
-    RUNNER_IDS().filter((rid) => metOrOwned(rid)).forEach((rid) => {
+    RUNNER_IDS().filter((rid) => unlockedRunner(rid)).forEach((rid) => {
       const id = 'oath_' + rid;
       const lv = oathLevel(rid);
       const row = el('div', 'oath');
@@ -2597,7 +2600,7 @@ window.G = window.G || {};
       list.appendChild(row);
     });
     body.appendChild(list);
-    if (RUNNER_IDS().some((rid) => !metOrOwned(rid))) body.appendChild(el('p', 'note', (D().GACHA && D().GACHA.text && D().GACHA.text.oathHint) || 'Beat rivals on the road, or weave them at the Loom, to swear their Oaths.'));
+    if (RUNNER_IDS().some((rid) => !unlockedRunner(rid))) body.appendChild(el('p', 'note', (D().GACHA && D().GACHA.text && D().GACHA.text.oathHint) || 'Weave a hero at Summon to swear their Oaths.'));
     body.appendChild(el('p', 'note oath-note', TT().oathNote || 'Each hero\u2019s Oaths can also be sworn on the Training Grounds.'));
   }
 
@@ -2630,7 +2633,7 @@ window.G = window.G || {};
   }
   /** The cheapest next training level of a runner the player can train is affordable now (the title and results dots). */
   function trainDot(rid) {
-    if (!save || !rid || !metOrOwned(rid)) return false;
+    if (!save || !rid || !unlockedRunner(rid)) return false;
     const l = trainLevelsOf(rid);
     const c = Math.min.apply(null, TRACKS.map((t) => trainCostOf(l[t])));
     return isFinite(c) && save.bank >= c;
@@ -2642,7 +2645,7 @@ window.G = window.G || {};
     const gap = performance.now() - lastTrain.at;
     if (lastTrain.key === key && (gap < 250 || (ev && ev.detail >= 2 && gap < 450))) return null;
     lastTrain.key = key; lastTrain.at = performance.now();
-    if (!save || TRACKS.indexOf(track) < 0 || !runnerOf(rid) || !metOrOwned(rid)) { sfx('ui_deny'); return false; }
+    if (!save || TRACKS.indexOf(track) < 0 || !runnerOf(rid) || !unlockedRunner(rid)) { sfx('ui_deny'); return false; }
     const L = trainLevelsOf(rid)[track];
     const cost = trainCostOf(L);
     if (L >= TRAIN_MAX() || !isFinite(cost) || save.bank < cost) { sfx('ui_deny'); return false; }
@@ -2684,7 +2687,7 @@ window.G = window.G || {};
     clear(root);
     const rid = trs.rid;
     const r = runnerOf(rid) || {};
-    const can = metOrOwned(rid);
+    const can = unlockedRunner(rid);
     const lv = trainLevelsOf(rid);
     const T = TT();
     const card = panel('tr');
@@ -2704,7 +2707,7 @@ window.G = window.G || {};
     trainRunnerGroups().forEach((g, gi) => {
       if (gi) { const dv = el('i', 'tr-div'); dv.setAttribute('aria-hidden', 'true'); strip.appendChild(dv); }
       g.forEach((id) => {
-        const ok = metOrOwned(id);
+        const ok = unlockedRunner(id);
         const chip = el('button', 'tr-chip' + (id === rid ? ' on' : '') + (ok ? '' : ' locked'));
         chip.type = 'button';
         chip.setAttribute('role', 'option');
@@ -2847,7 +2850,7 @@ window.G = window.G || {};
       moreBox.appendChild(orow);
       main.appendChild(moreBox);
     }
-    if (!can) main.appendChild(el('p', 'tr-note', T.lockedNote || 'Meet them on the road or weave them at the Loom to train them.'));
+    if (!can) main.appendChild(el('p', 'tr-note', T.lockedNote || 'Weave them at Summon to train them.'));
     body.appendChild(main);
     card.appendChild(body);
     const w = el('div', 'wrap tr-wrap');
@@ -5536,7 +5539,15 @@ window.G = window.G || {};
     hrow.setAttribute('role', 'img'); hrow.setAttribute('aria-label', hn + ' of ' + hm + ' hearts left');
     colA.appendChild(hrow);
     // ECONOMY §7.3: the new runner's training
-    if (trainSum(to) > 0) { const tt = el('div', 'ho-train', trainTotalText(to)); tt.setAttribute('data-total', String(trainSum(to))); colA.appendChild(tt); }
+    // a runner you take over fights at the training of the hero who started the run (track by track, or their own if higher)
+    {
+      const lead = (run && run.chain && run.chain[0]) || from, a = trainLevelsOf(to), b2 = lead && lead !== to ? trainLevelsOf(lead) : a;
+      const ts = Math.max(a.atk, b2.atk) + Math.max(a.spc, b2.spc) + Math.max(a.ult, b2.ult);
+      if (ts > 0) {
+        const tt = el('div', 'ho-train', fmtD(TT().total || 'Training {n} / {max}', { n: ts, max: 3 * TRAIN_MAX() }));
+        tt.setAttribute('data-total', String(ts)); colA.appendChild(tt);
+      }
+    }
     // the new kit, slot by slot (DESIGN §5.2)
     const kit = el('div', 'kit');
     (Array.isArray(info.kit) ? info.kit : []).forEach((k) => {

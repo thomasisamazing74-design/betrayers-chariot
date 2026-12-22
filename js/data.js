@@ -3286,7 +3286,7 @@ window.G = window.G || {};
     // pity: an Epic-or-better at the latest on every `epic`-th pull (pityEpic reaches epic − 1 = 9), Legendary share epicLegShare;
     // the Legendary chance is the base until softFrom, then rises linearly to exactly 1 at `hard` (legendaryChance(n); the step
     // is derived, never stored). A Weave ×5 always holds a Rare-or-better. The free first weave does not count toward pity.
-    pity: { epic: 10, epicLegShare: 0.15, softFrom: 41, hard: 60 },
+    pity: { epic: 10, epicLegShare: 0.15, softFrom: 41, hard: 50 },
     firstPull: { rarity: 'rare', kind: 'runner', items: ['r:deianira', 'r:atalanta', 'r:circe', 'r:orpheus', 'r:hermes', 'r:artemis', 'r:perseus', 'r:medusa'] },
     // duplicates (§4.3): runners → hero stars (copies − 1, cap 5), relics → refine (copies − 1, cap R4), charms → charges (cap 3);
     // a copy beyond the cap becomes Fleece (by the item's rarity; charms chargeFleece each) and the count stays at the cap
@@ -3294,7 +3294,7 @@ window.G = window.G || {};
     pouch: 500, fleeceItem: 5,                           // ECONOMY §3: the drachmae pouch is worth about one early run
     starterBossDmgFloor: 1.4,                             // = Alkaios's bossDamageMult: leg 1 floor for every start runner (§4.6)
     titleDotThreads: 200,                                 // the title's gold dot: free weave unused, or ≥ 200 threads (a ×5 ready)
-    historyMax: 30, pityEpicMax: 9, pityLegMax: 59,
+    historyMax: 30, pityEpicMax: 9, pityLegMax: 49,
     backupKey: 'myth_chase_gacha_backup',                 // §4.9: the local backup (a new key; the save keys are untouched)
     decals: ['oak_leaf', 'wing', 'serpent_coil', 'star', 'flame', 'moon', 'bull_head', 'lyre_string', 'jar_spout', 'bolt', 'wave', 'helm', 'owl', 'gorgon'],
     variants: VARIANTS, variantOrder: VARIANT_ORDER, charms: CHARMS,
@@ -3326,7 +3326,7 @@ window.G = window.G || {};
       sectionRoad: 'Heroes of the Road ({n})', sectionOlympians: 'Olympians and Heroes ({n})',
       relicGroupEmpty: '{name} \u00b7 0 / {n} relics', collectedOf: '{n} / {total}',
       weaveThem: 'Weave them at the Loom', lockedHead: 'Weave at the Loom',
-      oathHint: 'Beat rivals on the road, or weave them at the Loom, to swear their Oaths.',
+      oathHint: 'Weave a hero at Summon to swear their Oaths.',
       // PLAYTEST3 C8.2: the Offerings cards (GACHA.offers) and their buttons; {CUR} = the offer's currency (`short`) in capitals
       offeringsTitle: 'OFFERINGS', offerSpend: 'SPEND {n} {CUR}', offerNeed: 'NEED {n} {CUR}', offerNeedMore: 'NEED {n} MORE {CUR}', offerAll: 'YOU OWN THEM ALL', youHold: 'You hold',
     },
@@ -3587,7 +3587,7 @@ window.G = window.G || {};
     // --train=10 --seeds=1-24 --bosses=4: boss-1 median 20.3 s = 0.898x untrained; maxed boss 1 at L10: × 1.343).
     bossHp: { fold: 0.4, spcFold: 0.22, cap: 1.40 },
     text: { title: 'Training Grounds', short: 'Train', train: 'Train', mastered: 'Mastered', locked: 'Locked',
-      lockedNote: 'Meet them on the road or weave them at the Loom to train them.',
+      lockedNote: 'Weave them at Summon to train them.',
       total: 'Training {n} / {max}', untrained: 'Untrained', now: 'Now', next: 'Next',
       dmg: '+{n}% damage', cd: '\u2212{n}% cooldown', charge: '\u2212{n}% charge time',
       aria: 'Train {runner}\u2019s {track} to level {level} for {n} drachmae', pauseTag: 'Trained {n}',
@@ -4021,7 +4021,7 @@ window.G = window.G || {};
   /* PLAYTEST3 C6: the resurrection and its boom, the bosses' kill animations, the final boss's victory, the gate and the portal
    * (mount_war_hounds and the atk_ names come from MOUNTS and BOSSES below) */
   const PT3_SOUNDS = ['resurrect_rise', 'resurrect_boom'].concat(BOSS_ORDER.map(id => 'kill_' + id),
-    ['defeat_strike', 'portal_open', 'portal_enter', 'portal_die', 'gate_open', 'gate_shut', 'world_clear']);
+    ['defeat_strike', 'portal_open', 'portal_enter', 'portal_die', 'gate_open', 'gate_shut', 'world_clear', 'glass_shatter']);
   const SOUNDS = (function buildSounds() {
     const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS, RESTYLE_SOUNDS, DUEL_SOUNDS, GACHA_SOUNDS, HEART_RUNNER_SOUNDS, ECON_SOUNDS, PT1_SOUNDS, PT2_SOUNDS, PT3_SOUNDS);
     for (const id of WEAPON_ORDER) s.push('fire_' + id);

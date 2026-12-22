@@ -567,17 +567,30 @@ window.G = window.G || {};
   /* ECONOMY §6.2: hero training (per runner; the live runner only, never a Shade) */
   const TRAIN0 = { atk: 0, spc: 0, ult: 0 };
   const TRAINFX0 = { atkDamageMult: 1, atkCooldownMult: 1, spcDamageMult: 1, spcCooldownMult: 1, ultDamageMult: 1, ultChargeMult: 1 };
+  /** The training entry that applies to runner rid in this run. A runner you take over mid-run (a boss that beat you) fights at
+   *  the training of the hero you started the run with, track by track, or at their own if that is higher. */
+  function trainEntry(rid) {
+    const all = R && R.runnerUpgrades;
+    const own = (all && all[rid]) || null;
+    const st = R && R.startRunner;
+    if (!st || rid === st) return own;
+    const lead = (all && all[st]) || null;
+    if (!lead) return own;
+    const out = Object.assign({}, own || {});
+    for (const k of ['atk', 'spc', 'ult']) out[k] = Math.max(num(own && own[k], 0), num(lead[k], 0));
+    return out;
+  }
   /** {atk, spc, ult} training levels of runner rid from the RunConfig's runnerUpgrades (all 0 without data). */
   function trainOf(rid) {
     const D = G.DATA;
     if (!R || !rid || !D || typeof D.trainLevels !== 'function') return TRAIN0;
-    const ru = R.runnerUpgrades && R.runnerUpgrades[rid];
+    const ru = trainEntry(rid);
     return safe('trainLevels', D.trainLevels, D, ru || null) || TRAIN0;
   }
   function trainFxOf(rid) {
     const D = G.DATA;
     if (!R || !rid || !D || typeof D.trainFx !== 'function') return TRAINFX0;
-    const ru = R.runnerUpgrades && R.runnerUpgrades[rid];
+    const ru = trainEntry(rid);
     return safe('trainFx', D.trainFx, D, ru || null) || TRAINFX0;
   }
   /** Boss HP × trainHpMult(ATTACK level) of the runner who will fight (1 untrained). */
@@ -1576,7 +1589,7 @@ window.G = window.G || {};
         e.flashT = num(dget(e.isBoss ? 'JUICE.bossFlashSec' : 'JUICE.hitFlashSec', 0.06), 0.06);
         e.lastHit = { source: src, dot: dotKind, t: R.t, crit, summon: info.summon || !!opts.ally, btn: isSpecial ? 'special' : null };
         if (e.isBoss) (e.hitLog || (e.hitLog = [])).push(R.t);
-        if (!opts.noNumber && setting('damageNumbers', true) !== false) damageNumber(e.x, e.y, dmg, crit ? 'crit' : dotKind || 'hit', null, num(e.radius, 16) * 1.2);
+        if (!opts.noNumber && setting('damageNumbers', true) !== false) damageNumber(e.x, e.y, dmg, crit ? 'crit' : dotKind || 'hit', null, num(e.radius, 16) * 1.2 + airAlt(e));
         hitFeedback(e, dmg, { dot: dotKind, crit, special: isSpecial, ult: !!info.ability && !info.weapon, knock: !!opts.knock, noSfx: !!opts.noSfx, noEffect: !!opts.noEffect });
       }
     }
@@ -1605,12 +1618,17 @@ window.G = window.G || {};
     }
     return dmg;
   }
+  /** How high above the road a flyer's body is drawn (its own e.alt; 0 for anything on the ground). Hit effects, damage
+   *  numbers and death pops add this so they appear on the enemy in the air, not on the road beneath it. */
+  function airAlt(e) {
+    return e && !e.isBoss && typeof e.alt === 'number' && e.alt > 0 && e.groundY == null && num(e.y, 0) >= num(V().roadTop, 300) ? e.alt : 0;
+  }
   /** RESTYLE §5 rows and §5.1 sounds for a hit on an enemy or the boss. */
   function hitFeedback(e, dmg, o) {
     const pan = panOpts(e.x, e.y);
     const TH = dget('JUICE.thresholds', EMPTY) || EMPTY;
     const boss = !!e.isBoss;
-    const h = num(e.radius, 16) * 0.8;
+    const h = num(e.radius, 16) * 0.8 + airAlt(e);
     const ex = e.x + (R.rng() - 0.5) * num(e.radius, 16) * 0.6;
     const fxr = Math.min(18, 6 + dmg * 0.3);
     const sp = R.special;
@@ -1646,15 +1664,18 @@ window.G = window.G || {};
       if (!o.noSfx) sfx('hit_boss', pan);
       return;
     }
+    // a flying enemy hit in the air: the air-burst look (art_fx FX.hit with s.sky) and a higher, lighter sound
+    const sky = !!e.flying && !e.diving;
+    const skyPan = sky ? Object.assign({}, pan, { pitch: 1.5 }) : pan;
     if (dmg >= num(TH.heavyDmg, 25) || o.knock) {
       juice('heavyHit');
-      if (!o.noEffect) addEffect('hit', ex, e.y, { life: 0.2, r: fxr * 1.4, h });
-      if (!o.noSfx) sfx('hit_heavy', pan);
+      if (!o.noEffect) addEffect('hit', ex, e.y, { life: sky ? 0.32 : 0.2, r: fxr * (sky ? 1.9 : 1.4), h, sky });
+      if (!o.noSfx) sfx('hit_heavy', skyPan);
       return;
     }
     juice('normalHit', { trauma: dmg >= num(TH.normalTraumaMinDmg, 15) ? jv('trauma', 'normalHit', 0.03) : 0 });
-    if (!o.noEffect) addEffect('hit', ex, e.y, { life: 0.18, r: fxr, h });
-    if (!o.noSfx) sfx('hit_light', pan);
+    if (!o.noEffect) addEffect('hit', ex, e.y, { life: sky ? 0.3 : 0.18, r: fxr * (sky ? 1.5 : 1), h, sky });
+    if (!o.noSfx) sfx('hit_light', skyPan);
   }
   function applyKnock(e, k, rs, opts) {
     const mass = clamp(num(e.mass, 0), 0, 1);
@@ -1802,7 +1823,7 @@ window.G = window.G || {};
     if (!e.noDrops) drops(e, info);
     if (!e.prop && !e.noCredit && !e.noDrops && !e.isBoss) { fateRoll(e); healthRoll(e); }
     if (!info.pig) {
-      addEffect(def.deathPop || (e.prop ? 'dust' : 'death'), e.x, e.y, { life: 0.5, r: e.radius * 1.4, h: e.radius * 0.5 });
+      addEffect(def.deathPop || (e.prop ? 'dust' : 'death'), e.x, e.y, { life: 0.5, r: e.radius * 1.4, h: e.radius * 0.5 + airAlt(e) });
       if (!e.prop) addEffect('soul_wisp', e.x, e.y, { life: 0.6, r: num(dget('JUICE.soulWisp.r', 32), 32), h: e.radius });
     }
     if (info.bonusXp > 0) spawnShard(e.x, e.y, info.bonusXp);
@@ -1825,7 +1846,7 @@ window.G = window.G || {};
     if (!R || !e) return;
     if (R.t - num(e._immT, -9) < num(HR('immuneTextEvery', 1), 1)) return;
     e._immT = R.t;
-    damageNumber(e.x, e.y, 0, 'text', String(HR('immuneText', 'IMMUNE')), num(e.radius, 16) * 2);
+    damageNumber(e.x, e.y, 0, 'text', String(HR('immuneText', 'IMMUNE')), num(e.radius, 16) * 2 + airAlt(e));
   }
   /** FIX round: the fox's damage rules (see dealDamage): the per-hit floor and the per-second budget. Returns the damage to take. */
   function foxDamage(e, dmg, dot) {
