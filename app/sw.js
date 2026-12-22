@@ -17,7 +17,7 @@
  *  - anything else (other hosts) is left to the network.
  */
 'use strict';
-const VERSION = 'chariot-2026-12-22-90181561';
+const VERSION = 'chariot-2026-12-22-6a9bf9f5';
 const GAME_CACHE = VERSION + '-game';
 const FONT_CACHE = 'chariot-fonts-v2';
 // must match index.html's <link rel="stylesheet"> exactly (test/qa_app_native.js checks it)
@@ -129,7 +129,7 @@ async function gameFile(event) {
   } catch (e) {
     const hit = await cached();
     if (hit) return hit;
-    if (nav) return new Response('<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Betrayer\'s Road</title><body style="background:#5EC8FF;color:#1A1020;font:18px system-ui;padding:40px;text-align:center">The road needs one online start before it can run offline.</body>', { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    if (nav) return new Response('<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Road to Olympus</title><body style="background:#5EC8FF;color:#1A1020;font:18px system-ui;padding:40px;text-align:center">The road needs one online start before it can run offline.</body>', { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
     return Response.error();
   }
 }

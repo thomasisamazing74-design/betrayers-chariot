@@ -27,7 +27,7 @@ window.G = window.G || {};
   /* Title, view and world layout (DESIGN §1, §3)                        */
   /* ------------------------------------------------------------------ */
 
-  const TITLE = "Betrayer's Road";            // DUEL.md: no chariot remains (file names, save keys and data-actions keep the old words)
+  const TITLE = "Road to Olympus";            // DUEL.md: no chariot remains (file names, save keys and data-actions keep the old words)
   const SUBTITLE = 'Race to Olympus.';          // PLAYTEST3 C7
   const TAGLINE = 'Everyone wants your place. Run.';
 

@@ -1951,7 +1951,7 @@ window.G = window.G || {};
     root.appendChild(cv);
     const col = el('div', 'title-col pt1');
     const head = el('div', 'title-head');
-    head.appendChild(el('h1', '', D().TITLE || "Betrayer's Road"));
+    head.appendChild(el('h1', '', D().TITLE || "Road to Olympus"));
     head.appendChild(el('div', 'sub', D().SUBTITLE || 'Every rescue is a relay.'));
     head.appendChild(worldChip());
     col.appendChild(head);
