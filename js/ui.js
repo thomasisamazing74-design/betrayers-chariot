@@ -33,7 +33,6 @@ window.G = window.G || {};
     const v = Math.floor(Math.max(0, num(n, 0)));
     return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   }
-  function fmtSigned(n) { return (n < 0 ? '\u2212' : '+') + fmtInt(Math.abs(n)); }
   function fmtTime(sec) {
     const s = Math.max(0, Math.floor(num(sec, 0)));
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
@@ -59,6 +58,8 @@ window.G = window.G || {};
       runner: ['M12 2.6a4.6 4.6 0 1 1 0 9.2 4.6 4.6 0 0 1 0-9.2zM3.4 21.4c.4-4.9 3.9-7.9 8.6-7.9s8.2 3 8.6 7.9z', 'fill'],
       upgrade: ['M12 1.8 20.2 10h-5v2.2h-6.4V10h-5zM8.8 14h6.4v2.4H8.8zM8.8 18.2h6.4v3.6H8.8z', 'fill'],
       info: ['M12 2.4a9.6 9.6 0 1 1 0 19.2 9.6 9.6 0 0 1 0-19.2zm-1.4 8.2v7.6h2.8v-7.6zM12 5.6a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4z', 'fill', 1],
+      home: ['M12 3 2.6 11.2l1.6 1.8L5.5 12v8.6h5v-5.4h3v5.4h5V12l1.3 1 1.6-1.8z', 'fill'],
+      lock: ['M7 10V7.5a5 5 0 0 1 9.6-2l-2.3 1A2.5 2.5 0 0 0 9.5 7.5V10H19v11H5V10zm4 4v3.5h2V14z', 'fill', 1],
       back: ['M14.5 5 7.5 12l7 7', 'stroke'],
       close: ['M6 6l12 12M18 6 6 18', 'stroke'],
     };
@@ -233,9 +234,9 @@ window.G = window.G || {};
   }
 
   /** Paints a G.ART.drawIcon icon into canvas c at size (CSS px); falls back to a drawn medallion. */
-  function paintIcon(c, kind, id, size) {
+  function paintIcon(c, kind, id, size, dpr) {
     if (!c) return;
-    const r = dprOf();
+    const r = dpr || dprOf();
     const px = Math.max(1, Math.round(size * r));
     if (c.width !== px || c.height !== px) { c.width = px; c.height = px; }
     const ctx = c.getContext('2d');
@@ -371,8 +372,8 @@ window.G = window.G || {};
     if (c.width !== pw || c.height !== ph) { c.width = pw; c.height = ph; }
     const ctx = c.getContext('2d');
     if (!ctx) return;
-    const thrall = !!(opts && opts.thrall);
-    const key = id + '|' + (thrall ? 't' : 'n') + '|' + pw + 'x' + ph;
+    const thrall = !!(opts && opts.thrall), final = !!(opts && opts.final);
+    const key = id + '|' + (thrall ? 't' : 'n') + (final ? 'f' : '') + '|' + pw + 'x' + ph;
     let src = portraitCache.get(key);
     if (!src) {
       src = document.createElement('canvas');
@@ -383,7 +384,7 @@ window.G = window.G || {};
           const x = src.getContext('2d');
           x.setTransform(r, 0, 0, r, 0, 0);
           x.save();
-          G.ART.drawPortrait(x, id, w, h, { thrall });
+          G.ART.drawPortrait(x, id, w, h, { thrall, final });
           x.restore();
           ok = !isBlank(src);
         } catch (e) { ok = false; }
@@ -423,7 +424,7 @@ window.G = window.G || {};
           big.width = 720; big.height = 560;
           const x = big.getContext('2d');
           x.save();
-          G.ART.drawBoss(x, bossId, 330, 470, { t: 0.6, flash: 0, hp: 1, anim: 'idle', facing: 1, telegraph: 0, scale: 1, phase: 0, attack: null, attackT: 0, thrall: 1, mountGone: 0, airborne: 0 });
+          G.ART.drawBoss(x, bossId, 330, 470, { view: 'front', t: 0.6, flash: 0, hp: 1, anim: 'idle', facing: -1, vx: 0, depth: 1, alt: 0, alpha: 1, uid: 'card-' + bossId, telegraph: 0, scale: 1, phase: 0, attack: null, attackT: 0, thrall: 1, mountGone: 0, airborne: 0, final: !!(bossOf(bossId) || {}).final });
           x.restore();
           const d = x.getImageData(0, 0, big.width, big.height).data;
           // Bounds from rows and columns with real coverage, so the thin thrall thread above the boss does not
@@ -491,475 +492,21 @@ window.G = window.G || {};
   }
 
   /* ================================================================== */
-  /* Black-figure pottery art for the opening panels (DESIGN §9.1)       */
+  /* The opening panels: G.ART.drawStory by the data's image key          */
   /* ================================================================== */
-  const BF = { black: '#1A1A1A', clay: '#D2652D', clayHi: '#E68A4E', teal: '#5CF2D6', gold: '#FFD66B', W: 480, H: 300, ground: 252 };
-
-  function bfLimb(x, x1, y1, x2, y2, w) { x.lineWidth = w; x.beginPath(); x.moveTo(x1, y1); x.lineTo(x2, y2); x.stroke(); }
-  function bfIncise(x, pts, w) {
-    x.save(); x.strokeStyle = BF.clay; x.lineWidth = w || 1.1; x.lineCap = 'round';
-    x.beginPath(); x.moveTo(pts[0], pts[1]); for (let i = 2; i < pts.length; i += 2) x.lineTo(pts[i], pts[i + 1]); x.stroke(); x.restore();
-  }
-  function bfPoly(x, pts) { x.beginPath(); x.moveTo(pts[0], pts[1]); for (let i = 2; i < pts.length; i += 2) x.lineTo(pts[i], pts[i + 1]); x.closePath(); x.fill(); }
-
-  function bfBackground(x) {
-    const W = BF.W, H = BF.H;
-    const g = x.createRadialGradient(W * 0.5, H * 0.45, 20, W * 0.5, H * 0.5, W * 0.7);
-    g.addColorStop(0, BF.clayHi); g.addColorStop(0.7, BF.clay); g.addColorStop(1, '#B4511F');
-    x.fillStyle = g; x.fillRect(0, 0, W, H);
-    // meander bands top and bottom
-    const band = (y0, flip) => {
-      x.fillStyle = BF.black;
-      x.fillRect(0, y0, W, 2.5); x.fillRect(0, y0 + 17.5, W, 2.5);
-      x.strokeStyle = BF.black; x.lineWidth = 2; x.lineJoin = 'miter';
-      for (let bx = -4; bx < W; bx += 20) {
-        const yb = flip ? y0 + 5 : y0 + 15, yt = flip ? y0 + 15 : y0 + 5, ym = flip ? y0 + 11 : y0 + 9;
-        x.beginPath(); x.moveTo(bx, yb); x.lineTo(bx + 14, yb); x.lineTo(bx + 14, yt); x.lineTo(bx + 4, yt); x.lineTo(bx + 4, ym); x.lineTo(bx + 10, ym); x.stroke();
-      }
-    };
-    band(4, false);
-    band(H - 24, true);
-    // ground line
-    x.fillStyle = BF.black;
-    x.fillRect(0, BF.ground, W, 3);
-  }
-
-  // A standing or running human in black-figure style. a: joint angles (radians, 0 = straight down, + = forward).
-  function bfHuman(x, px, py, s, o) {
-    o = o || {};
-    const dir = o.dir || 1;
-    const L = 15 * s;
-    const hip = { x: px, y: py - 31 * s };
-    const sh = { x: px + (o.lean || 0) * s * dir, y: py - 52 * s };
-    x.save();
-    x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round'; x.lineJoin = 'round';
-    const lw = (o.thin ? 2.8 : 4.6) * s;
-    const leg = (a1, a2) => {
-      const k = { x: hip.x + Math.sin(a1) * L * dir, y: hip.y + Math.cos(a1) * L };
-      const f = { x: k.x + Math.sin(a2) * L * dir, y: k.y + Math.cos(a2) * L };
-      bfLimb(x, hip.x, hip.y, k.x, k.y, lw * 1.1); bfLimb(x, k.x, k.y, f.x, f.y, lw);
-      bfLimb(x, f.x, f.y, f.x + 4 * s * dir, f.y, lw * 0.7);
-    };
-    const arm = (a1, a2) => {
-      const e = { x: sh.x + Math.sin(a1) * 12 * s * dir, y: sh.y + Math.cos(a1) * 12 * s };
-      const hnd = { x: e.x + Math.sin(a2) * 12 * s * dir, y: e.y + Math.cos(a2) * 12 * s };
-      bfLimb(x, sh.x, sh.y, e.x, e.y, lw * 0.9); bfLimb(x, e.x, e.y, hnd.x, hnd.y, lw * 0.8);
-      return hnd;
-    };
-    if (o.veil) {
-      // a veiled Fate: a tall robe from the crown to the ground
-      x.beginPath();
-      x.moveTo(sh.x - 4 * s, sh.y - 16 * s);
-      x.quadraticCurveTo(sh.x - 15 * s, sh.y + 10 * s, px - 13 * s, py);
-      x.lineTo(px + 13 * s, py);
-      x.quadraticCurveTo(sh.x + 14 * s, sh.y + 6 * s, sh.x + 6 * s, sh.y - 16 * s);
-      x.quadraticCurveTo(sh.x + 1 * s, sh.y - 22 * s, sh.x - 4 * s, sh.y - 16 * s);
-      x.fill();
-      bfIncise(x, [sh.x - 6 * s, sh.y + 4 * s, px - 8 * s, py - 4 * s]);
-      bfIncise(x, [sh.x + 1 * s, sh.y + 2 * s, px + 1 * s, py - 4 * s]);
-      bfIncise(x, [sh.x + 7 * s, sh.y + 4 * s, px + 9 * s, py - 4 * s]);
-      if (o.armF !== undefined) arm(o.armF, o.armF2 !== undefined ? o.armF2 : o.armF);
-      x.restore();
-      return;
-    }
-    leg(o.legB !== undefined ? o.legB : -0.3, o.legB2 !== undefined ? o.legB2 : 0.2);
-    const backHand = arm(o.armB !== undefined ? o.armB : -0.6, o.armB2 !== undefined ? o.armB2 : -0.2);
-    // torso
-    x.beginPath();
-    x.moveTo(sh.x - 8 * s, sh.y); x.lineTo(sh.x + 8 * s, sh.y);
-    x.lineTo(hip.x + 5.5 * s, hip.y + 2 * s); x.lineTo(hip.x - 5.5 * s, hip.y + 2 * s); x.closePath(); x.fill();
-    if (o.skirt) { bfPoly(x, [hip.x - 7 * s, hip.y - 2 * s, hip.x + 7 * s, hip.y - 2 * s, hip.x + 9 * s, hip.y + 9 * s, hip.x - 9 * s, hip.y + 9 * s]); }
-    leg(o.legF !== undefined ? o.legF : 0.5, o.legF2 !== undefined ? o.legF2 : 0.05);
-    // head
-    const hx = sh.x + 1.5 * s * dir, hy = sh.y - 9 * s;
-    x.beginPath(); x.arc(hx, hy, 6.2 * s, 0, TAU); x.fill();
-    if (o.skeleton) {
-      x.save(); x.fillStyle = BF.clay; x.beginPath(); x.arc(hx + 2.2 * s * dir, hy - 0.5 * s, 1.6 * s, 0, TAU); x.fill(); x.restore();
-      for (let i = 0; i < 4; i++) bfIncise(x, [sh.x - 5 * s, sh.y + (4 + i * 4) * s, sh.x + 5 * s, sh.y + (4 + i * 4) * s], 1.1 * s);
-      bfIncise(x, [sh.x, sh.y + 2 * s, hip.x, hip.y], 1.1 * s);
-      bfPoly(x, [hx - 7 * s, hy - 2 * s, hx + 6 * s * dir, hy - 9 * s, hx + 7 * s, hy - 3 * s]);
-    } else {
-      x.save(); x.fillStyle = BF.clay; x.beginPath(); x.arc(hx + 2.6 * s * dir, hy - 1 * s, 0.9 * s, 0, TAU); x.fill(); x.restore();
-    }
-    if (o.hood) {
-      bfPoly(x, [hx - 7 * s * dir, hy - 3 * s, hx - 2 * s * dir, hy - 10 * s, hx + 5 * s * dir, hy - 8 * s, hx - 9 * s * dir, hy + 10 * s]);
-      x.beginPath(); x.arc(hx - 4 * s * dir, hy - 8.5 * s, 2.6 * s, 0, TAU); x.arc(hx + 3 * s * dir, hy - 9 * s, 2.6 * s, 0, TAU); x.fill();
-      bfIncise(x, [sh.x - 6 * s, sh.y + 3 * s, sh.x + 4 * s, sh.y + 10 * s], 1.1 * s);
-    }
-    if (o.hair) { bfPoly(x, [hx - 5 * s * dir, hy - 4 * s, hx - 12 * s * dir, hy + 14 * s, hx - 6 * s * dir, hy + 16 * s, hx - 2 * s * dir, hy]); }
-    const fh = arm(o.armF !== undefined ? o.armF : 0.8, o.armF2 !== undefined ? o.armF2 : 1.2);
-    if (o.shield) {
-      x.beginPath(); x.arc(sh.x + 5 * s * dir, sh.y + 10 * s, 10 * s, 0, TAU); x.fill();
-      x.save(); x.strokeStyle = BF.clay; x.lineWidth = 1.1 * s; x.beginPath(); x.arc(sh.x + 5 * s * dir, sh.y + 10 * s, 7 * s, 0, TAU); x.stroke(); x.restore();
-    }
-    if (o.spear) bfLimb(x, fh.x - 14 * s * dir, fh.y + 10 * s, fh.x + 22 * s * dir, fh.y - 18 * s, 1.8 * s);
-    if (o.club) { x.lineWidth = 5 * s; x.beginPath(); x.moveTo(backHand.x, backHand.y); x.lineTo(backHand.x - 6 * s * dir, backHand.y - 20 * s); x.stroke(); x.beginPath(); x.arc(backHand.x - 7 * s * dir, backHand.y - 21 * s, 4.5 * s, 0, TAU); x.fill(); }
-    x.restore();
-  }
-
-  // A horse-shaped beast. o: {dir, gallop 0..1, horn, wings, torso (centaur), rider, tailSerpent}
-  function bfHorse(x, px, py, s, o) {
-    o = o || {};
-    const d = o.dir || 1;
-    x.save();
-    x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round'; x.lineJoin = 'round';
-    const by = py - 36 * s;
-    const ph = o.gallop || 0;
-    const leg = (hx, a, b) => {
-      const kx = hx + Math.sin(a) * 15 * s * d, ky = by + 8 * s + Math.cos(a) * 15 * s;
-      const fx = kx + Math.sin(b) * 14 * s * d, fy = ky + Math.cos(b) * 14 * s;
-      bfLimb(x, hx, by + 6 * s, kx, ky, 5 * s); bfLimb(x, kx, ky, fx, fy, 3.6 * s);
-    };
-    leg(px - 20 * s * d, -0.7 + ph * 0.4, 0.4);
-    leg(px + 18 * s * d, 0.9 - ph * 0.3, -0.2);
-    // body
-    x.beginPath(); x.ellipse(px, by, 31 * s, 13 * s, 0, 0, TAU); x.fill();
-    // tail
-    if (o.tailSerpent) {
-      x.lineWidth = 3.5 * s; x.beginPath(); x.moveTo(px - 28 * s * d, by - 4 * s);
-      x.bezierCurveTo(px - 46 * s * d, by - 20 * s, px - 40 * s * d, by + 8 * s, px - 56 * s * d, by - 6 * s); x.stroke();
-      x.beginPath(); x.ellipse(px - 57 * s * d, by - 7 * s, 4 * s, 2.6 * s, 0, 0, TAU); x.fill();
-    } else {
-      x.beginPath(); x.moveTo(px - 28 * s * d, by - 6 * s);
-      x.quadraticCurveTo(px - 50 * s * d, by - 4 * s, px - 50 * s * d, by + 18 * s);
-      x.quadraticCurveTo(px - 40 * s * d, by + 2 * s, px - 28 * s * d, by + 2 * s); x.fill();
-    }
-    leg(px - 14 * s * d, -0.2 - ph * 0.3, 0.6);
-    leg(px + 24 * s * d, 0.5 + ph * 0.5, -0.6);
-    if (o.torso) {
-      // centaur: a man's torso rising from the chest
-      const tx = px + 22 * s * d, ty = by - 6 * s;
-      bfPoly(x, [tx - 7 * s, ty + 4 * s, tx + 7 * s, ty + 4 * s, tx + 8 * s * d, ty - 22 * s, tx - 6 * s * d, ty - 22 * s]);
-      x.beginPath(); x.arc(tx + 1 * s * d, ty - 29 * s, 6 * s, 0, TAU); x.fill();
-      bfLimb(x, tx, ty - 18 * s, tx + 16 * s * d, ty - 26 * s, 3.6 * s);
-      bfLimb(x, tx + 16 * s * d, ty - 26 * s, tx + 22 * s * d, ty - 40 * s, 3.2 * s);
-      x.lineWidth = 2 * s; x.beginPath(); x.arc(tx + 22 * s * d, ty - 30 * s, 13 * s, -1.6, 1.3); x.stroke();
-      bfIncise(x, [px - 8 * s, by - 6 * s, px - 4 * s, by + 6 * s], 1.1 * s);
-      bfIncise(x, [px - 1 * s, by - 7 * s, px + 2 * s, by + 6 * s], 1.1 * s);
-      bfIncise(x, [px + 6 * s, by - 7 * s, px + 8 * s, by + 5 * s], 1.1 * s);
-    } else {
-      // neck and head
-      const nx = px + 22 * s * d;
-      bfPoly(x, [nx - 6 * s * d, by - 8 * s, nx + 6 * s * d, by - 6 * s, nx + 18 * s * d, by - 30 * s, nx + 9 * s * d, by - 34 * s]);
-      x.beginPath(); x.ellipse(nx + 20 * s * d, by - 30 * s, 12 * s, 6 * s, d * 0.5, 0, TAU); x.fill();
-      bfPoly(x, [nx + 9 * s * d, by - 36 * s, nx + 12 * s * d, by - 44 * s, nx + 14 * s * d, by - 35 * s]);
-      // mane incisions
-      bfIncise(x, [nx - 2 * s * d, by - 12 * s, nx + 8 * s * d, by - 30 * s], 1.1 * s);
-      x.save(); x.fillStyle = BF.clay; x.beginPath(); x.arc(nx + 19 * s * d, by - 33 * s, 1.2 * s, 0, TAU); x.fill(); x.restore();
-      if (o.horn) { x.save(); x.strokeStyle = o.hornColor || BF.black; bfLimb(x, nx + 22 * s * d, by - 36 * s, nx + 34 * s * d, by - 52 * s, 2.4 * s); x.restore(); }
-    }
-    if (o.wings) {
-      x.beginPath(); x.moveTo(px - 4 * s * d, by - 8 * s);
-      x.quadraticCurveTo(px - 10 * s * d, by - 46 * s, px - 36 * s * d, by - 58 * s);
-      x.quadraticCurveTo(px - 24 * s * d, by - 30 * s, px + 10 * s * d, by - 8 * s); x.fill();
-    }
-    x.restore();
-    return { saddleX: px - 4 * s * d, saddleY: by - 12 * s };
-  }
-
-  function bfRider(x, px, py, s, o) {
-    // a seated rider on a mount (waist up)
-    o = o || {};
-    const d = o.dir || 1;
-    x.save(); x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round';
-    bfPoly(x, [px - 6 * s, py, px + 6 * s, py, px + 5 * s * d, py - 20 * s, px - 5 * s * d, py - 20 * s]);
-    x.beginPath(); x.arc(px + 1 * s * d, py - 27 * s, 5.6 * s, 0, TAU); x.fill();
-    bfLimb(x, px + 3 * s * d, py - 16 * s, px + 16 * s * d, py - 22 * s, 3.4 * s);
-    if (o.item === 'staff') bfLimb(x, px + 16 * s * d, py - 4 * s, px + 18 * s * d, py - 44 * s, 2 * s);
-    if (o.item === 'bow') { x.lineWidth = 2 * s; x.beginPath(); x.arc(px + 18 * s * d, py - 24 * s, 11 * s, -1.5, 1.5); x.stroke(); }
-    if (o.item === 'lyre') { x.lineWidth = 2.2 * s; x.beginPath(); x.moveTo(px + 13 * s * d, py - 36 * s); x.quadraticCurveTo(px + 18 * s * d, py - 20 * s, px + 23 * s * d, py - 36 * s); x.stroke(); }
-    if (o.braid) bfPoly(x, [px - 3 * s * d, py - 30 * s, px - 9 * s * d, py - 12 * s, px - 5 * s * d, py - 10 * s, px, py - 26 * s]);
-    if (o.rays) { for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + (i - 2) * 0.4; bfLimb(x, px + Math.cos(a) * 6 * s, py - 27 * s + Math.sin(a) * 6 * s, px + Math.cos(a) * 11 * s, py - 27 * s + Math.sin(a) * 11 * s, 1.6 * s); } }
-    x.restore();
-  }
-
-  function bfBoar(x, px, py, s, d) {
-    x.save(); x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round';
-    const by = py - 26 * s;
-    [[-22, -0.3], [-12, 0.3], [14, -0.2], [24, 0.4]].forEach((l) => bfLimb(x, px + l[0] * s * d, by + 8 * s, px + (l[0] + l[1] * 10) * s * d, py, 5 * s));
-    x.beginPath(); x.ellipse(px, by, 34 * s, 17 * s, 0, 0, TAU); x.fill();
-    x.beginPath(); x.ellipse(px + 30 * s * d, by + 3 * s, 14 * s, 11 * s, 0, 0, TAU); x.fill();
-    bfPoly(x, [px + 40 * s * d, by - 2 * s, px + 52 * s * d, by + 4 * s, px + 40 * s * d, by + 10 * s]);
-    for (let i = 0; i < 8; i++) bfPoly(x, [px + (-26 + i * 7) * s * d, by - 14 * s, px + (-23 + i * 7) * s * d, by - 24 * s, px + (-20 + i * 7) * s * d, by - 14 * s]);
-    x.save(); x.strokeStyle = '#F2E2C4'; x.lineWidth = 2.4 * s; x.beginPath(); x.moveTo(px + 44 * s * d, by + 6 * s); x.quadraticCurveTo(px + 52 * s * d, by + 2 * s, px + 50 * s * d, by - 6 * s); x.stroke(); x.restore();
-    bfIncise(x, [px - 20 * s, by - 2 * s, px + 10 * s, by - 6 * s], 1.1 * s);
-    x.restore();
-    return { saddleX: px - 2 * s * d, saddleY: by - 15 * s };
-  }
-
-  function bfDragon(x, px, py, s, d, air) {
-    x.save(); x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round'; x.lineJoin = 'round';
-    const by = py - 30 * s;
-    if (!air) [[-20, -0.3], [-8, 0.3], [16, -0.2], [26, 0.4]].forEach((l) => bfLimb(x, px + l[0] * s * d, by + 6 * s, px + (l[0] + l[1] * 10) * s * d, py, 4.6 * s));
-    // tail
-    x.lineWidth = 7 * s; x.beginPath(); x.moveTo(px - 26 * s * d, by);
-    x.bezierCurveTo(px - 50 * s * d, by + 14 * s, px - 64 * s * d, by - 16 * s, px - 84 * s * d, by - 4 * s); x.stroke();
-    bfPoly(x, [px - 84 * s * d, by - 12 * s, px - 96 * s * d, by - 4 * s, px - 84 * s * d, by + 4 * s]);
-    x.beginPath(); x.ellipse(px, by, 32 * s, 13 * s, 0, 0, TAU); x.fill();
-    // wings
-    x.beginPath(); x.moveTo(px - 10 * s * d, by - 8 * s);
-    x.lineTo(px - 30 * s * d, by - 62 * s); x.lineTo(px - 18 * s * d, by - 44 * s); x.lineTo(px - 6 * s * d, by - 66 * s);
-    x.lineTo(px + 0 * s * d, by - 46 * s); x.lineTo(px + 12 * s * d, by - 60 * s); x.lineTo(px + 16 * s * d, by - 8 * s); x.closePath(); x.fill();
-    bfIncise(x, [px - 8 * s * d, by - 10 * s, px - 28 * s * d, by - 58 * s], 1.1 * s);
-    bfIncise(x, [px + 2 * s * d, by - 10 * s, px - 5 * s * d, by - 62 * s], 1.1 * s);
-    // S-neck and horned head
-    x.lineWidth = 8 * s; x.beginPath(); x.moveTo(px + 26 * s * d, by - 4 * s);
-    x.bezierCurveTo(px + 44 * s * d, by - 10 * s, px + 30 * s * d, by - 36 * s, px + 46 * s * d, by - 46 * s); x.stroke();
-    x.beginPath(); x.ellipse(px + 52 * s * d, by - 48 * s, 11 * s, 6 * s, d * 0.3, 0, TAU); x.fill();
-    bfLimb(x, px + 46 * s * d, by - 52 * s, px + 38 * s * d, by - 62 * s, 2.2 * s);
-    bfLimb(x, px + 50 * s * d, by - 53 * s, px + 46 * s * d, by - 64 * s, 2.2 * s);
-    // fire
-    x.save(); x.fillStyle = BF.teal; x.globalAlpha = 0.85;
-    bfPoly(x, [px + 62 * s * d, by - 46 * s, px + 92 * s * d, by - 56 * s, px + 84 * s * d, by - 46 * s, px + 96 * s * d, by - 38 * s]);
-    x.restore();
-    x.restore();
-    return { saddleX: px + 18 * s * d, saddleY: by - 12 * s };
-  }
-
-  function bfHound(x, px, py, s, d) {
-    x.save(); x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round';
-    const by = py - 26 * s;
-    [[-22, -0.4], [-12, 0.3], [16, -0.3], [26, 0.5]].forEach((l) => bfLimb(x, px + l[0] * s * d, by + 6 * s, px + (l[0] + l[1] * 10) * s * d, py, 4.4 * s));
-    x.beginPath(); x.ellipse(px, by, 30 * s, 11 * s, 0, 0, TAU); x.fill();
-    // serpent tail
-    x.lineWidth = 3 * s; x.beginPath(); x.moveTo(px - 28 * s * d, by - 4 * s); x.bezierCurveTo(px - 44 * s * d, by - 22 * s, px - 36 * s * d, by + 6 * s, px - 52 * s * d, by - 12 * s); x.stroke();
-    // three heads
-    [[-18, 0.0], [-6, -0.6], [6, 0.5]].forEach((hd, i) => {
-      const nx = px + (24 + i * 6) * s * d, ny = by - 6 * s;
-      const hx = nx + (10 + i * 2) * s * d, hy = ny + (hd[0]) * s;
-      bfLimb(x, nx, ny, hx, hy, 6 * s);
-      x.beginPath(); x.ellipse(hx + 5 * s * d, hy, 8 * s, 5 * s, hd[1] * 0.3 * d, 0, TAU); x.fill();
-      bfPoly(x, [hx - 1 * s * d, hy - 3 * s, hx + 1 * s * d, hy - 10 * s, hx + 4 * s * d, hy - 4 * s]);
-      x.save(); x.fillStyle = BF.teal; x.beginPath(); x.arc(hx + 6 * s * d, hy - 1.5 * s, 1.2 * s, 0, TAU); x.fill(); x.restore();
-    });
-    x.restore();
-    return { saddleX: px - 4 * s * d, saddleY: by - 10 * s };
-  }
-
-  function bfHydra(x, px, py, s, d) {
-    x.save(); x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round';
-    x.beginPath(); x.ellipse(px, py - 12 * s, 34 * s, 12 * s, 0, 0, TAU); x.fill();
-    x.lineWidth = 8 * s; x.beginPath(); x.moveTo(px - 30 * s * d, py - 10 * s); x.quadraticCurveTo(px - 56 * s * d, py - 4 * s, px - 64 * s * d, py - 16 * s); x.stroke();
-    [-0.5, 0, 0.5].forEach((a, i) => {
-      const nx = px + (10 + i * 6) * s * d, ny = py - 18 * s;
-      const hx = nx + (14 + Math.sin(a) * 10) * s * d, hy = ny - (30 + i * 8) * s;
-      x.lineWidth = 6 * s; x.beginPath(); x.moveTo(nx, ny); x.quadraticCurveTo(nx + 18 * s * d, ny - 12 * s, hx, hy); x.stroke();
-      x.beginPath(); x.ellipse(hx + 5 * s * d, hy, 8 * s, 4.6 * s, 0, 0, TAU); x.fill();
-      x.save(); x.fillStyle = BF.teal; x.beginPath(); x.arc(hx + 5 * s * d, hy - 1.5 * s, 1.2 * s, 0, TAU); x.fill(); x.restore();
-    });
-    bfIncise(x, [px - 26 * s, py - 12 * s, px + 24 * s, py - 14 * s], 1.1 * s);
-    x.restore();
-  }
-
-  let bfMistDefer = null;     // set while the story figures are painted on their layer: mist goes on top later
-  function bfMist(x, x0, y0, r, a) {
-    if (bfMistDefer) { bfMistDefer(x, x0, y0, r, a); return; }
-    const g = x.createRadialGradient(x0, y0, 4, x0, y0, r);
-    g.addColorStop(0, 'rgba(92, 242, 214, ' + (a || 0.7) + ')'); g.addColorStop(1, 'rgba(92, 242, 214, 0)');
-    x.fillStyle = g; x.beginPath(); x.ellipse(x0, y0, r, r * 0.45, 0, 0, TAU); x.fill();
-  }
-  function bfThread(x, x0, y0, x1, y1) {
-    x.save(); x.strokeStyle = BF.gold; x.lineWidth = 1.6; x.lineCap = 'round';
-    x.beginPath(); x.moveTo(x0, y0); x.quadraticCurveTo((x0 + x1) / 2 + 6, (y0 + y1) / 2, x1, y1); x.stroke(); x.restore();
-  }
-
-  const STORY_PAINTERS = [
-    // 1. the burst gate spilling teal mist over the road (PLAYTEST1 §3: no figures before a run)
-    (x) => {
-      const G0 = BF.ground;
-      x.fillStyle = BF.black;
-      // the gate: two massive posts, a lintel and a broken door
-      x.fillRect(330, 70, 16, G0 - 70); x.fillRect(440, 70, 16, G0 - 70);
-      bfPoly(x, [318, 70, 468, 70, 462, 54, 324, 54]);
-      bfPoly(x, [356, 66, 324, 54, 330, 46, 362, 58]);
-      bfIncise(x, [334, 80, 334, G0 - 6]); bfIncise(x, [452, 80, 452, G0 - 6]);
-      bfPoly(x, [346, 90, 392, 120, 392, G0, 346, G0 - 4]);
-      bfPoly(x, [440, 80, 476, 104, 470, G0 - 30, 440, G0 - 40]);
-      for (let i = 0; i < 4; i++) bfIncise(x, [350, 108 + i * 34, 388, 128 + i * 34]);
-      // broken door planks thrown down the road
-      bfPoly(x, [250, G0 - 2, 296, G0 - 14, 300, G0 - 6, 254, G0 + 4]);
-      bfPoly(x, [182, G0, 214, G0 - 6, 216, G0, 184, G0 + 5]);
-      // the teal mist pouring out of the gate and down the road
-      bfMist(x, 410, G0 - 40, 150, 0.8);
-      bfMist(x, 320, G0 - 14, 150, 0.6);
-      bfMist(x, 210, G0 - 6, 150, 0.45);
-      bfMist(x, 100, G0 - 2, 130, 0.3);
-    },
-    // 2. the three Fates at the loom; the clawed hand snatches the shears
-    (x) => {
-      const G0 = BF.ground;
-      x.fillStyle = BF.black; x.strokeStyle = BF.black;
-      // loom
-      x.fillRect(150, 62, 8, G0 - 62); x.fillRect(282, 62, 8, G0 - 62); x.fillRect(142, 62, 156, 8);
-      x.lineWidth = 1;
-      for (let i = 0; i < 15; i++) { x.beginPath(); x.moveTo(164 + i * 8.5, 70); x.lineTo(164 + i * 8.5, 200); x.stroke(); x.fillRect(161 + i * 8.5, 198, 6, 8); }
-      x.save(); x.strokeStyle = BF.gold; x.lineWidth = 2;
-      x.beginPath(); x.moveTo(164, 120); x.lineTo(286, 128); x.stroke();
-      x.beginPath(); x.moveTo(170, 132); x.quadraticCurveTo(110, 170, 96, 200); x.stroke(); x.restore();
-      bfHuman(x, 92, G0, 1.25, { veil: true, armF: 1.9, armF2: 2.2, dir: 1 });
-      bfHuman(x, 222, G0, 1.25, { veil: true, armF: 2.3, armF2: 2.4, dir: 1 });
-      bfHuman(x, 338, G0, 1.25, { veil: true, armF: 1.4, armF2: 2.6, dir: -1 });
-      // the clawed hand reaching down from the top right, holding the shears
-      x.save();
-      x.fillStyle = '#2E3F5C';
-      bfPoly(x, [470, 28, 444, 28, 404, 100, 430, 106]);
-      x.beginPath(); x.ellipse(408, 110, 18, 13, -0.5, 0, TAU); x.fill();
-      x.strokeStyle = '#2E3F5C'; x.lineCap = 'round';
-      [[-0.2, 30], [0.25, 28], [0.7, 24], [1.2, 18]].forEach((c) => {
-        const a = Math.PI * 0.6 + c[0];
-        x.lineWidth = 5; x.beginPath(); x.moveTo(400, 116); x.quadraticCurveTo(400 + Math.cos(a) * c[1] * 0.8, 116 + Math.sin(a) * c[1] * 0.5, 400 + Math.cos(a) * c[1], 116 + Math.sin(a) * c[1]); x.stroke();
-      });
-      x.restore();
-      x.save(); x.strokeStyle = BF.gold; x.fillStyle = BF.gold; x.lineWidth = 3; x.lineCap = 'round';
-      x.beginPath(); x.moveTo(386, 128); x.lineTo(350, 160); x.stroke();
-      x.beginPath(); x.moveTo(378, 120); x.lineTo(352, 152); x.stroke();
-      x.lineWidth = 2; x.beginPath(); x.arc(392, 130, 5, 0, TAU); x.stroke(); x.beginPath(); x.arc(384, 118, 5, 0, TAU); x.stroke();
-      x.restore();
-    },
-    // 3. the stolen shears high in the clawed hand, golden threads drawn taut from the blades down to four heroes'
-    //    empty helmets on the empty road (fixer, PLAYTEST1 §3: no monsters or mounts on any pre-run screen)
-    (x) => {
-      const G0 = BF.ground;
-      const sx = 240, sy = 74;   // the shears' pivot
-      // the clawed hand reaching down from the top
-      x.save();
-      x.fillStyle = '#2E3F5C'; x.strokeStyle = '#2E3F5C'; x.lineCap = 'round';
-      bfPoly(x, [226, 0, 258, 0, 252, 44, 230, 46]);
-      x.beginPath(); x.ellipse(241, 52, 19, 13, 0, 0, TAU); x.fill();
-      [[-0.9, 22], [-0.35, 24], [0.35, 24], [0.9, 22]].forEach((c) => {
-        const a = Math.PI / 2 + c[0];
-        x.lineWidth = 5; x.beginPath(); x.moveTo(241, 56);
-        x.quadraticCurveTo(241 + Math.cos(a) * c[1] * 0.7, 56 + Math.sin(a) * c[1] * 0.4, 241 + Math.cos(a) * c[1], 56 + Math.sin(a) * c[1]); x.stroke();
-      });
-      x.restore();
-      // the shears: two crossed gold blades and their finger loops (drawn 1.6x about the pivot)
-      x.save(); x.translate(sx, sy); x.scale(1.6, 1.6); x.translate(-sx, -sy); x.strokeStyle = BF.gold; x.fillStyle = BF.gold; x.lineCap = 'round';
-      x.lineWidth = 4; x.beginPath(); x.moveTo(sx - 6, sy - 10); x.lineTo(sx + 30, sy + 34); x.stroke();
-      x.beginPath(); x.moveTo(sx + 6, sy - 10); x.lineTo(sx - 30, sy + 34); x.stroke();
-      x.lineWidth = 2.4; x.beginPath(); x.arc(sx - 10, sy - 16, 6, 0, TAU); x.stroke(); x.beginPath(); x.arc(sx + 10, sy - 16, 6, 0, TAU); x.stroke();
-      x.beginPath(); x.arc(sx, sy + 2, 3, 0, TAU); x.fill();
-      x.restore();
-      // four empty crested helmets on the road, each bound by a taut gold thread to the shears
-      const helms = [[74, 1.35], [180, 1.5], [300, 1.5], [406, 1.35]];
-      helms.forEach((h) => {
-        const hx = h[0], s = h[1], hy = G0 - 4;
-        x.save(); x.fillStyle = BF.black; x.strokeStyle = BF.black; x.lineCap = 'round';
-        x.beginPath(); x.ellipse(hx, hy - 18 * s, 15 * s, 16 * s, 0, Math.PI, TAU); x.fill();     // dome
-        bfPoly(x, [hx - 15 * s, hy - 18 * s, hx - 13 * s, hy, hx - 4 * s, hy, hx - 5 * s, hy - 10 * s,
-          hx + 5 * s, hy - 10 * s, hx + 4 * s, hy, hx + 13 * s, hy, hx + 15 * s, hy - 18 * s]);   // cheek guards
-        // the horsehair crest
-        x.beginPath(); x.moveTo(hx - 16 * s, hy - 30 * s);
-        x.quadraticCurveTo(hx, hy - 50 * s, hx + 18 * s, hy - 30 * s);
-        x.quadraticCurveTo(hx, hy - 38 * s, hx - 16 * s, hy - 30 * s); x.fill();
-        bfIncise(x, [hx - 10 * s, hy - 22 * s, hx + 10 * s, hy - 22 * s], 1.1 * s);
-        x.restore();
-        x.save(); x.strokeStyle = BF.gold; x.lineWidth = 1.8; x.lineCap = 'round';
-        x.beginPath(); x.moveTo(sx + (hx < sx ? -40 : 40), sy + 50); x.lineTo(hx, hy - 40 * s); x.stroke();
-        x.restore();
-      });
-      x.save(); x.globalAlpha = 0.5; bfMist(x, 240, G0 - 2, 220, 0.35); x.restore();
-    },
-    // 4. Alkaios runs alone toward the right, dust at his heels; far ahead, on the gold thread, the first thrall rider
-    (x) => {
-      const G0 = BF.ground;
-      x.fillStyle = BF.black; x.strokeStyle = BF.black;
-      // dust puffs kicked up behind his heels (clay-coloured, so they read on the black-figure ground)
-      x.save(); x.fillStyle = BF.clay; x.globalAlpha = 0.55;
-      [[150, G0 - 6, 11], [128, G0 - 12, 8], [110, G0 - 4, 13], [92, G0 - 14, 7], [70, G0 - 6, 9]].forEach((d) => { x.beginPath(); x.arc(d[0], d[1], d[2], 0, TAU); x.fill(); });
-      x.restore();
-      // the cloak streaming back from his shoulders (drawn first, behind the body)
-      bfPoly(x, [224, G0 - 60, 214, G0 - 66, 168, G0 - 62, 126, G0 - 48, 140, G0 - 40, 150, G0 - 46, 160, G0 - 38, 178, G0 - 48, 212, G0 - 50]);
-      bfIncise(x, [208, G0 - 60, 150, G0 - 52], 1.1);
-      bfIncise(x, [206, G0 - 55, 162, G0 - 46], 1.1);
-      // Alkaios mid-stride, leaning in, lion hood up, club over the shoulder
-      bfHuman(x, 214, G0, 1.12, { dir: 1, hood: true, club: true, legF: 1.25, legF2: 0.2, legB: -0.95, legB2: 1.35, armF: 1.6, armF2: 2.3, armB: -1.2, armB2: -2.0, lean: 7 });
-      // far down the road, small: the first thrall rider, tied to the sky by the gold thread (the next runner, not a horde)
-      const c = bfHorse(x, 428, G0, 0.34, { dir: -1, gallop: 0.3, torso: true });
-      bfRider(x, c.saddleX + 2, c.saddleY + 3, 0.33, { dir: -1, braid: true });
-      bfThread(x, 300, 24, c.saddleX + 2, c.saddleY - 9);
-      bfThread(x, 232, 40, 300, 24);
-    },
-  ];
-
-  // RESTYLE: the opening panels in the run's cartoon look. The old black-figure figures are painted on a clear
-  // layer in grape (incisions in lilac), given a thick ink outline, then set on a bright sky, hills and road.
-  const STORY_LAYERS = { fig: null, sil: null };
-  function storyLayer(key, w, h) {
-    let c = STORY_LAYERS[key];
-    if (!c) { c = STORY_LAYERS[key] = document.createElement('canvas'); }
-    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-    return c;
-  }
-  function cartoonBackdrop(x, i) {
-    const W = BF.W, H = BF.H, G0 = BF.ground;
-    // sky: warm at the gate (panel 1), clear blue otherwise
-    const g = x.createLinearGradient(0, 0, 0, G0);
-    if (i === 0) { g.addColorStop(0, '#7FD3FF'); g.addColorStop(0.62, '#BFE8FF'); g.addColorStop(1, '#FFE0A8'); }
-    else if (i === 1) { g.addColorStop(0, '#9C8CFF'); g.addColorStop(0.6, '#C9BDFF'); g.addColorStop(1, '#FFE3F1'); }
-    else { g.addColorStop(0, '#5EC8FF'); g.addColorStop(0.65, '#A9E2FF'); g.addColorStop(1, '#E4F7FF'); }
-    x.fillStyle = g; x.fillRect(0, 0, W, H);
-    const ink = '#1A1020';
-    x.lineJoin = 'round'; x.lineCap = 'round';
-    // sun
-    x.fillStyle = '#FFD84A'; x.strokeStyle = ink; x.lineWidth = 3;
-    x.beginPath(); x.arc(i === 3 ? 72 : 410, 58, 24, 0, TAU); x.fill(); x.stroke();
-    x.fillStyle = 'rgba(255,255,255,0.55)'; x.beginPath(); x.arc((i === 3 ? 72 : 410) - 8, 50, 7, 0, TAU); x.fill();
-    // clouds
-    const cloud = (cx, cy, k) => {
-      x.beginPath();
-      x.arc(cx - 18 * k, cy, 12 * k, Math.PI * 0.5, Math.PI * 1.5);
-      x.arc(cx - 4 * k, cy - 10 * k, 14 * k, Math.PI, Math.PI * 1.9);
-      x.arc(cx + 14 * k, cy - 4 * k, 11 * k, Math.PI * 1.3, Math.PI * 0.5);
-      x.closePath();
-      x.fillStyle = '#FFFFFF'; x.fill(); x.lineWidth = 2.6; x.strokeStyle = ink; x.stroke();
-    };
-    cloud(i === 3 ? 360 : 110, 54, 1.1); cloud(i === 3 ? 230 : 250, 34, 0.8);
-    // hills
-    x.fillStyle = i === 1 ? '#8A7AD6' : '#7FB3E6';
-    x.beginPath(); x.moveTo(0, G0 - 34);
-    for (let k = 0; k <= 8; k++) x.quadraticCurveTo(k * 60 - 30, G0 - 64 - (k % 2) * 22, k * 60, G0 - 36);
-    x.lineTo(W, G0); x.lineTo(0, G0); x.closePath(); x.fill(); x.lineWidth = 2.6; x.strokeStyle = ink; x.stroke();
-    // grass and the road strip
-    x.fillStyle = '#7ED957'; x.fillRect(0, G0 - 10, W, H - G0 + 10);
-    x.fillStyle = '#E8B878'; x.fillRect(0, G0 - 2, W, H - G0 + 2);
-    x.fillStyle = '#F6D8A6'; for (let k = 0; k < 8; k++) x.fillRect(16 + k * 62, G0 + 22, 34, 6);
-    x.strokeStyle = ink; x.lineWidth = 3; x.beginPath(); x.moveTo(0, G0 - 10); x.lineTo(W, G0 - 10); x.moveTo(0, G0 - 2); x.lineTo(W, G0 - 2); x.stroke();
-  }
+  const BF = { W: 480, H: 300 };
   function paintStoryPanel(c, i) {
     const x = c.getContext('2d');
     if (!x) return;
-    const k = c.width / BF.W;
+    const k = c.width / BF.W, st = ((D().STORY && D().STORY.intro) || [])[i];
     x.setTransform(k, 0, 0, k, 0, 0);
     x.clearRect(0, 0, BF.W, BF.H);
-    try {
-      cartoonBackdrop(x, i);
-      const fig = storyLayer('fig', c.width, c.height), sil = storyLayer('sil', c.width, c.height);
-      const fx = fig.getContext('2d'), sx = sil.getContext('2d');
-      fx.setTransform(1, 0, 0, 1, 0, 0); fx.clearRect(0, 0, fig.width, fig.height);
-      fx.setTransform(k, 0, 0, k, 0, 0);
-      // the figures in cartoon colours: grape bodies, lilac incisions; mist is drawn later, over the outline
-      const keep = { black: BF.black, clay: BF.clay };
-      const mists = [];
-      const mistFn = bfMist;
-      BF.black = '#4B3470'; BF.clay = '#C4B0F0';
-      bfMistDefer = (xx, x0, y0, r, a) => { mists.push([x0, y0, r, a, xx.globalAlpha]); };
-      try {
-        fx.save();
-        (STORY_PAINTERS[i] || STORY_PAINTERS[0])(fx);
-        fx.restore();
-      } finally { BF.black = keep.black; BF.clay = keep.clay; bfMistDefer = null; }
-      // the ink silhouette of the figures, stamped round them as a thick outline
-      sx.setTransform(1, 0, 0, 1, 0, 0); sx.globalCompositeOperation = 'source-over';
-      sx.clearRect(0, 0, sil.width, sil.height); sx.drawImage(fig, 0, 0);
-      sx.globalCompositeOperation = 'source-in'; sx.fillStyle = '#1A1020'; sx.fillRect(0, 0, sil.width, sil.height);
-      sx.globalCompositeOperation = 'source-over';
-      x.setTransform(1, 0, 0, 1, 0, 0);
-      const d = 2.4 * k;
-      for (let a = 0; a < 8; a++) x.drawImage(sil, Math.cos(a * Math.PI / 4) * d, Math.sin(a * Math.PI / 4) * d);
-      x.drawImage(fig, 0, 0);
-      x.setTransform(k, 0, 0, k, 0, 0);
-      mists.forEach((m) => { x.save(); x.globalAlpha = m[4]; mistFn(x, m[0], m[1], m[2], m[3] * 0.8); x.restore(); });
-    } catch (e) { warn('story panel', e); }
+    try { if (st && typeof ART().drawStory === 'function' && ART().drawStory(x, st.image, BF.W, BF.H, 1) !== false) return; } catch (e) { warn('story panel', e); }
+    // without the art module: a plain sky and road
+    x.setTransform(k, 0, 0, k, 0, 0);
+    x.fillStyle = '#5EC8FF'; x.fillRect(0, 0, BF.W, BF.H);
+    x.fillStyle = '#7ED957'; x.fillRect(0, 230, BF.W, 70);
+    x.fillStyle = '#E8B878'; x.fillRect(0, 246, BF.W, 54);
   }
 
   /* ================================================================== */
@@ -1018,6 +565,25 @@ window.G = window.G || {};
     s.ultAnim = s.ultAnim !== false && s.ultAnim !== 'off';      // PLAYTEST1 §5.1 "Ultimate animations
     if (isFresh && reducedMotion()) { s.shake = 'reduced'; s.flashes = 'reduced'; }
     return s;
+  }
+  /** One world's record; null when there is nothing in it. */
+  function normWorld(w) {
+    if (!isObj(w)) return null;
+    const o = {};
+    ['cleared', 'bestSec', 'bestStage', 'firstAt'].forEach((k) => { if (k in w) o[k] = Math.max(0, num(w[k], 0)); });
+    if ('unlocked' in w) o.unlocked = w.unlocked === true;
+    return Object.keys(o).length ? o : null;
+  }
+  function mergeWorlds(a, b) {
+    const out = {}, low = (p, q) => (p > 0 && q > 0 ? Math.min(p, q) : Math.max(p, q));
+    Object.keys(Object.assign({}, a, b)).forEach((id) => {
+      const x = a[id] || {}, y = b[id] || {}, o = {};
+      ['cleared', 'bestStage'].forEach((k) => { if (k in x || k in y) o[k] = Math.max(num(x[k], 0), num(y[k], 0)); });
+      ['bestSec', 'firstAt'].forEach((k) => { if (k in x || k in y) o[k] = low(num(x[k], 0), num(y[k], 0)); });
+      if ('unlocked' in x || 'unlocked' in y) o.unlocked = x.unlocked === true || y.unlocked === true;
+      out[id] = o;
+    });
+    return out;
   }
   /** Brings any stored copy (old, partial or hand-edited) to the full current shape. */
   function normalize(raw) {
@@ -1083,6 +649,20 @@ window.G = window.G || {};
       fate: Math.max(0, Math.floor(num(pr.fate, 0))),
     } : null;
     if (out.pendingRun && typeof pr.startRunner === 'string' && (!known || known[pr.startRunner])) out.pendingRun.startRunner = pr.startRunner;
+    if (out.pendingRun) {
+      out.pendingRun.beaten = Array.isArray(pr.beaten) ? pr.beaten.filter((x) => typeof x === 'string') : (Array.isArray(pr.chain) ? pr.chain.slice(1).filter((x) => typeof x === 'string') : []);   // a run cut short under the old rules: its chain was the bosses beaten
+      if (typeof pr.worldId === 'string') out.pendingRun.worldId = pr.worldId;
+    }
+    // PLAYTEST3 C2.3: the worlds (a cleared one always has the next one unlocked), the world the next run starts in
+    out.worlds = {};
+    const wr = isObj(src.worlds) ? src.worlds : {}, WL = D().WORLDS || [];
+    WL.map((w) => w.id).concat(Object.keys(wr)).forEach((id) => { if (!out.worlds[id]) { const w = normWorld(wr[id]); if (w) out.worlds[id] = w; } });
+    WL.forEach((w, i) => { if (i && out.worlds[WL[i - 1].id] && out.worlds[WL[i - 1].id].cleared > 0) out.worlds[w.id] = Object.assign({}, out.worlds[w.id], { unlocked: true }); });
+    if (WL[0] && !out.worlds[WL[0].id]) out.worlds[WL[0].id] = { cleared: 0, bestSec: 0, bestStage: 0, firstAt: 0 };
+    if (WL[1] && !out.worlds[WL[1].id]) out.worlds[WL[1].id] = { unlocked: false };
+    out.world = typeof src.world === 'string' ? src.world : null;
+    out.world = typeof D().startWorld === 'function' ? D().startWorld(out) : out.world || (WL[0] && WL[0].id) || 'world';
+    out.lastOpener = typeof src.lastOpener === 'string' ? src.lastOpener : null;
     // PLAYTEST1 §2.5 / §6.4: the first-open tutorials and the one-time tips (true flags only; "Replay tips" stamps tipsResetAt)
     out.tut = {};
     if (isObj(src.tut)) for (const k in src.tut) if (src.tut[k] === true) out.tut[k] = true;
@@ -1245,6 +825,9 @@ window.G = window.G || {};
     const done = ids(O.recentRuns);
     O.pendingRun = [L.pendingRun, R.pendingRun].filter((p) => p && !done.has(p.id)).sort((a, b) => b.at - a.at)[0] || null;
     O.resetAt = Math.max(L.resetAt, R.resetAt);
+    // PLAYTEST3 C2.4: each world's record; the current world (O.world) is the newer copy's, if it may be started
+    O.worlds = mergeWorlds(R.worlds || {}, L.worlds || {});
+    if (typeof D().startWorld === 'function') O.world = D().startWorld(O);
     // PLAYTEST1 §2.5: tutorial and tip flags merge true-wins; a side's flags older than the latest "Replay tips" are dropped
     O.tipsResetAt = Math.max(L.tipsResetAt, R.tipsResetAt);
     O.tut = {}; O.tips = {};
@@ -1631,6 +1214,8 @@ window.G = window.G || {};
       seenBetrayal: clone(save.seenBetrayal) || {},
       seenBossIntro: !!save.seenBossIntro,
       oaths,
+      worldId: save.world,
+      lastOpener: save.lastOpener || null,
       settings: clone(save.settings),
     };
   }
@@ -1713,12 +1298,13 @@ window.G = window.G || {};
     coinShower: (n) => coinShower(null, Math.max(1, Math.min(24, num(n, 8)))),
     toast: (text) => toast(text),
     reducedMotion: () => reducedMotion(),
-    layout: () => (applyLayout.orient || ((window.innerHeight || 800) > (window.innerWidth || 400) ? 'portrait' : 'landscape')),
+    layout: () => (applyLayout.orient || (appBox().h > appBox().w ? 'portrait' : 'landscape')),
     startRun: (opts) => startRun(opts || {}),
     openRunnerCard: (rid) => { const from = curScreen === 'collection' ? 'collection' : 'sky'; show('sky', { hub: 'character', runner: rid, from: hubState.from, cardFrom: from }); },
     // PLAYTEST1 §2.3 / §2.5
     hubHeader: (root, opts) => hubHeader(root, opts || {}),
     hubBack: () => hubBack(),
+    appBox: () => appBox(),
     tutorial: (id, steps, opts) => tutorial(id, Array.isArray(steps) ? steps : tutSteps(id), opts || {}),
     tutorialFirst: (id, screenId) => tutFirstOpen(id, screenId || curScreen),
     tutorialSeen: (id) => tutorialSeen(id),
@@ -1727,7 +1313,7 @@ window.G = window.G || {};
   /* ================================================================== */
   /* DOM skeleton and screen manager                                     */
   /* ================================================================== */
-  let appEl = null, canvasEl = null, hudEl = null, screensEl = null, fxEl = null;
+  let appEl = null, canvasEl = null, hudEl = null, screensEl = null, fxEl = null, sheetsEl = null;
   const scr = {};
   const SCREEN_IDS = ['title', 'story', 'levelup', 'boss_intro', 'handoff', 'pause', 'results', 'temple', 'sky', 'settings', 'offline', 'train'];
   const SCREEN_LOOK = { levelup: 'dim', handoff: 'dim', pause: 'dim', results: 'dark', temple: 'dark', settings: 'dark', offline: 'dark', train: 'dim' };
@@ -1738,6 +1324,11 @@ window.G = window.G || {};
   const builders = {};
   const leavers = {};
 
+  /** The app element's box in CSS px. #app starts at the page's top left and may be taller than window.innerHeight (PLAYTEST2 §7). */
+  function appBox() {
+    const w = (appEl && appEl.clientWidth) || window.innerWidth || 390, h = (appEl && appEl.clientHeight) || window.innerHeight || 844;
+    return { w, h };
+  }
   function clear(node) { while (node && node.firstChild) node.removeChild(node.firstChild); }
   function button(label, cls, onClick, silent) {
     const b = el('button', 'btn' + (cls ? ' ' + cls : ''));
@@ -1748,7 +1339,15 @@ window.G = window.G || {};
     b.addEventListener('click', (e) => { if (!silent) click(); if (onClick) onClick(e, b); });
     return b;
   }
-  function coinIcon() { return el('span', 'coin-i'); }
+  /** The drachma (G.ART 'ui'/'coin', sharp up to 3x); CSS sets its shown size, a plain disc stands in without the art. */
+  const dpr3 = () => Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+  function coinIcon() {
+    const c = document.createElement('canvas');
+    c.className = 'coin-i cv';
+    c.setAttribute('aria-hidden', 'true');
+    try { if (typeof ART().drawIcon === 'function') { paintIcon(c, 'ui', 'coin', 18, dpr3()); return c; } } catch (e) { /* the CSS disc */ }
+    return el('span', 'coin-i');
+  }
   function panel(cls) { return el('div', 'panel' + (cls ? ' ' + cls : '')); }
   function wrapIn(root) { const w = el('div', 'wrap'); root.appendChild(w); return w; }
 
@@ -1768,12 +1367,18 @@ window.G = window.G || {};
     if (!screensEl) { screensEl = el('div'); screensEl.id = 'screens'; ui.appendChild(screensEl); }
     fxEl = document.getElementById('fx');
     if (!fxEl) { fxEl = el('div'); fxEl.id = 'fx'; ui.appendChild(fxEl); }
+    // PLAYTEST3 §C8: every modal sheet (offerings, odds, item cards, the reveal, a runner's card) lives in its own layer
+    // over the screens and the menu chrome, outside any scrolling screen
+    sheetsEl = document.getElementById('sheets');
+    if (!sheetsEl) { sheetsEl = el('div'); sheetsEl.id = 'sheets'; ui.insertBefore(sheetsEl, fxEl); }
+    try { new MutationObserver(sheetsSync).observe(sheetsEl, { childList: true }); } catch (e) { /* show() syncs too */ }
     wireGachaScreens();
     SCREEN_IDS.forEach((id) => {
       const s = el('section', 'screen' + (SCREEN_LOOK[id] ? ' ' + SCREEN_LOOK[id] : ''));
       s.id = 'scr-' + id;
       s.setAttribute('data-id', id);
       s.setAttribute('aria-label', id.replace('_', ' '));
+      s.addEventListener('scroll', () => headStuck(s), { passive: true });
       screensEl.appendChild(s);
       scr[id] = s;
     });
@@ -1781,6 +1386,21 @@ window.G = window.G || {};
     buildChrome();
   }
 
+  /** With a sheet open the menu chrome is gone and the screen under it takes no focus or taps. */
+  function sheetsSync() {
+    if (!sheetsEl) return;
+    const on = sheetsEl.childElementCount > 0;
+    sheetsEl.classList.toggle('on', on);
+    if (chrome.root) chrome.root.classList.toggle('hidden', on);
+    for (const k in scr) { const want = on && k === curScreen; if (scr[k].inert !== want) scr[k].inert = want; }
+  }
+  function sheetsClear() {
+    if (!sheetsEl) return;
+    if (sheetsEl.childElementCount) { try { if (G.GACHA && typeof G.GACHA.closeSheets === 'function') G.GACHA.closeSheets(); } catch (e) { /* cleared below */ } }
+    closeRunnerCard();
+    clear(sheetsEl);
+    sheetsSync();
+  }
   /** DUEL §8.5: G.GACHA.screens (loom, collection, loadout) join the screen list as dim menu screens. */
   function wireGachaScreens() {
     if (!GACHA_OK()) return;
@@ -1801,6 +1421,7 @@ window.G = window.G || {};
     if (leavers[prev] && prev !== id) { try { leavers[prev](); } catch (e) { warn('leave ' + prev, e); } }
     curScreen = id;
     curParams = params;
+    sheetsClear();
     // a toast from the last screen would cover this one's footer (DESIGN §12.15)
     if (prev !== id && fxEl) fxEl.querySelectorAll('.toast').forEach((t) => t.remove());
     // PLAYTEST1 §2.5: a tutorial closes on a screen change (its flag is not set)
@@ -1817,12 +1438,23 @@ window.G = window.G || {};
       // PLAYTEST1 §2.3: every hub screen carries the shared header (a screen that did not add its own gets a plain one)
       if (HUB_OF[id] && !scr[id].querySelector('.hub-head')) { try { hubHeader(scr[id], { hub: HUB_OF[id], active: id }); } catch (e) { warn('hub header ' + id, e); } }
       scr[id].scrollTop = 0;
+      headStuck(scr[id]);
     }
+    pageColour(id, params);
     screenMusic(id, params);
     applyLayout();
     if (MENU[id]) bowlTick(true);
     wakeSync();
     if (id === 'title' && swUp.pending) setTimeout(applyUpdateIfSafe, 400);
+  }
+  /** The colour of the page behind the app, seen only if something is ever short of the glass (PLAYTEST2 §7.2). */
+  function pageColour(id, params) {
+    let c = '#FFE6B0';
+    if (id === 'sky') c = '#C77BD0';
+    else if (id === 'title' || RUN_SCREENS[id] || (params && params.inRun)) {
+      try { const h = run.active ? run.lastHud : null; const b = ART().biomeColors && ART().biomeColors(h && h.biomeId); if (b && b.road) c = b.road; } catch (e) { c = '#1A1220'; }
+    }
+    if (pageColour.last !== c) { pageColour.last = c; document.documentElement.style.setProperty('--page-bg', c); }
   }
   function screenMusic(id, params) {
     if (id === 'title' || id === 'story' || id === 'temple' || id === 'sky' || id === 'offline' || id === 'loom' || id === 'collection' || id === 'loadout' || id === 'train') music('title');
@@ -1891,9 +1523,8 @@ window.G = window.G || {};
     upgrade: { tabs: ['train', 'temple'], labels: ['Training', 'Temple'] },
   };
   const HUB_OF = { loadout: 'character', collection: 'character', sky: 'character', train: 'upgrade', temple: 'upgrade', loom: 'loom' };
-  const CHROME_SCREENS = { title: 1, loadout: 1, collection: 1, sky: 1, loom: 1, train: 1, temple: 1 };
   const hubState = { from: 'title', upgradeTab: 'train', characterTab: 'loadout' };
-  const chrome = { root: null, set: null, back: null, info: null, onBack: null, onInfo: null };
+  const chrome = { root: null, set: null, back: null, info: null };
   function hubTabs(hub) {
     const H = HUBS[hub];
     if (!H) return [];
@@ -1920,35 +1551,46 @@ window.G = window.G || {};
     if (hubState.from === 'results' && run.lastResults) { show('results', run.lastResults); return; }
     show('title');
   }
+  function chromeBtn(cls, icon, label, act, fn) {
+    const b = el('button', 'chrome-c ' + cls);
+    b.type = 'button';
+    b.setAttribute('aria-label', label);
+    b.setAttribute('data-action', act);
+    b.appendChild(svgIcon(icon));
+    b.addEventListener('click', (e) => { e.stopPropagation(); if (tut.open) return; click(); fn(); });
+    return b;
+  }
+  /** PLAYTEST3 §C8: only the title keeps a floating circle (settings); Back and (i) are part of each hub's own header row. */
   function buildChrome() {
     const ui = document.getElementById('ui');
     if (!ui || chrome.root) return;
     const c = el('div'); c.id = 'chrome';
-    const mk = (cls, icon, label, act, fn) => {
-      const b = el('button', 'chrome-c ' + cls + ' hidden');
-      b.type = 'button';
-      b.setAttribute('aria-label', label);
-      b.setAttribute('data-action', act);
-      b.appendChild(svgIcon(icon));
-      b.addEventListener('click', (e) => { e.stopPropagation(); click(); fn(); });
-      c.appendChild(b);
-      return b;
-    };
-    chrome.set = mk('set-circle', 'settings', 'Settings', 'settings', () => { if (tut.open) return; show('settings', { from: curScreen, fromParams: curParams }); });
-    chrome.back = mk('back-circle', 'back', 'Back', 'back', () => { if (tut.open) return; if (chrome.onBack) chrome.onBack(); else hubBack(); });
-    chrome.info = mk('info-circle', 'info', UIT().info || 'How this works', 'info', () => { if (tut.open) return; if (chrome.onInfo) chrome.onInfo(); });
-    ui.insertBefore(c, fxEl || null);
+    chrome.set = chromeBtn('set-circle hidden', 'settings', 'Settings', 'settings', () => show('settings', { from: curScreen, fromParams: curParams }));
+    c.appendChild(chrome.set);
+    ui.insertBefore(c, sheetsEl || fxEl || null);
     chrome.root = c;
   }
-  /** Called by show() before a screen is built: the settings circle on the pre-run menus only; Back and (i) off until a hub header asks. */
-  function chromeFor(id, params) {
+  function chromeFor(id) {
     if (!chrome.root) return;
-    const runOn = !!RUN_SCREENS[id] || (id === 'settings' && !!(params && params.inRun));
-    chrome.set.classList.toggle('hidden', !CHROME_SCREENS[id] || runOn || !!run.active);
-    chrome.back.classList.add('hidden');
-    chrome.info.classList.add('hidden');
-    chrome.onBack = null; chrome.onInfo = null;
+    chrome.set.classList.toggle('hidden', id !== 'title' || !!run.active);
+    chrome.back = null; chrome.info = null;
   }
+  const shownNode = (n) => !!(n && n.isConnected && !n.classList.contains('hidden'));
+  /** One line of text that shrinks from `max` px down to `min`, then may take two lines. */
+  function fitLine(node, max, min) {
+    if (!node || !node.clientWidth) return;
+    node.style.whiteSpace = 'nowrap';
+    let s = max;
+    node.style.fontSize = s + 'px';
+    while (s > min && node.scrollWidth > node.clientWidth) { s -= 1; node.style.fontSize = s + 'px'; }
+    if (node.scrollWidth > node.clientWidth) node.style.whiteSpace = 'normal';
+  }
+  /** The header sticks to the top of a scrolled menu and then carries its own backing. */
+  function headStuck(root) {
+    const h = root && root.querySelector('.hub-head');
+    if (h) h.classList.toggle('stuck', root.scrollTop > 4);
+  }
+
   /**
    * PLAYTEST1 §2.3: the shared header of every menu screen: a 44 px row (the fixed settings circle and Back circle on the
    * left, the title centred, an (i) on the right when the screen has a tutorial) and the hub's segmented tabs.
@@ -1963,8 +1605,14 @@ window.G = window.G || {};
     h.setAttribute('data-hub', hub || '');
     const T = UIT();
     const title = opts.title || (T.hubTitles && T.hubTitles[hub]) || (hub ? hub.toUpperCase() : '');
+    // one grid row, 44px 1fr 44px: Back, the title, (i); the two circles are real cells, so nothing can float over the title
     const row = el('div', 'hub-row');
-    row.appendChild(el('h2', 'hub-title', title));
+    const back = chromeBtn('back-circle', 'back', 'Back', 'back', () => { if (typeof opts.onBack === 'function') opts.onBack(); else hubBack(); });
+    row.appendChild(back);
+    const tn = el('h2', 'hub-title', title);
+    row.appendChild(tn);
+    const info = typeof opts.info === 'function' ? chromeBtn('info-circle', 'info', T.info || 'How this works', 'info', () => opts.info()) : null;
+    row.appendChild(info || el('span', 'hub-sp'));
     h.appendChild(row);
     if (opts.extra) { const x = el('div', 'hub-extra'); x.appendChild(opts.extra); h.appendChild(x); }
     const tabs = hubTabs(hub);
@@ -1989,11 +1637,8 @@ window.G = window.G || {};
       h.appendChild(bar);
     }
     if (root) root.insertBefore(h, root.firstChild);
-    if (chrome.root && curScreen === (opts.active || curScreen)) {
-      chrome.back.classList.remove('hidden');
-      chrome.onBack = typeof opts.onBack === 'function' ? opts.onBack : null;
-      if (typeof opts.info === 'function') { chrome.info.classList.remove('hidden'); chrome.onInfo = opts.info; }
-    }
+    if (curScreen === (opts.active || curScreen)) { chrome.back = back; chrome.info = info; }
+    fitLine(tn, 24, 17);
     if (hub === 'upgrade' && opts.active) hubState.upgradeTab = opts.active;
     return h;
   }
@@ -2018,19 +1663,18 @@ window.G = window.G || {};
     } catch (e) { /* a bad selector: skipped */ }
     return null;
   }
-  /** The visible viewport (Safari's bars excluded when visualViewport is there), in client px. */
+  /** The box the tutorial may use, in client px: the whole app element (a pinch-zoomed view narrows it). */
   function viewBox() {
-    const vv = window.visualViewport;
-    const W = window.innerWidth || 390, H = window.innerHeight || 844;
-    if (vv && vv.width > 0 && vv.height > 0) return { l: vv.offsetLeft || 0, t: vv.offsetTop || 0, w: Math.min(W, vv.width), h: Math.min(H, vv.height) };
-    return { l: 0, t: 0, w: W, h: H };
+    const vv = window.visualViewport, b = appBox();
+    if (vv && vv.scale > 1.01 && vv.width > 0) return { l: vv.offsetLeft || 0, t: vv.offsetTop || 0, w: Math.min(b.w, vv.width), h: Math.min(b.h, vv.height) };
+    return { l: 0, t: 0, w: b.w, h: b.h };
   }
   function safeInsets() {
     const out = { t: 0, b: 0, l: 0, r: 0 };
     try {
       const cs = getComputedStyle(document.documentElement);
       const px = (v) => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
-      const probe = tut.probe || (tut.probe = (() => { const d = el('div'); d.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;padding:var(--sat) var(--sar) var(--sab) var(--sal)'; document.body.appendChild(d); return d; })());
+      const probe = tut.probe || (tut.probe = (() => { const d = el('div'); d.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;padding:var(--sat-ui) var(--sar) var(--sab) var(--sal)'; document.body.appendChild(d); return d; })());
       const ps = getComputedStyle(probe);
       out.t = px(ps.paddingTop); out.b = px(ps.paddingBottom); out.l = px(ps.paddingLeft); out.r = px(ps.paddingRight);
       void cs;
@@ -2151,7 +1795,7 @@ window.G = window.G || {};
     try { node.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) { /* old browsers */ }
     // fixer: a step that wants its bubble below, on a short screen, scrolls its target toward the middle to make room
     if (s.place === 'below') {
-      try { const rr = node.getBoundingClientRect(), vh = window.innerHeight || 0; if (vh && vh - rr.bottom < 220) node.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) { /* ignore */ }
+      try { const rr = node.getBoundingClientRect(), vh = appBox().h; if (vh && vh - rr.bottom < 220) node.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) { /* ignore */ }
     }
     const TT2 = UIT().tut || {};
     tut.txt.textContent = s.text;
@@ -2168,7 +1812,7 @@ window.G = window.G || {};
     const pad = num(S.holePad, 8), rad = num(S.holeR, 14), hp = num(S.handPx, 44);
     const v = viewBox();
     const si = safeInsets();
-    const W = window.innerWidth || v.w, H = window.innerHeight || v.h;
+    const W = appBox().w, H = appBox().h;
     const top = v.t + Math.max(si.t, 0), bot = v.t + v.h - Math.max(si.b, 0);
     const lft = v.l + si.l, rgt = v.l + v.w - si.r;
     const r = tut.target.getBoundingClientRect();
@@ -2238,7 +1882,7 @@ window.G = window.G || {};
     sky: [
       { target: '.sky-intro', text: 'This is the Sky of the Fallen. Every runner who joins your relay is remembered here.' },
       { target: '.const:not(.unmet):not(.loom)', text: 'Each star picture is a runner you have met. Tap it to see their weapons, their ultimate and their best runs.' },
-      { target: '.const.unmet:not(.loom)', text: 'Faint stars are runners still in the thrall down the road. Beat them as a boss to free them, and their stars light up.', alt: { target: '.const.loom', text: 'These are woven at the Loom with Fate Threads.' } },
+      { target: '.const.unmet:not(.loom)', text: 'Faint stars are rivals you have not met. Beat them on the road and their stars light up.', alt: { target: '.const.loom', text: 'These are woven at the Loom with Fate Threads.' } },
       { target: '.records', text: 'Your longest chain and farthest run live here. Your fallen also fill the Offering Bowl while you are away.' },
     ],
     loom: [
@@ -2317,7 +1961,7 @@ window.G = window.G || {};
     row.appendChild(cb);
     const lb = mk('loom', T.summon || 'SUMMON', 'Summon at the Loom of the Fates', () => { if (GACHA_OK()) show('loom', { from: 'title' }); }, 'loom');
     const ld = el('i', 'dot gold hidden'); ld.setAttribute('data-dot', 'loom'); lb.appendChild(ld); titleArt.loomDot = ld;
-    if (!GACHA_OK()) lb.classList.add('off');
+    if (!GACHA_OK()) lb.classList.add('is-off');
     row.appendChild(lb);
     const ub = mk('upgrade', T.upgrade || 'UPGRADE', 'Upgrade: Training Grounds and Temple', () => openHub('upgrade', 'title'), 'upgrade');
     const ud = el('i', 'dot hidden'); ud.setAttribute('data-dot', 'upgrade'); ub.appendChild(ud); titleArt.dot = ud;
@@ -2456,64 +2100,13 @@ window.G = window.G || {};
     }
     x.restore();
   }
-  // Fallback title art: dusk on the road; Alkaios running on foot, the horde behind, Deianira in thrall ahead.
-  const DUSK_STARS = Array.from({ length: 70 }, (_, i) => [((i * 97) % 100) / 100, ((i * 61) % 47) / 100, ((i * 13) % 10) / 10]);
-  function fallbackTitle(x, w, h, t) {
+  // Fallback title art (no art module): a plain sky, hills and road.
+  function fallbackTitle(x, w, h) {
     const hz = h * (h > w ? 0.62 : 0.66);
-    const sky = x.createLinearGradient(0, 0, 0, hz);
-    sky.addColorStop(0, '#140E22'); sky.addColorStop(0.45, '#3B1F3F'); sky.addColorStop(0.78, '#A24A3A'); sky.addColorStop(1, '#E8873A');
-    x.fillStyle = sky; x.fillRect(0, 0, w, hz + 1);
-    x.fillStyle = '#FFF3D6';
-    DUSK_STARS.forEach((s) => { x.globalAlpha = 0.25 + 0.5 * s[2] * (0.6 + 0.4 * Math.sin(t * 1.7 + s[0] * 20)); x.fillRect(s[0] * w, s[1] * hz * 0.9, 1.4, 1.4); });
-    x.globalAlpha = 1;
-    // the sun going down
-    const sx = w * 0.72, sr = Math.min(w, h) * 0.12;
-    const sg = x.createRadialGradient(sx, hz, sr * 0.2, sx, hz, sr * 2.6);
-    sg.addColorStop(0, 'rgba(255, 214, 120, 0.95)'); sg.addColorStop(0.35, 'rgba(255, 150, 70, 0.45)'); sg.addColorStop(1, 'rgba(255, 120, 60, 0)');
-    x.fillStyle = sg; x.fillRect(0, 0, w, hz);
-    x.fillStyle = '#FFD27A'; x.beginPath(); x.arc(sx, hz, sr, Math.PI, TAU); x.fill();
-    // far hills
-    const hills = (col, amp, base, ph) => {
-      x.fillStyle = col; x.beginPath(); x.moveTo(0, hz);
-      for (let i = 0; i <= 24; i++) { const px = (i / 24) * w; x.lineTo(px, hz - base - amp * (0.5 + 0.5 * Math.sin(i * 1.3 + ph)) * (0.6 + 0.4 * Math.sin(i * 0.37 + ph * 2))); }
-      x.lineTo(w, hz); x.closePath(); x.fill();
-    };
-    hills('#5A2B3A', h * 0.07, h * 0.02, 0.4);
-    hills('#3A1C2C', h * 0.05, 0, 1.9);
-    // road
-    const road = x.createLinearGradient(0, hz, 0, h);
-    road.addColorStop(0, '#3A2218'); road.addColorStop(1, '#1A100C');
-    x.fillStyle = road; x.fillRect(0, hz, w, h - hz);
-    x.strokeStyle = 'rgba(232, 135, 58, 0.25)'; x.lineWidth = 2;
-    const off = (t * 220) % 80;
-    for (let px = -off; px < w; px += 80) { x.beginPath(); x.moveTo(px, hz + (h - hz) * 0.55); x.lineTo(px + 34, hz + (h - hz) * 0.55); x.stroke(); }
-    // silhouettes, in the pottery hand of the opening panels, scaled to the page
-    const k = Math.min(w / 520, (h - hz) / 90, 2.2);
-    const gy = hz + (h - hz) * 0.42;
-    const bob = Math.sin(t * 9) * 1.2;
-    x.save();
-    x.translate(w * 0.5 - 200 * k, gy);
-    x.scale(k, k);
-    // the horde behind (left)
-    bfMist(x, 40, -10, 110, 0.35);
-    bfHorse(x, 40, 0, 0.6, { dir: 1, gallop: 0.5 + 0.5 * Math.sin(t * 6), horn: true, hornColor: BF.teal });
-    bfHuman(x, 92, 0, 0.62, { dir: 1, skeleton: true, thin: true, spear: true, legF: 0.7 * Math.sin(t * 8), legB: -0.7 * Math.sin(t * 8) });
-    bfHuman(x, 0, 0, 0.55, { dir: 1, skeleton: true, thin: true, shield: true, legF: -0.6 * Math.sin(t * 8), legB: 0.6 * Math.sin(t * 8) });
-    // Alkaios on foot, cloak streaming, the stride cycling
-    x.save(); x.translate(0, bob);
-    const st = Math.sin(t * 9);
-    bfPoly(x, [221, -54, 212, -59, 170, -56 + 3 * st, 132, -44 + 5 * st, 146, -36, 156, -42, 166, -34, 180, -44, 210, -45]);
-    bfHuman(x, 214, 0, 1.0, { dir: 1, hood: true, club: true, legF: 0.2 + 0.95 * st, legF2: 0.6 - 0.4 * st, legB: 0.2 - 0.95 * st, legB2: 0.6 + 0.4 * st, armF: 1.2 - 0.6 * st, armF2: 2.0, armB: -0.9, armB2: -1.8, lean: 6 });
-    x.save(); x.fillStyle = BF.clay; x.globalAlpha = 0.45;
-    for (let i = 0; i < 3; i++) { const ph = (t * 3 + i / 3) % 1; x.beginPath(); x.arc(196 - ph * 60, -4 - ph * 8, 4 + ph * 8, 0, TAU); x.fill(); }
-    x.restore();
-    x.restore();
-    // far ahead: Deianira on Nessus, on her thread
-    const c = bfHorse(x, 420, -6, 0.36, { dir: 1, gallop: 0.5 + 0.5 * Math.sin(t * 6 + 1), torso: true });
-    bfRider(x, c.saddleX, c.saddleY + 2, 0.36, { dir: 1, braid: true });
-    x.save(); x.globalAlpha = 0.8; bfThread(x, 430, -150, c.saddleX, c.saddleY - 8); x.restore();
-    bfMist(x, 420, -6, 40, 0.25);
-    x.restore();
+    x.fillStyle = '#5EC8FF'; x.fillRect(0, 0, w, hz + 1);
+    x.fillStyle = '#FFD84A'; x.beginPath(); x.arc(w * 0.72, hz * 0.4, Math.min(w, h) * 0.09, 0, TAU); x.fill();
+    x.fillStyle = '#7ED957'; x.fillRect(0, hz, w, h - hz);
+    x.fillStyle = '#E8B878'; x.fillRect(0, hz + (h - hz) * 0.12, w, (h - hz) * 0.6);
   }
 
   function rideFromTitle() {
@@ -2614,7 +2207,7 @@ window.G = window.G || {};
     story.done = true;
     clearTimeout(story.timer);
     if (save && !save.story.introSeen) { save.story.introSeen = true; commit(false); }
-    if (story.then === 'run') startRun({ opening: true });
+    if (story.then === 'run') startRun();
     else show(story.then || 'title', story.then === 'settings' ? {} : undefined);
   }
 
@@ -2624,7 +2217,7 @@ window.G = window.G || {};
   builders.offline = (root, p) => {
     clear(root);
     const w = wrapIn(root);
-    const card = panel('off');
+    const card = panel('off-panel');
     const n = bowlWhole();
     const cv = makeCanvas(120, 120);
     paintBowl(cv, 120, bowlCap() > 0 ? save.bowl.pending / bowlCap() : 1);
@@ -2758,13 +2351,13 @@ window.G = window.G || {};
     const opt = D().SETTINGS_OPTIONS || { shake: ['on', 'reduced', 'off'], flashes: ['on', 'reduced'] };
     seg('Screen shake', 'shake', opt.shake);
     seg('Flashes', 'flashes', opt.flashes);
-    tog('Short Turnings', 'shortTurnings', 'Always skip ahead to the betrayal');
+    const SR = UIT().settingsRows || {};
+    tog(SR.shortTurnings || 'Short boss endings', 'shortTurnings', SR.shortTurningsHint || 'Skip ahead as soon as a boss falls');
     tog('Autopilot on by default', 'autopilot', 'Each run starts with AUTO on');
     tog('Auto-attack', 'autoFire', 'ATTACK and SPECIAL fire by themselves when a foe is in range');
-    tog('Swipe to dash', 'swipeDash', 'A quick swipe that starts a new touch dashes; a double-tap and Shift always do');
+    tog(SR.swipeDash || 'Swipe to dash and jump', 'swipeDash', 'A quick swipe sideways dashes, a quick swipe up jumps');
     range('Touch sensitivity', 'touchSens', 100, 160, 5, (v) => Math.round(v) / 100, (v) => Math.round(v * 100), (v) => '\u00d7' + v.toFixed(2));
     tog('Damage numbers', 'damageNumbers');
-    const SR = UIT().settingsRows || {};
     tog(SR.ultAnim || 'Ultimate animations', 'ultAnim', 'A short pose and cut-in before each ULTIMATE');
     const acts = el('div', 'acts');
     if (!inRun) {
@@ -2787,7 +2380,8 @@ window.G = window.G || {};
     }
     const back = button('Back', 'primary', () => settingsBack(p));
     back.setAttribute('data-action', 'back');
-    acts.appendChild(back);
+    const foot = el('div', 'foot');
+    foot.appendChild(back);
     card.appendChild(noSaveLine());
     card.appendChild(acts);
     if (!inRun) {
@@ -2799,6 +2393,7 @@ window.G = window.G || {};
     const ver = el('p', 'st-ver', fmtD(SR.version || 'Version {v}', { v: APP_VERSION() }));
     ver.setAttribute('data-row', 'version');
     card.appendChild(ver);
+    card.appendChild(foot);
     w.appendChild(card);
   };
 
@@ -2807,7 +2402,7 @@ window.G = window.G || {};
     p = p || curParams || {};
     if (p.inRun) { show('pause'); return; }
     const from = p.from;
-    if (from && from !== 'settings' && CHROME_SCREENS[from] && builders[from]) { show(from, Object.assign({}, p.fromParams || {})); return; }
+    if (from && (HUB_OF[from] || from === 'results') && builders[from]) { show(from, Object.assign({}, p.fromParams || {})); return; }
     show('title');
   }
   const APP_VERSION = () => (D().VERSION || D().APP_VERSION || (swUp && swUp.version) || 'v1');
@@ -2906,7 +2501,7 @@ window.G = window.G || {};
     temple.rate.textContent = full ? 'Full: collect to let it fill again' : (rate >= 10 ? Math.round(rate) : rate.toFixed(1)) + ' a minute' + left;
     temple.meter.style.width = (cap > 0 ? clamp(save.bowl.pending / cap, 0, 1) * 100 : 0).toFixed(1) + '%';
     temple.collect.disabled = n < 1;
-    temple.collect.classList.toggle('off', n < 1);
+    temple.collect.classList.toggle('is-off', n < 1);
     paintBowl(temple.bowlCv, 56, cap > 0 ? save.bowl.pending / cap : 0);
   }
   function denyWiggle(b) {
@@ -2939,8 +2534,8 @@ window.G = window.G || {};
       else { ef.appendChild(document.createTextNode(upgradeText(id, lv) + ' \u2192 ')); ef.appendChild(el('b', '', upgradeText(id, lv + 1))); }
       tile.appendChild(ef);
       let b;
-      if (maxed) { b = el('button', 'btn small buy off', 'Maxed'); b.disabled = true; }
-      else if (locked) { b = el('button', 'btn small buy off', 'Locked'); b.disabled = true; }
+      if (maxed) { b = el('button', 'btn small buy is-off', 'Maxed'); b.disabled = true; }
+      else if (locked) { b = el('button', 'btn small buy is-off', 'Locked'); b.disabled = true; }
       else {
         const cost = costOf(id, lv);
         b = el('button', 'btn small buy' + (save.bank >= cost ? ' primary' : ' cant'));
@@ -2986,7 +2581,7 @@ window.G = window.G || {};
       });
       right.appendChild(steps);
       let b;
-      if (lv >= levels.length) { b = el('button', 'btn small off', 'All three sworn'); b.disabled = true; }
+      if (lv >= levels.length) { b = el('button', 'btn small is-off', 'All three sworn'); b.disabled = true; }
       else {
         const cost = costOf(id, lv);
         b = el('button', 'btn small' + (save.bank >= cost ? ' primary' : ' cant'));
@@ -3002,7 +2597,7 @@ window.G = window.G || {};
       list.appendChild(row);
     });
     body.appendChild(list);
-    if (RUNNER_IDS().some((rid) => !metOrOwned(rid))) body.appendChild(el('p', 'note', 'Free heroes from the thrall, or weave them at the Loom, to swear their Oaths.'));
+    if (RUNNER_IDS().some((rid) => !metOrOwned(rid))) body.appendChild(el('p', 'note', (D().GACHA && D().GACHA.text && D().GACHA.text.oathHint) || 'Beat rivals on the road, or weave them at the Loom, to swear their Oaths.'));
     body.appendChild(el('p', 'note oath-note', TT().oathNote || 'Each hero\u2019s Oaths can also be sworn on the Training Grounds.'));
   }
 
@@ -3134,7 +2729,7 @@ window.G = window.G || {};
     const main = el('div', 'tr-main');
     // the hero
     const hero = el('div', 'tr-hero');
-    const land = (window.innerWidth || 0) > (window.innerHeight || 0);
+    const land = appBox().w > appBox().h;
     hero.appendChild(portraitCanvas(rid, land ? 64 : 88, land ? 64 : 88, can ? null : { thrall: true }, 'p'));
     const hx = el('div', 'hx');
     hx.appendChild(el('div', 'nm', r.name || runnerName(rid)));
@@ -3187,8 +2782,8 @@ window.G = window.G || {};
       }
       c.appendChild(eff);
       let b;
-      if (!can) { b = el('button', 'btn small tc-btn off', T.locked || 'Locked'); b.disabled = true; }
-      else if (L >= TRAIN_MAX()) { b = el('button', 'btn small tc-btn off', T.mastered || 'Mastered'); b.disabled = true; }
+      if (!can) { b = el('button', 'btn small tc-btn is-off', T.locked || 'Locked'); b.disabled = true; }
+      else if (L >= TRAIN_MAX()) { b = el('button', 'btn small tc-btn is-off', T.mastered || 'Mastered'); b.disabled = true; }
       else {
         const cost = trainCostOf(L);
         b = el('button', 'btn small tc-btn' + (save.bank >= cost ? ' primary' : ' cant'));
@@ -3235,8 +2830,8 @@ window.G = window.G || {};
       ol.appendChild(steps);
       orow.appendChild(ol);
       let ob;
-      if (!can) { ob = el('button', 'btn small off', T.locked || 'Locked'); ob.disabled = true; }
-      else if (olv >= levels.length) { ob = el('button', 'btn small off', 'All three sworn'); ob.disabled = true; }
+      if (!can) { ob = el('button', 'btn small is-off', T.locked || 'Locked'); ob.disabled = true; }
+      else if (olv >= levels.length) { ob = el('button', 'btn small is-off', 'All three sworn'); ob.disabled = true; }
       else {
         const cost = costOf(oid, olv);
         ob = el('button', 'btn small' + (save.bank >= cost ? ' primary' : ' cant'));
@@ -3320,22 +2915,21 @@ window.G = window.G || {};
   builders.sky = (root, p) => {
     clear(root);
     sky.card = null;
-    const bg = el('canvas'); bg.id = 'sky-bg'; bg.style.position = 'fixed'; bg.setAttribute('aria-hidden', 'true');
+    const bg = el('canvas'); bg.id = 'sky-bg'; bg.setAttribute('aria-hidden', 'true');
     sky.bg = bg;
     root.appendChild(bg);
     const col = el('div', 'sky-col');
     col.appendChild(el('h2', 'sky-h2', 'Sky of the Fallen'));
     // PLAYTEST1 §2.4: one plain line, always visible, then the records as three chips; the curse only on tall screens
-    col.appendChild(el('p', 'sky-intro', UIT().skyIntro || 'Every runner you free rises here as stars. Tap one to see who they are.'));
+    col.appendChild(el('p', 'sky-intro', UIT().skyIntro || 'Every rival you meet rises here as stars. Tap one to see who they are.'));
     const recs = el('div', 'records');
     const rec = (v, k, key) => { const r = el('div', 'rec'); r.setAttribute('data-rec', key); r.appendChild(el('div', 'v', v)); r.appendChild(el('div', 'k', k)); recs.appendChild(r); };
     rec(fmtInt(save.stats.longestChain), 'Longest chain', 'chain');
     rec(fmtInt(save.stats.bestDistance) + ' m', 'Farthest', 'far');
-    rec(fmtInt(save.stats.mostTurnings), 'Most Turnings', 'turnings');
+    rec(fmtInt(save.stats.mostTurnings), UIT().bossesBeaten || 'Bosses beaten', 'turnings');
     col.appendChild(recs);
     const curse = el('p', 'sky-curse');
-    curse.appendChild(document.createTextNode('\u201C' + STORYT('curse', '') + '\u201D'));
-    curse.appendChild(el('span', '', ' \u2014 ' + STORYT('curseBy', 'Atropos')));
+    curse.textContent = STORYT('curse', '');
     col.appendChild(curse);
     const grid = el('div', 'consts');
     sky.consts = [];
@@ -3485,11 +3079,10 @@ window.G = window.G || {};
   function openRunnerCard(rid, from) {
     closeRunnerCard();
     sky.cardFrom = from || 'sky';
-    const root = scr.sky;
+    const root = sheetsEl || scr.sky;
     const met = metOrOwned(rid);
     const r = runnerOf(rid);
     const wrap = el('div', 'rcard-wrap');
-    wrap.style.position = 'fixed';
     wrap.addEventListener('click', (e) => { if (e.target === wrap) { click(); closeRunnerCard(); } });
     const card = panel('rcard');
     card.setAttribute('role', 'dialog');
@@ -3499,7 +3092,7 @@ window.G = window.G || {};
       card.appendChild(el('p', 'note', LOOM_LINE + '.'));
     } else if (!met || !r) {
       card.appendChild(el('h2', '', STORYT('unmetName', '???')));
-      card.appendChild(el('p', 'note', STORYT('unmetLine', 'Still in the thrall, somewhere down the road.')));
+      card.appendChild(el('p', 'note', STORYT('unmetLine', 'Still ahead of you, somewhere on the road.')));
     } else {
       const head = el('div', 'rc-head');
       head.appendChild(portraitCanvas(rid, 96, 96));
@@ -3538,27 +3131,20 @@ window.G = window.G || {};
         bf.appendChild(cv);
         const bx = el('div');
         bx.appendChild(el('div', 'mn', bossTitleOf(rid)));
-        const tl = el('div', 'quote teal', r.lines && r.lines.thrall ? r.lines.thrall : (b.thrallLine || ''));
-        bx.appendChild(tl);
+        const fw = b.final && (D().WORLDS || []).find((w) => w.final === b.id);
+        if (fw) bx.appendChild(el('div', 'mnote', fmtD(STORYT('finalBossOf', 'Final boss of {world}'), { world: fw.name })));
         bf.appendChild(bx);
       } else {
-        bf.appendChild(el('div', 'mn', STORYT('neverInThrall', 'Never in the thrall')));
+        bf.appendChild(el('div', 'mn', STORYT('neverInThrall', 'Never a rival on this road.')));
       }
       card.appendChild(bf);
-      const lines = el('div', 'rc-lines');
-      const line = (k, v) => { if (!v) return; const d = el('div'); d.appendChild(el('span', 'k', k)); d.appendChild(el('span', 'quote', v)); lines.appendChild(d); };
-      if (r.lines) {
-        if (r.lines.freed) line('Freed', r.lines.freed); else line('Opening', r.lines.opening);
-        if (r.lines.betray) line('Betrayal', r.lines.betray); else line('Betrayed', r.lines.betrayed);
-      }
-      if (lines.childNodes.length) { card.appendChild(el('div', 'rc-sect', 'Words')); card.appendChild(lines); }
       card.appendChild(el('div', 'rc-sect', 'Record'));
       const rs = save.runnerStats[rid] || {};
       const stats = el('div', 'rc-stats');
       const st = (v, k) => { const d = el('div', 'rec'); d.appendChild(el('div', 'v', v)); d.appendChild(el('div', 'k', k)); stats.appendChild(d); };
       st(fmtInt(rs.met || 0), 'Met');
-      st(fmtInt(rs.driven || 0), 'Driven');
-      st(fmtInt(rs.betrayals || 0), 'Betrayals');
+      st(fmtInt(rs.driven || 0), 'Ran as');
+      st(fmtInt(rs.betrayals || 0), 'Beat you');
       st(fmtInt(rs.bestDist || 0) + ' m', 'Best');
       st(fmtInt(rs.kills || 0), 'Kills');
       card.appendChild(stats);
@@ -3625,7 +3211,6 @@ window.G = window.G || {};
     ['special', 'special', 'SPECIAL', 'K', 'special'],
     ['ultimate', 'abil', 'ULTIMATE', 'L', 'ability'],
   ];
-  const SLOT_KEYS = ['A', 'B', 'C', 'D'];
   const held = {};          // button name -> true while a pointer or click holds it
 
   function buildHud() {
@@ -3675,22 +3260,28 @@ window.G = window.G || {};
     // top centre: RUN n · Biome, the progress bar (runner head, boss portrait), the boss bar, the XP bar
     hud.prog = el('div');
     hud.prog.id = 'hud-prog';
-    hud.pl = el('div', 'pl ink-txt', 'RUN 1');
+    hud.pl = el('div', 'pl ink-txt', 'STAGE 1');
     hud.prog.appendChild(hud.pl);
     const pb = el('div', 'pbar');
     hud.pFill = el('i');
     hud.head = el('div', 'head');
     hud.headCv = el('canvas');
     hud.head.appendChild(hud.headCv);
+    // PLAYTEST3 C2.5: one pip per rival, the final boss's face (red ring) at the end of the road
+    hud.pips = el('div', 'pips');
     hud.bosspt = el('div', 'boss');
     hud.bossptCv = el('canvas');
     hud.bosspt.appendChild(hud.bossptCv);
-    pb.appendChild(hud.pFill); pb.appendChild(hud.head); pb.appendChild(hud.bosspt);
+    pb.appendChild(hud.pFill); pb.appendChild(hud.pips); pb.appendChild(hud.bosspt); pb.appendChild(hud.head);
     hud.prog.appendChild(pb);
     hud.bBar = el('div', 'bbar');
     hud.bFill = el('i');
     hud.bBar.appendChild(hud.bFill);
-    hud.prog.appendChild(hud.bBar);
+    const brow = el('div', 'brow');
+    hud.skulls = el('span', 'skulls');
+    hud.skulls.setAttribute('aria-hidden', 'true');
+    brow.appendChild(hud.skulls); brow.appendChild(hud.bBar);
+    hud.prog.appendChild(brow);
     // DUEL §3.11: the poise (guard) bar under the boss bar, shown only in a duel
     hud.poiseWrap = el('div', 'poise-wrap');
     const crk = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -3725,6 +3316,24 @@ window.G = window.G || {};
     hud.hearts.id = 'hud-hearts';
     hud.hearts.setAttribute('role', 'img');
     hudEl.appendChild(hud.hearts);
+    // PLAYTEST2 I11.4 (placed by PLAYTEST3): the health bar under the hearts. Its icon is a white plus on green: hearts are lives.
+    const hb = el('div');
+    hb.id = 'hud-hp';
+    hb.setAttribute('role', 'progressbar');
+    hb.setAttribute('aria-label', UIT().healthLabel || 'Health');
+    hb.setAttribute('aria-valuemin', '0');
+    const tr = el('div', 'trk');
+    hud.hpTrail = el('i', 'trail'); hud.hpFill = el('i', 'fill'); hud.hpShine = el('i', 'shine');
+    tr.appendChild(hud.hpTrail); tr.appendChild(hud.hpFill); tr.appendChild(hud.hpShine);
+    hb.appendChild(tr);
+    hud.hpT = el('span', 'n', '');
+    hb.appendChild(hud.hpT);
+    const pi = document.createElementNS(SVGNS, 'svg');
+    pi.setAttribute('viewBox', '0 0 22 22'); pi.setAttribute('class', 'plus'); pi.setAttribute('aria-hidden', 'true');
+    pi.innerHTML = '<circle cx="11" cy="11" r="9.5" fill="#2FA84F" stroke="#1A1020" stroke-width="2.6"/><path d="M11 5.8v10.4M5.8 11h10.4" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>';
+    hb.appendChild(pi);
+    hud.hpBar = hb;
+    hudEl.appendChild(hb);
     renderHearts(HEARTS_MAX(), HEARTS_MAX());
 
     // bottom right: ATTACK, SPECIAL, ULTIMATE
@@ -3844,7 +3453,7 @@ window.G = window.G || {};
       n.setAttribute('data-tip', 'aim');
       n.appendChild(el('span', '', UIT().aimTip || 'Hold ATTACK and drag to aim.'));
       fxEl.appendChild(n);
-      const W = window.innerWidth || 390;
+      const W = appBox().w;
       // fixer (verify6): never over the ULTIMATE button or its READY! label: the tip sits left of the button column,
       // above SPECIAL, with its tail at the right end (toward ATTACK); taps pass through it (pointer-events: none)
       const U = hud.btn.ultimate && hud.btn.ultimate.node, Sp = hud.btn.special && hud.btn.special.node;
@@ -3864,29 +3473,8 @@ window.G = window.G || {};
     },
   };
 
-  /** The first of the candidate labels that fits the node's width (the progress label on a narrow phone drops the
-   *  mount, then the run number), measured with a canvas in the node's own font; cached per width and text set. */
+  /** A canvas for measuring text. */
   const fitCv = typeof document !== 'undefined' ? document.createElement('canvas') : null;
-  function fitLabel(node, cands) {
-    cands = cands.filter((c) => typeof c === 'string' && c);
-    if (cands.length <= 1 || !node || !fitCv) return cands[0] || '';
-    const w = node.clientWidth;
-    const key = w + '|' + cands.join('|');
-    if (node._fitKey === key) return node._fitVal;
-    let font = node._fitFont, pick = cands[cands.length - 1];
-    try {
-      if (!font || node._fitW !== w) { const cs = getComputedStyle(node); font = cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily; node._fitFont = font; node._fitW = w; node._fitLs = parseFloat(cs.letterSpacing) || 0; node._fitPad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0); }
-      const c = fitCv.getContext('2d'); c.font = font;
-      const avail = w - num(node._fitPad, 0) - 1;
-      for (let i = 0; i < cands.length; i++) {
-        const t = cands[i];
-        if (c.measureText(t).width + t.length * num(node._fitLs, 0) <= avail) { pick = t; break; }
-      }
-    } catch (e) { pick = cands[0]; }
-    if (!(w > 0)) pick = cands[0];
-    node._fitKey = key; node._fitVal = pick;
-    return pick;
-  }
   function hudButtons(h) { return (h && isObj(h.buttons)) ? h.buttons : null; }
   /** True when the HUD says this button cannot fire now (so the press gets the deny shake at once). */
   function notReady(name) {
@@ -3940,7 +3528,9 @@ window.G = window.G || {};
   function setVar(node, k, v) { if (!node._vars) node._vars = {}; if (node._vars[k] !== v) { node._vars[k] = v; node.style.setProperty(k, v); } }
 
   function resetHud() {
-    hud.rid = null; hud.bossKey = null; hud.bossT0 = null; hud.nextKey = null; hud.chainKey = ''; hud.btnKeys = {}; hud.heartsKey = ''; hud.heartLock = null; hud.hpLast = -1; hud.ultP = -1;
+    hud.rid = null; hud.bossKey = null; hud.bossT0 = null; hud.nextKey = null; hud.chainKey = ''; hud.btnKeys = {}; hud.heartsKey = ''; hud.heartLock = null; hud.hpLast = -1; hud.hpMax = -1; hud.ultP = -1; hud.roadKey = '';
+    clearTimeout(hud.shatT); shatterAllStop();
+    hudEl.classList.remove('cine');
     hud.fateN = -1;
     if (hud.fate) { hud.fate.querySelectorAll('.fate-float').forEach((n) => n.remove()); renderFate({ fate: 0 }); }
     hga.queue = [];
@@ -3953,26 +3543,88 @@ window.G = window.G || {};
     renderHearts(HEARTS_MAX(), HEARTS_MAX());
   }
 
+  /** The rival waiting at the end of this stage, or null while the order is unknown. */
   function nextBossId(h) {
-    if (h) {
-      if (typeof h.nextBoss === 'string') return h.nextBoss;
-      if (h.nextBoss && typeof h.nextBoss.runnerId === 'string') return h.nextBoss.runnerId;
-      if (typeof h.plannedBossId === 'string') return h.plannedBossId;
+    const p = h && Array.isArray(h.plan) ? h.plan.find((x) => x && x.state === 'now' && x.bossId) : null;
+    return (h && typeof h.plannedBoss === 'string' && h.plannedBoss) || (p && p.bossId) || null;
+  }
+  const bossRunner = (id) => (bossOf(id) && bossOf(id).runner) || id;
+  /** PLAYTEST3 C2.5: the road through the world: a pip per rival (ahead, now, beaten, lost), the final boss's face at the end. */
+  function renderRoad(h) {
+    const n = clamp(Math.floor(num(h.stages, 5)), 1, 12), leg = clamp(Math.floor(num(h.leg, 1)), 1, n);
+    const plan = Array.isArray(h.plan) ? h.plan : [];
+    const last = plan[n - 1] || null, fin = (typeof h.finalBoss === 'string' && h.finalBoss) || (last && last.bossId) || null;
+    const st = (i) => (plan[i] && plan[i].state) || (i < leg - 1 ? 'beaten' : i === leg - 1 ? 'now' : 'ahead');
+    const next = nextBossId(h);
+    let key = n + '|' + fin + '|' + next + '|';
+    for (let i = 0; i < n; i++) key += st(i).charAt(0);
+    if (hud.roadKey !== key) {
+      hud.roadKey = key;
+      clear(hud.pips);
+      for (let i = 0; i < n - 1; i++) {
+        const s = st(i), p = el('i', 'pip ' + s);
+        p.style.left = ((i + 1) / n * 100).toFixed(2) + '%';
+        if (s === 'now') { const c = el('canvas'); paintPortrait(c, next ? bossRunner(next) : '?', 20, 20); p.appendChild(c); p.title = STORYT('nextRival', 'Next rival') + (next ? ': ' + runnerName(bossRunner(next)) : ''); }
+        else if (s === 'beaten' || s === 'lost') {
+          const v = document.createElementNS(SVGNS, 'svg');
+          v.setAttribute('viewBox', '0 0 10 10');
+          v.innerHTML = '<path d="' + (s === 'beaten' ? 'M2.4 5.2 4.3 7.1 7.7 3' : 'M3 3 7 7M7 3 3 7') + '" fill="none" stroke="' + (s === 'beaten' ? '#1A1020' : '#FFFFFF') + '" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>';
+          p.appendChild(v);
+        }
+        hud.pips.appendChild(p);
+      }
+      paintPortrait(hud.bossptCv, fin ? bossRunner(fin) : '?', 28, 28, { final: true });
+      hud.bosspt.className = 'boss ' + st(n - 1);
+      hud.bosspt.title = fin ? bossTitleOf(fin) : '';
     }
-    const t = now();
-    if (t - run.dbgAt > 1000) {
-      run.dbgAt = t;
-      try { const g = window.__GAME_DEBUG; run.dbg = g && typeof g.getState === 'function' ? g.getState() : null; } catch (e) { run.dbg = null; }
+    const f = (leg - 1 + (h.boss ? 1 : clamp(num(h.legProgress, 0), 0, 1))) / n;
+    setW(hud.pFill, f);
+    const hl = (f * 100).toFixed(1) + '%';
+    if (hud.head._l !== hl) { hud.head._l = hl; hud.head.style.left = 'min(' + hl + ', calc(100% - 24px))'; }
+  }
+  /** One line of the road card: the longest label that fits between max and min px, else the next one at max down to min. */
+  function fitRoad(node, cands) {
+    const w = node.clientWidth, key = w + '|' + cands.join('|');
+    if (node._fitKey === key || !fitCv) return;
+    const big = appEl.classList.contains('landscape') ? 15 : 14, min = 11;
+    let text = cands[cands.length - 1], size = min;
+    const c = fitCv.getContext('2d');
+    c.font = "100px 'Lilita One', 'Arial Black', sans-serif";
+    for (const t of cands) {
+      const s = Math.floor(Math.min(big, (w - 9) / (c.measureText(t).width / 100 + 0.04 * t.length)) * 2) / 2;
+      if (s >= min || !(w > 0)) { text = t; size = Math.min(big, Math.max(min, s || big)); break; }
     }
-    const s = run.dbg;
-    if (s) {
-      if (typeof s.plannedBossId === 'string') return s.plannedBossId;
-      if (typeof s.nextBossId === 'string') return s.nextBossId;
-      if (typeof s.nextBoss === 'string') return s.nextBoss;
-      if (typeof s.plannedBoss === 'string') return s.plannedBoss;
+    node._fitKey = w > 0 ? key : '';
+    node.style.fontSize = size + 'px';
+    setText(node, text);
+  }
+  const SKULL = '<svg viewBox="0 0 10 11"><path d="M5 .8C2.5.8.9 2.5.9 4.7c0 1.4.6 2.3 1.5 2.9v2h5.2v-2c.9-.6 1.5-1.5 1.5-2.9C9.1 2.5 7.5 .8 5 .8Z" fill="#FFF4DC" stroke="#1A1020" stroke-width="1.3" stroke-linejoin="round"/><circle cx="3.4" cy="4.9" r="1.1" fill="#1A1020"/><circle cx="6.6" cy="4.9" r="1.1" fill="#1A1020"/></svg>';
+  function renderSkulls(n) {
+    if (hud.skullN === n) return;
+    hud.skullN = n;
+    hud.skulls.innerHTML = '';
+    for (let i = 0; i < n; i++) { const s = el('i'); s.innerHTML = SKULL; hud.skulls.appendChild(s); }
+  }
+  /** The health bar: fill, number, colour by the data's bands, a flash and a pale trailing strip on a hit, a shine on a heal. */
+  function renderHp(hp, mx) {
+    const f = clamp(hp / mx, 0, 1), B = hud.hpBar, H = D().HEALTH || {};
+    const low = num(H.lowFrac, 0.3), warnF = num(H.warnFrac, 0.5), rm = reducedMotion();
+    const txt = Math.ceil(hp) + ' / ' + Math.ceil(mx);
+    if (hud.hpT._v !== txt) { setText(hud.hpT, txt); B.setAttribute('aria-valuenow', String(Math.ceil(hp))); B.setAttribute('aria-valuemax', String(Math.ceil(mx))); B.setAttribute('aria-valuetext', txt.replace('/', 'of')); }
+    const t = 'scaleX(' + f.toFixed(3) + ')';
+    if (hud.hpFill._t !== t) { hud.hpFill._t = t; hud.hpFill.style.transform = t; hud.hpTrail.style.transform = t; }
+    const band = f < low ? 'low' : f <= warnF ? 'mid' : 'ok';
+    if (hud.hpBand !== band) { hud.hpBand = band; B.classList.toggle('low', band === 'low'); B.classList.toggle('mid', band === 'mid'); hud.me.classList.toggle('low', band === 'low'); }
+    const was = hud.hpLast, sameMax = hud.hpMax === mx;
+    hud.hpLast = hp; hud.hpMax = mx;
+    if (was < 0 || !sameMax) return;
+    if (hp < was - 0.5) {
+      B.classList.remove('hit', 'heal');
+      if (!rm) { void B.offsetWidth; B.classList.add('hit'); hud.me.classList.remove('hurt'); void hud.me.offsetWidth; hud.me.classList.add('hurt'); }
+    } else if (hp > was + Math.max(2, mx * 0.03)) {
+      B.classList.remove('hit', 'heal');
+      if (!rm) { void B.offsetWidth; B.classList.add('heal'); }
     }
-    if (h && num(h.leg, 1) === 1 && run.turnings === 0) return D().FIRST_BOSS_RUNNER || 'deianira';
-    return null;
   }
   /** Enrage starts 75 s into the fight (DESIGN §7.1). Core may say so itself (b.enraged / b.fightSec). */
   function isEnraged(b, h) {
@@ -4110,6 +3762,7 @@ window.G = window.G || {};
   }
   function renderHud(h) {
     if (!h) return;
+    if (run.pauseSoon && !h.death && !h.victory && curScreen === 'run' && !hfx.playing) { run.pauseSoon = false; pauseFromUi(); }
     const rid = h.runner && h.runner.id;
     if (rid && hud.rid !== rid) {
       // a run core started with another start runner than the UI's config (the debug startRun(id) path): the chain
@@ -4124,16 +3777,12 @@ window.G = window.G || {};
       paintPortrait(hud.headCv, rid, 24, 24);
       hud.me.title = (h.runner && h.runner.name) || runnerName(rid);
     }
-    // the HP ring: green, yellow under 50%, magenta under 30%
     const hp = Math.max(0, num(h.hp, 0)), mx = Math.max(1, num(h.maxHp, 1));
-    const f = clamp(hp / mx, 0, 1);
-    setVar(hud.me, '--hp', f.toFixed(3));
-    setVar(hud.me, '--hpc', f < 0.3 ? '#FF2E88' : f < 0.5 ? '#FFD23F' : '#6BE36B');
-    if (hud.me.classList.contains('low') !== (f < 0.3)) hud.me.classList.toggle('low', f < 0.3);
-    if (hud.hpLast >= 0 && hp < hud.hpLast - 0.5 && !reducedMotion()) {
-      hud.me.classList.remove('hurt'); void hud.me.offsetWidth; hud.me.classList.add('hurt');
-    }
-    hud.hpLast = hp;
+    renderHp(hp, mx);
+    // the scenes (a death, a takeover, the victory) play without the buttons
+    const cine = !!(h.death || h.victory || h.turning || h.inHandoff);
+    if (hudEl.classList.contains('cine') !== cine) hudEl.classList.toggle('cine', cine);
+    if (h.jump && h.jump.on && save && !(save.tips && save.tips.jump)) { save.tips = isObj(save.tips) ? save.tips : {}; save.tips.jump = true; commit(false); }
     const al = ((h.runner && h.runner.name) || runnerName(rid)) + ', ' + Math.ceil(hp) + ' of ' + Math.ceil(mx) + ' HP';
     if (hud.me._al !== al) { hud.me._al = al; hud.me.setAttribute('aria-label', al); }
     setText(hud.lvl, String(Math.max(1, Math.floor(num(h.level, 1)))));
@@ -4143,55 +3792,49 @@ window.G = window.G || {};
     setText(hud.coinsT, fmtInt(h.coins));
     renderFate(h);
     setW(hud.xpFill, num(h.xpNext, 0) > 0 ? num(h.xp, 0) / num(h.xpNext, 1) : 0);
-    const runL = typeof h.runLabel === 'string' && h.runLabel ? h.runLabel : 'RUN ' + Math.max(1, Math.floor(num(h.leg, 1)));
+    const leg = Math.max(1, Math.floor(num(h.leg, 1)));
+    const stageL = fmtD(UIT().stageN || 'STAGE {n}', { n: leg });
     const b = h.boss;
-    let place = h.biomeName || '', placeShort = '';
+    let labels = [];
+    renderRoad(h);
     if (b) {
       const brid = b.runnerId || b.id;
+      const fin = !!b.final;
       if (!hudEl.classList.contains('boss-on')) hudEl.classList.add('boss-on');
+      if (hud.prog.classList.contains('final') !== fin) hud.prog.classList.toggle('final', fin);
       if (hud.bossKey !== brid) {
         hud.bossKey = brid;
         hud.bossT0 = num(h.timeSec, 0);
         buildTicks(brid);
         hud.bossLabel = bossNames(brid, b);
       }
-      if (hud.nextKey !== brid) {
-        hud.nextKey = brid;
-        paintPortrait(hud.bossptCv, brid, 28, 28, { thrall: true });
-      }
-      const nm = hud.bossLabel || bossNames(brid, b);
-      place = nm.mount ? nm.name + ' ON ' + nm.mount : nm.name;
-      placeShort = nm.name;
+      const NAME = (hud.bossLabel || bossNames(brid, b)).name;
+      const n = Math.max(1, Math.floor(num(b.escal && b.escal.n, leg)));
+      const dot = (s) => s.replace(' - ', ' \u00b7 ');      // the outlined face turns a short dash into an equals sign
+      labels = fin ? [dot(fmtD(UIT().finalFight || 'FINAL BOSS - {NAME}', { NAME })), 'FINAL BOSS']
+        : [dot(fmtD(UIT().bossFight || 'BOSS {n} - {NAME}', { n, NAME })), fmtD(UIT().bossN || 'BOSS {n}', { n })];
+      renderSkulls(fin ? 0 : Math.min(n, 5));
       setW(hud.bFill, num(b.hp, 0) / Math.max(1, num(b.maxHp, 1)));
       const enr = isEnraged(b, h);
       if (hud.bBar.classList.contains('enraged') !== enr) hud.bBar.classList.toggle('enraged', enr);
       renderPoise(b);
-      setW(hud.pFill, 1);
-      hud.head.style.left = '100%';
     } else {
       if (hudEl.classList.contains('boss-on')) hudEl.classList.remove('boss-on');
+      if (hud.prog.classList.contains('final')) hud.prog.classList.remove('final');
       renderPoise(null);
       hud.bossKey = null;
       hud.bossT0 = null;
-      const lp = clamp(num(h.legProgress, 0), 0, 1);
-      setW(hud.pFill, lp);
-      const hl = (lp * 100).toFixed(1) + '%';
-      if (hud.head._l !== hl) { hud.head._l = hl; hud.head.style.left = hl; }
-      const nb = nextBossId(h) || '?';
-      if (hud.nextKey !== nb) {
-        hud.nextKey = nb;
-        paintPortrait(hud.bossptCv, nb, 28, 28, { thrall: true });
-        hud.bosspt.title = nb === '?' ? 'The next thrall' : 'Next: ' + bossTitleOf(nb);
-      }
+      const line = (biome) => fmtD(UIT().stageLine || 'STAGE {n} \u00b7 {biome}', { n: leg, biome });
+      labels = h.biomeName ? [line(h.biomeName), line(capWord(String(h.biomeId || h.biomeName).replace(/_/g, ' '))), stageL] : [stageL];
     }
-    const plFull = place ? runL + ' \u00b7 ' + place : runL;
-    setText(hud.pl, fitLabel(hud.pl, place ? [plFull, placeShort && placeShort !== place ? runL + ' \u00b7 ' + placeShort : null, placeShort || place, runL] : [runL]));
+    fitRoad(hud.pl, labels);
     // the full label stays readable (tooltip, screen readers) when a narrow phone shows the short one
-    if (hud.pl._full !== plFull) { hud.pl._full = plFull; hud.pl.title = plFull; hud.pl.setAttribute('aria-label', plFull); }
+    if (hud.pl._full !== labels[0]) { hud.pl._full = labels[0]; hud.pl.title = labels[0]; hud.pl.setAttribute('aria-label', labels[0]); }
     renderButtons(h, rid);
     const ap = !!h.autopilot;
     if (hud.auto.classList.contains('on') !== ap) { hud.auto.classList.toggle('on', ap); hud.auto.setAttribute('aria-pressed', String(ap)); }
     const turn = num(h.turnings, run.turnings);
+    if (run.active) run.turnings = turn;
     [hud.chainBadge, hud.moBadge].forEach((n) => n.classList.toggle('hidden', turn <= 0));
     if (turn > 0) {
       let cb = 1 + 0.1 * turn, mo = Math.min(0.5, 0.05 * turn);
@@ -4207,7 +3850,7 @@ window.G = window.G || {};
     let ok = false;
     const c = makeCanvas(size, size, 'thr-i');
     try {
-      if (G.ART && typeof G.ART.drawIcon === 'function') { paintIcon(c, 'ui', 'thread', size); ok = true; }
+      if (G.ART && typeof G.ART.drawIcon === 'function') { paintIcon(c, 'ui', 'thread', size, dpr3()); ok = true; }
     } catch (e) { ok = false; }
     if (ok) return c;
     const f = el('span', 'thr-i css');
@@ -4267,6 +3910,7 @@ window.G = window.G || {};
     if (lv >= TRAIN_MAX()) return 'train-max';
     return 'train-' + (lv <= 3 ? 1 : lv <= 6 ? 2 : 3);
   }
+  function dropBanners() { hudEl.querySelectorAll('.hud-banner, .ctl-hint').forEach((n) => n.remove()); }
   function hudBanner(text, cls, ms) {
     if (!hudEl || !text) return;
     hudEl.querySelectorAll('.hud-banner').forEach((n) => n.remove());
@@ -4274,15 +3918,6 @@ window.G = window.G || {};
     b.setAttribute('role', 'status');
     hudEl.appendChild(b);
     setTimeout(() => { if (b.parentNode) b.parentNode.removeChild(b); }, ms || 2500);
-  }
-  function speech(rid, line) {
-    if (!line) return;
-    hudEl.querySelectorAll('.speech').forEach((n) => n.remove());
-    const s = el('div', 'speech');
-    s.appendChild(portraitCanvas(rid, 40, 40));
-    s.appendChild(el('span', '', line));
-    hudEl.appendChild(s);
-    setTimeout(() => { if (s.parentNode) s.parentNode.removeChild(s); }, 2700);
   }
   /** ULTIMATE: a 0.6 s portrait cut-in sliding in from the right at 0.22 H (RESTYLE §6.5). */
   function ultCutIn(rid) {
@@ -4439,7 +4074,11 @@ window.G = window.G || {};
     if (hfx.playing) heartFinish(false);
     const max = Math.max(1, Math.floor(num(evt.heartsMax, HEARTS_MAX())));
     const left = clamp(Math.floor(num(evt.hearts, max - 1)), 0, max);
-    hfx.evt = { hearts: left, heartsMax: max, final: evt.final !== undefined ? !!evt.final : left <= 0 };
+    shatterAllStop();
+    hfx.evt = { hearts: left, heartsMax: max, final: evt.final !== undefined ? !!evt.final : left <= 0, short: !!evt.short };
+    // PLAYTEST3 C1.3: after a boss's own finisher the shatter is the short form (the same 132 frames, faster)
+    const HD = D().HEARTS || {};
+    hfx.speed = 2.2 / Math.max(0.4, evt.short ? num(HD.shortShatterSec, 1.2) : num(HD.shatterSec, 2.2));
     releaseAllButtons();
     // the HUD keeps the lost heart full (and flashing) until f6
     hud.heartLock = Math.min(max, left + 1);
@@ -4452,7 +4091,7 @@ window.G = window.G || {};
       const r = lost.getBoundingClientRect();
       if (r.width > 0) S = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     }
-    hfx.W = window.innerWidth || 400; hfx.H = window.innerHeight || 800;
+    hfx.W = appBox().w; hfx.H = appBox().h;
     if (!S) S = { x: hfx.W - 40, y: 90 };
     hfx.S = S;
     hfx.B = 0.38 * Math.min(hfx.W, hfx.H);
@@ -4477,7 +4116,7 @@ window.G = window.G || {};
   }
   function heartFrame(ts) {
     if (!hfx.playing) return;
-    const f = Math.max(0, (ts - hfx.t0) / 1000 * 60);
+    const f = Math.max(0, (ts - hfx.t0) / 1000 * 60 * num(hfx.speed, 1));
     hfx.f = f;
     heartCues(f);
     if (f >= 132) { heartFinish(true); return; }
@@ -4661,6 +4300,42 @@ window.G = window.G || {};
       x.restore();
     }
   }
+  /* PLAYTEST3 C1.4: the final defeat takes every heart left, one after another, in the HUD itself (no modal). */
+  const shAll = { timers: [], n: 0, done: 0 };
+  function shatterAllStop() {
+    shAll.timers.forEach(clearTimeout); shAll.timers = [];
+    if (hudEl) hudEl.querySelectorAll('.hshard').forEach((x) => x.remove());
+  }
+  function shatterAll(evt) {
+    if (hga.playing) gainFinish();
+    if (hfx.playing) heartFinish(false);
+    shatterAllStop();
+    const max = Math.max(1, Math.floor(num(run.lastHud && run.lastHud.heartsMax, HEARTS_MAX())));
+    const n = clamp(Math.floor(num(evt.n, max)), 0, max), every = Math.max(60, num(evt.everyMs, 350)), at = Math.max(0, num(evt.atMs, 200));
+    shAll.n = n; shAll.done = 0;
+    hud.heartLock = n; hud.heartsKey = '';
+    renderHearts(n, max);
+    for (let i = 0; i < n; i++) {
+      shAll.timers.push(setTimeout(() => {
+        const slot = hud.hearts.childNodes[n - 1 - i];
+        hud.heartLock = n - 1 - i;
+        renderHearts(hud.heartLock, max);
+        shAll.done++;
+        sfx('heart_shatter', { pitch: 1 - 0.06 * i });
+        if (!slot) return;
+        slot.classList.remove('shat'); void slot.getBoundingClientRect(); slot.classList.add('shat');
+        if (reducedMotion()) return;
+        const r = slot.getBoundingClientRect(), a = appEl.getBoundingClientRect();
+        for (let k = 0; k < 8; k++) {
+          const q = el('i', 'hshard'), an = k / 8 * TAU + 0.3, d = 22 + (k % 3) * 9;
+          q.style.left = (r.left - a.left + r.width / 2) + 'px'; q.style.top = (r.top - a.top + r.height / 2) + 'px';
+          q.style.setProperty('--dx', (Math.cos(an) * d).toFixed(1) + 'px'); q.style.setProperty('--dy', (Math.sin(an) * d + 16).toFixed(1) + 'px');
+          hudEl.appendChild(q);
+          shAll.timers.push(setTimeout(() => q.remove(), 640));
+        }
+      }, at + i * every));
+    }
+  }
   /** Ends the overlay: clears and hides it, sets the hearts DOM, and (resumeGame) hands back to core. */
   function heartFinish(resumeGame) {
     if (!hfx.playing) { if (hfx.cv && hfx.cv.style.display !== 'none' && !hga.playing) hfx.cv.style.display = 'none'; return; }
@@ -4686,7 +4361,7 @@ window.G = window.G || {};
   /* ================================================================== */
   /** The start point in viewport px: the game canvas's rect origin + the event's (sx, sy); a fallback mid-screen. */
   function gainStartPoint(evt) {
-    const W = window.innerWidth || 400, H = window.innerHeight || 800;
+    const W = appBox().w, H = appBox().h;
     let ox = 0, oy = 0;
     try { const gc = document.getElementById('game'); if (gc) { const r = gc.getBoundingClientRect(); ox = r.left; oy = r.top; } } catch (e) { /* the viewport origin */ }
     const sx = num(evt && evt.sx, NaN), sy = num(evt && evt.sy, NaN);
@@ -4712,7 +4387,7 @@ window.G = window.G || {};
     renderHearts(hud.heartLock, max);
     const slot = hud.hearts && hud.hearts.childNodes[n - 1];
     hga.slot = slot || null;
-    hga.W = window.innerWidth || 400; hga.H = window.innerHeight || 800;
+    hga.W = appBox().w; hga.H = appBox().h;
     let B = null, s1 = 16;
     if (slot) { const r = slot.getBoundingClientRect(); if (r.width > 0) { B = { x: r.left + r.width / 2, y: r.top + r.height / 2 }; s1 = r.width; } }
     hga.B = B || { x: hga.W - 40, y: 90 };
@@ -4822,8 +4497,8 @@ window.G = window.G || {};
   /* ================================================================== */
   const run = {
     active: false, ended: false, cfg: null, chain: [], segs: [], turnings: 0, startMet: [], rerolls: 0,
-    lastHud: null, dbg: null, dbgAt: 0, queue: [], poll: 0, unpausedPolls: 0, dueAt: 0, betrayer: null,
-    inCard: false, skipTimer: 0, betrayalTimer: 0, abandonTimer: 0, abandoning: false, lastResults: null, killsBySeg: [],
+    lastHud: null, queue: [], poll: 0, unpausedPolls: 0, cleared: [], beaten: [],
+    inCard: false, skipTimer: 0, abandonTimer: 0, abandoning: false, lastResults: null, killsBySeg: [],
   };
   function gameCall(name, ...args) {
     try { if (G.Game && typeof G.Game[name] === 'function') return G.Game[name](...args); } catch (e) { warn('G.Game.' + name, e); }
@@ -4836,7 +4511,7 @@ window.G = window.G || {};
     return h || run.lastHud;
   }
   function resetRun(cfg) {
-    clearTimeout(run.skipTimer); clearTimeout(run.betrayalTimer); clearTimeout(run.abandonTimer);
+    clearTimeout(run.skipTimer); clearTimeout(run.abandonTimer);
     run.active = true; run.ended = false; run.cfg = cfg; run.id = newId();
     const start = (cfg && cfg.startRunner) || FIRST();
     run.chain = [start];
@@ -4844,8 +4519,8 @@ window.G = window.G || {};
     run.turnings = 0;
     run.startMet = save.met.slice();
     run.rerolls = num(cfg && cfg.stats && cfg.stats.rerolls, 2);
-    run.lastHud = null; run.dbg = null; run.dbgAt = 0;
-    run.queue = []; run.unpausedPolls = 0; run.dueAt = 0; run.betrayer = null; run.inCard = false; run.abandoning = false;
+    run.lastHud = null; run.cleared = []; run.beaten = []; run.pauseSoon = false;
+    run.queue = []; run.unpausedPolls = 0; run.inCard = false; run.abandoning = false;
     resetHud();
   }
   function startHudPoll() {
@@ -4897,10 +4572,6 @@ window.G = window.G || {};
     renderHud(pollHud());
     startHudPoll();
     if (firstRun) controlsHint();
-    if (opts.opening) {
-      const op = (D().STORY && D().STORY.opening) || { who: FIRST(), line: 'Run now. Weep later.' };
-      speech(op.who || FIRST(), op.line);
-    }
     return true;
   }
   /** The very first run: how to steer, over the canvas for 3.5 s (it fades; under reduced motion it just goes). */
@@ -4909,7 +4580,7 @@ window.G = window.G || {};
     hudEl.querySelectorAll('.ctl-hint').forEach((n) => n.remove());
     let coarse = false;
     try { coarse = window.matchMedia('(pointer: coarse)').matches; } catch (e) { coarse = false; }
-    const t = el('div', 'ctl-hint', coarse ? 'Drag to steer \u00b7 swipe to dash \u00b7 hold ATTACK, tap SPECIAL, ULTIMATE when it glows' : 'Arrows / WASD or drag to steer \u00b7 Shift dash \u00b7 J attack \u00b7 K special \u00b7 L or Space ultimate');
+    const t = el('div', 'ctl-hint', (UIT().ctlHint || {})[coarse ? 'touch' : 'keys'] || (coarse ? 'Drag or tap to move. Swipe sideways to dash. Swipe up to JUMP.' : 'Arrows / WASD, drag or click to move. Shift to dash. I to jump.'));
     t.setAttribute('role', 'status');
     hudEl.appendChild(t);
     setTimeout(() => { if (t.parentNode) t.parentNode.removeChild(t); }, 3500);
@@ -4935,7 +4606,9 @@ window.G = window.G || {};
     if (!run.active || curScreen !== 'run' || hfx.playing) return;
     releaseAllButtons();
     if (!gameCall('isPaused')) gameCall('pause');
-    show('pause');
+    // the core takes no pause while a hero falls, rises or wins: ask again when that scene is over (renderHud)
+    run.pauseSoon = gameCall('isPaused') === false;
+    if (!run.pauseSoon) show('pause');
   }
   function resumeFromPause() {
     if (curScreen !== 'pause' && curScreen !== 'settings') return;
@@ -4974,7 +4647,7 @@ window.G = window.G || {};
         const t = String(evt.text || '');
         // GODS §4.3: the first fox's tip comes as a core banner too; it is shown once, as a tip (it wraps on phones)
         if (t && t === foxTipText()) { foxTip(); break; }
-        hudBanner(t, /THRALL/i.test(t) ? 'thrall' : /GRAVES|SURGE|HOOVES/i.test(t) ? 'warn' : '');
+        hudBanner(t, /^RISE/i.test(t) ? 'rise' : /RIVAL|FINAL BOSS|THRALL/i.test(t) ? 'thrall' : /GRAVES|SURGE|HOOVES|WAR CAMP/i.test(t) ? 'warn' : '');
         break;
       }
       // GODS §4.6: the Teumessian Fox
@@ -5008,16 +4681,61 @@ window.G = window.G || {};
         }
         break;
       case 'boss_defeated': {
+        dropBanners();
+        // the win plays on the road and the prize card follows: no hand-off, no turn of the music
+        if (!settings().shortTurnings) skipPillAfter(num(HWIN().skipAfter, 1), num(HWIN().finishAt, 1.8) - num(HWIN().skipAfter, 1));
+        break;
+      }
+      case 'boss_joined': {
         const rid = evt.runnerId || evt.bossId;
-        run.betrayer = rid;
-        clearTimeout(run.betrayalTimer);
-        run.betrayalTimer = setTimeout(() => { if (run.active && !run.inCard) music('betrayal'); }, 1800);
-        if (save.seenBetrayal[rid] && !settings().shortTurnings) {
-          clearTimeout(run.skipTimer);
-          run.skipTimer = setTimeout(showSkipPill, 1000);
+        if (rid && run.beaten.indexOf(rid) < 0) run.beaten.push(rid);
+        run.turnings = run.beaten.length;
+        if (!save || !rid) break;
+        const firstEver = !everBeaten();
+        if (save.met.indexOf(rid) < 0) save.met.push(rid);
+        save.seenBetrayal[rid] = true;
+        commit(false);
+        if (firstEver) {
+          setTimeout(() => { if (run.active) hudBanner(fmtD(UIT().firstJoin || '{NAME} fights beside you now.', { NAME: runnerName(rid) }), 'tip join', 2600); }, 900);
+          setTimeout(() => healthTip(), 4200);
         }
         break;
       }
+      case 'health_drop':
+        healthTip();
+        break;
+      // PLAYTEST3 C1: the scenes of a lost fight; a tap or the pill skips them
+      case 'boss_kill': {
+        ensureRun(); releaseAllButtons(); dropBanners();
+        const K = typeof D().bossKill === 'function' ? D().bossKill(evt.bossId) : null;
+        skipPillAfter(num(K && K.skipAfter, 0.4), num(evt.sec, 2) - num(K && K.skipAfter, 0.4));
+        break;
+      }
+      case 'final_defeat': {
+        ensureRun(); releaseAllButtons(); dropBanners();
+        const at = num(D().FINAL_DEFEAT && D().FINAL_DEFEAT.skipAfter, 1);
+        skipPillAfter(at, num(evt.sec, 3.6) - at);
+        break;
+      }
+      case 'takeover':
+        ensureRun();
+        skipPillAfter(0.3, 1);
+        break;
+      case 'hearts_shatter_all':
+        ensureRun();
+        shatterAll(evt);
+        break;
+      case 'world_cleared':
+        ensureRun();
+        if (save && evt.worldId && run.cleared.indexOf(evt.worldId) < 0) {
+          run.cleared.push(evt.worldId);
+          clearWorld(evt.worldId, num(run.lastHud && run.lastHud.timeSec, 0), num(run.lastHud && run.lastHud.stages, 0));
+          commit(true);
+        }
+        break;
+      case 'boss_order':
+        if (save && typeof evt.opener === 'string') { save.lastOpener = evt.opener; commit(false); }
+        break;
       case 'chest':
         toast(chestText(evt.reward));
         break;
@@ -5032,6 +4750,7 @@ window.G = window.G || {};
       // DUEL §3.11: the first-duel tips (once per save)
       case 'duel_tip': {
         const T = (D().DUEL && D().DUEL.tips) || {};
+        if (evt.tip === 'jump' && save && save.tips && save.tips.jump) break;
         hudBanner(String(evt.text || ''), 'tip', 1000 * num(T.sec, 1.6));
         if (save && evt.text && String(evt.text) === String(T.clash || 'Tap ATTACK on the GOLD RING to CLASH!') && !save.seenDuelTip) { save.seenDuelTip = true; commit(false); }
         break;
@@ -5047,13 +4766,8 @@ window.G = window.G || {};
         ensureRun();
         // a boss-intro card (NEXT RUNNER) never stays over the shatter: drop it without resuming (the shatter resumes)
         if (curScreen === 'boss_intro') { clearTimeout(bi.timer); show('run'); }
+        removeSkip();
         heartStart(evt);
-        break;
-      case 'retry':
-        releaseAllButtons();
-        if (CI.plan && !CI.playing) cutinQueue(false);      // the retry's cut-in: its faces again, during the road
-        hud.hpLast = -1;
-        hudBanner('RUN ' + Math.max(1, Math.floor(num(evt.leg, 1))) + ' \u2014 TRY AGAIN', 'retry');
         break;
       case 'special': {
         const B = hud.btn && hud.btn.special;
@@ -5090,26 +4804,50 @@ window.G = window.G || {};
     hud.foxTipAt = t;
     hudBanner(foxTipText(), 'tip fox', 3600);
   }
+  const HWIN = () => (D().HANDOFF && D().HANDOFF.win) || {};
+  function everBeaten() { return Object.keys(save.seenBetrayal).length > 0 || save.stats.mostTurnings > 0; }
+  /** A one-time tip of the save (save.tips[key]); true when it was shown now. */
+  function tipOnce(key, text, sec) {
+    if (!save || !text) return false;
+    if (!isObj(save.tips)) save.tips = {};
+    if (save.tips[key] === true) return false;
+    save.tips[key] = true;
+    commit(false);
+    if (sec) hudBanner(text, 'tip', sec * 1000);
+    return true;
+  }
+  function healthTip() { if (run.active && curScreen === 'run') tipOnce('health', UIT().healthTip || 'Beating a boss restores health. Fallen enemies sometimes drop ambrosia.', 3.6); }
+  /** PLAYTEST3 C2.4: a cleared world: its record, and the next row unlocked at once, shipped or not. */
+  function clearWorld(id, sec, stages) {
+    const w = save.worlds[id] = Object.assign({ cleared: 0, bestSec: 0, bestStage: 0, firstAt: 0 }, save.worlds[id]);
+    w.cleared = num(w.cleared, 0) + 1;
+    if (sec > 0) w.bestSec = w.bestSec > 0 ? Math.min(w.bestSec, sec) : sec;
+    w.bestStage = Math.max(num(w.bestStage, 0), num(stages, 0));
+    if (!(w.firstAt > 0)) w.firstAt = now();
+    const nx = typeof D().nextWorld === 'function' ? D().nextWorld(id) : null;
+    if (nx) save.worlds[nx.id] = Object.assign({}, save.worlds[nx.id], { unlocked: true });
+  }
+  /** The skip pill `at` seconds from now, for `sec` seconds. */
+  function skipPillAfter(at, sec) {
+    clearTimeout(run.skipTimer);
+    run.skipTimer = setTimeout(() => showSkipPill(sec), 1000 * at + 60);
+  }
   function removeSkip() {
     clearTimeout(run.skipTimer);
     hudEl.querySelectorAll('.skip-pill').forEach((n) => n.remove());
   }
-  function showSkipPill() {
+  function showSkipPill(sec) {
     if (!run.active || run.inCard) return;
     removeSkip();
     const b = button('Skip \u203A', 'small hit skip-pill', () => { skipTurning(); removeSkip(); });
     b.setAttribute('data-action', 'skip');
     hudEl.appendChild(b);
-    run.skipTimer = setTimeout(removeSkip, 3200);
+    run.skipTimer = setTimeout(removeSkip, 1000 * clamp(num(sec, 3), 0.4, 6));
   }
   function skipTurning() {
-    for (const n of ['skipTurning', 'skipHandoff', 'skip']) {
+    for (const n of ['skip', 'skipTurning']) {
       if (G.Game && typeof G.Game[n] === 'function') { gameCall(n); return; }
     }
-    try {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }));
-      window.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true }));
-    } catch (e) { /* ignore */ }
   }
 
   /* ---------------------------------------------------------------- boss intro: the stare-down (DUEL §2) */
@@ -5120,7 +4858,7 @@ window.G = window.G || {};
   const bi = { timer: 0 };
   const SD = () => D().STAREDOWN || {};
   const CI = {
-    cv: null, ctx: null, raf: 0, playing: false, t0: 0, ms: 0, k: 1, retry: false, reduced: false, skipped: false, done: false,
+    cv: null, ctx: null, raf: 0, playing: false, t0: 0, ms: 0, k: 1, final: false, escal: null, line: '', reduced: false, skipped: false, done: false,
     top: null, bot: null, W: 0, H: 0, ph: 0, sounds: {}, embers: null, lastTap: 0, swallow: new Set(), frames: 0,
     plan: null, panels: {}, queue: [], idle: 0, urgent: false, renders: [], evt: null,
   };
@@ -5140,8 +4878,7 @@ window.G = window.G || {};
     return { W, H, ph, bleed, slant: Math.min(slant, Math.max(0, bleed - 2)), gap, topY: -bleed, botY: Math.round(H / 2 + gap / 2), fill: true };
   }
   function cutinViewport() {
-    const W = Math.max(1, (appEl && appEl.clientWidth) || window.innerWidth || 400);
-    const H = Math.max(1, (appEl && appEl.clientHeight) || window.innerHeight || 800);
+    const W = Math.max(1, appBox().w), H = Math.max(1, appBox().h);
     return { W, H };
   }
   const faceKey = (id, look, W, ph) => id + ':' + look + ':' + W + 'x' + ph;
@@ -5242,20 +4979,25 @@ window.G = window.G || {};
     const mountId = evt.mountId || (bd && bd.mountId);
     const first = !save.seenBossIntro;
     const me = (run.lastHud && run.lastHud.runner && run.lastHud.runner.id) || (CI.plan && CI.plan.bot) || run.chain[run.chain.length - 1] || FIRST();
-    show('boss_intro', { rid, mountId, first, me, retry: !!evt.retry });
+    const fin = evt.final !== undefined ? !!evt.final : !!(bd && bd.final);
+    const lh = run.lastHud && run.lastHud.boss;
+    const escal = isObj(evt.escal) ? evt.escal : (lh && lh.escal) || { n: Math.max(1, num(evt.leg, num(run.lastHud && run.lastHud.leg, 1))), hpPct: 0, dmgPct: 0 };
+    // the first final boss of a save: the line about the one chance, for the length of the cut-in
+    const line = fin && tipOnce('final', UIT().finalTip || 'If he beats you, the run ends.') ? UIT().finalTip : '';
+    show('boss_intro', { rid, mountId, first, me, final: fin, escal, line });
     music('boss');
     musicState({ bossId: rid });
     runnerStat(rid).met++;
     if (first) save.seenBossIntro = true;
     commit(false);
-    cutinStart(rid, me, !!evt.retry);
+    cutinStart(rid, me, { final: fin, escal, line });
   }
   builders.boss_intro = (root, p) => {
     clear(root);
     const cv = cutinCanvas();
     root.appendChild(cv);
     // for screen readers (the cut-in itself is a picture): who stares you down
-    const sr = el('div', 'sr-only', p && p.rid ? bossTitleOf(p.rid) + (p.me ? ' \u2014 ' + runnerName(p.me).toUpperCase() : '') : '');
+    const sr = el('div', 'sr-only', p && p.rid ? bossTitleOf(p.rid) + (p.final ? ', final boss, one chance' : p.escal ? ', boss ' + p.escal.n : '') + (p.line ? '. ' + p.line : '') + (p.me ? ' \u2014 ' + runnerName(p.me).toUpperCase() : '') : '');
     sr.setAttribute('role', 'status');
     root.appendChild(sr);
     root.onpointerdown = (e) => { CI.lastTap = performance.now(); if (e && e.cancelable) e.preventDefault(); cutinTap(); };
@@ -5266,14 +5008,18 @@ window.G = window.G || {};
     if (scr.boss_intro) { scr.boss_intro.onclick = null; scr.boss_intro.onpointerdown = null; }
     cutinStop();
   };
+  const FIN = () => SD().final || {};
   function cutinReduced() { return reducedMotion() || settings().shake === 'off'; }
-  function cutinStart(topId, botId, retry) {
+  function cutinStart(topId, botId, o) {
+    o = o || {};
     const { W, H } = cutinViewport();
     const g = cutinGeom(W, H);
     CI.W = W; CI.H = H; CI.ph = g.ph; CI.g = g;
-    CI.top = { id: topId, img: CI.panels[faceKey(topId, 'down', W, g.ph)] || null };
-    CI.bot = { id: botId, img: CI.panels[faceKey(botId, 'up', W, g.ph)] || null };
-    CI.retry = retry; CI.k = retry ? num(SD().retryMult, 0.7) : 1;
+    // a boss that came without its warning (no idle slot yet): the face is drawn now, before the clock starts
+    const face = (id, look) => { const k = faceKey(id, look, W, g.ph); return CI.panels[k] || (CI.panels[k] = renderFace(id, look, W, g.ph)); };
+    CI.top = { id: topId, img: face(topId, 'down') };
+    CI.bot = { id: botId, img: face(botId, 'up') };
+    CI.k = 1; CI.final = !!o.final; CI.escal = o.escal || null; CI.line = o.line || '';
     CI.reduced = cutinReduced();
     CI.playing = true; CI.done = false; CI.skipped = false; CI.sounds = {}; CI.frames = 0; CI.drawMax = 0; CI.drawSum = 0;
     CI.t0 = performance.now(); CI.ms = 0;
@@ -5291,8 +5037,10 @@ window.G = window.G || {};
     cutinFrame();
   }
   const cutinT = (ms) => ms * CI.k;
-  function cutinTotal() { return CI.reduced ? cutinT(num(SD().reduced && SD().reduced.totalMs, 1200)) : cutinT(num(SD().totalMs, 1400)); }
-  function cutinExitAt() { return CI.reduced ? cutinT(num(SD().reduced && SD().reduced.outAtMs, 1000)) : cutinT(num(SD().skipToMs, 1080)); }
+  /** The final boss's stare-down holds longer (PLAYTEST3 C3.5): the same entrance and exit, a longer middle. */
+  const cutinExtra = () => (CI.final ? Math.max(0, num(SD().finalTotalMs, 2200) - num(SD().totalMs, 1400)) : 0);
+  function cutinTotal() { return cutinExtra() + (CI.reduced ? cutinT(num(SD().reduced && SD().reduced.totalMs, 1200)) : cutinT(num(SD().totalMs, 1400))); }
+  function cutinExitAt() { return cutinExtra() + (CI.reduced ? cutinT(num(SD().reduced && SD().reduced.outAtMs, 1000)) : cutinT(num(SD().skipToMs, 1080))); }
   function cutinPhase(ms) {
     if (!CI.playing) return null;
     const k = CI.k;
@@ -5304,6 +5052,7 @@ window.G = window.G || {};
     if (!CI.playing) return;
     const ms = performance.now() - CI.t0;
     const ex = cutinExitAt();
+    if (CI.final && ms < num(SD().finalSkipAfterMs, 800)) return;
     CI.skipped = true;
     if (ms < ex) CI.t0 = performance.now() - ex;       // jump to the exit; it plays, then the run resumes
     else cutinEnd(false);                              // a second tap: at once
@@ -5320,13 +5069,14 @@ window.G = window.G || {};
     if (!CI.reduced) {
       if (ms >= 240 * k) cutinOnce('slam1', () => sfx(S.slam || 'stare_slam', { pitch: 1 }));
       if (ms >= 440 * k) cutinOnce('slam2', () => sfx(S.slam || 'stare_slam', { pitch: 0.9 }));
-      if (ms >= 520 * k && !CI.retry && ms < cutinExitAt()) cutinOnce('glint', () => sfx(S.glint || 'stare_glint'));
+      if (ms >= 520 * k && ms < cutinExitAt()) cutinOnce('glint', () => sfx(S.glint || 'stare_glint'));
       if (ms >= cutinExitAt()) cutinOnce('whoosh', () => sfx(S.whoosh || 'stare_whoosh'));
     } else {
       if (ms >= 200 * k) cutinOnce('slam1', () => sfx(S.slam || 'stare_slam', { pitch: 1 }));
       if (ms >= 350 * k) cutinOnce('slam2', () => sfx(S.slam || 'stare_slam', { pitch: 0.9 }));
-      if (ms >= 520 * k && !CI.retry && ms < cutinExitAt()) cutinOnce('glint', () => sfx(S.glint || 'stare_glint'));
+      if (ms >= 520 * k && ms < cutinExitAt()) cutinOnce('glint', () => sfx(S.glint || 'stare_glint'));
     }
+    if (ms >= num(SD().tags && SD().tags.atMs, 600) && ms < cutinExitAt() && (CI.final || num(CI.escal && CI.escal.n, 1) >= 2)) cutinOnce('escal', () => sfx('boss_escalate'));
     if (ms >= cutinTotal()) { cutinEnd(false); return; }
     const td = performance.now();
     try { cutinDraw(ms); } catch (e) { warn('cut-in', e); }
@@ -5390,7 +5140,7 @@ window.G = window.G || {};
         x.drawImage(P.img, x0 + off, y0, pw, ph);
       } else {
         const r = runnerOf(P.id);
-        x.fillStyle = down ? '#3B1F5C' : ((r && (r.color || (r.palette && r.palette.banner))) || '#E8873A');
+        x.fillStyle = down ? (CI.final ? FIN().panel || '#6E1420' : '#3B1F5C') : ((r && (r.color || (r.palette && r.palette.banner))) || '#E8873A');
         x.fillRect(x0 + off, y0, pw + g.slant, ph);
       }
       x.restore();
@@ -5441,7 +5191,7 @@ window.G = window.G || {};
       });
       // embers in the hold
       if (ms > 440 * k && ms < exitAt + 120 * k) {
-        const top = (SD().top && SD().top.embers) || '#5CF2D6', bot = (SD().bottom && SD().bottom.embers) || '#FF9A3D';
+        const top = CI.final ? FIN().embers || '#FF5A2E' : (SD().top && SD().top.embers) || '#5CF2D6', bot = (SD().bottom && SD().bottom.embers) || '#FF9A3D';
         const tt = (ms - 440 * k) / 1000;
         x.globalAlpha = 0.85;
         for (let i = 0; i < CI.embers.length; i++) {
@@ -5455,7 +5205,7 @@ window.G = window.G || {};
         x.globalAlpha = 1;
       }
       // eye glints (a 4-point star on the near eye of each face)
-      if (!CI.retry && ms >= 520 * k && ms < 680 * k) {
+      if (ms >= 520 * k && ms < 680 * k) {
         const p = (ms - 520 * k) / (160 * k), r = 12 * Math.sin(p * Math.PI);
         const star = (sx, sy) => { x.beginPath(); x.moveTo(sx, sy - r); x.lineTo(sx + r * 0.22, sy - r * 0.22); x.lineTo(sx + r, sy); x.lineTo(sx + r * 0.22, sy + r * 0.22); x.lineTo(sx, sy + r); x.lineTo(sx - r * 0.22, sy + r * 0.22); x.lineTo(sx - r, sy); x.lineTo(sx - r * 0.22, sy - r * 0.22); x.closePath(); x.fill(); };
         x.fillStyle = '#FFFFFF';
@@ -5465,7 +5215,7 @@ window.G = window.G || {};
     }
     // name tags
     const tagAt = CI.reduced ? 350 * k : 600 * k;
-    if (!CI.retry && ms >= tagAt) {
+    if (ms >= tagAt) {
       const p = CI.reduced ? 1 : cl01((ms - tagAt) / (120 * k));
       const sc = CI.reduced ? 1 : (p < 0.6 ? 1.15 * p / 0.6 : 1.15 - 0.15 * (p - 0.6) / 0.4);
       const tagAl = CI.reduced ? (ms > exitAt ? alT : 1) : 1;
@@ -5477,9 +5227,20 @@ window.G = window.G || {};
         x.fillStyle = color; x.fillText(text, 0, 0); x.restore();
       };
       const TT = SD().tags || {};
-      tag(runnerName(CI.top.id).toUpperCase(), 16 + offT, g.topY + ph - 34, 'left', '#FFFFFF', big);
-      tag(TT.thrallTag || 'IN THRALL', 16 + offT, g.topY + ph - 12, 'left', TT.thrallColor || '#5CF2D6', 14);
+      const E = CI.escal || { n: 1 }, bottom = g.topY + ph - 12;
+      // the pill under the boss's name: BOSS n with skulls and how much harder he is, or FINAL BOSS / ONE CHANCE
+      const pillH = CI.final ? 52 : num(E.n, 1) >= 2 && (num(E.hpPct, 0) > 0 || num(E.dmgPct, 0) > 0) ? 43 : 25;
+      if (typeof ART().drawBossTag === 'function') {
+        x.save(); x.globalAlpha = tagAl; x.translate(16 + offT, bottom - pillH); x.scale(sc, sc);
+        ART().drawBossTag(x, 0, 0, { n: E.n, hpPct: E.hpPct, dmgPct: E.dmgPct, final: CI.final, align: 'left', scale: 1 });
+        x.restore();
+      }
+      const nameY = bottom - pillH - 12;
+      const title = (CI.final && typeof D().finalBossName === 'function' ? D().finalBossName(CI.top.id) : runnerName(CI.top.id)).toUpperCase();
+      tag(title, 16 + offT, nameY, 'left', '#FFFFFF', title.length > 14 ? Math.min(big, 20) : big);
+      if (!CI.final) tag(TT.thrallTag || 'RIVAL', 16 + offT, nameY - big - 2, 'left', TT.thrallColor || '#5CF2D6', 14);
       tag(runnerName(CI.bot.id).toUpperCase(), W - 16 + offB, g.botY + 14 + big, 'right', '#FFFFFF', big);
+      if (CI.line && ms < exitAt) tag(CI.line, W / 2, H - insetPx('--sab') - 26, 'center', FIN().tag2Color || '#FFC83D', Math.min(20, W / 19));
     }
     x.restore();
   }
@@ -5508,6 +5269,7 @@ window.G = window.G || {};
       if (CI.playing || CI.swallow.has(c)) { CI.swallow.delete(c); e.preventDefault(); e.stopImmediatePropagation(); }
     }
   }
+  function insetPx(name) { const p = appEl && hud.btns ? parseFloat(getComputedStyle(hud.btns)[name === '--sab' ? 'bottom' : 'right']) : 0; return num(p, 0); }
   function closeBossIntro() {
     if (curScreen !== 'boss_intro') return;
     clearTimeout(bi.timer);
@@ -5527,8 +5289,7 @@ window.G = window.G || {};
     if (Array.isArray(choices) && typeof choices.rerolls === 'number') run.rerolls = choices.rerolls;
     lu.picked = false;
     const tagged = !!(choices && (choices.due || choices.betrayersDue || choices.reason === 'due' || choices.source === 'due'));
-    lu.due = tagged || (run.dueAt > 0 && now() - run.dueAt < 6000);
-    run.dueAt = 0;
+    lu.due = tagged;
     if (!lu.choices.length) { gameCall('applyChoice', takeChoice()); nextOverlay(); return; }
     show('levelup');
   }
@@ -5632,8 +5393,8 @@ window.G = window.G || {};
     if (!root._downHook) { root._downHook = true; root.addEventListener('pointerdown', () => { lu.downAt = now(); }, true); }
     const h = pollHud();
     const head = el('div', 'lu-head');
-    head.appendChild(el('h2', '', lu.due ? 'Betrayer\u2019s Due' : 'Level Up'));
-    if (lu.due) head.appendChild(el('div', 'due', 'A free card for the new runner, rare or better'));
+    head.appendChild(el('h2', '', lu.due ? HWIN().dueTitle || 'VICTOR\u2019S PRIZE' : 'Level Up'));
+    if (lu.due) head.appendChild(el('div', 'due', HWIN().dueLine || 'A free card, rare or better'));
     else head.appendChild(el('div', 'muted', 'Level ' + Math.max(1, Math.floor(num(h && h.level, 1))) + ': choose one'));
     root.appendChild(head);
     const cards = el('div', cardsClass(lu.choices.length));
@@ -5667,7 +5428,7 @@ window.G = window.G || {};
     root.appendChild(cards);
     const foot = el('div', 'lu-foot');
     const n = rerollsLeft();
-    const rr = el('button', 'btn' + (n > 0 ? '' : ' off'), fmtD((D().LEVELUP && D().LEVELUP.rerollText) || 'Reroll ({n})', { n }));
+    const rr = el('button', 'btn' + (n > 0 ? '' : ' is-off'), fmtD((D().LEVELUP && D().LEVELUP.rerollText) || 'Reroll ({n})', { n }));
     rr.type = 'button';
     rr.setAttribute('data-action', 'reroll');
     rr.addEventListener('click', (ev) => { if (freshPress(ev)) doReroll(); });
@@ -5717,31 +5478,27 @@ window.G = window.G || {};
   }
 
   /* ---------------------------------------------------------------- hand-off card (§12.8) */
-  const ho = { info: null, timer: 0, from: null, to: null, h: null, first: false };
-  function everTurned() { return Object.keys(save.seenBetrayal).length > 0 || save.stats.mostTurnings > 0; }
+  const ho = { info: null, timer: 0, from: null, to: null, h: null };
+  /** PLAYTEST3 C1.3: the boss that beat you takes the lead: you run on as them. */
   function openHandoff(info) {
     removeSkip();
-    clearTimeout(run.betrayalTimer);
     run.inCard = true;
     const h = pollHud() || {};
-    const cur = run.chain[run.chain.length - 1];
-    const from = info.from || cur || FIRST();
-    const to = info.to || run.betrayer || (h.runner && h.runner.id) || FIRST();
+    const from = info.from || run.chain[run.chain.length - 1] || FIRST();
+    const to = info.to || (h.runner && h.runner.id) || FIRST();
     const dist = num(h.distance, 0);
     const seg = run.segs[run.segs.length - 1];
     if (seg) { seg.to = dist; seg.kills1 = num(h.kills, NaN); }
+    // the chain is who the player ran as; run.turnings (bosses beaten) does not move here
     run.chain.push(to);
     run.segs.push({ id: to, from: dist, to: null, kills0: num(h.kills, NaN) });
-    run.turnings++;
-    const first = !everTurned();
     if (save.met.indexOf(to) < 0) save.met.push(to);
     runnerStat(to).betrayals++;
     runnerStat(to).driven++;
     const fseg = run.segs[run.segs.length - 2];
     if (fseg) { const rs = runnerStat(fseg.id); rs.bestDist = Math.max(rs.bestDist, Math.round(dist - fseg.from)); }
-    save.seenBetrayal[to] = true;
     commit(false);
-    ho.info = info; ho.from = from; ho.to = to; ho.h = h; ho.first = first;
+    ho.info = info; ho.from = from; ho.to = to; ho.h = h;
     show('handoff', {});
     sfx('card_slam', { runner: to });
     clearTimeout(ho.timer);
@@ -5750,23 +5507,15 @@ window.G = window.G || {};
       ho.timer = setTimeout(() => { if (curScreen === 'handoff') confirmHandoff(); }, sec * 1000);
     }
   }
-  function slotLevels(h) {
-    const out = {};
-    (h && Array.isArray(h.weapons) ? h.weapons : []).forEach((w) => {
-      if (!w || !w.id) return;
-      const sl = slotLetter(w.id);
-      if (sl && !out[sl]) out[sl] = { level: Math.max(1, num(w.level, 1)), evolved: !!w.evolved || isEvolvedId(w.id) };
-    });
-    return out;
-  }
   builders.handoff = (root) => {
     clear(root);
-    const { from, to, h, first, info } = ho;
+    const { from, to, h, info } = ho;
+    const HO = D().HANDOFF || {};
     const phone = appEl.clientWidth < 600;
     const card = panel('ho');
     card.setAttribute('role', 'dialog');
     const mid = el('div', 'mid');
-    // two flows: the story (portraits, lines, curse, caption) and the kit; side by side on short landscape screens
+    // two flows: who (portraits, title, hearts) and the kit; side by side on short landscape screens
     const colA = el('div', 'ho-col ho-story'), colB = el('div', 'ho-col ho-kit');
     mid.appendChild(colA); mid.appendChild(colB);
     const pors = el('div', 'pors');
@@ -5780,61 +5529,29 @@ window.G = window.G || {};
     pors.appendChild(fallen);
     colA.appendChild(pors);
     const rTo = runnerOf(to);
-    const lines = el('div', 'lines');
-    const freed = (info.lines && info.lines.freed) || (rTo && rTo.lines && rTo.lines.freed) || '';
-    const betray = (info.lines && info.lines.betray) || (rTo && rTo.lines && rTo.lines.betray) || '';
-    [freed, betray].forEach((t) => {
-      if (!t) return;
-      const q = el('div');
-      q.appendChild(el('span', 'quote', t));
-      q.appendChild(el('span', 'who', runnerName(to)));
-      lines.appendChild(q);
-    });
-    colA.appendChild(lines);
-    // the first Turning ever: the line that explains the whole betrayal loop goes before the kit, above the fold
-    if (first) {
-      const cu = el('div', 'curse', STORYT('curse', ''));
-      cu.appendChild(el('span', 'by', '\u2014 ' + STORYT('curseBy', 'Atropos')));
-      colA.appendChild(cu);
-    }
-    const HO = D().HANDOFF || {};
-    const cap = el('div', 'cap');
-    cap.appendChild(el('span', 'f', fmtD(HO.captionFalls || '{NAME} FALLS.', { NAME: runnerName(from).toUpperCase() })));
-    cap.appendChild(document.createTextNode(fmtD(HO.captionTakes || '{NAME} TAKES THE LEAD.', { NAME: runnerName(to).toUpperCase() })));
-    colA.appendChild(cap);
+    colA.appendChild(el('h2', 'ho-title', fmtD(HO.title || 'YOU ARE NOW {NAME}', { NAME: runnerName(to).toUpperCase() })));
+    const hrow = el('div', 'ho-hearts');
+    const hm = Math.max(1, Math.floor(num(info.heartsMax, num(h.heartsMax, HEARTS_MAX())))), hn = clamp(Math.floor(num(info.hearts, num(h.hearts, hm))), 0, hm);
+    for (let i = 0; i < hm; i++) { const s = heartSvg(); if (i >= hn) { s.classList.remove('full'); s.classList.add('empty'); } hrow.appendChild(s); }
+    hrow.setAttribute('role', 'img'); hrow.setAttribute('aria-label', hn + ' of ' + hm + ' hearts left');
+    colA.appendChild(hrow);
     // ECONOMY §7.3: the new runner's training
     if (trainSum(to) > 0) { const tt = el('div', 'ho-train', trainTotalText(to)); tt.setAttribute('data-total', String(trainSum(to))); colA.appendChild(tt); }
     // the new kit, slot by slot (DESIGN §5.2)
     const kit = el('div', 'kit');
-    const lv = slotLevels(h);
-    const rFrom = runnerOf(from);
-    const oath2 = oathLevel(to) >= 2;
-    SLOT_KEYS.forEach((sl) => {
-      const fromW = rFrom && rFrom.slots ? rFrom.slots[sl] : null;
-      const toW = rTo && rTo.slots ? rTo.slots[sl] : null;
-      const old = lv[sl];
-      let level = old ? old.level : 0;
-      let evolved = false;
-      if (sl === 'A') {
-        level = Math.max(1, level);
-        if (old && old.evolved) { level = 5; evolved = true; }
-        if (oath2) level = Math.min(5, level + 1);
-      }
-      const fw = weaponOf(fromW), tw = weaponOf(toW);
-      const fwE = old && old.evolved && fw && fw.evolution ? fw.evolution.name : null;
-      const twE = evolved && tw && tw.evolution ? tw.evolution.name : null;
-      const row = el('div', 'kitrow' + (level ? '' : ' none'));
-      row.appendChild(el('span', 'sl', sl));
-      row.appendChild(iconCanvas('weapon', evolved && tw && tw.evolution ? tw.evolution.id : toW, 40));
+    (Array.isArray(info.kit) ? info.kit : []).forEach((k) => {
+      const F = k.from, T = k.to;
+      if (!T) return;
+      const nm = (q) => { const w = weaponOf(q.id); return (q.evolved && w && w.evolution ? w.evolution.name : w ? w.name : q.id) + (q.evolved ? ' \u2605' : ''); };
+      const tw = weaponOf(T.id), own = num(T.level, 0) > 0;
+      const row = el('div', 'kitrow' + (own ? '' : ' none'));
+      row.appendChild(el('span', 'sl', k.slot));
+      row.appendChild(iconCanvas('weapon', T.evolved && tw && tw.evolution ? tw.evolution.id : T.id, 40));
       const t = el('div', 't');
-      if (level) {
-        t.appendChild(el('s', '', (fwE || (fw ? fw.name : fromW || '\u2014')) + (old ? (old.evolved ? ' \u2605' : ' L' + old.level) : '')));
-        t.appendChild(document.createTextNode(' \u2192 '));
-        t.appendChild(el('b', '', (twE || (tw ? tw.name : toW)) + (evolved ? ' \u2605' : ' L' + level)));
-      } else {
-        t.appendChild(el('b', '', tw ? tw.name : toW || ''));
-        t.appendChild(document.createTextNode(' (not owned yet)'));
-      }
+      if (own) {
+        if (F) { t.appendChild(el('s', '', nm(F) + (F.evolved ? '' : ' L' + F.level))); t.appendChild(document.createTextNode(' \u2192 ')); }
+        t.appendChild(el('b', '', nm(T) + (T.evolved ? '' : ' L' + T.level)));
+      } else { t.appendChild(el('b', '', nm(T))); t.appendChild(document.createTextNode(' (not owned yet)')); }
       row.appendChild(t);
       kit.appendChild(row);
     });
@@ -5851,7 +5568,7 @@ window.G = window.G || {};
       tr.appendChild(c);
     };
     if (rTo && rTo.trait) tcell('TRAIT', rTo.trait.name, rTo.trait.desc);
-    if (rTo && rTo.ability) tcell('ABILITY', rTo.ability.name, rTo.ability.desc);
+    if (rTo && rTo.ability) tcell('ULTIMATE', rTo.ability.name, rTo.ability.desc);
     colB.appendChild(tr);
     let chain = 1 + 0.1 * run.turnings, mo = Math.min(0.5, 0.05 * run.turnings);
     try { if (D().chainBounty) chain = D().chainBounty(run.turnings); if (D().momentum) mo = D().momentum(run.turnings); } catch (e) { /* fallback */ }
@@ -5864,8 +5581,8 @@ window.G = window.G || {};
     }).replace(/(^|[^\d,.])1 blessings\b/, (m, pre) => pre + '1 blessing')));
     card.appendChild(mid);
     const pin = el('div', 'pin');
-    const b = button(HO.button || 'TAKE THE LEAD', 'primary', () => confirmHandoff());
-    b.setAttribute('data-action', 'reins');
+    const b = button(HO.button || 'RUN ON', 'primary', () => confirmHandoff());
+    b.setAttribute('data-action', 'run-on');
     if (gameCall('getAutopilot')) b.appendChild(ringSvg('confirm-ring'));
     pin.appendChild(b);
     card.appendChild(pin);
@@ -5876,7 +5593,6 @@ window.G = window.G || {};
     if (curScreen !== 'handoff') return;
     clearTimeout(ho.timer);
     run.inCard = false;
-    run.dueAt = now();
     gameCall('resume');
     music('run');
     musicState({ runnerId: ho.to, leg: num(ho.h && ho.h.leg, 1) });
@@ -5908,7 +5624,7 @@ window.G = window.G || {};
     card.appendChild(el('h2', '', 'Paused'));
     const line = el('p', 'note');
     line.style.fontStyle = 'normal';
-    line.textContent = [((h.runner && h.runner.name) || runnerName(run.chain[run.chain.length - 1])), 'Run ' + Math.max(1, num(h.leg, 1)), fmtInt(h.distance) + ' m', fmtTime(h.timeSec)].join(' \u00b7 ');
+    line.textContent = [((h.runner && h.runner.name) || runnerName(run.chain[run.chain.length - 1])), capWord(fmtD(UIT().stageN || 'STAGE {n}', { n: Math.max(1, num(h.leg, 1)) }).toLowerCase()), fmtInt(h.distance) + ' m', fmtTime(h.timeSec)].join(' \u00b7 ');
     card.appendChild(line);
     // ECONOMY §1.4: the run's drachmae and Fate Threads so far
     const purse = el('p', 'pz-purse');
@@ -5962,9 +5678,7 @@ window.G = window.G || {};
       card.appendChild(g);
     } else card.appendChild(el('p', 'empty-note', 'No blessings yet.'));
     card.appendChild(el('div', 'sect', 'Shades'));
-    let shades = null;
-    try { const s = window.__GAME_DEBUG && window.__GAME_DEBUG.getState ? window.__GAME_DEBUG.getState() : null; if (s && Array.isArray(s.shades)) shades = s.shades.map((x) => (typeof x === 'string' ? x : x && (x.runnerId || x.id))).filter(Boolean); } catch (e) { shades = null; }
-    if (!shades) shades = run.chain.slice(0, -1).slice(-num(D().SHADES && D().SHADES.max, 3));
+    const shades = (Array.isArray(h.shades) ? h.shades : []).map((x) => (typeof x === 'string' ? x : x && x.runnerId)).filter(Boolean);
     if (shades.length) {
       const g = el('div', 'build');
       shades.forEach((rid) => {
@@ -6002,14 +5716,14 @@ window.G = window.G || {};
   }
   function resultFromHud() {
     const h = run.lastHud || {};
-    return { distance: num(h.distance, 0), timeSec: num(h.timeSec, 0), coins: num(h.coins, 0), kills: num(h.kills, 0), legs: Math.max(1, num(h.leg, 1)), chain: run.chain.slice(), killedBy: 'quit', level: num(h.level, 1), best: {}, fate: Math.max(0, Math.floor(num(h.fate, 0))) };
+    return { distance: num(h.distance, 0), timeSec: num(h.timeSec, 0), coins: num(h.coins, 0), kills: num(h.kills, 0), legs: Math.max(1, num(h.leg, 1)), chain: run.chain.slice(), killedBy: 'quit', end: 'quit', beaten: run.beaten.slice(), worldId: h.worldId || null, stage: Math.max(1, num(h.leg, 1)), level: num(h.level, 1), best: {}, fate: Math.max(0, Math.floor(num(h.fate, 0))) };
   }
 
   /* ---------------------------------------------------------------- run end and results (§12.10) */
   function finishRun(result) {
     if (run.ended && !run.active) return;
     if (!run.active) ensureRun();
-    clearTimeout(run.abandonTimer); clearTimeout(run.skipTimer); clearTimeout(run.betrayalTimer);
+    clearTimeout(run.abandonTimer); removeSkip();
     const h = pollHud() || {};
     run.active = false;
     run.ended = true;
@@ -6034,12 +5748,20 @@ window.G = window.G || {};
       fate: Math.max(0, Math.floor(num(result.fate, num(h.fate, 0)))),
       fateBy: isObj(result.fateBy) ? { enemies: Math.max(0, Math.floor(num(result.fateBy.enemies, 0))), bosses: Math.max(0, Math.floor(num(result.fateBy.bosses, 0))) } : null,
     };
-    r.runsWon = Math.max(0, r.chain.length - 1, run.turnings);
+    r.end = result.end || (r.quit ? 'quit' : 'road_out');
+    r.worldId = result.worldId || h.worldId || (save && save.world) || null;
+    r.stage = Math.max(1, Math.floor(num(result.stage, r.legs)));
+    r.beaten = Array.isArray(result.beaten) ? result.beaten.filter((x) => typeof x === 'string') : run.beaten.slice();
+    r.hearts = Math.max(0, Math.floor(num(result.hearts, num(h.hearts, 0))));
+    r.finalHpLeft = typeof result.finalHpLeft === 'number' ? clamp(result.finalHpLeft, 0, 1) : null;
+    r.healed = isObj(result.healed) ? Math.round(num(result.healed.boss, 0) + num(result.healed.pickup, 0)) : 0;
+    r.runsWon = r.beaten.length;
     if (save) save.pendingRun = null;      // every ending, abandon included, banks the run below
     const summary = applyRunToSave(r);
     resetHud();
     run.lastResults = { r, summary };
     show('results', run.lastResults);
+    pushBack();
   }
   /**
    * Banks a finished (or cut-short) run: drachmae, stats, a recentRuns entry with the run's id, bests, met.
@@ -6071,16 +5793,23 @@ window.G = window.G || {};
     }
     st.bestDistance = Math.max(st.bestDistance, Math.round(r.distance));
     st.bestLegs = Math.max(st.bestLegs, r.legs);
-    st.longestChain = Math.max(st.longestChain, r.chain.length);
-    st.mostTurnings = Math.max(st.mostTurnings, r.chain.length - 1);
+    // PLAYTEST3 C2.4: the chain record counts bosses beaten (+1), since losing to a boss lengthens r.chain too
+    const beaten = Array.isArray(r.beaten) ? r.beaten : [];
+    st.longestChain = Math.max(st.longestChain, beaten.length + 1);
+    st.mostTurnings = Math.max(st.mostTurnings, beaten.length);
+    if (r.worldId && isObj(save.worlds)) {
+      if (r.end === 'world_clear' && run.cleared.indexOf(r.worldId) < 0) { run.cleared.push(r.worldId); clearWorld(r.worldId, num(r.timeSec, 0), num(r.stage, r.legs)); }
+      const w = save.worlds[r.worldId] = Object.assign({ cleared: 0, bestSec: 0, bestStage: 0, firstAt: 0 }, save.worlds[r.worldId]);
+      w.bestStage = Math.max(num(w.bestStage, 0), num(r.stage, r.legs));
+    }
     if (!save.bestRun || r.distance > save.bestRun.distance) save.bestRun = { distance: Math.round(r.distance), minutes, drachmae: r.coins, chain: r.chain.slice() };
-    r.chain.forEach((rid) => { if (save.met.indexOf(rid) < 0 && (!D().RUNNERS || D().RUNNERS[rid])) save.met.push(rid); });
+    r.chain.concat(beaten).forEach((rid) => { if (save.met.indexOf(rid) < 0 && (!D().RUNNERS || D().RUNNERS[rid])) save.met.push(rid); });
     // ECONOMY §1.5: the Fate Threads picked up plus the one-off firsts; a re-bank of the same id pays only the difference
     r.threads = 0; r.threadsTotal = 0; r.threadsPicked = 0; r.threadsFirsts = 0;
     if (G.GACHA && typeof G.GACHA.earnFromRun === 'function') {
       try {
         const prevCopy = prev ? clone(prev) : null;
-        const res = G.GACHA.earnFromRun(save, { id, fate: Math.max(0, Math.floor(num(r.fate, 0))), legs: r.legs, chain: r.chain, freed: r.chain.slice(1) }, prevCopy);
+        const res = G.GACHA.earnFromRun(save, { id, fate: Math.max(0, Math.floor(num(r.fate, 0))), legs: r.legs, chain: r.chain, beaten, end: r.end, worldId: r.worldId }, prevCopy);
         r.threads = res ? num(res.granted, 0) : 0;
         r.threadsTotal = res ? num(res.total, 0) : 0;
         r.threadsPicked = res ? num(res.picked, 0) : 0;
@@ -6090,9 +5819,10 @@ window.G = window.G || {};
   }
   function applyRunToSave(r) {
     const st = save.stats;
-    const best = { distance: r.distance > st.bestDistance && r.distance > 0, legs: r.legs > st.bestLegs, chain: r.chain.length > st.longestChain && r.chain.length > 1 };
+    const best = { distance: r.distance > st.bestDistance && r.distance > 0, legs: r.legs > st.bestLegs, chain: r.beaten.length > st.mostTurnings && r.beaten.length > 0 };
     bankRun(r);
-    const newly = r.chain.filter((id, i) => run.startMet.indexOf(id) < 0 && r.chain.indexOf(id) === i);
+    const seen = r.chain.concat(r.beaten);
+    const newly = seen.filter((id, i) => run.startMet.indexOf(id) < 0 && seen.indexOf(id) === i);
     // segments: who drove which stretch
     let segs = run.segs.slice();
     const same = segs.length === r.chain.length && segs.every((s, i) => s.id === r.chain[i]);
@@ -6125,12 +5855,35 @@ window.G = window.G || {};
     const { r, summary } = data;
     const w = wrapIn(root);
     const card = panel('rs');
-    card.appendChild(el('h2', '', STORYT('runOverTitle', 'THE THREAD IS CUT')));
+    const RT = UIT().results || {}, end = r.end || (r.quit ? 'quit' : 'road_out'), T0 = RT[end] || {};
+    const world = typeof D().worldOf === 'function' ? D().worldOf(r.worldId) : null, WT = (world && world.text) || {};
+    card.classList.add('end-' + end);
+    card.setAttribute('data-end', end);
     const lastId = r.chain[r.chain.length - 1] || FIRST();
-    const fell = r.quit
-      ? runnerName(lastId) + ' turned back at ' + fmtInt(r.distance) + ' m.'
-      : fmtD(STORYT('runOverLine', '{runner} fell to {killer} at {distance} m.'), { runner: runnerName(lastId), killer: (() => { try { return D().killerText ? D().killerText(r.killedBy) : 'the horde'; } catch (e) { return 'the horde'; } })(), distance: fmtInt(r.distance) });
-    card.appendChild(el('p', 'fell', fell));
+    const kid = r.killedBy && bossOf(r.killedBy) ? r.killedBy : (world && world.final) || null;
+    if (end === 'final_loss') {
+      card.appendChild(el('h2', '', fmtD(T0.title || 'DEFEATED BY {NAME}', { NAME: String((bossOf(kid) && bossOf(kid).name) || runnerName(kid)).toUpperCase() })));
+      const f = el('div', 'rs-foe');
+      f.appendChild(portraitCanvas(bossRunner(kid), 116, 116, { final: true }));
+      const fx = el('div');
+      fx.appendChild(el('div', 'nm', typeof D().finalBossName === 'function' ? D().finalBossName(kid) : runnerName(kid)));
+      if (r.finalHpLeft !== null) {
+        const pc = Math.max(1, Math.ceil(r.finalHpLeft * 100));
+        const b = el('div', 'rs-foehp'), i = el('i'); i.style.width = pc + '%'; b.appendChild(i); fx.appendChild(b);
+        const q = el('div', 'hp', fmtD(T0.hpLeft || '{n}% health left', { n: pc })); q.setAttribute('data-hpleft', String(pc)); fx.appendChild(q);
+      }
+      f.appendChild(fx);
+      card.appendChild(f);
+      card.appendChild(el('p', 'fell', WT.loss || ''));
+    } else if (end === 'world_clear') {
+      card.appendChild(el('h2', '', T0.title || 'WORLD CLEARED'));
+      card.appendChild(el('p', 'fell', WT.clear || ''));
+    } else {
+      card.appendChild(el('h2', '', T0.title || STORYT('runOverTitle', 'THE RACE GOES ON')));
+      card.appendChild(el('p', 'fell', end === 'quit'
+        ? runnerName(lastId) + ' turned back at ' + fmtInt(r.distance) + '\u00a0m.'
+        : fmtD(T0.line || STORYT('runOverLine', '{runner} fell to {killer} at {distance} m.'), { runner: runnerName(lastId), killer: (() => { try { return D().killerText ? D().killerText(r.killedBy) : 'the horde'; } catch (e) { return 'the horde'; } })(), distance: fmtInt(r.distance) }).replace(/ m\.$/, '\u00a0m.')));
+    }
     const anyBest = summary.best.distance || summary.best.legs || summary.best.chain;
     if (anyBest) card.appendChild(el('div', 'best', STORYT('newBest', 'THE FATES TAKE NOTE.')));
     const stats = el('div', 'stats');
@@ -6142,18 +5895,26 @@ window.G = window.G || {};
     };
     stat(fmtInt(r.distance) + ' m', 'Distance', summary.best.distance);
     stat(fmtTime(r.timeSec), 'Time');
-    stat(fmtInt(r.legs), 'Runs', summary.best.legs);
+    stat(fmtInt(num(r.stage, r.legs)), 'Stage', summary.best.legs);
+    stat(fmtInt(num(r.runsWon, 0)), UIT().bossesBeaten || 'Bosses beaten', summary.best.chain);
     stat(fmtInt(r.kills), 'Kills');
     stat(fmtInt(r.level), 'Level');
     card.appendChild(stats);
-    if (!r.quit || r.heartsLost > 0) card.appendChild(el('p', 'hearts-line', 'Runs won: ' + fmtInt(num(r.runsWon, 0)) + ' \u00b7 Hearts lost: ' + fmtInt(num(r.heartsLost, 0)) + (num(r.heartsGained, 0) > 0 ? ' \u00b7 Hearts restored: ' + fmtInt(num(r.heartsGained, 0)) : '')));
-    else if (num(r.heartsGained, 0) > 0) card.appendChild(el('p', 'hearts-line', 'Hearts restored: ' + fmtInt(num(r.heartsGained, 0))));
+    {
+      const hl = [];
+      if (end === 'world_clear') hl.push((RT.heartsLeft || 'Hearts left') + ': ' + fmtInt(num(r.hearts, 0)));
+      if (!r.quit || r.heartsLost > 0) hl.push((RT.heartsLost || 'Hearts lost') + ': ' + fmtInt(num(r.heartsLost, 0)));
+      if (num(r.heartsGained, 0) > 0) hl.push('Hearts restored: ' + fmtInt(num(r.heartsGained, 0)));
+      if (num(r.healed, 0) > 0) hl.push(fmtD(UIT().healedLine || 'Health restored: {n}', { n: fmtInt(r.healed) }));
+      if (hl.length) card.appendChild(el('p', 'hearts-line', hl.join(' \u00b7 ')));
+    }
+    card.appendChild(el('div', 'rs-k', RT.ranAs || 'You ran as'));
     // the chain
     const cb = el('div', 'chainbox' + (appEl.clientWidth >= 600 ? ' row' : ''));
-    cb.setAttribute('aria-label', 'The chain of runners');
+    cb.setAttribute('aria-label', RT.ranAs || 'You ran as');
     summary.segs.forEach((s, i) => {
       if (i) cb.appendChild(el('span', 'carrow', '\u2192'));
-      const dead = i === summary.segs.length - 1;
+      const dead = i === summary.segs.length - 1 && end !== 'world_clear' && end !== 'quit';
       const link = el('div', 'clink' + (dead ? ' dead' : ''));
       link.appendChild(portraitCanvas(s.id, 48, 48));
       const tx = el('div');
@@ -6165,6 +5926,12 @@ window.G = window.G || {};
       cb.appendChild(link);
     });
     card.appendChild(cb);
+    if (num(r.runsWon, 0) > 0 && Array.isArray(r.beaten)) {
+      card.appendChild(el('div', 'rs-k', UIT().bossesBeaten || 'Bosses beaten'));
+      const bl = el('div', 'rs-beaten');
+      r.beaten.forEach((id) => { const q = el('div', 'bt'); q.appendChild(portraitCanvas(bossRunner(id), 44, 44, { final: (D().FINAL_BOSSES || []).indexOf(id) >= 0 })); q.appendChild(el('span', '', runnerName(bossRunner(id)))); if (summary.newly.indexOf(id) >= 0) q.appendChild(el('em', '', 'NEW')); bl.appendChild(q); });
+      card.appendChild(bl);
+    }
     const cs = el('div', 'coinsum');
     cs.appendChild(el('div', 'muted', 'Drachmae earned'));
     const big = el('div', 'big');
@@ -6181,9 +5948,9 @@ window.G = window.G || {};
       const di = el('span', 'bd-dist', 'Distance');
       di.appendChild(el('b', '', fmtInt(distPay)));
       bd.appendChild(di);
-      const names = { enemies: 'Enemies', bosses: 'Bosses', freeings: 'Freeings', milestones: 'Milestones', events: 'Events', chain: 'Chain bonus', chainBonus: 'Chain bonus' };
+      const names = { enemies: 'Enemies', bosses: 'Bosses', freeings: 'Rivals beaten', milestones: 'Milestones', events: 'Events', chain: 'Chain bonus', chainBonus: 'Chain bonus', other: end === 'world_clear' ? 'World prize' : 'Other' };
       for (const k in names) {
-        if (!r.breakdown || typeof r.breakdown[k] !== 'number') continue;
+        if (!r.breakdown || typeof r.breakdown[k] !== 'number' || ((k === 'other' || k === 'freeings') && !r.breakdown[k])) continue;
         const s = el('span', '', names[k]);
         s.appendChild(el('b', '', fmtInt(r.breakdown[k])));
         bd.appendChild(s);
@@ -6198,14 +5965,23 @@ window.G = window.G || {};
     dl.appendChild(el('span', '', ' for ' + (Math.max(0, num(r.distance, 0)) / 1000).toFixed(1) + ' km'));
     card.appendChild(dl);
     if (GACHA_OK()) card.appendChild(threadsBlock(r));
+    if (end === 'world_clear') {
+      const nx = typeof D().nextWorld === 'function' ? D().nextWorld(r.worldId) : null;
+      if (nx) card.appendChild(teaserCard(nx, T0.soon || 'Coming soon'));
+    }
     const foot = STORYT('runOver', []);
-    if (Array.isArray(foot) && foot.length) card.appendChild(el('p', 'footer-line', foot[(save.stats.runs - 1 + foot.length) % foot.length]));
+    if ((end === 'road_out' || end === 'boss_out') && Array.isArray(foot) && foot.length) card.appendChild(el('p', 'footer-line', foot[(save.stats.runs - 1 + foot.length) % foot.length]));
     // PLAYTEST1 §2.3: Run Again, then the title's three: CHARACTER, SUMMON, UPGRADE
     const acts = el('div', 'acts-row pt1');
     const T = UIT();
     const ride = button(T.runAgain || 'Run Again', 'primary', () => runOrPick('results'));
     ride.setAttribute('data-action', 'ride');
     acts.appendChild(ride);
+    // PLAYTEST2 §6: straight back to the title
+    const hb = button([svgIcon('home'), el('span', '', T.home || 'HOME')], 'home', () => goHome());
+    hb.setAttribute('data-action', 'home');
+    acts.appendChild(hb);
+    acts.appendChild(el('i', 'brk'));
     const chb = button(T.character || 'CHARACTER', '', () => openHub('character', 'results'));
     chb.setAttribute('data-action', 'character');
     acts.appendChild(chb);
@@ -6222,6 +5998,31 @@ window.G = window.G || {};
     w.appendChild(card);
     countUp(num1, r.coins + distPay);
   };
+  /** The next world's card after a clear: its portal picture, the line and "Coming soon" with an open lock. */
+  function teaserCard(w, soon) {
+    const box = el('div', 'rs-teaser');
+    box.setAttribute('data-world', w.id);
+    const cv = makeCanvas(420, 200, '', true);
+    const x = cv.getContext('2d');
+    if (x) { x.setTransform(cv.width / 420, 0, 0, cv.height / 200, 0, 0); try { if (typeof ART().drawTeaser === 'function') ART().drawTeaser(x, w.id, 420, 200, 1); } catch (e) { warn('teaser', e); } }
+    box.appendChild(cv);
+    const t = el('div', 'tt');
+    t.appendChild(el('b', '', w.teaser || w.name));
+    if (!w.ships) { const s = el('span', 'soon'); s.appendChild(svgIcon('lock')); s.appendChild(document.createTextNode(' ' + soon)); t.appendChild(s); }
+    box.appendChild(t);
+    return box;
+  }
+  /** PLAYTEST2 §6: from the results (or a finished run) to the title. */
+  function goHome() {
+    if (run.active) return false;
+    run.queue = []; run.lastResults = null; run.lastHud = null;
+    removeSkip(); resetHud();
+    show('title');
+    return true;
+  }
+  /** The browser's back gesture on the results goes to the title (one history entry, reused). */
+  function pushBack() { try { const s = window.history.state; if (!(s && s.brResults)) window.history.pushState({ brResults: true }, ''); } catch (e) { /* the sandboxed frame has no history */ } }
+  window.addEventListener('popstate', () => { if (curScreen === 'results') goHome(); });
   /** ECONOMY §1.5 / §9.6: "+n Fate Threads", what they came from, and how near the next weave is. */
   function threadsBlock(r) {
     const GT = (D().GACHA && D().GACHA.text) || {};
@@ -6303,6 +6104,7 @@ window.G = window.G || {};
       if (c && c.className !== cardsClass(lu.choices.length)) renderLevelUp(scr.levelup, true);
     }
     if (curScreen === 'train' && changed) renderTrain(true);
+    if (scr[curScreen]) fitLine(scr[curScreen].querySelector('.hub-title'), 24, 17);
     if (curScreen === 'results') {
       const c = scr.results.querySelector('.chainbox');
       if (c) c.classList.toggle('row', w >= 600);
@@ -6435,17 +6237,40 @@ window.G = window.G || {};
   /* iPhone: viewport, touch guards, audio session, Home Screen app      */
   /* ================================================================== */
   // iOS reports the new size late after a rotation or a toolbar change: measure now and again a little later.
-  let dvhOk = true;
-  try { dvhOk = !!(window.CSS && CSS.supports && CSS.supports('height', '100dvh')); } catch (e) { dvhOk = true; }
   let remeasureTimers = [];
+  const vpTest = { on: false, sat: null, sab: null, standalone: null, inner: null, screen: null, ios: null };
+  function isIOS() {
+    if (vpTest.ios !== null) return vpTest.ios;
+    try { return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); } catch (e) { return false; }
+  }
+  /**
+   * PLAYTEST2 §7: --app-h is always set. On iOS a Home Screen app with the black-translucent status bar gets a layout
+   * viewport (and 100dvh) short by that bar while the page starts at the very top of the glass; the app then takes the
+   * screen's own height, so no band of page colour is left at the bottom.
+   */
   function measureViewport() {
-    if (dvhOk) return;
     try {
-      const h = Math.round(window.innerHeight || document.documentElement.clientHeight || 0);
-      if (h > 0) {
-        document.documentElement.style.setProperty('--app-h', h + 'px');
-        document.documentElement.classList.add('app-h');
-      }
+      const inner = Math.round(vpTest.inner !== null ? vpTest.inner : (window.innerHeight || document.documentElement.clientHeight || 0));
+      if (!(inner > 0)) return;
+      const ae = document.activeElement;
+      if (ae && /^(INPUT|TEXTAREA)$/.test(ae.tagName) && ae.type !== 'range' && inner < num(measureViewport.h, 0)) return;   // the keyboard
+      const iw = window.innerWidth || 0, sc = vpTest.screen || window.screen || {};
+      const portrait = inner >= iw;
+      const sw = num(sc.width, 0), sh = num(sc.height, 0);
+      const scrH = portrait ? Math.max(sw, sh) : Math.min(sw, sh), scrW = portrait ? Math.min(sw, sh) : Math.max(sw, sh);
+      const alone = isStandalone(), gap = scrH - inner;
+      const h = isIOS() && alone && Math.abs(iw - scrW) <= 2 && gap > 0 && gap <= 80 ? scrH : inner;
+      measureViewport.h = h;
+      const root = document.documentElement;
+      root.style.setProperty('--app-h', h + 'px');
+      root.style.setProperty('--vgap', (h - inner) + 'px');
+      root.classList.toggle('ios', isIOS());
+      if (alone) root.setAttribute('data-standalone', '1'); else root.removeAttribute('data-standalone');
+      // the Home Screen app's status bar is blurred glass a little past the inset: menus and the HUD start below it,
+      // but only where there is a notch or an island at all
+      if (!measureViewport.probe && document.body) { const p = el('div'); p.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;visibility:hidden;padding-top:var(--sat)'; document.body.appendChild(p); measureViewport.probe = p; }
+      const sat = measureViewport.probe ? parseFloat(getComputedStyle(measureViewport.probe).paddingTop) || 0 : 0;
+      root.classList.toggle('has-sat', sat > 0);
     } catch (e) { /* the CSS fallbacks stand */ }
   }
   function remeasure() {
@@ -6567,6 +6392,7 @@ window.G = window.G || {};
 
   /** Home Screen app (iOS navigator.standalone, or the display-mode media query elsewhere). */
   function isStandalone() {
+    if (vpTest.standalone !== null) return vpTest.standalone;
     try { if (window.navigator.standalone === true) return true; } catch (e) { /* ignore */ }
     try { return !!(window.matchMedia && (window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: fullscreen)').matches)); } catch (e) { return false; }
   }
@@ -6662,7 +6488,8 @@ window.G = window.G || {};
     try { installTouchGuards(); } catch (e) { warn('touch guards', e); }
     setAudioSession();
     window.addEventListener('orientationchange', remeasure);
-    window.addEventListener('resize', measureViewport);
+    window.addEventListener('resize', remeasure);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'hidden') remeasure(); });
     window.addEventListener('pageshow', onPageShow);
     try { if (window.visualViewport) window.visualViewport.addEventListener('resize', remeasure); } catch (e) { /* ignore */ }
     markStandalone();
@@ -6735,7 +6562,7 @@ window.G = window.G || {};
     if (!run.active || run.ended || !save) return false;
     pollHud();
     const r = resultFromHud();
-    save.pendingRun = { id: run.id || (run.id = newId()), coins: Math.floor(r.coins), distance: r.distance, timeSec: r.timeSec, kills: r.kills, legs: r.legs, level: r.level, chain: r.chain, fate: r.fate, at: now(), startRunner: (run.cfg && run.cfg.startRunner) || r.chain[0] || FIRST() };
+    save.pendingRun = { id: run.id || (run.id = newId()), coins: Math.floor(r.coins), distance: r.distance, timeSec: r.timeSec, kills: r.kills, legs: r.legs, level: r.level, chain: r.chain, fate: r.fate, beaten: r.beaten, worldId: r.worldId, at: now(), startRunner: (run.cfg && run.cfg.startRunner) || r.chain[0] || FIRST() };
     save.savedAt = Math.max(now(), num(save.savedAt, 0) + 1);
     return true;
   }
@@ -6747,7 +6574,7 @@ window.G = window.G || {};
     save.pendingRun = null;
     if (save.recentRuns.some((e) => e.id === p.id)) { commit(true); return null; }
     const coins = Math.max(0, Math.floor(num(p.coins, 0)));
-    const cut = { id: p.id, coins, distance: p.distance, timeSec: p.timeSec, kills: p.kills, legs: p.legs, fate: num(p.fate, 0), chain: p.chain.length ? p.chain : [p.startRunner || FIRST()] };
+    const cut = { id: p.id, coins, distance: p.distance, timeSec: p.timeSec, kills: p.kills, legs: p.legs, fate: num(p.fate, 0), chain: p.chain.length ? p.chain : [p.startRunner || FIRST()], beaten: p.beaten || [], worldId: p.worldId, end: 'quit' };
     bankRun(cut);
     commit(true);
     return { coins: coins + num(cut.distPay, 0) };
@@ -6777,7 +6604,9 @@ window.G = window.G || {};
       }
       saveOnHide();
       // come back to the pause screen, not to a fight already under way
-      if (run.active && curScreen === 'run') pauseFromUi();
+      if (run.active && curScreen === 'run') {
+        pauseFromUi();
+      }
       wakeSync();
     } else {
       clock.lastSeenAt = now(); clock.lastLive = now();
@@ -6874,12 +6703,14 @@ window.G = window.G || {};
     if (id === 'run' && !run.active) { startRun({}); return; }
     show(id, p || {});
   }
+  function debugOpen(id, p) { debugShow(id, p); return curScreen; }
   G.UI = {
     boot,
     show: debugShow,
     screen: () => curScreen,
     hooks,
     startRun: (o) => startRun(o || {}),
+    goHome: () => goHome(),
     getSave: () => clone(save),
     getSettings: () => clone(settings()),
     layout: () => layoutMode,
@@ -6892,8 +6723,21 @@ window.G = window.G || {};
       tutorialNext: () => { if (tut.open) tutAdvance(); return tut.open; },
       tutorialSkip: () => { if (tut.open) tutClose('skipped', true); return true; },
       autoTutorials: (on) => { tutAuto.on = on === undefined ? null : !!on; return tutAutoOn(); },
-      hub: () => ({ from: hubState.from, upgradeTab: hubState.upgradeTab, back: !!(chrome.back && !chrome.back.classList.contains('hidden')), info: !!(chrome.info && !chrome.info.classList.contains('hidden')), settings: !!(chrome.set && !chrome.set.classList.contains('hidden')) }),
+      hub: () => ({ from: hubState.from, upgradeTab: hubState.upgradeTab, back: shownNode(chrome.back), info: shownNode(chrome.info), settings: shownNode(chrome.set) }),
       aimTip: () => ({ shown: !!aimTip.node, tips: clone(save && save.tips) || {} }),
+      /** PLAYTEST2 §10: emulates an iPhone's glass: {sat, sab, sal, sar, standalone, ios, inner, screen: {width, height}}; null resets. */
+      viewport(o) {
+        const st = document.documentElement.style;
+        ['sat', 'sab', 'sal', 'sar'].forEach((k) => { if (o && typeof o[k] === 'number') st.setProperty('--' + k, o[k] + 'px'); else st.removeProperty('--' + k); });
+        vpTest.standalone = o && o.standalone !== undefined ? !!o.standalone : null;
+        vpTest.ios = o && o.ios !== undefined ? !!o.ios : null;
+        vpTest.inner = o && typeof o.inner === 'number' ? o.inner : null;
+        vpTest.screen = o && o.screen ? o.screen : null;
+        measureViewport(); applyLayout();
+        const cs = getComputedStyle(document.documentElement);
+        return { appH: cs.getPropertyValue('--app-h').trim(), vgap: cs.getPropertyValue('--vgap').trim(), box: appBox(), canvas: canvasEl ? [canvasEl.clientWidth, canvasEl.clientHeight] : null };
+      },
+      openScreen: (id, params) => debugOpen(id, params || {}),
       showAimTip: () => { aimTip.show(); return !!aimTip.node; },
       // runs the real once-a-run check as if 99 s into the run (the foe count is core's own)
       aimTipCheck: () => { aimTip.lastCheck = 0; aimTip.check({ timeSec: 99, paused: false }); return !!aimTip.node; },
@@ -6947,8 +6791,8 @@ window.G = window.G || {};
       // banks a run result through the real bankRun (+ earnFromRun) and commits; returns the threads it granted
       bank(r) {
         if (!save || !isObj(r)) return 0;
-        const x = Object.assign({ coins: 0, distance: 0, timeSec: 0, kills: 0, legs: 1, chain: [FIRST()] }, clone(r));
-        if (x.runsWon === undefined) x.runsWon = Math.max(0, x.chain.length - 1);
+        const x = Object.assign({ coins: 0, distance: 0, timeSec: 0, kills: 0, legs: 1, chain: [FIRST()], beaten: [], end: 'road_out' }, clone(r));
+        run.cleared = [];
         bankRun(x);
         commit(true);
         return num(x.threads, 0);
@@ -6973,7 +6817,7 @@ window.G = window.G || {};
       heartGainAnim(n, opts) {
         const o = opts || {};
         const max = Math.max(1, Math.floor(num(o.heartsMax, HEARTS_MAX())));
-        const W = window.innerWidth || 400, H = window.innerHeight || 800;
+        const W = appBox().w, H = appBox().h;
         heartGained({ hearts: clamp(Math.floor(num(n, max)), 1, max), heartsMax: max, sx: num(o.sx, W * 0.35), sy: num(o.sy, H * 0.6), mock: true });
         return true;
       },
@@ -6982,7 +6826,7 @@ window.G = window.G || {};
       held: () => Object.assign({}, held),
       sfxLog: (n) => uiSfxLog.slice(-(n || 20)),
       // DUEL §2.2: the stare-down's state; renders: the face pictures drawn (when, in which frame, on which stage)
-      cutIn: () => ({ playing: CI.playing, ms: CI.playing ? Math.round(performance.now() - CI.t0) : 0, phase: CI.playing ? cutinPhase(performance.now() - CI.t0) : null, skipped: CI.skipped, retry: CI.retry, reduced: CI.reduced, frames: CI.frames,
+      cutIn: () => ({ playing: CI.playing, ms: CI.playing ? Math.round(performance.now() - CI.t0) : 0, phase: CI.playing ? cutinPhase(performance.now() - CI.t0) : null, skipped: CI.skipped, final: CI.final, escal: clone(CI.escal), line: CI.line, reduced: CI.reduced, frames: CI.frames,
         drawMaxMs: Math.round(num(CI.drawMax, 0) * 100) / 100, drawAvgMs: CI.frames ? Math.round(num(CI.drawSum, 0) / CI.frames * 100) / 100 : 0,
         drawMedMs: CI.drawMs && CI.drawMs.length ? Math.round(CI.drawMs.slice().sort((a, b) => a - b)[CI.drawMs.length >> 1] * 100) / 100 : 0 }),
       cutInInfo: () => ({ warnAt: CI.warnAt || 0, off: CI.lastOff ? CI.lastOff.slice() : null, dpr: CI.d || 1, plan: CI.plan ? Object.assign({}, CI.plan) : null, panels: Object.keys(CI.panels), renders: CI.renders.slice(), queue: CI.queue.length, geom: (() => { const v = cutinViewport(); return cutinGeom(v.W, v.H); })() }),

@@ -216,7 +216,7 @@ window.G = window.G || {};
   }
   function freshGacha() {
     const ns = typeof D().newSave === 'function' ? D().newSave() : null;
-    const g = (ns && clone(ns.gacha)) || { fate: 0, econ: 1, threads: 0, fleece: 0, favour: 0, pulls: 0, exch: 0, rev: 0, pityEpic: 0, pityLeg: 0, freeUsed: false, copies: {}, firsts: { freed: [], legs: [] }, history: [], migratedAt: 0 };
+    const g = (ns && clone(ns.gacha)) || { fate: 0, econ: 1, threads: 0, fleece: 0, favour: 0, pulls: 0, exch: 0, rev: 0, pityEpic: 0, pityLeg: 0, freeUsed: false, copies: {}, firsts: { freed: [], legs: [], worlds: [] }, history: [], migratedAt: 0 };
     // ECONOMY §4.5: a fresh copy is in ECONOMY units (even when an older data.js's newSave lacks the fields)
     if (!(int0(g.econ) >= 1)) g.econ = 1;
     g.fate = int0(g.fate) + LEGACY() * int0(g.threads); g.threads = 0;
@@ -229,7 +229,7 @@ window.G = window.G || {};
     if (!isObj(save.gacha)) save.gacha = freshGacha();
     const g = save.gacha;
     if (!isObj(g.copies)) g.copies = {};
-    if (!isObj(g.firsts)) g.firsts = { freed: [], legs: [] };
+    if (!isObj(g.firsts)) g.firsts = { freed: [], legs: [], worlds: [] };
     if (!Array.isArray(g.firsts.freed)) g.firsts.freed = [];
     if (!Array.isArray(g.firsts.legs)) g.firsts.legs = [];
     if (!Array.isArray(g.history)) g.history = [];
@@ -457,14 +457,15 @@ window.G = window.G || {};
    */
   function earnFromRun(save, result, prevEntry) {
     const gd = GD();
-    const out = { granted: 0, total: 0, picked: 0, firsts: { freed: [], legs: [] }, firstThreads: 0 };
+    const out = { granted: 0, total: 0, picked: 0, firsts: { freed: [], legs: [], worlds: [] }, firstThreads: 0 };
     if (!save || !gd || !result) return out;
     resolveEcon(save);
     const g = gOf(save), E = gd.earn;
     const chain = Array.isArray(result.chain) ? result.chain : [];
     const picked = int0(result.fate);
     out.picked = picked;
-    const freedList = Array.isArray(result.freed) ? result.freed : chain.slice(1);
+    // PLAYTEST3: the beaten bosses (the chain is who the player ran AS now, so a lost boss is never a first)
+    const freedList = Array.isArray(result.beaten) ? result.beaten : Array.isArray(result.freed) ? result.freed : chain.slice(1);
     let firstThreads = 0;
     for (const rid of freedList) {
       if (rid === FIRST() || !runnerOf(rid) || isGachaOnlyRunner(rid) || g.firsts.freed.indexOf(rid) >= 0) continue;
@@ -476,6 +477,10 @@ window.G = window.G || {};
       g.firsts.legs.push(n); out.firsts.legs.push(n); firstThreads += E.legMilestone;
     }
     g.firsts.legs.sort((a, b) => a - b);
+    if (!Array.isArray(g.firsts.worlds)) g.firsts.worlds = [];
+    if (result.end === 'world_clear' && typeof result.worldId === 'string' && result.worldId && g.firsts.worlds.indexOf(result.worldId) < 0) {
+      g.firsts.worlds.push(result.worldId); out.firsts.worlds.push(result.worldId); firstThreads += int0(E.worldClear);
+    }
     const entry = (result.id && Array.isArray(save.recentRuns) ? save.recentRuns.find((e) => e && e.id === result.id) : null) || (isObj(prevEntry) ? prevEntry : null);
     const prevFate = int0(prevEntry && prevEntry.fate);
     const prevFirsts = int0(prevEntry && prevEntry.fateFirsts);
@@ -561,14 +566,16 @@ window.G = window.G || {};
     return out;
   }
   function normFirsts(f) {
-    const freed = [], legs = [];
+    const freed = [], legs = [], worlds = [];
     if (isObj(f)) {
       // GODS §1.1: only a relay runner can be freed from the thrall (a gacha-only runner never is)
       if (Array.isArray(f.freed)) for (const r of f.freed) if (typeof r === 'string' && runnerOf(r) && r !== FIRST() && !isGachaOnlyRunner(r) && freed.indexOf(r) < 0) freed.push(r);
       if (Array.isArray(f.legs)) for (const n of f.legs) { const v = Math.floor(Number(n)); if (v >= 2 && v <= 10 && legs.indexOf(v) < 0) legs.push(v); }
+      // PLAYTEST3 C2.4: the first clear of each world, paid once
+      if (Array.isArray(f.worlds)) for (const w of f.worlds) if (typeof w === 'string' && w && worlds.indexOf(w) < 0) worlds.push(w);
     }
     legs.sort((a, b) => a - b);
-    return { freed, legs };
+    return { freed, legs, worlds };
   }
   function normHistory(h) {
     if (!Array.isArray(h)) return [];
@@ -732,7 +739,7 @@ window.G = window.G || {};
     setMark(g);                                  // ECONOMY §4.3: the marker, clamped to 1
     // firsts: union
     const fr = normFirsts(r.firsts), fl = normFirsts(l.firsts);
-    g.firsts = normFirsts({ freed: fr.freed.concat(fl.freed), legs: fr.legs.concat(fl.legs) });
+    g.firsts = normFirsts({ freed: fr.freed.concat(fl.freed), legs: fr.legs.concat(fl.legs), worlds: fr.worlds.concat(fl.worlds) });
     // history: remote + local entries not in base
     const baseIds = {};
     if (Array.isArray(b.history)) for (const e of b.history) if (isObj(e)) baseIds[e.id] = 1;
@@ -947,15 +954,12 @@ window.G = window.G || {};
     collectionTitle: 'Collection',
     loadoutTitle: 'Choose your runner',
     oddsTitle: 'Odds of the Loom',
-    offeringsTitle: 'Offerings to the Fates',
+    offeringsTitle: 'OFFERINGS',
+    offerSpend: 'SPEND {n} {CUR}', offerNeed: 'NEED {n} {CUR}', offerNeedMore: 'NEED {n} MORE {CUR}', offerAll: 'YOU OWN THEM ALL',
     pickTitle: 'Choose a gift of the Fates',
     close: 'Close',
     attackSlot: 'ATTACK relic', specialSlot: 'SPECIAL relic', charmSlot: 'Offering',
     attack: 'ATTACK', special: 'SPECIAL', ultimate: 'ULTIMATE',
-    fleeceEpic: '{n} Fleece: an Epic gift you do not own',
-    fleeceLegendary: '{n} Fleece: a Legendary gift you do not own',
-    favourRareEpic: '{n} Favour: a Rare or Epic gift you do not own',
-    favourLegendary: '{n} Favour: a Legendary gift you do not own',
     youHold: 'You hold',
     notEnough: 'Not enough yet',
     nothingLeft: 'You already hold every gift of that kind.',
@@ -972,7 +976,7 @@ window.G = window.G || {};
     fleeceTag: '+{n} Fleece', bankTag: '+{n} drachmae', chargeTag: '\u00d7{n}',
     starTag: '\u2605 {n}', refineTag: 'R {n}',
     unknown: '???',
-    lockedShort: 'Locked', use: 'Use', spendShort: 'Spend', callShort: 'Call',
+    lockedShort: 'Locked', use: 'Use',
     threadsShort: '{n} threads',
   };
   function tx(key) {
@@ -1028,6 +1032,8 @@ window.G = window.G || {};
     if (action) b.setAttribute('data-action', action);
     return b;
   }
+  /** The state class of a button that cannot be used now (never the bare word `off`: PLAYTEST3 C8.1). */
+  function setOff(b) { b.classList.add('is-off'); b.setAttribute('aria-disabled', 'true'); }
   const dprCap = (c) => Math.min(c, Math.max(1, (typeof window !== 'undefined' && window.devicePixelRatio) || 1));
   function canvas(w, h, cap) {
     const c = document.createElement('canvas');
@@ -1195,13 +1201,30 @@ window.G = window.G || {};
 .g-row{display:flex;gap:10px}
 .g-row .btn{flex:1 1 0}
 .g-note{font-size:14px;color:#fff;text-align:center;word-spacing:0.28em;letter-spacing:0.01em;text-shadow:-1.2px -1.2px 0 ${INK},1.2px -1.2px 0 ${INK},-1.2px 1.2px 0 ${INK},1.2px 1.2px 0 ${INK},0 1.6px 0 ${INK};font-family:'Alegreya Sans',Arial,sans-serif;font-weight:800}
-.g-reveal{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:rgba(26,16,32,.35);border-radius:22px;cursor:pointer}
+.g-reveal{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;cursor:pointer;pointer-events:auto;touch-action:manipulation;z-index:2;
+ padding:calc(12px + var(--sat-ui,0px)) calc(12px + var(--sar,0px)) calc(12px + var(--sab,0px)) calc(12px + var(--sal,0px));background:linear-gradient(180deg,#33296E 0%,#4A3A96 45%,#8A5AB8 100%)}
+.g-reveal.land{flex-direction:row;gap:18px}
+.g-model{display:block;flex:0 0 auto}
+.g-rv-text{display:flex;flex-direction:column;align-items:center;gap:6px;max-width:360px;min-width:0;text-align:center;color:#fff}
+.g-rv-text>*{transition:opacity .2s ease-out}
+.g-rv-h{opacity:0}
+.g-reveal{font-family:'Lilita One','Arial Black',sans-serif}
+.g-rv-name{font-size:34px;line-height:1.05;letter-spacing:.02em;text-shadow:-2px -2px 0 ${INK},2px -2px 0 ${INK},-2px 2px 0 ${INK},2px 2px 0 ${INK},0 4px 0 ${INK}}
+.g-rv-rar{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;font-size:18px;color:var(--rc);text-shadow:-1.5px -1.5px 0 ${INK},1.5px -1.5px 0 ${INK},-1.5px 1.5px 0 ${INK},1.5px 1.5px 0 ${INK}}
+.g-rv-stars i{display:inline-block;font-style:normal;font-size:24px;line-height:1;transition:transform .16s ease-out;transform:scale(1)}
+.g-rv-stars i.g-rv-h{transform:scale(2.2)}
+.g-rv-tag{background:var(--rc);color:${INK};text-shadow:none;border:2px solid ${INK};border-radius:9px;padding:0 8px;font-size:16px;line-height:24px}
+.g-rv-tag.is-new{background:#FF2E88;color:#fff}
+.g-rv-quote{font-family:'Alegreya Sans',Arial,sans-serif;font-weight:800;font-style:italic;font-size:19px;line-height:1.25;color:#FFF4D6;text-shadow:0 2px 0 ${INK}}
+.g-rv-line{font-family:'Alegreya Sans',Arial,sans-serif;font-weight:800;font-size:17px;line-height:1.25;color:#FFF4D6;text-shadow:0 2px 0 ${INK}}
+.g-reveal .g-tap{margin-top:8px}
+.g-reveal .g-rv-skip{position:absolute;right:calc(12px + var(--sar,0px));top:calc(12px + var(--sat-ui,0px))}
 .g-card{--rc:#FFF4D6;position:relative;display:flex;flex-direction:column;align-items:center;gap:2px;background:linear-gradient(170deg,#fff 0%,#FFF4D6 100%);border:3px solid ${INK};border-radius:16px;box-shadow:0 0 0 3px var(--rc),0 6px 0 3px ${INK};padding:10px 10px 8px;color:${INK};text-align:center;min-width:0}
 .g-card .nm{font-size:17px;line-height:1.1}
 .g-card .st{color:#E0A020;font-size:15px;letter-spacing:2px;text-shadow:0 1px 0 ${INK}}
 .g-card .kd{font-family:'Alegreya Sans',Arial,sans-serif;font-weight:800;font-size:12px;color:#6B5A72;text-transform:uppercase;letter-spacing:.06em}
 .g-card .tag{position:absolute;top:-12px;right:-8px;background:var(--rc);border:2px solid ${INK};border-radius:9px;padding:0 7px;font-size:14px;line-height:22px;white-space:nowrap}
-.g-card .tag.new{background:#FF2E88;color:#fff}
+.g-card .tag.is-new{background:#FF2E88;color:#fff}
 .g-card canvas{display:block}
 .g-big{width:min(78%,250px)}
 .g-big .nm{font-size:22px}
@@ -1212,23 +1235,40 @@ window.G = window.G || {};
 .g-sum .g-card .st{font-size:10px;letter-spacing:0}
 .g-sum .g-card .tag{font-size:11px;line-height:17px;top:-9px;right:-4px;padding:0 4px}
 .g-five{display:flex;flex-wrap:wrap;justify-content:center;gap:14px 8px;width:100%;padding:12px 2px 0;cursor:pointer}
-.g-five .g-card{flex:0 0 calc((100% - 16px) / 3);min-width:0;padding:6px 3px 5px}
-.g-five.row .g-card{flex-basis:calc((100% - 32px) / 5)}
+.g-five .g-card canvas{max-width:100%;height:auto!important}
+.g-five .g-card{cursor:pointer;flex:0 0 calc((100% - 16px) / 3);min-width:0;padding:6px 3px 5px}
+.g-five.in-row .g-card{flex-basis:calc((100% - 32px) / 5)}
 .g-five .g-card .nm{font-size:12px;word-break:break-word;hyphens:auto}
 .g-five .g-card .st{font-size:11px;letter-spacing:0}
 .g-five .g-card .tag{font-size:11px;line-height:17px;top:-9px;right:-4px;padding:0 4px}
 .g-five-line{text-align:center;font-size:16px;margin-top:10px}
-.g-tapk{font-family:'Alegreya Sans',Arial,sans-serif;font-weight:800;font-size:14px;color:#6B5A72;cursor:pointer;min-height:44px;display:flex;align-items:center;justify-content:center;margin-top:2px}
+.g-tapk{border:0;background:transparent;width:100%;font-family:'Alegreya Sans',Arial,sans-serif;font-weight:800;font-size:14px;color:#6B5A72;cursor:pointer;min-height:44px;display:flex;align-items:center;justify-content:center;margin-top:2px}
 .g-panel.g-wide{width:min(700px,100%)}
 .g-train-line{font-family:'Alegreya Sans',Arial,sans-serif;font-weight:800;font-size:13px;color:#6B5A72}
 .g-lv{position:absolute;top:-10px;left:-6px;background:#FF7A2E;color:#fff;border:2px solid ${INK};border-radius:9px;padding:0 6px;font-size:12px;line-height:18px;text-shadow:0 1px 0 ${INK}}
 .g-train-row{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:4px;width:100%;flex-wrap:wrap}
 .g-carrow .g-card .g-train-b,.g-train-b{flex:0 0 auto;min-height:44px;min-width:44px;font-size:14px;padding:0 16px}
-.g-sheet{position:fixed;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;background:rgba(26,16,32,.55);padding:calc(12px + var(--sat,0px)) calc(12px + var(--sar,0px)) calc(12px + var(--sab,0px)) calc(12px + var(--sal,0px))}
-.g-panel{position:relative;background:#FFF4D6;border:4px solid ${INK};border-radius:18px;box-shadow:0 0 0 3px #FFC83D,0 8px 0 3px ${INK};width:min(560px,100%);max-height:100%;overflow-y:auto;overflow-x:hidden;padding:14px 14px 12px;color:${INK}}
-.g-panel h3{margin:0 0 8px;font-size:21px;font-weight:400;text-align:center}
-.g-panel p{margin:4px 0;font-family:'Alegreya Sans',Arial,sans-serif;font-weight:700;font-size:14px;line-height:1.3}
+.g-sheet{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;pointer-events:auto;background:rgba(26,16,32,.55);padding:calc(12px + var(--sat-ui,0px)) calc(12px + var(--sar,0px)) calc(14px + var(--sab,0px)) calc(12px + var(--sal,0px))}
+.g-panel{position:relative;display:flex;flex-direction:column;background:#FFF4D6;border:4px solid ${INK};border-radius:18px;box-shadow:0 0 0 3px #FFC83D,0 8px 0 3px ${INK};width:min(560px,100%);max-height:100%;overflow:hidden;padding:12px 0 0;color:${INK};font-family:'Lilita One','Arial Black',sans-serif}
+.g-panel *{box-sizing:border-box}
+.g-panel h3{flex:0 0 auto;margin:0 14px 8px;font-size:22px;line-height:1.1;font-weight:400;text-align:center;font-family:'Lilita One','Arial Black',sans-serif}
+.g-pbody{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;padding:2px 14px 12px}
+.g-pfoot{flex:0 0 auto;padding:10px 14px 14px;border-top:3px solid ${INK};background:#FFF1D2}
+.g-pfoot .btn{width:100%}
+.g-panel p{margin:4px 0;font-family:'Alegreya Sans',Arial,sans-serif;font-weight:700;font-size:15px;line-height:1.35}
 .g-panel .btn{min-height:44px}
+.g-hold{flex:0 0 auto;order:0;display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;padding:0 14px 10px}
+.g-hold-k{font-size:15px;color:#6B5A72}
+.g-offer{background:#fff;border:3px solid ${INK};border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.g-offer-top{display:grid;grid-template-columns:40px minmax(0,1fr);gap:12px;align-items:center}
+.g-offer-top canvas{display:block;width:40px;height:40px}
+.g-offer-lb{min-width:0}
+.g-offer-title{font-size:18px;line-height:1.15}
+.g-offer-cost{font-size:15px;line-height:1.25;color:#8A4A06;margin-top:2px}
+.g-offer-text{font-family:'Alegreya Sans',Arial,sans-serif;font-weight:700;font-size:14px;line-height:1.25;color:#5A4A62}
+.g-offer .btn{width:100%;min-height:48px;font-size:16px}
+.g-land-offers .g-opts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.btn.is-off.g-offer-b{filter:none;background:#D9D0DE;color:#40304A;box-shadow:none;cursor:default}
 .g-odds{width:100%;border-collapse:collapse;font-family:'Alegreya Sans',Arial,sans-serif;font-weight:700;font-size:14px}
 .g-odds td{padding:3px 4px;border-bottom:1px dashed rgba(26,16,32,.2)}
 .g-odds td.c{text-align:right;white-space:nowrap}
@@ -1238,7 +1278,7 @@ window.G = window.G || {};
 .g-opt .lb{flex:1;min-width:0;font-size:15px}
 .g-opt .lb small{display:block;font-family:'Alegreya Sans',Arial,sans-serif;font-weight:700;font-size:12px;color:#6B5A72}
 .g-opt .btn{flex:0 0 auto}
-.g-choose{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:12px 8px;margin-top:6px}
+.g-choose{display:grid;grid-template-columns:repeat(auto-fill,minmax(124px,1fr));gap:12px 8px;margin-top:6px}
 .g-choose .g-card{cursor:pointer;min-height:44px}
 .g-tabs{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
 .g-tabs .btn.on{background:linear-gradient(180deg,#FFE48A 0%,#FFC83D 55%,#F0A21E 100%);color:${INK}}
@@ -1356,11 +1396,12 @@ window.G = window.G || {};
       LAZY.all.push(cv);
       cv.width = 0; cv.height = 0;
       c.appendChild(cv);
-    } else c.appendChild(itemCanvas(itemId, opts.size || 72, { silhouette: !!opts.silhouette }));
+    } else if (opts.node) c.appendChild(opts.node);
+    else c.appendChild(itemCanvas(itemId, opts.size || 72, { silhouette: !!opts.silhouette }));
     c.appendChild(el('div', 'nm', opts.silhouette && opts.hideName ? tx('unknown') : it.name));
     c.appendChild(el('div', 'st', '\u2605'.repeat(rar.stars || 1)));
     if (opts.kind !== false) c.appendChild(el('div', 'kd', (opts.kindText || TEXT.kinds[it.kind] || '') + (opts.kindExtra ? ' \u00b7 ' + opts.kindExtra : '')));
-    if (opts.tag) { const t = el('span', 'tag' + (opts.tagNew ? ' new' : ''), opts.tag); c.appendChild(t); }
+    if (opts.tag) { const t = el('span', 'tag' + (opts.tagNew ? ' is-new' : ''), opts.tag); c.appendChild(t); }
     if (opts.badge) { const b = el('span', 'g-badge' + (opts.badgeCls ? ' ' + opts.badgeCls : ''), opts.badge); c.appendChild(b); }
     return c;
   }
@@ -1373,29 +1414,37 @@ window.G = window.G || {};
     if (r.kind === 'charm') return { tag: fmt(TEXT.chargeTag, { n: r.charges }) };
     return { tag: '' };
   }
-  function resultCard(r, big) {
-    const t = resultTag(r);
-    return itemCard(r.item, { rarity: r.rarity, size: big ? 150 : 56, cls: big ? 'g-big' : '', tag: t.tag, tagNew: t.isNew, kind: !!big });
-  }
 
   /* Sheets (in-page overlays; never alert/confirm) */
   let openSheetEl = null;
+  /** PLAYTEST3 C8.2: sheets live in #sheets (ui.js), over the menu chrome; the screen itself when there is no such layer. */
+  function sheetHost(root) {
+    const l = typeof document !== 'undefined' ? document.getElementById('sheets') : null;
+    return l || root;
+  }
   function closeSheet() { if (openSheetEl && openSheetEl.parentNode) openSheetEl.parentNode.removeChild(openSheetEl); openSheetEl = null; }
   function sheet(root, title, fill, action) {
+    // re-opening the same sheet keeps the place in its list
+    const same = openSheetEl && action && openSheetEl.getAttribute('data-sheet') === action ? openSheetEl.querySelector('.g-pbody') : null;
+    const keep = same ? same.scrollTop : 0;
     closeSheet();
     const s = el('div', 'g-sheet');
     if (action) s.setAttribute('data-sheet', action);
     const p = el('div', 'g-panel');
     p.setAttribute('role', 'dialog');
+    p.setAttribute('aria-modal', 'true');
+    p.setAttribute('aria-label', title);
     p.appendChild(el('h3', '', title));
-    fill(p);
-    const row = el('div', 'g-row');
-    row.style.marginTop = '10px';
-    row.appendChild(btn(TEXT.close, '', closeSheet, 'close'));
-    p.appendChild(row);
+    const body = el('div', 'g-pbody');
+    fill(body, p);
+    p.appendChild(body);
+    const foot = el('div', 'g-pfoot');
+    foot.appendChild(btn(TEXT.close, '', closeSheet, 'close'));
+    p.appendChild(foot);
     s.appendChild(p);
     s.addEventListener('click', (e) => { if (e.target === s) closeSheet(); });
-    root.appendChild(s);
+    sheetHost(root).appendChild(s);
+    if (keep) body.scrollTop = keep;
     openSheetEl = s;
     return p;
   }
@@ -1403,11 +1452,12 @@ window.G = window.G || {};
   /* ================================================================== */
   /* The Loom screen                                                     */
   /* ================================================================== */
-  const loom = { root: null, cv: null, g: null, S: 0, bg: null, raf: 0, anim: null, results: null, reveal: null, onResize: null, idleT: 0, stagebox: null, body: null };
+  const loom = { root: null, cv: null, g: null, S: 0, bg: null, raf: 0, anim: null, results: null, reveal: null, onResize: null, idleT: 0, stagebox: null, body: null, summary: null, rv: null, models: [], modelRaf: 0 };
   const ANIM = { playing: false, kind: null, ms: 0, skipped: false };
 
   function stageSize() {
-    const W = Math.max(1, window.innerWidth || 400), H = Math.max(1, window.innerHeight || 800);
+    const bx = X().appBox ? X().appBox() : { w: window.innerWidth, h: window.innerHeight };
+    const W = Math.max(1, bx.w || 400), H = Math.max(1, bx.h || 800);
     if (layoutOf() === 'landscape') return Math.max(160, Math.floor(Math.min(H - 120, 520, W * 0.5 - 24)));
     return Math.max(160, Math.floor(Math.min(W - 24 - 8, 420, H - 330)));
   }
@@ -1757,8 +1807,9 @@ window.G = window.G || {};
 
   function startAnim(kind, res) {
     stopRaf();
-    closeReveal();
+    closeReveal(true); closeSummary();
     loom.results = res;
+    warmReveal(res);
     loom.shards = shardsFor(res.length + int0(res[0] && res[0].item.length));
     if (kind === 'five') loom.fiveT = fiveTimes(res);
     const rm = reduced();
@@ -1801,49 +1852,229 @@ window.G = window.G || {};
     drawIdle();
     showReveal(res);
   }
-  function closeReveal() {
-    if (loom.reveal && loom.reveal.parentNode) loom.reveal.parentNode.removeChild(loom.reveal);
-    loom.reveal = null;
-    if (!loom.summary) return;
-    if (loom.summary.parentNode) loom.summary.parentNode.removeChild(loom.summary);
+  /* ------------------------------------------------------------------ the reveal (PLAYTEST2 §3): the character itself, attacking */
+  const RV = () => D().REVEAL || {};
+  const SEQ = () => Object.assign({ flash: 180, rise: [80, 420], anim: 420, name: 520, rarity: 700, quote: 1050, hint: 1400 }, RV().seqMs || {});
+  const nowMs = () => performance.now();
+  /** Stops the one model loop and frees the canvases (and the figures' sprite cache). */
+  function stopModels(free) {
+    if (loom.modelRaf) cancelAnimationFrame(loom.modelRaf);
+    loom.modelRaf = 0;
+    for (const m of loom.models) { m.cv.width = 0; m.cv.height = 0; }
+    const had = loom.models.length;
+    loom.models = [];
+    if (free && had && typeof ART().trimCharsCaches === 'function') { try { ART().trimCharsCaches(0); } catch (e) { /* freed later */ } }
+  }
+  function modelCanvas(w, h, itemId, o) {
+    const c = canvas(w, h, num(RV().dprMax, 2));
+    c.className = 'g-model';
+    const m = Object.assign({ cv: c, g: c.getContext('2d'), w, h, id: itemId, it: itemDef(itemId), t0: nowMs(), last: -1e9 }, o);
+    loom.models.push(m);
+    return c;
+  }
+  function drawModel(m, t) {
+    const g = m.g, A = ART();
+    if (!g || !m.cv.width) return;
+    g.setTransform(m.cv._r, 0, 0, m.cv._r, 0, 0);
+    g.clearRect(0, 0, m.w, m.h);
+    const S = SEQ(), still = reduced();
+    let tm = m.mini ? t / 1000 : Math.max(0, t - S.anim) / 1000;
+    let sc = 1;
+    if (!m.mini) {
+      // the rays in the rarity colour, slowly turning behind the figure
+      const R = Math.min(m.w, m.h) / 2;
+      g.save(); g.translate(m.w / 2, m.h * 0.5); if (!still) g.rotate(t / 1000 * 0.35);
+      g.globalAlpha = 0.8; g.drawImage(raysSprite(m.rarity, R), -R, -R, R * 2, R * 2); g.restore();
+      if (!still) {
+        const p = clamp((t - S.rise[0]) / Math.max(1, S.rise[1] - S.rise[0]), 0, 1), q = p - 1, f = num(RV().riseFrom, 0.55);
+        sc = f + (1 - f) * (1 + 2.70158 * q * q * q + 1.70158 * q * q);      // easeOutBack
+        if (t < S.rise[0]) sc = 0;
+        if (p > 0 && t < S.rise[1] + 260) {                                  // the dust ring at the feet
+          const u = clamp((t - S.rise[0]) / (S.rise[1] + 260 - S.rise[0]), 0, 1);
+          g.save(); g.globalAlpha = (1 - u) * 0.8; g.strokeStyle = '#FFF4D6'; g.lineWidth = 8 * (1 - u) + 1;
+          g.beginPath(); g.ellipse(m.w / 2, m.h * 0.9, m.h * (0.1 + 0.35 * u), m.h * (0.025 + 0.085 * u), 0, 0, TAU); g.stroke(); g.restore();
+        }
+      }
+    }
+    if (sc > 0) {
+      g.save();
+      if (sc !== 1) { g.translate(m.w / 2, m.h * 0.9); g.scale(sc, sc); g.translate(-m.w / 2, -m.h * 0.9); }
+      const runner = m.it && m.it.kind === 'runner', fn = runner ? A.drawRevealModel : A.drawRevealItem;
+      if (typeof fn === 'function') {
+        try { fn(g, runner ? m.it.ref : m.id, m.w, m.h, tm, { still, mini: !!m.mini }); } catch (e) { warn('reveal ' + m.id, e); }
+      } else { const s = Math.min(m.w, m.h) * 0.72; paintItemArt(g, m.id, (m.w - s) / 2, (m.h - s) / 2, s); }
+      g.restore();
+    }
+    if (!m.mini && !still && t < S.flash) { g.globalAlpha = 1 - t / S.flash; g.fillStyle = '#FFFFFF'; g.beginPath(); g.arc(m.w / 2, m.h * 0.5, m.h * 0.48, 0, TAU); g.fill(); g.globalAlpha = 1; }
+  }
+  /** The one loop that drives every model on show: 60 fps for the big one, REVEAL.gridFps for the grid. */
+  function modelLoop() {
+    loom.modelRaf = 0;
+    if (!loom.models.length || (typeof document !== 'undefined' && document.hidden)) return;
+    const n = nowMs(), gap = 1000 / Math.max(1, num(RV().gridFps, 30)) - 3;
+    let live = false;
+    for (const m of loom.models) {
+      if (!m.cv.isConnected) continue;
+      if (m.mini && n - m.last < gap) { live = true; continue; }
+      m.last = n;
+      drawModel(m, n - m.t0);
+      live = true;
+    }
+    if (loom.reveal && loom.rv) revealTexts(loom.rv);
+    if (live && !(reduced() && loom.models.every((m) => m.last > m.t0 + 1500))) loom.modelRaf = requestAnimationFrame(modelLoop);
+  }
+  function startModels() { if (!loom.modelRaf && loom.models.length) loom.modelRaf = requestAnimationFrame(modelLoop); }
+  if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', () => { if (!document.hidden) startModels(); });
+
+  /** One effect line for a relic, an offering or a gift. */
+  function itemLine(id) {
+    const it = itemDef(id) || {}, gd = GD();
+    if (it.kind === 'charm') return (gd.charms[it.ref] || {}).desc || '';
+    if (it.kind !== 'variant') return '';
+    const v = gd.variants[it.ref] || {}, m = v.mods || {}, out = [];
+    const pc = (x) => Math.round(Math.abs(x) * 100) + '%';
+    if (m.damageMult && Math.abs(m.damageMult - 1) > 0.004) out.push((m.damageMult > 1 ? '+' : '-') + pc(m.damageMult - 1) + ' damage');
+    if (m.cooldownMult && m.cooldownMult < 0.996) out.push(pc(1 - m.cooldownMult) + ' faster');
+    if (m.areaMult && m.areaMult > 1.004) out.push('+' + pc(m.areaMult - 1) + ' area');
+    if (m.countAdd) out.push('+' + m.countAdd + (m.countAdd > 1 ? ' shots' : ' shot'));
+    if (v.poiseMult && v.poiseMult > 1.004) out.push('+' + pc(v.poiseMult - 1) + ' guard break');
+    return runnerName(v.runner) + ' \u00b7 ' + (v.button === 'attack' ? TEXT.attack : TEXT.special) + (out.length ? ': ' + out.slice(0, 2).join(', ') : '');
+  }
+  /** Shows the texts whose time has come (rv.t0 moves back when a tap jumps to the finished state). */
+  function revealTexts(rv) {
+    const t = rv.done ? 1e9 : nowMs() - rv.t0;
+    for (const x of rv.steps) if (!x.on && t >= x.at) { x.on = true; x.fn(rv.done); }
+  }
+  /** The full reveal of one result. o = {onDone, skipAll}; a new one replaces the one on show. */
+  function openReveal(r, o) {
+    o = o || {};
+    closeReveal(true);
+    const S = SEQ(), it = itemDef(r.item) || { name: r.item, kind: 'pack', rarity: 'common' }, rar = RAR(r.rarity || it.rarity), still = reduced();
+    const land = layoutOf() === 'landscape', box = X().appBox ? X().appBox() : { w: window.innerWidth, h: window.innerHeight };
+    const h = Math.round(Math.max(120, land ? Math.min(300, box.h * 0.72) : Math.min(300, box.h * 0.45)));
+    const w = Math.round(land ? Math.min(h * 1.25, box.w * 0.46) : Math.min(420, box.w - 24));
+    const n = el('div', 'g-reveal' + (land ? ' land' : ''));
+    n.setAttribute('data-reveal', 'single');
+    n.setAttribute('data-item', r.item);
+    n.setAttribute('role', 'dialog');
+    n.setAttribute('aria-label', it.name + ', ' + rar.label);
+    n.style.setProperty('--rc', rar.color);
+    const cv = modelCanvas(w, h, r.item, { rarity: r.rarity || it.rarity });
+    n.appendChild(cv);
+    const tx0 = el('div', 'g-rv-text');
+    const rv = { r, node: n, t0: nowMs(), born: nowMs(), done: still, steps: [], onDone: o.onDone || null };
+    const add = (at, node, fn) => { node.classList.add('g-rv-h'); tx0.appendChild(node); rv.steps.push({ at, on: false, node, fn: (jump) => { node.classList.remove('g-rv-h'); node.setAttribute('data-shown', '1'); if (fn) fn(jump); } }); return node; };
+    add(S.name, el('div', 'g-rv-name', it.name));
+    const line = el('div', 'g-rv-rar'), st = el('span', 'g-rv-stars');
+    const total = rar.stars || 1;
+    for (let i = 0; i < total; i++) st.appendChild(el('i', 'g-rv-h', '\u2605'));
+    line.appendChild(st); line.appendChild(el('span', 'g-rv-label', rar.label));
+    const tag = resultTag(r);
+    if (tag.tag) line.appendChild(el('span', 'g-rv-tag' + (tag.isNew ? ' is-new' : ''), tag.tag));
+    add(S.rarity, line);
+    for (let i = 0; i < total; i++) rv.steps.push({ at: S.rarity + i * num(RV().starGapMs, 90), on: false, fn: (jump) => { st.children[i].classList.remove('g-rv-h'); if (!jump) sfx('reveal_star', { pitch: 1 + i * 0.12 }); } });
+    const ro = it.kind === 'runner' ? runnerOf(it.ref) : null;
+    if (ro) {
+      const q = ro.lines && ro.lines.opening;
+      if (q) add(S.quote, el('div', 'g-rv-quote', '\u201C' + q + '\u201D'));
+    } else { const d = itemLine(r.item); if (d) add(S.quote, el('div', 'g-rv-line', d)); }
+    add(S.hint, el('div', 'g-tap', ((D().UI_TEXT || {}).revealTap) || tx('tapToContinue')));
+    n.appendChild(tx0);
+    if (o.skipAll) {
+      const sk = btn(((D().UI_TEXT || {}).revealSkip) || 'Skip all', 'small ghost g-rv-skip', (e) => { if (e && e.stopPropagation) e.stopPropagation(); closeReveal(); o.skipAll(); }, 'reveal-skip');
+      n.appendChild(sk);
+    }
+    if (!still) rv.steps.push({ at: S.rise[0], on: false, fn: (jump) => { if (!jump) sfx('reveal_rise'); } });
+    n.addEventListener('click', (e) => {
+      if (e.target && e.target.closest && e.target.closest('[data-action="reveal-skip"]')) return;
+      const age = nowMs() - rv.born;
+      if (age < num(RV().tapGuardMs, 250)) return;
+      if (!rv.done && nowMs() - rv.t0 < S.hint) {      // a first tap finishes the texts; the model keeps moving
+        rv.done = true;
+        const m = loom.models.find((q) => q.cv === cv); if (m) m.t0 = Math.min(m.t0, nowMs() - S.anim);
+        revealTexts(rv);
+        return;
+      }
+      sfx('ui_click');
+      closeReveal();
+      if (rv.onDone) rv.onDone(); else refreshLoom();
+    });
+    sheetHost(loom.root || document.body).appendChild(n);
+    loom.reveal = n; loom.rv = rv;
+    if (still) revealTexts(rv);
+    startModels();
+    return n;
+  }
+  /** Takes the single reveal down (keep: another one follows at once, so the sprite cache stays). */
+  function closeReveal(keep) {
+    const n = loom.reveal;
+    loom.reveal = null; loom.rv = null;
+    if (!n) return;
+    const gone = loom.models.filter((m) => n.contains(m.cv));
+    loom.models = loom.models.filter((m) => gone.indexOf(m) < 0);
+    gone.forEach((m) => { m.cv.width = 0; m.cv.height = 0; });
+    if (n.parentNode) n.parentNode.removeChild(n);
+    if (!loom.models.length) stopModels(false);
+    if (!keep && typeof ART().trimCharsCaches === 'function' && !loom.models.length) { try { ART().trimCharsCaches(0); } catch (e) { /* freed later */ } }
+  }
+  function closeSummary() {
+    const n = loom.summary;
     loom.summary = null;
+    if (n) { if (openSheetEl === n) closeSheet(); else if (n.parentNode) n.parentNode.removeChild(n); stopModels(true); }
+  }
+  /** Warms the figure's sprites while the pot wobbles (one sprite a frame), so the reveal starts smooth. */
+  function warmReveal(res) {
+    if (typeof ART().warmRunner !== 'function') return;
+    const box = X().appBox ? X().appBox() : { w: window.innerWidth, h: window.innerHeight }, h = Math.min(300, box.h * 0.45), r = dprCap(num(RV().dprMax, 2));
+    for (const x of res) {
+      const it = itemDef(x.item);
+      if (!it || it.kind !== 'runner' || (res.length > 1 && !x.isNew)) continue;
+      try { ART().warmRunner(it.ref, 'reveal', 0.72 * h / 86 * r, 'front'); } catch (e) { /* drawn on first use */ }
+    }
   }
   function showReveal(res) {
-    closeReveal();
+    closeReveal(true); closeSummary();
     if (!res.length || !loom.stagebox) return;
     if (res.some((r) => r.fleece > 0 && r.kind !== 'pack')) sfx('dupe_convert');
-    if (res.length === 1) {
-      const rv = el('div', 'g-reveal');
-      rv.setAttribute('data-reveal', 'single');
-      rv.appendChild(resultCard(res[0], true));
-      rv.appendChild(el('div', 'g-tap', tx('tapToContinue')));
-      rv.addEventListener('click', () => { closeReveal(); refreshLoom(); });
-      loom.stagebox.appendChild(rv);
-      loom.reveal = rv;
-    } else {
-      // ECONOMY §2: the ×5 summary is DOM, in a sheet over the Loom: the five cards in one row when there is room
-      // (≥ 560 px), else 3 + 2 rows; one line "Weave ×5 · best: <rarity>" and the tap hint
-      const wide = (window.innerWidth || 400) - 24 >= 560;
-      const best = bestRarity(res);
-      const done = () => { closeSheet(); loom.summary = null; refreshLoom(); };
-      const p = sheet(loom.root, tx('weaveFive'), (panel) => {
-        if (wide) panel.classList.add('g-wide');
-        const grid = el('div', 'g-five' + (wide ? ' row' : ''));
-        grid.setAttribute('data-reveal', 'five');
-        res.forEach((r) => grid.appendChild(resultCard(r, false)));
-        grid.addEventListener('click', done);
-        panel.appendChild(grid);
-        const line = el('div', 'g-five-line', fmt(tx('fiveSummary'), { rarity: RAR(best).label, n: res.length }));
-        line.setAttribute('data-best', best);
-        panel.appendChild(line);
-        const hint = el('div', 'g-five-line g-tapk', tx('tapToContinue'));
-        hint.addEventListener('click', done);
-        panel.appendChild(hint);
-      }, 'summary');
-      loom.summary = openSheetEl;
-      const closeB = p.querySelector('[data-action=close]');
-      if (closeB) closeB.addEventListener('click', () => { loom.summary = null; refreshLoom(); });
-    }
+    if (res.length === 1) { openReveal(res[0]); return; }
+    // PLAYTEST2 §3.3: every new runner first, one full reveal each; then the five cards
+    const news = res.filter((r) => r.isNew && itemDef(r.item) && itemDef(r.item).kind === 'runner');
+    const next = (i) => { if (i >= news.length) { showFive(res); return; } openReveal(news[i], { onDone: () => next(i + 1), skipAll: () => showFive(res) }); };
+    next(0);
+  }
+  /** The five cards in a sheet: moving minis; a card opens its own reveal and comes back; Close or the hint line leave. */
+  function showFive(res) {
+    closeReveal(true); closeSummary();
+    if (!loom.root) return;
+    const box = X().appBox ? X().appBox() : { w: window.innerWidth, h: window.innerHeight };
+    const wide = box.w - 24 >= 560, best = bestRarity(res);
+    const done = () => { closeSummary(); refreshLoom(); };
+    const p = sheet(loom.root, tx('weaveFive'), (body, panel) => {
+      if (wide) panel.classList.add('g-wide');
+      const grid = el('div', 'g-five' + (wide ? ' in-row' : ''));
+      grid.setAttribute('data-reveal', 'five');
+      res.forEach((r) => {
+        const t = resultTag(r);
+        const c = itemCard(r.item, { rarity: r.rarity, button: true, tag: t.tag, tagNew: t.isNew, kind: false, node: modelCanvas(84, 100, r.item, { mini: true, rarity: r.rarity }) });
+        c.setAttribute('data-action', 'reveal-card');
+        c.setAttribute('aria-label', (itemDef(r.item) || {}).name + ', ' + RAR(r.rarity).label);
+        c.addEventListener('click', () => { sfx('ui_click'); openReveal(r, { onDone: () => startModels() }); });
+        grid.appendChild(c);
+      });
+      body.appendChild(grid);
+      const line = el('div', 'g-five-line', fmt(tx('fiveSummary'), { rarity: RAR(best).label, n: res.length }));
+      line.setAttribute('data-best', best);
+      body.appendChild(line);
+      const hint = el('button', 'g-tapk', tx('tapToContinue'));
+      hint.type = 'button';
+      hint.addEventListener('click', done);
+      body.appendChild(hint);
+    }, 'summary');
+    loom.summary = openSheetEl;
+    const closeB = p.querySelector('[data-action=close]');
+    if (closeB) closeB.addEventListener('click', done);
+    loom.summary.addEventListener('click', (e) => { if (e.target === loom.summary) done(); });
+    startModels();
   }
 
   /** Re-renders the header and buttons only (after a weave or an offering), keeping the stage. */
@@ -1876,8 +2107,8 @@ window.G = window.G || {};
     const gd = GD(), n5 = FIVE();
     const b1 = btn([tx('weave'), el('span', 'g-sub', free ? tx('free') : fmt(tx('threadsN'), { n: num(gd.weaveCost, 50) }))], 'primary', () => doWeave(1), 'pull1');
     const b5 = btn([tx('weaveFive'), el('span', 'g-sub', fmt(tx('threadsN'), { n: num(gd.fiveCost, 200) }))], '', () => doWeave(n5), 'pull5');
-    if (!canPull(save, 1)) b1.classList.add('off');
-    if (!canPull(save, n5)) b5.classList.add('off');
+    if (!canPull(save, 1)) setOff(b1);
+    if (!canPull(save, n5)) setOff(b5);
     row.appendChild(b1); row.appendChild(b5);
     side.appendChild(row);
     const r2 = el('div', 'g-row');
@@ -1941,33 +2172,64 @@ window.G = window.G || {};
       p.appendChild(tb);
     }, 'odds');
   }
+  /** The cards of the Offerings sheet: GACHA.offers (ids, titles and lines from data; the numbers from the exchange rules). */
+  function offerList() {
+    const gd = GD();
+    if (Array.isArray(gd.offers)) return gd.offers;
+    const x = gd.exchange || {}, f = gd.favour || {};
+    return [
+      { id: 'fleece-thread', cur: 'fleece', n: int0(x.fleeceCost) || 25, rarities: null, title: (int0(x.fleeceThreads) || 50) + ' Fate Threads', line: '', text: '' },
+      { id: 'fleece-epic', cur: 'fleece', n: x.epicPick, rarities: ['epic'], title: 'An Epic you don\u2019t own', line: '', text: '' },
+      { id: 'fleece-legendary', cur: 'fleece', n: x.legendaryPick, rarities: ['legendary'], title: 'A Legendary you don\u2019t own', line: '', text: '' },
+      { id: 'favour-rare', cur: 'favour', n: f.rareEpicPick, rarities: ['rare', 'epic'], title: 'A Rare or Epic you don\u2019t own', line: '', text: '' },
+      { id: 'favour-legendary', cur: 'favour', n: f.legendaryPick, rarities: ['legendary'], title: 'A Legendary you don\u2019t own', line: '', text: '' },
+    ];
+  }
+  /** PLAYTEST3 C8.2: one card a row: icon, title, what it takes, one line of text; below them one full-width button. */
   function openOfferings() {
     const root = loom.root || document.body;
-    const render = () => sheet(root, TEXT.offeringsTitle, (p) => {
+    const gd = GD(), C = gd.currency;
+    const render = () => sheet(root, tx('offeringsTitle'), (p, panel) => {
+      panel.classList.add('g-offers'); if (layoutOf() === 'landscape') panel.classList.add('g-land-offers');
       const save = getSave() || {};
       const g = isObj(save.gacha) ? save.gacha : {};
-      const gd = GD();
-      // ECONOMY §3: Fate Threads (fateOf), Fleece and Favour; nothing here takes drachmae any more
-      p.appendChild(el('p', '', TEXT.youHold + ': ' + fateOf(save) + ' ' + gd.currency.threads.name + ', ' + int0(g.fleece) + ' ' + gd.currency.fleece.name + ', ' + int0(g.favour) + ' ' + gd.currency.favour.name + '.'));
-      const opts = el('div', 'g-opts');
-      const opt = (label, small, bLabel, enabled, action, fn) => {
-        const o = el('div', 'g-opt');
-        const lb = el('div', 'lb', label);
-        if (small) lb.appendChild(el('small', '', small));
-        o.appendChild(lb);
-        const b = btn(bLabel, enabled ? 'primary small' : 'small off', () => { if (!enabled) { sfx('ui_deny'); return; } fn(); }, action);
-        o.appendChild(b);
-        opts.appendChild(o);
-      };
-      // ECONOMY §3: "Offer drachmae" is gone; 25 Fleece -> 50 Fate Threads (one weave)
-      const fx = gd.exchange || {}, fc = int0(fx.fleeceCost) || 25, ft = int0(fx.fleeceThreads) || 50;
-      opt(tx('spendFleece'), fmt(tx('fleeceToThreads'), { c: fc, t: ft }), TEXT.spendShort, int0(g.fleece) >= fc, 'fleece-thread', () => {
-        mutate((s) => exchange(s, 'fleece'), true); refreshLoom(); render();
+      const have = { fleece: int0(g.fleece), favour: int0(g.favour) };
+      const hold = el('div', 'g-hold');
+      hold.appendChild(el('span', 'g-hold-k', tx('youHold')));
+      const chips = el('div', 'g-cur');
+      [['thread', fateOf(save), C.threads.name], ['fleece', have.fleece, C.fleece.name], ['favour', have.favour, C.favour.name]].forEach(([k, v, name]) => {
+        const c = el('span', 'g-pill');
+        c.setAttribute('data-cur', k); c.setAttribute('aria-label', name + ': ' + v); c.title = name;
+        c.appendChild(currencyIcon(k, 24)); c.appendChild(el('span', 'v', String(v)));
+        chips.appendChild(c);
       });
-      opt(tx('spendFleece'), fmt(TEXT.fleeceEpic, { n: gd.exchange.epicPick }), TEXT.spendShort, int0(g.fleece) >= gd.exchange.epicPick, 'fleece-epic', () => openPick('fleece', 'epic'));
-      opt(tx('spendFleece'), fmt(TEXT.fleeceLegendary, { n: gd.exchange.legendaryPick }), TEXT.spendShort, int0(g.fleece) >= gd.exchange.legendaryPick, 'fleece-legendary', () => openPick('fleece', 'legendary'));
-      opt(tx('favour'), fmt(TEXT.favourRareEpic, { n: gd.favour.rareEpicPick }), TEXT.callShort, int0(g.favour) >= gd.favour.rareEpicPick, 'favour-rare', () => openPick('favour', 'rareEpic'));
-      opt(tx('favour'), fmt(TEXT.favourLegendary, { n: gd.favour.legendaryPick }), TEXT.callShort, int0(g.favour) >= gd.favour.legendaryPick, 'favour-legendary', () => openPick('favour', 'legendary'));
+      hold.appendChild(chips);
+      panel.appendChild(hold);
+      const opts = el('div', 'g-opts');
+      for (const o of offerList()) {
+        const cur = C[o.cur], n = int0(o.n), mine = have[o.cur], CUR = String(cur.short || cur.name).toUpperCase();
+        const left = o.rarities ? pickable(save, o.cur).filter((x) => o.rarities.indexOf(x.rarity) >= 0).length : 1;
+        const can = left > 0 && mine >= n;
+        const card = el('div', 'g-offer');
+        card.setAttribute('data-offer', o.id);
+        const top = el('div', 'g-offer-top');
+        top.appendChild(currencyIcon(o.rarities ? cur.icon || o.cur : 'thread', 40));
+        const lb = el('div', 'g-offer-lb');
+        lb.appendChild(el('div', 'g-offer-title', o.title));
+        lb.appendChild(el('div', 'g-offer-cost', o.line || (n + ' ' + cur.name)));
+        if (o.text) lb.appendChild(el('div', 'g-offer-text', o.text));
+        top.appendChild(lb);
+        card.appendChild(top);
+        const label = !left ? fmt(tx('offerAll'), {}) : can ? fmt(tx('offerSpend'), { n, CUR }) : mine > 0 ? fmt(tx('offerNeedMore'), { n: n - mine, CUR }) : fmt(tx('offerNeed'), { n, CUR });
+        const b = btn(label, can ? 'primary g-offer-b' : 'g-offer-b', () => {
+          if (!can) { sfx('ui_deny'); return; }
+          if (!o.rarities) { mutate((s) => exchange(s, 'fleece'), true); refreshLoom(); render(); }
+          else openPick(o.cur, o.rarities);
+        }, 'offer-' + o.id);
+        if (!can) setOff(b);
+        card.appendChild(b);
+        opts.appendChild(card);
+      }
       p.appendChild(opts);
     }, 'exchange');
     render();
@@ -1975,7 +2237,7 @@ window.G = window.G || {};
   function openPick(using, band) {
     const root = loom.root || document.body;
     const save = getSave() || {};
-    const list = pickable(save, using).filter((x) => (band === 'legendary' ? x.rarity === 'legendary' : band === 'epic' ? x.rarity === 'epic' : x.rarity !== 'legendary'));
+    const list = pickable(save, using).filter((x) => (Array.isArray(band) ? band.indexOf(x.rarity) >= 0 : band === 'legendary' ? x.rarity === 'legendary' : band === 'epic' ? x.rarity === 'epic' : x.rarity !== 'legendary'));
     sheet(root, TEXT.pickTitle, (p) => {
       if (!list.length) { p.appendChild(el('p', '', TEXT.nothingLeft)); return; }
       const grid = el('div', 'g-choose');
@@ -2054,8 +2316,9 @@ window.G = window.G || {};
   function leaveLoom() {
     stopRaf();
     ANIM.playing = false;
+    closeReveal(true); closeSummary();
     closeSheet();
-    closeReveal();
+    stopModels(true);
     if (loom.onResize) window.removeEventListener('resize', loom.onResize);
     loom.onResize = null;
     loom.root = null; loom.screen = null; loom.cv = null; loom.g = null; loom.bg = null; loom.stagebox = null; loom.summary = null;
@@ -2369,13 +2632,15 @@ window.G = window.G || {};
     // slots
     const slots = el('div', 'g-slots');
     const lv = isObj(l.variants) && isObj(l.variants[rid]) ? l.variants[rid] : {};
-    const slot = (label, itemId, valueText, action, onTap, enabled) => {
+    // the standard weapon's own picture where no relic is worn; an empty offering slot shows the offerings mark
+    const plain = (weapon, s) => { const c = canvas(s, s, 2), q = c.getContext('2d'); if (q) { q.setTransform(c._r || 1, 0, 0, c._r || 1, 0, 0); try { if (weapon) ART().drawIcon(q, 'weapon', weapon, s); else { q.globalAlpha = 0.45; ART().drawIcon(q, 'ui', 'favour', s); } } catch (e) { /* the text alone */ } } return c; };
+    const slot = (label, itemId, valueText, action, onTap, enabled, weapon) => {
       const b = el('button', 'g-slot');
       b.type = 'button';
       b.setAttribute('data-action', action);
       if (!enabled) b.disabled = true;
       if (itemId) b.appendChild(itemCanvas(itemId, 48));
-      else { const blank = canvas(48, 48, 1); b.appendChild(blank); }
+      else b.appendChild(plain(weapon, 48));
       const lb = el('div', 'lb');
       lb.appendChild(el('small', '', label));
       lb.appendChild(document.createTextNode(valueText));
@@ -2392,7 +2657,7 @@ window.G = window.G || {};
           const grid = el('div', 'g-opts');
           const choice = (label, id) => {
             const o = el('div', 'g-opt');
-            if (id) o.appendChild(itemCanvas('w:' + id, 40));
+            o.appendChild(id ? itemCanvas('w:' + id, 40) : plain(r && r.buttons ? r.buttons[bt] : null, 40));
             o.appendChild(el('div', 'lb', label));
             o.appendChild(btn(vid === id ? tx('equipped') : TEXT.use, vid === id ? 'small primary' : 'small', () => {
               setLoadout((L) => { const cur = isObj(L.variants[rid]) ? L.variants[rid] : { attack: null, special: null }; cur[bt] = id; L.variants[rid] = cur; });
@@ -2404,7 +2669,7 @@ window.G = window.G || {};
           mine.forEach((v) => choice(gd.variants[v].name + ' \u00b7 ' + fmt(TEXT.refineTag, { n: refine(save, v) }), v));
           p.appendChild(grid);
         }, 'slot');
-      }, own);
+      }, own, r && r.buttons ? r.buttons[bt] : null);
     }
     const charmOk = l.charm && charges(save, l.charm) >= 1 ? l.charm : null;
     const myCharms = gd.collection.offerings.filter((b) => charges(save, b) >= 1);
@@ -2437,7 +2702,7 @@ window.G = window.G || {};
       const e = X();
       if (e.startRun) e.startRun(lo.params || {});
     }, 'go');
-    if (!own) goB.classList.add('off');
+    if (!own) setOff(goB);
     // PLAYTEST1 §2.3: Back is the hub header's circle; without it (old ui.js) the row keeps its own Back
     if (typeof X().hubHeader !== 'function') gor.appendChild(btn(tx('back'), '', () => { lo.fresh = true; const e = X(); if (e.back) e.back(); else if (e.show) e.show('title'); }, 'back'));
     gor.appendChild(goB);
@@ -2485,6 +2750,11 @@ window.G = window.G || {};
     rarityProbs, makeRng, grant, strings, TEXT,
     anim: () => ({ playing: ANIM.playing, kind: ANIM.playing ? ANIM.kind : null, ms: Math.round(ANIM.ms), skipped: ANIM.skipped }),
     skip: skipAnim,
+    /** Tests: what the reveal is doing. */
+    reveal: () => ({ open: !!loom.reveal, five: !!loom.summary, item: loom.rv ? loom.rv.r.item : null, done: !!(loom.rv && loom.rv.done), ms: loom.rv ? Math.round(nowMs() - loom.rv.t0) : 0, raf: !!loom.modelRaf, models: loom.models.length, px: loom.models.reduce((a, m) => a + m.cv.width * m.cv.height, 0) }),
+    showResults: (res) => { if (loom.root) { loom.results = res; showReveal(res); } },
+    openSheet: (id, a, b) => { if (id === 'odds') openOdds(); else if (id === 'offerings') openOfferings(); else if (id === 'pick') openPick(a || 'fleece', b || 'legendary'); },
+    closeSheets: () => { closeReveal(); closeSummary(); closeSheet(); },
     screens: {
       loom: { build: buildLoom, leave: leaveLoom },
       collection: { build: buildCollection, leave: leaveCollection },

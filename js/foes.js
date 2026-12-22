@@ -579,8 +579,6 @@ window.G = window.G || {};
       const n = world.spawnEnemy(e.id, e.x, e.y, { touched: !!e.touched, noBudget: true, force: true, side: 'verge' });
       if (!n) return;
       n.risen = true;
-      // DUEL §3.9: a duel minion that Rises Again is still a duel minion (its damage multiplier and the minion count)
-      if (e.duelMinion) { n.duelMinion = true; n.noDuelElite = true; }
       n.hp = N(n.maxHp, n.hp) * N(P.riseHpFrac, 0.5);
       n.mem = n.mem || {};
       n.mem.riseWait = N(P.riseDelay, 1);
@@ -1021,7 +1019,7 @@ window.G = window.G || {};
           onFire: (tg) => {
             if (e.dead) return;
             const s = N(P.boulderSpeed, 650), x0 = e.x - N(e.radius, 30);
-            eShot(e, world, { kind: 'cyclops_boulder', x: x0, y: sy, vx: -s, vy: 0, radius: N(P.boulderR, 18), damage: N(P.boulderDamage, 22) * eK(e, world), life: (x0 + 220) / s, persist: true, spin: -10 });
+            eShot(e, world, { kind: 'cyclops_boulder', x: x0, y: sy, vx: -s, vy: 0, radius: N(P.boulderR, 18), damage: N(P.boulderDamage, 22) * eK(e, world), life: (x0 + 220) / s, persist: true, spin: -10, low: N(P.boulderLow, 1) > 0 });   // PLAYTEST2 item 13: it rolls, a jump clears it
             sfx(world, 'atk_cyclops');
             m.atkT = 0.45;
           },
@@ -1536,7 +1534,7 @@ window.G = window.G || {};
   const MOVING_FALLBACK = ['nessus_trample', 'boar_rush', 'thrall_dash', 'strafing_run', 'wing_gust', 'take_off', 'crash_landing',
     'tail_swipe', 'lion_pounce', 'warhorse_charge', 'horn_charge', 'double_charge', 'scuttle_stomp', 'triple_bite'];
   /** Rider seat offsets at k = 1 (the rider's hands), x toward the mount's facing. */
-  const RIDER_AT = { deianira: [-10, -150], atalanta: [0, -105], medea: [12, -110], circe: [0, -120], penthesilea: [0, -125], ariadne: [0, -195], pandora: [0, -150], orpheus: [-10, -125] };
+  const RIDER_AT = { deianira: [-10, -150], atalanta: [0, -105], medea: [12, -110], circe: [0, -120], penthesilea: [0, -125], ariadne: [0, -195], pandora: [0, -150], orpheus: [-10, -125], ares: [0, -110] };
   const SPECS = {};
 
   function BR(key, d) { return dget('BOSS_RULES.' + key, d); }
@@ -1568,7 +1566,14 @@ window.G = window.G || {};
   function starsOf(b) { return Math.max(0, Math.floor(N(b && b.stars, 0))); }
   function volleyAdd(b) { return starsOf(b) >= 1 ? Math.round(N(dget('STARS.star1.volleyAdd', 1), 1)) : 0; }
   function homingAdd(b) { return starsOf(b) >= 1 ? Math.round(N(dget('STARS.star1.homingAdd', 1), 1)) : 0; }
-  function summonAdd(b) { return starsOf(b) >= 1 ? Math.round(N(dget('STARS.star1.summonAdd', 1), 1)) : 0; }
+  /** PLAYTEST2 I12.4: the boss's phases for its place in the run (b.pos, set by core): the easy set first, the full set later. */
+  function phasesOf(b) {
+    const f = D() && D().bossPhases;
+    try { if (typeof f === 'function') { const P = f(b.id, posOf(b)); if (Array.isArray(P) && P.length) return P; } } catch (err) { /* fall through */ }
+    const B = bossDef(b.id);
+    return B && Array.isArray(B.phases) ? B.phases : [];
+  }
+  function posOf(b) { return Math.max(1, Math.floor(N(b && b.pos, 1))); }
   function zoneScale(b) { return starsOf(b) >= 1 ? N(dget('STARS.star1.zoneScale', 1.2), 1.2) : 1; }
   /** Star 3 and up: +10% attack rate per Star above 2, capped at +40% (timers run faster). */
   function starRate(b) {
@@ -1581,12 +1586,12 @@ window.G = window.G || {};
     if (b && b.mem && b.mem.duel) return duelAtk(b, id, phase);
     let a = null;
     const f = D() && D().bossAttack;
-    try { if (typeof f === 'function') a = f(b.id, id, phase); } catch (err) { a = null; }
+    try { if (typeof f === 'function') a = f(b.id, id, phase, posOf(b)); } catch (err) { a = null; }
     if (!a) {
       const B = bossDef(b.id), src = B && B.attacks && B.attacks[id];
       if (!src) return null;
       a = JSON.parse(JSON.stringify(src));
-      const P = B.phases && B.phases[phase];
+      const P = phasesOf(b)[phase];
       if (P && P.mods && P.mods[id]) Object.assign(a, P.mods[id]);
     }
     const xm = b.mem && b.mem.extraMods && b.mem.extraMods[phase];
@@ -1596,14 +1601,14 @@ window.G = window.G || {};
   /** A phase's attack list: the data list, plus at Star 2 the phase-2 signature in phase 1 (the Drakon: its own Star-2 entry). */
   function phaseList(b, phase) {
     const B = bossDef(b.id);
-    const P = B && B.phases && B.phases[phase];
+    const PL = phasesOf(b), P = PL[phase];
     if (b.mem && b.mem.duel) return duelList(B, P);
     const list = P && Array.isArray(P.attacks) ? P.attacks.slice() : [];
     if (phase === 0 && starsOf(b) >= 2 && B) {
       const st2 = B.stars && B.stars.star2;
       let add = null, mods = null;
       if (st2 && st2.phase1Add) { add = st2.phase1Add; mods = st2.phase1Mods || null; }
-      else if (B.phases && B.phases[1] && B.phases[1].signature) add = B.phases[1].signature;
+      else if (PL[1] && PL[1].signature) add = PL[1].signature;
       if (add && list.indexOf(add) < 0) {
         list.push(add);
         if (mods) { const m = b.mem; m.extraMods = m.extraMods || {}; m.extraMods[0] = Object.assign({}, m.extraMods[0] || {}, mods); }
@@ -1614,11 +1619,10 @@ window.G = window.G || {};
   function wantPhase(b) {
     const frac = b.maxHp > 0 ? clamp01(b.hp / b.maxHp) : 1;
     const f = D() && D().bossPhaseAt;
-    try { if (typeof f === 'function') return Math.max(0, Math.floor(N(f(b.id, frac), 0))); } catch (err) { /* fall through */ }
-    const B = bossDef(b.id);
-    if (!B || !B.phases) return 0;
-    for (let i = 0; i < B.phases.length; i++) if (frac > B.phases[i].until) return i;
-    return B.phases.length - 1;
+    try { if (typeof f === 'function') return Math.max(0, Math.floor(N(f(b.id, frac, posOf(b)), 0))); } catch (err) { /* fall through */ }
+    const PL = phasesOf(b);
+    for (let i = 0; i < PL.length; i++) if (frac > PL[i].until) return i;
+    return Math.max(0, PL.length - 1);
   }
   function riderXY(b) {
     const o = RIDER_AT[b.id] || [0, -130], k = bk(b), f = b.facing < 0 ? -1 : 1;
@@ -1638,6 +1642,7 @@ window.G = window.G || {};
   /* ---- world wrappers for boss attacks: one instance id per attack use */
   function bTele(b, world, run, tg) {
     tg.owner = b; tg.boss = true; tg.isBoss = true; tg.attack = run.id; tg.source = tg.source || run.id; tg.instance = run.inst;
+    if (tg.low == null && run.a && run.a.low) tg.low = true;   // PLAYTEST2 item 13: a low attack's warning is blue
     const q = tele(world, tg);
     run.own.push(q);
     return q;
@@ -1662,6 +1667,22 @@ window.G = window.G || {};
   function strike(world, shape, q, dmg, src, opts) {
     if (!runnerIn(world, shape, q)) return undefined;
     return hurt(world, dmg, src, opts || {});
+  }
+  /* PLAYTEST2 I13.4, PLAYTEST3 C3.4: the shared cooldown of jump and dash can always answer: two low impacts at least 1.1 s apart,
+     a low and a side impact at least 0.7 s apart, two side impacts at least 0.6 s apart. impactMark logs each impact; spaced() lengthens a warning that would come too soon. */
+  function impactMark(b, low) { const m = b.mem; if (!m) return; if (low) m.lowAt = m.T; else m.sideAt = m.T; }
+  /** A final boss keeps the pressure up (PLAYTEST3 C3, C5): shorter gaps between moves, tighter chains, a quicker return after a
+   *  break. BOSSES[id].tempo overrides. The warnings and spaced()'s distances between two landings never get shorter. */
+  const FINAL_TEMPO = { gap: 0.1, linkRecover: 0.05, recoverMult: 0.3, restart: 0.2 };
+  function tempo(b, key, normal) {
+    if (!b.final) return normal;
+    return N(dget('BOSSES.' + b.id + '.tempo.' + key, FINAL_TEMPO[key]), FINAL_TEMPO[key]);
+  }
+  function spaced(b, a, sec) {
+    const m = b.mem, low = !!(a && a.low);
+    if (!m || !m.duel) return sec;
+    const lo = N(m.lowAt, -99) + (low ? 1.1 : 0.7), si = N(m.sideAt, -99) + (low ? 0.7 : 0.6);
+    return Math.max(sec, Math.max(lo, si) - m.T);
   }
   function landed(res) { return res !== undefined && res !== null; }
   /** A lobbed visual (no hit of its own): flies from (x0, y0) to (x1, y1) in sec along an arc. */
@@ -1733,7 +1754,8 @@ window.G = window.G || {};
   }
   /** Balance pass (DESIGN §7.1 "Fair fights"): scales the boss's damage by G.DATA.bossDamageMult(leg, bossId) (every
    *  attack reads b.damage through bDm, and the touch damage), and heals the runner on arrival by
-   *  G.DATA.bossArrivalHeal(leg) of the HP the road took. Runs once per boss spawn, so a retry gets the same numbers. */
+   *  G.DATA.bossArrivalHeal(leg) of the HP the road took. Runs once per boss spawn. PLAYTEST2 §4.2: the damage never falls
+   *  below BOSS_ESCALATION.minDmgStep x the last boss beaten in this run (world.lastBoss). */
   function bossFairness(b, world) {
     const d = D();
     if (!d || b._fair) return;
@@ -1743,12 +1765,21 @@ window.G = window.G || {};
     try { if (typeof d.bossDamageMult === 'function') k = N(d.bossDamageMult(leg, b.id), 1); } catch (err) { k = 1; }
     // DUEL §3.8: in a duel DUEL.damageByLeg takes the place of BOSS_FAIR.damageByLeg (per-boss factor kept)
     if (duelExpected(world)) {
+      let v = 0;
+      try { if (typeof d.duelDamageMult === 'function') v = N(d.duelDamageMult(leg, b.id), 0); } catch (err) { v = 0; }
       const t = DU('damageByLeg', null);
-      if (Array.isArray(t) && t.length) k = N(t[Math.min(leg, t.length) - 1], 1) * N(dget('BOSS_FAIR.damageByBoss.' + b.id, 1), 1);
+      if (v > 0) k = v;
+      else if (Array.isArray(t) && t.length) k = N(t[Math.min(leg, t.length) - 1], 1) * N(dget('BOSS_FAIR.damageByBoss.' + b.id, 1), 1);
     }
-    if (k > 0 && k !== 1) {
-      b.damage = N(b.damage, diffDmg(world)) * k;
-      if (typeof b.contactDamage === 'number') b.contactDamage *= k;
+    const base = N(b.damage, diffDmg(world));
+    const lb = world && world.lastBoss;
+    let dmg = base * (k > 0 ? k : 1);
+    // the per-boss factor evens out how many hits a boss lands, so the floor compares the two bosses without it (lb.dmg has none)
+    b.fairK = N(dget('BOSS_FAIR.damageByBoss.' + b.id, 1), 1) || 1;
+    if (lb && N(lb.dmg, 0) > 0) dmg = Math.max(dmg, lb.dmg * N(dget('BOSS_ESCALATION.minDmgStep', 1.1), 1.1) * b.fairK);
+    if (base > 0 && dmg !== base) {
+      b.damage = dmg;
+      if (typeof b.contactDamage === 'number') b.contactDamage *= dmg / base;
     }
     let f = 0;
     try { if (typeof d.bossArrivalHeal === 'function') f = N(d.bossArrivalHeal(leg), 0); } catch (err) { f = 0; }
@@ -1847,12 +1878,13 @@ window.G = window.G || {};
     abortAll(b, world);
     b.phase = N(b.phase, 0) + 1;
     m.timers = {}; m.dueAt = {}; m.list = []; m.ready = false;
-    const B = bossDef(b.id), P = B && B.phases ? B.phases[b.phase] : null;
+    const P = phasesOf(b)[b.phase] || null;
     const imp = BOSSES[b.id];
     if (imp && imp.onPhase) imp.onPhase(b, world, b.phase);
     const tid = P && P.onEnter;
     const ts = tid ? specOf(b, tid) : null;
-    if (ts) { m.ret = false; startRun(b, world, tid, bAtk(b, tid, b.phase) || { id: tid }, ts); }
+    if (m.duel && P && P.entry) { m.ret = false; startRun(b, world, P.entry.id, Object.assign({ duel: true }, P.entry), ENTRY_SPEC); }
+    else if (ts) { m.ret = false; startRun(b, world, tid, bAtk(b, tid, b.phase) || { id: tid }, ts); }
     else setupPhase(b, world);
   }
   function display(b, dt) {
@@ -1966,7 +1998,7 @@ window.G = window.G || {};
       // DUEL §3.4: broken (core counts b.broken down): no timers, no moves, the boss kneels where it is
     } else {
       if (!m.ready && !m.trans) setupPhase(b, world);
-      const B = bossDef(b.id), nPh = B && B.phases ? B.phases.length : 1;
+      const nPh = Math.max(1, phasesOf(b).length);
       if (!m.trans && wantPhase(b) > b.phase && b.phase < nPh - 1) advancePhase(b, world);
       if (!m.trans) {
         if (!m.duel) { tickTimers(b, world, dt); reactives(b, world); }
@@ -1984,7 +2016,7 @@ window.G = window.G || {};
         if (fin && !run.done) {
           finishRun(b, world, run);
           if (run.spec.transition) setupPhase(b, world);
-          if (m.duel && !run.spec.transition) m.duelGap = Math.max(m.duelGap, N(DU('moveGap', 0.35), 0.35));
+          if (m.duel && !run.spec.transition) m.duelGap = Math.max(m.duelGap, tempo(b, 'gap', N(DU('moveGap', 0.35), 0.35)));
         }
       }
       const moving = (m.trans && m.trans.spec.moves !== false) || (m.mountA && m.mountA.spec.moves);
@@ -2053,12 +2085,12 @@ window.G = window.G || {};
   function duelAtk(b, id, phase) {
     let a = null;
     const f = D() && D().bossDuelAttack;
-    try { if (typeof f === 'function') a = f(b.id, id, phase); } catch (err) { a = null; }
+    try { if (typeof f === 'function') a = f(b.id, id, phase, posOf(b)); } catch (err) { a = null; }
     if (!a) {
       const B = bossDef(b.id), src = B && B.attacks && B.attacks[id];
       if (!src) return null;
       a = JSON.parse(JSON.stringify(src));
-      const P = B.phases && B.phases[phase];
+      const P = phasesOf(b)[phase];
       if (P && P.mods && P.mods[id]) Object.assign(a, P.mods[id]);
       if (P && P.duelMods && P.duelMods[id]) Object.assign(a, JSON.parse(JSON.stringify(P.duelMods[id])));
     }
@@ -2176,7 +2208,8 @@ window.G = window.G || {};
           if (!ranged || !(far || !meleeDue)) continue;
         }
         if (tryStart(b, world, id)) {
-          m.timers[id] = Math.max(0.5, N(a.cooldown, 5) * N(b.cdMult, 1));
+          const P = phasesOf(b)[b.phase];
+          m.timers[id] = Math.max(0.5, N(a.cooldown, 5) * N(b.cdMult, 1) * N(P && P.cdMult, 1));
           dueAt[id] = null;
           return;
         }
@@ -2209,7 +2242,8 @@ window.G = window.G || {};
   function mkDm(run, a) {
     return {
       id: run.id, state: 'windup', t: 0, T: 0.6, hit: 0,
-      clashable: !!(a && a.clash), interruptible: !!(a && a.interruptible), armor: !!(a && a.armor), dodge: (a && a.dodge) || 'any',
+      clashable: !!(a && a.clash), interruptible: !!(a && a.interruptible), armor: !!(a && a.armor), dodge: (a && a.dodge) || 'any', low: !!(a && a.low),
+      ring: a && a.low && a.ring && !(N(a.ring.gaps, 2) > 0) ? { speed: N(a.ring.speed, 300), maxR: N(a.ring.maxR, 320) } : null,   // the closed ring that leaves a low circle
       chain: run.chain || null,
     };
   }
@@ -2247,6 +2281,7 @@ window.G = window.G || {};
     const m = b.mem, r = runnerOf(world);
     if (!b.entering && !bAir(b) && !m.trans) b.x = Math.max(b.x, r.x + duelMinGap());
     b.feint01 = 0;
+    if (b.lowNow && !(m.active.length && m.T <= N(b.lowNow.until, 0))) b.lowNow = null;
     if (m.brk) { b.duelMove = null; b.duelPose = 'broken'; return; }
     if (m.stun) {
       const s = m.stun;
@@ -2295,7 +2330,7 @@ window.G = window.G || {};
   function duelBreakEnd(b, world) {
     const m = b.mem;
     m.brk = false; m.brkDesc = null;
-    const B = bossDef(b.id), P = B && B.phases ? B.phases[b.phase] : null;
+    const P = phasesOf(b)[b.phase] || null;
     // still in an airborne phase: take off again (the existing take-off transition; its end restarts the timers)
     if (isDrakon(b) && P && P.airborne && N(m.air, 0) < 0.5) {
       const ts = specOf(b, 'take_off');
@@ -2303,7 +2338,7 @@ window.G = window.G || {};
     }
     m.list = phaseList(b, b.phase);
     m.timers = {}; m.dueAt = {};
-    const fa = N(DU('break.restartDelay', N(DU('firstAttackDelay', 1.2), 1.2)), 1.2), stg = N(BR('attackStagger', 1), 1);
+    const fa = tempo(b, 'restart', N(DU('break.restartDelay', N(DU('firstAttackDelay', 1.2), 1.2)), 1.2)), stg = N(BR('attackStagger', 1), 1);
     for (let i = 0; i < m.list.length; i++) {
       const id = m.list[i], a = bAtk(b, id, b.phase);
       if (!a || a.alwaysOn || a.reactive || a.transition || !(N(a.cooldown, 0) > 0)) continue;
@@ -2373,11 +2408,11 @@ window.G = window.G || {};
   /** One damaging hit of a duel move through world.hitArea (core decides i-frames, perfect dodges and knock). */
   function duelHit(b, world, run, q, dmg, knock, extra) {
     const opts = Object.assign({
-      instance: run.inst + ':' + run.i + (extra && extra.tickN != null ? ':t' + extra.tickN : ''), source: run.id, attack: run.id, duel: true, boss: b.id,
+      instance: run.inst + ':' + run.i + (extra && extra.tickN != null ? ':t' + extra.tickN : ''), source: run.id, attack: run.id, duel: true, boss: b.id, low: !!run.a.low,
       knock: knock > 0 ? { x: -knock, y: 0 } : undefined,
     }, extra || EMPTY);
     delete opts.tickN;
-    const p = Object.assign({}, q, { owner: b, attack: run.id, source: run.id, instance: opts.instance });
+    const p = Object.assign({}, q, { owner: b, attack: run.id, source: run.id, instance: opts.instance, low: !!run.a.low });
     delete p.shape;
     const r = runnerOf(world), inv0 = N(r.invuln, 0);
     let res = false;
@@ -2391,6 +2426,7 @@ window.G = window.G || {};
     const knock = last && a.lastKnock != null ? N(a.lastKnock, 0) : N(a.knock, 0);
     const dmg = N(a.damage, 10) * bDm(b, world);
     run.dm.hit = run.i;
+    impactMark(b, a.low);
     if (q.shape === 'line') {
       // quick_shot: one arrow along the locked line (a hostile shot at its own speed and radius)
       const sp = N(a.speed, 900);
@@ -2402,16 +2438,24 @@ window.G = window.G || {};
     else {
       const extra = {};
       if (a.vuln) extra.status = { vuln: { bonus: Math.max(0, N(a.vuln.mult, 1.15) - 1), sec: N(a.vuln.sec, 2), kind: run.id } };
-      duelHit(b, world, run, q, dmg, knock, extra);
+      run.lowDone = duelHit(b, world, run, q, dmg, knock, extra);
+      // PLAYTEST2 I13.4: a low wave stays live for its whole `active` time (MELEE_SPEC goes on hitting until it lands)
+      if (a.low) { run.lowArgs = [dmg, knock, extra]; b.lowNow = Object.assign({ until: b.mem.T + N(run.act, 0.12) }, q); }
     }
     fx(world, run.id, q.x, q.y, { life: 0.35, r: N(q.r, N(q.width, 60)), angle: q.angle, hostile: true });
     if (N(a.knock, 0) >= 150 || a.armor) shake(world, 0.2);
     if (a.ring) {
-      const R = a.ring, n = Math.max(1, Math.round(N(R.gaps, 2))), gw = N(R.gapDeg, 40) * DEG, r = runnerOf(world);
-      const g0 = angTo(q.x, q.y, r.x, r.y) + (rng(world) < 0.5 ? -1 : 1) * rnd(world, gw * 0.6, Math.PI / n);
+      const R = a.ring, n = Math.max(0, Math.round(N(R.gaps, 2))), gw = N(R.gapDeg, 40) * DEG, r = runnerOf(world);
+      // gaps 0 = a closed ring: jump it
+      const g0 = n > 0 ? angTo(q.x, q.y, r.x, r.y) + (rng(world) < 0.5 ? -1 : 1) * rnd(world, gw * 0.6, Math.PI / n) : 0;
       const gaps = [];
       for (let i = 0; i < n; i++) { const c = g0 + i * TAU / n; gaps.push([c - gw / 2, c + gw / 2]); }
-      bRing(b, world, run, { x: q.x, y: q.y, r: N(q.r, 100), speed: N(R.speed, 300), maxR: N(R.maxR, 320), gaps, damage: N(R.damage, 10) * bDm(b, world), kind: run.id + '_ring' });
+      const rg = { x: q.x, y: q.y, r: a.low ? N(q.r, 100) : 8, speed: N(R.speed, 300), maxR: N(R.maxR, 320), gaps, damage: N(R.damage, 10) * bDm(b, world), kind: run.id + '_ring', low: R.low !== false };
+      // after a hit that is dodged to the side the ring leaves later and from the middle, so the jump is ready again (0.7 s rule)
+      if (a.low) bRing(b, world, run, rg); else {
+        run.ringLate = { at: run.t + 0.7, rg };
+        bTele(b, world, run, { shape: 'circle', x: q.x, y: q.y, r: 70, delay: 0.7, low: true, ringWarn: true });   // blue: the ground is about to shake
+      }
     }
     if (a.wisps) {
       const Wp = a.wisps;
@@ -2437,11 +2481,11 @@ window.G = window.G || {};
       const a = run.a, r = runnerOf(world);
       run.hits = Math.max(1, Math.round(N(a.hits, 1)));
       run.i = 0;
-      run.sec1 = Math.max(minTele(), N(a.tele && a.tele.sec, 0.8));
+      run.sec1 = spaced(b, a, Math.max(minTele(), N(a.tele && a.tele.sec, 0.8)));
       run.follow = Math.max(N(DU('followTeleMin', 0.6), 0.6), minTele(), N(a.followTele, 0.6));
       run.act = Math.max(0.05, N(a.active, 0.15));
-      run.rec = Math.max(0, N(a.recover, 0.8));
-      if (run.last === false) run.rec = Math.min(run.rec, 0.35);
+      run.rec = Math.max(0, N(a.recover, 0.8)) * (a.ring ? 1 : tempo(b, 'recoverMult', 1));   // a ring needs its time to pass
+      if (run.last === false) run.rec = Math.min(run.rec, tempo(b, 'linkRecover', 0.35));
       run.lungeMax = Math.max(0, (b.x - r.x) - duelMinGap() - 10);
       run.dm = mkDm(run, a);
       run.q = duelAim(b, world, run);
@@ -2479,6 +2523,7 @@ window.G = window.G || {};
         const lunge = Math.min(N(a.lunge, 0), run.lungeMax);
         if (lunge > 0) b.x = Math.max(r.x + duelMinGap(), run.lx0 - lunge * smooth(pt / run.act));
         const tick = N(a.tick, 0);
+        if (a.low && run.lowArgs && !run.lowDone && pt <= run.act + 1e-6) run.lowDone = duelHit(b, world, run, run.q, run.lowArgs[0], run.lowArgs[1], run.lowArgs[2]);
         if (tick > 0) {
           if (run.q.shape === 'cone' && N(a.tele && a.tele.sweep, 0) > 0) {
             const want = angTo(run.q.x, run.q.y, r.x, r.y), sw = N(a.tele.sweep, 30) * DEG * dt;
@@ -2539,7 +2584,7 @@ window.G = window.G || {};
       if (sub.spec.finish) sub.spec.finish(b, sub, world);
       return !chainNext(b, run, world);
     },
-    abort(b, run, world) { const s = run.sub; if (s && !s.done && s.spec.abort) s.spec.abort(b, s, world); },
+    abort(b, run, world) { b.linkN = null; const s = run.sub; if (s && !s.done && s.spec.abort) s.spec.abort(b, s, world); },
   };
   function chainNext(b, run, world) {
     while (++run.k < run.links.length) {
@@ -2551,13 +2596,13 @@ window.G = window.G || {};
         id: L.id, a, spec, t: 0, tel: 0.01, at: 0, done: false, own: run.own, shots: run.shots, b, fresh: true,
         inst: run.inst + ':' + run.k, mount: true, state: 'start', chain: run.id, last: run.k === run.links.length - 1,
       };
-      run.sub = sub;
+      run.sub = sub; b.linkN = run.k;
       if (!spec.silent) sfx(world, atkSound(L.id, a));
       spec.start(b, sub, world);
       if (sub.dm) sub.dm.chain = run.id;
       return true;
     }
-    run.sub = null;
+    run.sub = null; b.linkN = null;
     return false;
   }
   /** Medea's Dive (DUEL §3.8): telegraph at the runner, the descent (active) lands the hit, then grounded `recover` s
@@ -2614,6 +2659,11 @@ window.G = window.G || {};
         m.driftY = b.y;
         return false;
       }
+      if (run.ringLate && run.t >= run.ringLate.at) {
+        // PLAYTEST2 I13.4: the landing's low ring, no gaps
+        bRing(b, world, run, run.ringLate.rg); impactMark(b, true);
+        run.ringLate = null;
+      }
       if (run.ph === 'grounded') {
         dm.t = pt;
         m.air = 0; m.bodyY = groundBodyY(b);
@@ -2638,6 +2688,25 @@ window.G = window.G || {};
     },
     abort(b) { b.invuln = false; },
     finish(b) { b.invuln = false; },
+  };
+
+  /** PLAYTEST3 C3.4: a phase that opens with a show (`entry: {id, sec, sound}` in its data row): the boss holds and does no damage;
+   *  its rows for the art are b.attack = entry.id and b.entryT 0..1. */
+  const ENTRY_SPEC = {
+    transition: true, moves: true, exclusive: true, isDuel: true, noBeep: true,
+    start(b, run, world) {
+      run.sec = Math.max(0.1, N(run.a.sec, 0.9));
+      b.entryT = 0;
+      shake(world, 0.25);
+      fx(world, run.id, b.x, b.y, { life: run.sec, r: 160, h: 200, hostile: true });
+    },
+    update(b, run) {
+      const u = clamp01(run.t / run.sec);
+      b.entryT = u; run.tel = 0; run.at = u;
+      return u >= 1;
+    },
+    abort(b) { b.entryT = 0; },
+    finish(b) { b.entryT = 0; },
   };
 
   /* ================================================================== generic boss attack shapes */
@@ -2816,45 +2885,42 @@ window.G = window.G || {};
       },
     };
   }
-  /** Summons from behind after a 0.8 s edge chevron (Dead Pack, Gate Howl). */
-  function summonSpec(opt) {
-    return {
-      noBeep: true,
-      start(b, run, world) {
-        const a = run.a;
-        run.n = Math.max(1, Math.round(N(a.count, 3))) + summonAdd(b);
-        run.pre = opt.preSec || 0;
-        run.T = run.pre + Math.max(0.8, N(dget('SPAWN.rules.edgeChevronSec', 0.8), 0.8));
-        run.spawned = false;
-        run.total = run.T + 0.5;
-        const L = lanes(world);
-        run.ys = [];
-        for (let i = 0; i < run.n; i++) run.ys.push(clampRoadY(world, L[i % 3] + (Math.floor(i / 3) % 2 ? 18 : -18) * (i >= 3 ? 1 : 0), 14));
-        run.edgeShown = false;
-      },
-      update(b, run, dt, world) {
-        if (!run.edgeShown && run.t >= run.pre) {
-          run.edgeShown = true;
-          const L = lanes(world);
-          // PLAYTEST1 §1.3/§1.4: the pack comes from AHEAD: a spawn point marker per lane up the road (x = VW + 100)
-          const w = VW(world);
-          const mx = w + N(dget('SPAWN.approach.summonMarkerDx', 100), 100);
-          for (let i = 0; i < 3; i++) bInfo(b, world, run, { shape: 'spawn', x: mx, y: L[i], r: 26, dir: -1, delay: run.T - run.pre, side: 'ahead' });
-        }
-        if (opt.during) opt.during(b, run, dt, world);
-        run.tel = 0;
-        run.at = clamp01(run.t / run.total);
-        if (!run.spawned && run.t >= run.T) {
-          run.spawned = true;
-          for (let i = 0; i < run.n; i++) {
-            if (typeof world.spawnEnemy === 'function') {
-              try { world.spawnEnemy(opt.enemy || run.a.summon, VW(world) + N(dget('SPAWN.approach.summonSpawnDx', 220), 220) + i * N(dget('SPAWN.approach.summonGap', 34), 34), run.ys[i], { side: 'ahead', summonedBy: b.id, noBudget: true }); } catch (err) { /* ignore */ }
-            }
-          }
-        }
-        return run.t >= run.total;
-      },
-    };
+  /** Dead Pack (PLAYTEST2 §9.2): three lines of spectral hoofs come down two lanes, one after the other; the third lane is safe.
+   *  Low: a jump clears a line. No enemy is spawned. */
+  const DEAD_PACK_SPEC = {
+    start(b, run, world) {
+      const a = run.a, w = VW(world), L = lanes(world);
+      run.T = tsec(a, 1);
+      const safe = Math.floor(rnd(world, 0, 3)) % 3;
+      run.lanes = [0, 1, 2].filter(i => i !== safe);
+      run.n = Math.max(1, Math.round(N(a.lines, 3)));
+      run.gap = N(a.gap, 0.45); run.sent = 0; run.x0 = w + 30;
+      const travel = (run.x0 + 60) / Math.max(1, N(a.speed, 650));
+      for (let i = 0; i < run.lanes.length; i++) bTele(b, world, run, { shape: 'lane', lane: run.lanes[i], x: w + 10, y: L[run.lanes[i]], len: w + 30, dir: -1, delay: run.T + (i < run.n ? i * run.gap : 0) });
+      if (a.safeChevron !== false) bInfo(b, world, run, { shape: 'lane', lane: safe, safe: true, low: false, x: w + 10, y: L[safe], len: w + 30, dir: -1, delay: run.T, life: travel + run.gap * (run.n - 1) + 0.2 });
+    },
+    update(b, run, dt, world) {
+      const a = run.a, L = lanes(world);
+      run.tel = run.t < run.T ? clamp01(run.t / run.T) || 0.01 : 0;
+      while (run.sent < run.n && run.t >= run.T + run.sent * run.gap) {
+        const y = L[run.lanes[run.sent % run.lanes.length]];
+        bShot(b, world, run, { kind: 'spectral_riders', x: run.x0, y, vx: -N(a.speed, 650), vy: 0, radius: N(a.tele && a.tele.width, 50) / 2 * zoneScale(b), damage: N(a.damage, 16) * bDm(b, world), life: 6, persist: true, low: true, instance: run.inst + ':' + run.sent });
+        run.sent++;
+      }
+      run.at = clamp01((run.t - run.T) / 0.5);
+      return run.sent >= run.n && run.t >= run.T + (run.n - 1) * run.gap + 0.5;
+    },
+  };
+  /** An expanding ring from the rider with n gaps, one of them near the runner (Note Ring, Gate Howl). */
+  function gapRing(b, world, run, a, kind) {
+    const r = runnerOf(world), cx = riderXY(b).x, cy = b.y;
+    const n = Math.max(1, Math.round(N(a.gaps, 3))), gw = N(a.gapDeg, 40) * DEG / (a.star1 === 'zone' ? zoneScale(b) : 1);   // Star 1: the howl's gaps are narrower
+    // one gap always lies within 30° of the runner's bearing: sometimes on it, sometimes a short step away
+    const near = N(a.gapNearRunnerDeg, 30) * DEG, mag = rnd(world, Math.min(near, gw / 4), near);
+    const g0 = angTo(cx, cy, r.x, r.y) + (rng(world) < 0.5 ? -mag : mag);
+    const gaps = [];
+    for (let i = 0; i < n; i++) { const c = g0 + i * TAU / n; gaps.push([c - gw / 2, c + gw / 2]); }
+    return bRing(b, world, run, { x: cx, y: cy, r: 8, speed: N(a.speed, 260), maxR: N(a.maxR, 600), gaps, damage: N(a.damage, 12) * bDm(b, world), kind, low: true, instance: run.inst + ':' + N(run.howl, 0) });
   }
 
   /* ================================================================== Deianira and Nessus (§7.3) */
@@ -2901,7 +2967,7 @@ window.G = window.G || {};
     robe_toss: lobZoneSpec({ zoneKind: 'robe_toss_cloud', look: 'cloud', spin: 3 }),
     black_blood: lobZoneSpec({ zoneKind: 'black_blood_puddle', look: 'puddle' }),
     nessus_trample: chargeSpec(),
-    dead_pack: summonSpec({ enemy: 'vrykolakas' }),
+    dead_pack: DEAD_PACK_SPEC,
   };
   makeBoss('deianira');
 
@@ -3170,7 +3236,7 @@ window.G = window.G || {};
       can(b, a, world) { const tb = tailBase(b), r = runnerOf(world); return dist(tb.x, tb.y, r.x, r.y) <= N(a.proximity, 300); },
       start(b, run, world) {
         const a = run.a, k = bk(b), tb = tailBase(b), r = runnerOf(world);
-        run.T = tsec(a, 0.9);
+        run.T = spaced(b, a, tsec(a, 0.9));
         let ang = angTo(tb.x, tb.y, r.x, r.y);
         ang = Math.PI + clamp(angNorm(ang - Math.PI), -0.6, 0.6);
         run.q = { x: tb.x, y: tb.y, r: N(a.tele && a.tele.r, 230) * k, r0: N(a.tele && a.tele.r0, 40) * k, angle: ang, spread: N(a.tele && a.tele.spread, 150) * DEG };
@@ -3183,8 +3249,9 @@ window.G = window.G || {};
         run.tel = 0;
         const s = run.t - run.T;
         run.at = clamp01(s / 1.0);
+        if (!run.mark) { run.mark = true; impactMark(b, a.low); if (a.low) b.lowNow = Object.assign({ shape: 'arc', until: b.mem.T + run.L }, run.q); }
         if (s <= run.L + 1e-6 && !run.hit) {
-          const res = strike(world, 'arc', run.q, N(a.damage, 24) * bDm(b, world), run.id, { instance: run.inst, knock: { x: -N(a.knock, 220), y: 0 } });
+          const res = strike(world, 'arc', run.q, N(a.damage, 24) * bDm(b, world), run.id, { instance: run.inst, knock: { x: -N(a.knock, 220), y: 0 }, low: !!a.low });
           if (landed(res)) run.hit = true;
         }
         if (s <= run.L && s + dt > run.L * 0.5 && !run.thud) { run.thud = true; shake(world, 0.2); }
@@ -3195,32 +3262,30 @@ window.G = window.G || {};
       start(b, run, world) {
         const a = run.a, r = runnerOf(world), w = VW(world), L = lanes(world);
         run.T = tsec(a, 0.8);
-        const n = Math.max(1, Math.round(N(a.count, 3))) + summonAdd(b);
+        const n = Math.max(1, Math.round(N(a.count, 4)));
         const hand = riderXY(b);
-        const dmg = N(a.damage, 10) * bDm(b, world);
-        const m = b.mem;
-        m.teeth = (m.teeth || []).filter(e => e && !e.dead);
+        const dmg = N(a.damage, 14) * bDm(b, world), sr = N(a.tele && a.tele.r, 34) * zoneScale(b);
+        run.dmg = dmg; run.spikes = []; run.spikeSec = Math.max(0.05, N(a.spikeSec, 0.35));   // PLAYTEST2 §9.2: spikes, no spartoi
         for (let i = 0; i < n; i++) {
           const lane = i < 3 ? i : Math.floor(rnd(world, 0, 3)) % 3;
-          const x = clamp(r.x + rnd(world, N(a.aheadMin, 120), N(a.aheadMax, 200)) + (i >= 3 ? 40 : 0), 40, w - 30);
+          const x = clamp(r.x + rnd(world, N(a.aheadMin, -20), N(a.aheadMax, 160)) + (i >= 3 ? 40 : 0), 40, w - 30);
           const y = L[lane] + rnd(world, -12, 12);
           lob(b, world, run, 'sown_teeth', hand.x, hand.y, x, y, run.T, 90, { spin: 10 });
           bTele(b, world, run, {
-            shape: 'circle', x, y, r: N(a.tele && a.tele.r, 22), delay: run.T,
-            onFire: (tg, wd) => {
-              strike(wd, 'circle', { x, y, r: N(a.tele && a.tele.r, 22) }, dmg, run.id, { instance: run.inst });
-              fx(wd, 'dust', x, y, { life: 0.4, r: 24 });
-              m.teeth = (m.teeth || []).filter(e => e && !e.dead);
-              if (m.teeth.length < N(a.maxAlive, 6) && typeof wd.spawnEnemy === 'function') {
-                let e = null;
-                try { e = wd.spawnEnemy(a.summon || 'spartos', x, y, { summonedBy: b.id, noBudget: true, rise: true }); } catch (err) { e = null; }
-                if (e) m.teeth.push(e);
-              }
-            },
+            shape: 'circle', x, y, r: sr, delay: run.T,
+            onFire: (tg, wd) => { run.spikes.push({ x, y, r: sr, until: run.t + run.spikeSec + 0.02 }); fx(wd, 'dust', x, y, { life: 0.4, r: sr }); fx(wd, 'sown_teeth', x, y, { life: run.spikeSec, r: sr, hostile: true }); },
           });
         }
       },
-      update(b, run) { run.tel = clamp01(run.t / run.T) || 0.01; if (run.t >= run.T) { run.tel = 0; run.at = clamp01((run.t - run.T) / 0.3); } return run.t >= run.T + 0.3; },
+      update(b, run, dt, world) {
+        run.tel = clamp01(run.t / run.T) || 0.01;
+        if (run.t >= run.T) { run.tel = 0; run.at = clamp01((run.t - run.T) / 0.3); }
+        for (let i = 0; i < run.spikes.length && !run.hit; i++) {
+          const s = run.spikes[i];
+          if (run.t <= s.until && landed(strike(world, 'circle', s, run.dmg, run.id, { instance: run.inst, low: true }))) run.hit = true;
+        }
+        return run.t >= run.T + run.spikeSec + 0.05;
+      },
     },
     take_off: {
       transition: true, moves: true, noBeep: true,
@@ -3414,7 +3479,7 @@ window.G = window.G || {};
   makeBoss('medea', {
     init(b) {
       const m = b.mem;
-      m.air = 1; m.bodyY = -160; m.fsAlt = false; m.teeth = [];
+      m.air = 1; m.bodyY = -160; m.fsAlt = false;
       b.airborne = 1; b.wounded = false; b.sweepDir = 1; b.bodyY = m.bodyY;
     },
     enter(b, world, u) {
@@ -3973,14 +4038,7 @@ window.G = window.G || {};
           run.tel = clamp01(run.t / run.G) || 0.01;
           if (run.t < run.G) return false;
           run.fired = true; run.tel = 0;
-          const r = runnerOf(world), cx = riderXY(b).x, cy = b.y;
-          const n = Math.max(1, Math.round(N(a.gaps, 3))), gw = N(a.gapDeg, 40) * DEG;
-          // one gap always lies within 30° of the runner's bearing: sometimes on it, sometimes a short step away
-          const near = N(a.gapNearRunnerDeg, 30) * DEG, mag = rnd(world, Math.min(near, gw / 4), near);
-          const g0 = angTo(cx, cy, r.x, r.y) + (rng(world) < 0.5 ? -mag : mag);
-          const gaps = [];
-          for (let i = 0; i < n; i++) { const c = g0 + i * TAU / n; gaps.push([c - gw / 2, c + gw / 2]); }
-          bRing(b, world, run, { x: cx, y: cy, r: 8, speed: N(a.speed, 260), maxR: N(a.maxR, 600), gaps, damage: N(a.damage, 12) * bDm(b, world), kind: 'note_ring' });
+          gapRing(b, world, run, a, 'note_ring');
         }
         run.at = clamp01((run.t - run.G) / 0.4);
         return run.t >= run.G + 0.4;
@@ -4091,7 +4149,7 @@ window.G = window.G || {};
           const st = { off: off0, dir: rng(world) < 0.5 ? -1 : 1 };
           bZone(b, world, run, {
             shape: 'cone', x: run.q.x, y: run.q.y, angle: run.q.angle, spread: spr, len, r: len, life: N(Z.life, 4), tick: N(Z.tick, 0.5),
-            tickDamage: N(Z.tickDamage, 8) * bDm(b, world), slow: N(Z.slow, 0.3), kind: 'dirge_cone', look: 'dirge',
+            tickDamage: N(Z.tickDamage, 8) * bDm(b, world), slow: N(Z.slow, 0.3), kind: 'dirge_cone', look: 'dirge', low: false,   // a wall of song, not a ground puddle: no jump clears it
             update(z, dt2, wd) {
               // sweeps up and down the road band at 30°/s, following Orpheus
               if (!b.defeated && !b.dead) { z.x = frontX(b); z.y = b.y; }
@@ -4109,20 +4167,32 @@ window.G = window.G || {};
         return run.t >= run.T + 0.5;
       },
     },
-    gate_howl: summonSpec({
-      enemy: 'hellhound', preSec: 0.4,
-      during(b, run, dt, world) {
-        const n = Math.max(1, Math.round(N(run.a.howls, 3)));
-        run.howl = N(run.howl, 0);
-        while (run.howl < n && run.t >= run.howl * 0.4) {
+    // Gate Howl (PLAYTEST2 §9.2): three expanding howl rings with gaps; no hounds
+    gate_howl: {
+      start(b, run, world) {
+        const a = run.a, o = riderXY(b);
+        run.G = Math.max(minTele(), N(a.glowSec, 0.6)); run.n = Math.max(1, Math.round(N(a.howls, 3))); run.howl = 0;
+        bInfo(b, world, run, { shape: 'glow', x: o.x, y: o.y, r: 24, delay: run.G, follow: b, fx: o.x - b.x, fy: o.y - b.y });
+      },
+      update(b, run, dt, world) {
+        const a = run.a, gap = Math.max(0.3, N(a.howlGap, 0.7));
+        run.tel = run.t < run.G ? clamp01(run.t / run.G) || 0.01 : 0;
+        while (run.howl < run.n && run.t >= run.G + run.howl * gap) {
           const o = riderXY(b);
           fx(world, 'gate_howl', o.x - 30 * bk(b), o.y + 30 * bk(b), { life: 0.6, r: 90 });
+          gapRing(b, world, run, a, 'note_ring');
           run.howl++;
         }
+        run.at = clamp01((run.t - run.G) / (gap * run.n));
+        return run.howl >= run.n && run.t >= run.G + (run.n - 1) * gap + 0.4;
       },
-    }),
+    },
   };
   makeBoss('orpheus');
+
+  /* ================================================================== Ares, Lord of War: the final boss of the first world (PLAYTEST3 C3) */
+  // his moves are all duel shapes (MELEE_SPEC, CHAIN_SPEC) and his phase entries come from the data (ENTRY_SPEC)
+  makeBoss('ares');
 
 
   /* ================================================================== exports */

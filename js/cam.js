@@ -3,7 +3,7 @@
  *
  * The sim keeps its world space (x = travel direction, y = lane depth 300..510, fixed 960 x 540 view).
  * G.CAM projects world points to CSS px on a full-bleed canvas of W x H, seen from behind the chariot.
- * Core is the only per-frame caller (layout on resize, update every frame, snap on run start / retry).
+ * Core is the only per-frame caller (layout on resize, update every frame, snap on run start).
  * Art, the UI and tests may call the pure query functions (project, worldPoint, groundEllipse, tgShape, frame).
  */
 window.G = window.G || {};
@@ -100,7 +100,7 @@ window.G = window.G || {};
     S.camY += (t[1] - S.camY) * (1 - Math.exp(-num(cv('latRate'), 3) * dt));
     S.ready = true;
   }
-  /** Jump straight to the targets (run start, retryLeg, the idle screen). */
+  /** Jump straight to the targets (run start, the idle screen). */
   function snap(R) {
     ensure();
     const r = runnerOf(R);
@@ -138,7 +138,7 @@ window.G = window.G || {};
     out.vis = vis;
     return out;
   }
-  /** Screen point -> world {x, y} on the ground plane (alt 0). Debug and tests only. Above the horizon: x = far. */
+  /** Screen point -> world {x, y} on the ground plane (alt 0). Core uses it for tap to move; debug and tests too. Above the horizon: x = far. */
   function unproject(sx, sy, out) {
     ensure();
     out = out || {};

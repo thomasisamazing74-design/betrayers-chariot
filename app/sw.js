@@ -17,7 +17,7 @@
  *  - anything else (other hosts) is left to the network.
  */
 'use strict';
-const VERSION = 'chariot-2026-12-21-97b267be';
+const VERSION = 'chariot-2026-12-22-4e8cc725';
 const GAME_CACHE = VERSION + '-game';
 const FONT_CACHE = 'chariot-fonts-v2';
 // must match index.html's <link rel="stylesheet"> exactly (test/qa_app_native.js checks it)

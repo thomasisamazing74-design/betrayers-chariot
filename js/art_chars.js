@@ -31,7 +31,8 @@ window.G = window.G || {};
   };
   const MOUNT_OF = {
     deianira: 'nessus', atalanta: 'calydonian_boar', medea: 'colchian_drakon', circe: 'aiaian_lion',
-    penthesilea: 'amazon_warhorse', ariadne: 'minotaur', pandora: 'pithos_of_ills', orpheus: 'cerberus'
+    penthesilea: 'amazon_warhorse', ariadne: 'minotaur', pandora: 'pithos_of_ills', orpheus: 'cerberus',
+    ares: 'war_hounds'   // PLAYTEST3 C3: the final boss, on foot between his two hounds
   };
   const MOVE_OF = {
     deianira: 'poisoned_robe', atalanta: 'golden_apple_trip', medea: 'cauldron_trick', circe: 'swine_flick',
@@ -1647,7 +1648,7 @@ window.G = window.G || {};
 
   // DUEL §1.2: the on-foot set. `ride` is an alias of `run` whenever the runner is on foot; `strike` has 2 frames per
   // combo step (s.step 1..4); `pose` frame 0 = leap (and guard with s.guard), frame 1 = victory.
-  const ANIM_FRAMES = { run: 8, ride: 8, attack: 4, strike: 2, cast: 2, dash: 2, knock: 2, pose: 2,
+  const ANIM_FRAMES = { run: 8, ride: 8, attack: 4, strike: 2, cast: 2, dash: 2, knock: 2, pose: 2, jump: 4,
     ability: 4, hurt: 2, freed: 5, betray: 4, killed: 3, shade: 8, ult: 4 };
   const POSE_ALIAS = { leap: ['pose', 0, false], victory: ['pose', 1, false], guard: ['pose', 0, true] };
   // DUEL §1.2 cadence: frame = floor(t · strideHz · 8) % 8, strideHz = 2.4 · speed/200 clamped 1.8–3.2
@@ -1820,6 +1821,7 @@ window.G = window.G || {};
       case 'run': return runFrame(t, 200);
       case 'attack': case 'ability': case 'betray': case 'ult': return Math.min(3, Math.floor(at * 4));
       case 'strike': return at < 0.4 ? 0 : 1;
+      case 'jump': return at < 0.10 ? 0 : at < 0.32 ? 1 : at < 0.68 ? 2 : 3;   // PLAYTEST2 I13.5
       case 'hurt': case 'cast': case 'dash': case 'knock': case 'pose': return at < 0.5 ? 0 : 1;
       case 'freed': return at < 0.12 ? 0 : at < 0.42 ? 1 : at < 0.55 ? 2 : at < 0.78 ? 3 : 4;
       case 'killed': return at < 0.18 ? 0 : at < 0.45 ? 1 : 2;
@@ -2938,6 +2940,7 @@ window.G = window.G || {};
     minotaur: { r: rMinotaur, box: { x0: -78, y0: -250, w: 192, h: 258 }, rate: 1.9, size: 200, fate: 'flee', body: [6, -110, 70, 110] },
     pithos_of_ills: { r: rPithos, box: { x0: -100, y0: -172, w: 200, h: 180 }, rate: 2.8, size: 150, fate: 'crumble', body: [0, -90, 80, 80] },
     cerberus: { r: rCerberus, box: { x0: -150, y0: -168, w: 272, h: 176 }, rate: 2.4, size: 220, fate: 'flee', body: [-6, -84, 120, 64] },
+    war_hounds: { r: rCerberus, box: { x0: -150, y0: -168, w: 272, h: 176 }, rate: 2.4, size: 230, fate: 'flee', body: [-6, -84, 120, 64] },
     generic: { r: rGeneric, box: { x0: -96, y0: -118, w: 200, h: 126 }, rate: 2.2, size: 180, fate: 'flee', body: [0, -60, 90, 50] }
   };
   function mountIdOf(id) {
@@ -4295,6 +4298,8 @@ window.G = window.G || {};
     if (!ctx) return;
     id = String(id || '');
     w = Math.max(1, num(w, 96)); h = Math.max(1, num(h, 96));
+    // the final boss's own look (black iron, burning eyes) wherever his face stands for the boss, not for the runner
+    if (opts && opts.final && TOON[id + '_lord']) id += '_lord';
     const thr = !!(opts && opts.thrall);
     const ps = Math.min(4, pxScale(ctx));
     const pw = Math.max(1, Math.round(w * ps)), ph = Math.max(1, Math.round(h * ps));
@@ -5207,6 +5212,9 @@ window.G = window.G || {};
     if (set === 'run') for (let k = 0; k < RUN_N; k++) add('run', k);
     else if (set === 'ult') for (let k = 0; k < 4; k++) add('ult', k);
     else if (set === 'shade') for (let k = 0; k < RUN_N; k += 2) add('shade', k);
+    else if (set === 'jump') for (let k = 0; k < 4; k++) add('jump', k);
+    else if (set === 'ghost') { const R = rvRunner(id); if (R.style === 'cast') { add('cast', 0); add('cast', 1); } else for (let k = 0; k < 6; k++) add('strike', k); }
+    else if (set === 'reveal') for (const q of rvFrames(id)) add(q[0], q[1]);
     else for (const [an, k0, n, g] of DUEL_SET) for (let k = k0; k < k0 + n; k++) add(an, k, g);
     if (WARM.q.length > 120) WARM.q.splice(0, WARM.q.length - 120);
   }
@@ -5221,6 +5229,7 @@ window.G = window.G || {};
   function warmNote(id, view, b, mode, fo) {
     WARM.last = { id, view, b, mode, fo };
     warmEnqueue(id, view, b, mode, fo, 'run');
+    if (view === 'back') warmEnqueue(id, view, b, mode, null, 'jump');   // PLAYTEST2 I13.5: no frame is built during the first jump
     // fixer: in a duel, a runner drawn at a new bucket (the lock's one move up once the duel camera has settled) warms
     // its whole duel set there at once, one sprite a frame, instead of rendering each strike frame on first use
     if (LOCK.on) warmEnqueue(id, view, b, mode, fo, 'duel');
@@ -5232,6 +5241,19 @@ window.G = window.G || {};
     const b = px > 0 ? hob(px) : L && L.id === id ? L.b : hob((typeof window !== 'undefined' && window.devicePixelRatio) || 1);
     const mode = L && L.id === id ? L.mode : 'n';
     const sid = String(id || 'alkaios'), fo = L && L.id === id ? L.fo : null;
+    if (set === 'ghost') {   // PLAYTEST2 §1.3: a Shade: its run cycle, then the strike steps 1-3 (or the 2 cast frames), in the ghost paint
+      const m = isFar(b) ? 'sf' : 's';
+      warmEnqueue(sid, v, b, m, null, 'shade');
+      warmEnqueue(sid, v, b, m, null, 'ghost');
+      return WARM.q.length;
+    }
+    if (set === 'reveal') {   // §3.5: the summon model's frames; the menus have no run loop, so the queue steps itself here
+      warmEnqueue(sid, 'front', rvBucket(px > 0 ? px : 4), 'n', null, 'reveal');
+      const pump = () => { if (!WARM.q.length) return; warmStep(); if (WARM.q.length && typeof setTimeout === 'function') setTimeout(pump, 12); };
+      if (typeof setTimeout === 'function') setTimeout(pump, 0);
+      return WARM.q.length;
+    }
+    if (set === 'jump') { warmEnqueue(sid, v, b, mode, fo, 'jump'); return WARM.q.length; }
     if (set === 'ult') {
       // PLAYTEST1 §5.3: the 4 ultimate keys, plus the run set they blend back into
       warmEnqueue(sid, v, b, mode, fo, 'run');
@@ -5265,6 +5287,8 @@ window.G = window.G || {};
     hades: { skin: '#AFC0CF', hair: '#1C1A22', cloth: '#2C2A33', cloth2: '#3E3A48', cape: '#24222B', belt: '#FF8A3D', boot: '#2C2A33', eye: '#FFB347', build: 0.98, h: 1.08, dress: 1, key: 'dark_helm', prop: 'bident', hem: '#FF8A3D' },
     athena: { skin: '#D9A77F', hair: '#3A2A20', cloth: '#7C8B4A', cloth2: '#D8D2B8', cape: '#5E6E34', cuirass: '#C9A24A', belt: '#8A6A2A', boot: '#8A6A2A', eye: '#9AA7B4', build: 1.0, h: 1.02, dress: 0, key: 'owl_helm', prop: 'spear', offProp: 'aegis' },
     ares: { skin: '#C08A62', hair: '#4A2A1A', cloth: '#9E2A2A', cloth2: '#9E2A2A', cape: '#C0392B', cuirass: '#B98B3E', belt: '#5A3418', boot: '#5A3418', eye: '#A0402A', build: 1.24, h: 1.05, dress: 0, key: 'war_crest', prop: 'sword', offProp: 'shield_ares' },
+    // PLAYTEST3 C3.1: Ares as the final boss (his own figure and poses: lordPose)
+    ares_lord: { skin: '#B07A56', hair: '#2A1A16', cloth: '#9E1B2A', cloth2: '#9E1B2A', cape: '#A8182C', cuirass: '#3A3238', belt: '#D8A83C', boot: '#3A3238', eye: '#FF5A2E', build: 1.32, h: 1.0, dress: 0, key: 'war_lord', prop: 'great_spear', offProp: 'shield_lord' },
     apollo: { skin: '#E8BC92', hair: '#F2C14E', cloth: '#FFFFFF', cloth2: '#F2C14E', cape: '#FFF8EA', belt: '#E8A020', boot: '#B07A3A', eye: '#E8A020', build: 1.0, h: 1.02, dress: 0, key: 'sun_disc', prop: 'sun_bow' },
     achilles: { skin: '#D8A27A', hair: '#E7C86A', cloth: '#2C5DA8', cloth2: '#2C5DA8', cape: '#3F78C8', cuirass: '#C79B3B', belt: '#6A4420', boot: '#7A4A22', eye: '#3F7FD0', build: 1.14, h: 1.04, dress: 0, key: 'plumed_helm', prop: 'spear', offProp: 'shield_achilles', heel: 1 },
     hermes: { skin: '#D9A77F', hair: '#6A4428', cloth: '#F08A2E', cloth2: '#FFFFFF', cape: '#E0742A', belt: '#A86A2A', boot: '#A86A2A', eye: '#8A6A3A', build: 0.94, h: 0.99, dress: 0, key: 'petasos', prop: 'caduceus', hold: 1, wings: 1 },
@@ -5663,6 +5687,14 @@ window.G = window.G || {};
         P.mouth = 'grit'; P.ph = 0.5;
         break;
       }
+      case 'jump': {   // PLAYTEST2 I13.5: crouch push, take-off stretch, tuck, legs reaching down. Core adds the height.
+        P.legPose = ['crouch', 'stretch', 'airtuck', 'reach'][k] || 'reach'; P.jump = true; P.slung = true; P.ph = [0.1, 0.35, 0.6, 0.85][k] || 0.85;
+        if (k === 0) { vol(0.86); P.by = 4; P.headDrop = back ? 3 : 1; P.mouth = 'grit'; P.arms = [{ side: ws, a: -0.25, e: -0.6 }, { side: os, a: -0.25, e: -0.6 }]; }
+        else if (k === 1) { vol(1.08); P.by = -2; P.mouth = 'open'; P.flare = -0.35; P.arms = [{ side: ws, a: 2.75, e: 0.15 }, { side: os, a: 2.6, e: 0.25 }]; }
+        else if (k === 2) { vol(0.94); P.by = -3; P.headDrop = back ? 2 : 0; P.mouth = 'smile'; P.flare = 0.5; P.arms = [{ side: ws, a: 1.75, e: 0.75 }, { side: os, a: 1.65, e: 0.8 }]; }
+        else { vol(1.03); P.mouth = 'grit'; P.flare = 1; P.arms = [{ side: ws, a: 1.95, e: 0.35 }, { side: os, a: 1.85, e: 0.4 }]; }
+        break;
+      }
       case 'knock': {
         vol(k === 0 ? 1.04 : 0.98); P.tilt = k === 0 ? -0.12 : -0.05; P.by = k === 0 ? -2 : -1; P.legPose = 'lift';
         P.arms = [{ side: ws, a: k === 0 ? 2.5 : 1.9, e: 0.4 }, { side: os, a: k === 0 ? 2.4 : 1.8, e: 0.5 }];
@@ -5751,6 +5783,14 @@ window.G = window.G || {};
     switch (P.legPose) {
       case 'crouch': return [hx, hy, side * 10.5 * bw, -12 + gY * 0.6, side * 11.5 * bw, gY - 2.6, 0, false];
       case 'lunge': return side > 0 ? [hx, hy, 12 * bw, -13 + gY * 0.5, 16.5 * bw, gY - 2.6, 0, false] : [hx, hy, -8.5 * bw, -14 + gY * 0.5, -9.5 * bw, gY - 2.6, 0, false];
+      // PLAYTEST2 I13.5, in the air (no planted foot): legs trailing straight down with pointed toes, both knees up and out
+      // with the soles toward the camera, and the legs reaching for the ground
+      case 'stretch': return [hx, hy, side * 4.6 * bw, -13, side * (side > 0 ? 4.2 : 5.4) * bw, side > 0 ? -1.4 : -4.6, 0.45, false];
+      case 'airtuck': return [hx, hy, side * 12.6 * bw, -25.5, side * 9.4 * bw, -15.5, back ? 0.8 : 0.3, true];
+      case 'reach': return [hx, hy, side * 8.6 * bw, -15.5, side * 11 * bw, side > 0 ? -3 : -5.2, 0, false];
+      // PLAYTEST3: Ares: one knee down on the road, a knee raised for the stomp
+      case 'kneel': return side > 0 ? [hx, hy, 11 * bw, -24 + gY, 10.5 * bw, gY - 2.6, 0, false] : [hx, hy, -9 * bw, gY - 4, -3 * bw, gY - 3.4, 0.3, false];
+      case 'lift2': return side > 0 ? [hx, hy, 11 * bw, -28, 9.5 * bw, -15, 0.3, true] : plant();
       case 'tuck': return [hx, hy, side * 9 * bw, -17, side * 6.5 * bw, -9.5, 0.7, back];
       case 'kick': return side > 0 ? [hx, hy, 15 * bw, -25, 27 * bw, -28, 1, true] : plant();
       case 'lift': return side > 0 ? [hx, hy, 7.4 * bw, -15.5 + gY * 0.4, 8 * bw, gY - 9, 0, false] : plant();
@@ -6131,6 +6171,7 @@ window.G = window.G || {};
   function toonKey(c, D, id, layer, front, P) {
     const fl = Math.sin((P.ph || 0) * TAU), sw = fl * 2.2;
     switch (D.key) {
+      case 'war_lord': if (layer === 'back') lordCape(c, P); else if (layer === 'over') { lordDress(c, D.build); lordHelm(c, P); } return;
       case 'lion': {
         const TAW = '#E2A84A', MANE = '#A8642A';
         const pelt = (cc) => {
@@ -6576,7 +6617,7 @@ window.G = window.G || {};
       c.fillStyle = col; c.fill();
       c.beginPath(); circ(c, 0, -61, r); c.strokeStyle = tink(); c.lineWidth = TLW * TLWK; c.stroke();
     } else toon(c, (cc) => circ(cc, 0, -61, 10.6), D.skin, { sh: 2.4, hl: front ? [-4.4, -66, 3, 2, -0.4] : null });
-    if (front && P.closeup) closeupFace(c, D, P.closeup);
+    if (front && P.closeup && D.key !== 'war_lord') closeupFace(c, D, P.closeup);
     else if (front) toonFace(c, D, P);
     toonKey(c, D, id, 'over', front, P);
   }
@@ -6595,11 +6636,11 @@ window.G = window.G || {};
     const before = (A) => A.under != null ? !!A.under : !front && A.fwd;
     // GODS §1.7: Zeus keeps his bolt and Hermes his caduceus in hand on the run; a shield rides the off arm while the
     // weapon hand holds the prop (and is slung on the back otherwise)
-    if (D.hold && P.run != null && arms.length && !arms.some((A) => A.prop)) arms = [Object.assign({}, arms[0], { prop: true })].concat(arms.slice(1));
+    if (D.hold && (P.run != null || P.jump) && arms.length && !arms.some((A) => A.prop)) arms = [Object.assign({}, arms[0], { prop: true })].concat(arms.slice(1));
     const shieldArm = D.offProp && arms.length > 1 && arms[0].prop && !P.closeup ? arms[1] : null;
     const armDraw = (A) => {
       toonArm(c, D, A, bw, front, P);
-      if (A === shieldArm) { const g = armGeo(A, bw); drawRoundShield(c, g.hx, g.hy - 1, 9.2, D.offProp); }
+      if (A === shieldArm || (P.lord && A === arms[1])) { const g = armGeo(A, bw); if (P.lord) lordShield(c, g.hx, g.hy - 1, 11.4 * P.shield); else drawRoundShield(c, g.hx, g.hy - 1, 9.2, D.offProp); }
     };
     if (front) toonKey(c, D, id, 'back', true, P);
     if (front) slungKit(c, D, P, true);
@@ -6637,7 +6678,15 @@ window.G = window.G || {};
       c.restore();
     }
     const e1 = tPt(D, P, -4.3, -60.4), e2 = tPt(D, P, 4.3, -60.4);
-    return { eyes: front ? [e1[0], e1[1], e2[0], e2[1]] : null, head: tPt(D, P, 0, -61) };
+    // hand: the weapon hand (x, y), the weapon's screen angle and the off hand, for the reveal's effects
+    let hand = null;
+    if (arms.length > 1) {
+      const A = arms.find((q) => q.prop) || arms[0], B = arms.find((q) => q !== A) || A, g = armGeo(A, bw), g2 = armGeo(B, bw), a = tPt(D, P, g.hx, g.hy), f2 = tPt(D, P, g2.hx, g2.hy);
+      hand = [a[0], a[1], g.ang + (P.tilt || 0), f2[0], f2[1]];
+    }
+    let tip = null;
+    if (P.spear && arms[0]) { const g = armGeo(arms[0], bw), S = P.spear, d = 78 * S.k - S.g * S.k + 9 * (S.big || 1); tip = tPt(D, P, g.hx + Math.cos(S.a) * d, g.hy + Math.sin(S.a) * d); }
+    return { eyes: front ? [e1[0], e1[1], e2[0], e2[1]] : null, head: tPt(D, P, 0, -61), hand, tip };
   }
   // §2.4: an unknown id with a view draws a palette-coloured outlined capsule, 60 u tall, with eyes in front
   function renderToonFallback(c, view, P) {
@@ -6746,7 +6795,7 @@ window.G = window.G || {};
     const x = g.hx, y = g.hy;
     // a held god prop (Zeus' bolt, Hermes' staff) is carried raised while running, so the stride swing never throws
     // it outside the 80 × 120 u run box
-    const pa = D.hold && P && P.run != null ? -Math.PI / 2 + (x < 0 ? -0.35 : 0.35) : g.ang;
+    const pa = D.hold && P && (P.run != null || P.jump) ? -Math.PI / 2 + (x < 0 ? -0.35 : 0.35) : g.ang;
     const tint = P && P.propTint ? P.propTint : null;
     const prop = P && P.duelProp && D.duelProp ? D.duelProp : D.prop;
     let dx = x, dy = y;   // where the relic decal goes
@@ -6794,6 +6843,7 @@ window.G = window.G || {};
       case 'trident': drawPole(c, x - Math.cos(pa) * 10, y - Math.sin(pa) * 10, pa, 26, 'trident', tint); dx = x + Math.cos(pa) * 18; dy = y + Math.sin(pa) * 18; break;
       case 'bident': drawPole(c, x - Math.cos(pa) * 10, y - Math.sin(pa) * 10, pa, 24, 'bident', tint); dx = x + Math.cos(pa) * 16; dy = y + Math.sin(pa) * 16; break;
       case 'spear': drawPole(c, x - Math.cos(pa) * 10, y - Math.sin(pa) * 10, pa, 26, 'spear', tint); dx = x + Math.cos(pa) * 18; dy = y + Math.sin(pa) * 18; break;
+      case 'great_spear': if (P.spear) drawGreatSpear(c, x, y, P.spear); return;
       case 'sword': drawSword(c, x, y, pa, tint); dx = x + Math.cos(pa) * 11; dy = y + Math.sin(pa) * 11; break;
       case 'sun_bow': {
         drawToonBowAt(c, x, y, pa, tint || '#F2C14E', false);
@@ -6926,6 +6976,7 @@ window.G = window.G || {};
       if (seated) P.seated = true;
       if (tint) P.propTint = tint;
       if (decal) P.decal = decal;
+      if (onFoot && (mode === 's' || mode === 'sf')) P.shade = true;   // a Shade's feet fade out in every pose
       return withToon(mode, TOL, () => renderToon(c, id, view, P));
     });
   }
@@ -6940,13 +6991,17 @@ window.G = window.G || {};
     return v;
   }
   // DUEL §1.2: the anim/frame a draw call asks for, on foot or on the old deck
-  const SEATED_OF = { run: 'ride', strike: 'attack', cast: 'attack', dash: 'ride', knock: 'hurt', pose: 'freed', ult: 'ability' };
+  const SEATED_OF = { run: 'ride', strike: 'attack', cast: 'attack', dash: 'ride', knock: 'hurt', pose: 'freed', ult: 'ability', jump: 'ride' };
   const PROP_ANIMS = { attack: 1, ability: 1, strike: 1, cast: 1, dash: 1, pose: 1, ult: 1 };
   function runnerFrame(s, onFoot) {
     const t = num(s.t, 0);
     let anim = s.anim, guardOn = !!s.guard, k0 = null;
     if (POSE_ALIAS[anim]) { const A = POSE_ALIAS[anim]; guardOn = guardOn || A[2]; k0 = A[1]; anim = 'pose'; }
+    // PLAYTEST2 I13.5: 'land' is the jump's crouch frame with a draw-time squash
+    let land = false;
+    if (anim === 'land') { land = true; anim = onFoot ? 'jump' : 'ride'; k0 = 0; }
     if (!ANIM_FRAMES[anim]) anim = onFoot ? 'run' : 'ride';
+    if (s.ghost && anim === 'run') anim = 'shade';
     if (onFoot && anim === 'ride') anim = 'run';
     if (!onFoot && SEATED_OF[anim]) anim = SEATED_OF[anim];
     const at = clamp(num(s.animT, 0), 0, 1);
@@ -6963,8 +7018,9 @@ window.G = window.G || {};
     else if (anim === 'strike') k = (clamp(Math.round(num(s.step, 1)), 1, 4) - 1) * 2 + k;
     else if (anim === 'dash') k = num(s.dashDir, 0) === 0 ? 1 : 0;   // frame 0 lateral (core mirrors it for left), 1 back
     else if (anim === 'pose') { if (k0 != null) k = k0; if (guardOn) k = 0; }
+    if (land && anim === 'jump') k = 0;
     if (!onFoot && anim === 'freed' && k0 != null) k = k0 ? 4 : 1;
-    return { anim, k, at, t, phi, guard: guardOn && anim === 'pose' && k === 0 };
+    return { anim, k, at, t, phi, land, guard: guardOn && anim === 'pose' && k === 0 };
   }
   function drawToonRunner(ctx, id, x, y, s) {
     const view = s.view === 'front' ? 'front' : 'back';
@@ -6973,7 +7029,11 @@ window.G = window.G || {};
     const anim = F.anim, k = F.k, at = F.at, t = F.t;
     const sc = num(s.scale, 1);
     const onDeck = !onFoot;
+    // PLAYTEST2 §1.3: a Shade in any pose (s.ghost with 'strike' / 'cast' while its weapon fires): the pale-gold tint, 0.55 alpha,
+    // no rim, no thrall, no relic tint, no pre-warm of the full-colour run cycle
+    const ghost = anim === 'shade' || !!s.ghost;
     let alpha = num(s.alpha, 1), dx = 0, dy = 0, rot = 0, gs = 1;
+    if (ghost && anim !== 'shade') alpha *= 0.55;
     if (anim === 'shade') {
       alpha *= 0.55 * (s.animT == null ? 1 : clamp(at * 1.6, 0, 1));
       dy = onFoot ? 0 : Math.sin(t * 2.4 + id.length) * 2;
@@ -6996,14 +7056,14 @@ window.G = window.G || {};
     let fo = null;
     if (onFoot) {
       fo = { onFoot: true, guard: F.guard };
-      if (PROP_ANIMS[anim] && anim !== 'shade') {
+      if (PROP_ANIMS[anim] && !ghost) {
         const btn = anim === 'ability' ? 'special' : 'attack';
         const tn = s.tint && typeof s.tint[btn] === 'string' ? s.tint[btn] : null, dc = s.relic && typeof s.relic[btn] === 'string' ? s.relic[btn] : null;
         if (tn) fo.tint = tn;
         if (dc) fo.decal = dc;
       }
     }
-    const mode = anim === 'shade' ? (far ? 'sf' : 's') : (far ? 'f' : 'n');
+    const mode = ghost ? (far ? 'sf' : 's') : (far ? 'f' : 'n');
     const seated = !!s.seated && !onFoot;
     const liveRun = onFoot && (anim === 'run' || anim === 'shade') && typeof s.runPhase === 'number' && !s.exact;
     const e = liveRun ? runFigNear(id, view, anim, k, b, mode, fo) : toonFig(id, view, anim, k, b, mode, seated, fo);
@@ -7024,6 +7084,11 @@ window.G = window.G || {};
       const K = ultKey(id, k);
       ultAura = (K.aura ? 1 : k === 1 ? 0.5 : 0) * (k === 3 ? 1 - u : 1);
     }
+    let rsx = 1;
+    if (anim === 'jump' && onFoot) {   // continuous stretch over the 4 cached frames; the landing squash 1.15 x 0.85 springs back
+      if (F.land) { const q = 1 - ease(at); rsx = 1 + 0.15 * q; rsy = 1 - 0.15 * q; }
+      else rsy = k === 0 ? 1 - 0.08 * at * 10 : k === 1 ? 1.07 - 0.07 * seg(at, 0.1, 0.32) : k === 3 ? 1 + 0.05 * seg(at, 0.68, 1) : 1;
+    }
     const lean = clamp(num(s.lean, 0), -1, 1);
     ctx.save();
     ctx.translate(x, y);
@@ -7034,7 +7099,7 @@ window.G = window.G || {};
     ctx.scale(sc * gs, sc * gs);
     if (rdx || rdy) ctx.translate(rdx, rdy);
     if (rrot) ctx.rotate(rrot);
-    if (rsy !== 1) ctx.scale(1, rsy);
+    if (rsy !== 1 || rsx !== 1) ctx.scale(rsx, rsy);
     ctx.globalAlpha *= alpha;
     if (ultAura > 0.01) {
       const p = 0.5 + 0.5 * Math.sin(t * 14);
@@ -7054,9 +7119,9 @@ window.G = window.G || {};
       glow(ctx, 0, -48, 52 + p * 8, bannerOf(id), 0.55);
       glow(ctx, 0, -48, 30, '#FFF6D0', 0.35 + p * 0.2);
     }
-    if (!ultBlend && !(s.rim > 0 && anim !== 'shade' && blitRim(ctx, e, 0, 0, 1, num(s.rim, 0)))) blit(ctx, e, 0, 0, 1);
+    if (!ultBlend && !(s.rim > 0 && !ghost && blitRim(ctx, e, 0, 0, 1, num(s.rim, 0)))) blit(ctx, e, 0, 0, 1);
     const thr = clamp(num(s.thrall, 0), 0, 1);
-    if (thr > 0.01 && anim !== 'shade') {
+    if (thr > 0.01 && !ghost) {
       const et = toonFig(id, view, anim, k, b, far ? 'tf' : 't', seated, fo);
       const ga = ctx.globalAlpha;
       ctx.globalAlpha = ga * thr;
@@ -7077,7 +7142,7 @@ window.G = window.G || {};
     }
     ctx.restore();
     if (vh && (anim !== 'killed' || at < 0.3)) drawToonCarRail(ctx, vh);
-    if (onFoot && anim !== 'shade' && !far) warmNote(id, view, b, mode, fo);
+    if (onFoot && !ghost && !far) warmNote(id, view, b, mode, fo);
   }
 
   // ---- the chariot from behind: bronze car, two automaton horses ahead ------------------------------
@@ -7635,10 +7700,34 @@ window.G = window.G || {};
     }
     return sprite(key, MT.box, b, (c) => withToon(mode, TOL_BOSS, () => MT.draw(c, layer, P)));
   }
+  // PLAYTEST2 §4.3: from the third boss of a run on, a red ember rim behind the pair: flat flame tongues licking up round the
+  // silhouette, and rising embers (4, 6, 8). lv 1..3 = boss 3, 4, 5 and later.
+  function emberRim(ctx, t, MT, lv) {
+    const W = MT.h * (0.5 + 0.04 * lv), by = MT.h * 0.2, ga = ctx.globalAlpha, n = 11;
+    for (const q of [['#D81430', 0.4 + 0.12 * lv, 1.04 + 0.08 * lv, 1, 0], ['#FF7A2A', 0.36 + 0.12 * lv, 0.94 + 0.05 * lv, 0.88, 1.9]]) {
+      ctx.globalAlpha = ga * q[1]; ctx.fillStyle = q[0]; ctx.beginPath(); ctx.moveTo(-W * q[3], -by);
+      // n tongues from left to right; the envelope is a dome, each tongue leans and flickers
+      for (let i = 0; i < n; i++) {
+        const u0 = i / n * 2 - 1, u1 = (i + 1) / n * 2 - 1, um = (u0 + u1) / 2, env = (u) => MT.h * q[2] * Math.pow(Math.max(0, 1 - u * u * 0.82), 0.6);
+        const tip = env(um) * (1 + 0.1 * Math.sin(t * 6.5 + i * 2.1 + q[4])) + MT.h * 0.1, x0 = u0 * W * q[3], x1 = u1 * W * q[3], xt = (um * 1.08 + 0.05 * Math.sin(t * 5 + i * 1.7 + q[4])) * W * q[3], base = i === n - 1 ? env(0.98) * 0.7 : env(u1) * 0.8;
+        if (i === 0) ctx.lineTo(x0 * 1.03, -env(0.98) * 0.7);
+        ctx.quadraticCurveTo(lerp(x0, xt, 0.1), -tip * 0.86, xt, -tip);
+        ctx.quadraticCurveTo(lerp(x1, xt, 0.1), -tip * 0.86, x1, -base);
+      }
+      ctx.lineTo(W * q[3], -by); ctx.bezierCurveTo(W * 0.8 * q[3], 2, -W * 0.8 * q[3], 2, -W * q[3], -by); ctx.closePath(); ctx.fill();
+    }
+    const m = 2 + lv * 2;
+    for (let i = 0; i < m; i++) {
+      const p = fract(t * 0.55 + i / m + hash(i) * 0.4), x = (i / (m - 1) * 2 - 1) * W * 1.08 + Math.sin(t * 3 + i) * 4, y = -MT.h * (0.2 + 1.25 * p), r = (2.6 + lv * 0.5) * (1.15 - p);
+      ctx.globalAlpha = ga * Math.sin(p * Math.PI); ctx.fillStyle = TINK; ctx.beginPath(); circ(ctx, x, y, r + 1.1); ctx.fill(); ctx.fillStyle = i % 2 ? '#FFC04A' : '#FF5A2E'; ctx.beginPath(); circ(ctx, x, y, r); ctx.fill();
+    }
+    ctx.globalAlpha = ga;
+  }
   function drawToonBoss(ctx, bossId, x, y, s) {
     const id = String(bossId || 'unknown');
     const mid = mountIdOf(id);
     const MT = TMOUNT[mid] || TMOUNT.generic;
+    if (MT.lord) { drawLordBoss(ctx, id, MT, x, y, s); return; }
     const t = num(s.t, 0);
     const thrall = clamp(num(s.thrall, 1), 0, 1);
     const gone = clamp(num(s.mountGone, 0), 0, 1);
@@ -7715,6 +7804,9 @@ window.G = window.G || {};
       const p = 0.5 + 0.5 * Math.sin(t * 3);
       glowCore(ctx, 0, -MT.h * 0.55, MT.h * (0.85 + p * 0.06), '#7B3FF2', 0.32 * thrall * fa);
     }
+    // PLAYTEST2 §4.3
+    const esc = s.escal ? clamp(num(typeof s.escal === 'object' ? s.escal.n : s.escal, 0), 0, 5) : 0;
+    if (esc >= 3 && gone <= 0) emberRim(ctx, t, MT, esc - 2);
     ctx.globalAlpha *= fa;
     if (sink > 0) { ctx.beginPath(); ctx.rect(-400, -400, 800, 400); ctx.clip(); ctx.translate(0, sink); }
     if (lean) ctx.transform(1, 0, -lean * 0.12, 1, 0, 0);
@@ -7787,6 +7879,276 @@ window.G = window.G || {};
       ctx.beginPath(); circ(ctx, x, -k * h * 0.4, 5 + k * h * 0.12); ctx.fill();
     }
     ctx.globalAlpha = 1;
+  }
+
+  // ---- PLAYTEST3 C3.1: Ares, Lord of War, on foot with his two hounds -------------------------------------------
+  // A figure of his own ('ares_lord'): black iron, crimson cape and crest, burning eyes, a great spear in the right hand and
+  // the round shield on the left arm, always seen from the front and drawn 1.9 times a runner's height. The poses are given as
+  // elbow and hand points from the shoulder; P.spear = {a: angle, k: length (foreshortening), g: how far behind the hand}.
+  const LORD_BOX = { x0: -86, y0: -128, w: 172, h: 138 };
+  const LORD_EYE = '#FF5A2E';
+  const LORD_RUN = [0, 4, 8, 12];
+  function lordPose(pose, k) {
+    const P = { by: 0, sx: 1, sy: 1, tilt: 0, ph: 0.2 + k * 0.25, eyes: 'open', mouth: 'grit', legs: 0, look: 0, slung: false, aura: 0, ghost: false, legPose: 'plant', lord: true, shield: 1 };
+    const W = (ex, ey, hx, hy) => ({ side: -1, rel: true, ex, ey, hx, hy, prop: true }), O = (ex, ey, hx, hy) => ({ side: 1, rel: true, ex, ey, hx, hy });
+    const UP = -Math.PI / 2;
+    const guardArm = () => O(8, 9, 3, 17);
+    switch (pose) {
+      case 'run': default: {
+        runPose(P, LORD_RUN[k % 4], -1, 1, false, 'ares_lord'); P.slung = false;
+        const s = Math.sin(k * Math.PI / 2) * 1.6;
+        P.arms = [W(-8, 9 + s, -12, 1 + s), O(8, 10 - s, 5, 18 - s)]; P.spear = { a: UP - 0.16, k: 1, g: 26 }; break;
+      }
+      case 'thrust0': P.legPose = 'crouch'; P.by = 3; P.sy = 0.96; P.arms = [W(-11, -3, -15, -13), O(9, 6, 15, 10)]; P.spear = { a: 0.62, k: 0.86, g: 34 }; break;
+      case 'thrust1': P.legPose = 'lunge'; P.by = 3; P.sy = 1.02; P.mouth = 'open'; P.arms = [W(-3, 10, 3, 18), O(12, 2, 19, -4)]; P.spear = { a: Math.PI / 2 + 0.12, k: 0.62, g: 8, big: 1.75 }; break;
+      case 'shield0': P.legPose = 'crouch'; P.by = 4; P.sy = 0.94; P.arms = [W(-9, 8, -14, 2), O(10, 7, 3, 9)]; P.spear = { a: UP - 0.3, k: 0.95, g: 26 }; P.shield = 1.2; break;
+      case 'shield1': P.legPose = 'lunge'; P.by = 2; P.mouth = 'open'; P.arms = [W(-12, 4, -20, 2), O(1, 9, -9, 9)]; P.spear = { a: UP - 0.62, k: 0.95, g: 24 }; P.shield = 2; break;
+      case 'reap0': P.legPose = 'crouch'; P.by = 5; P.sy = 0.93; P.tilt = -0.1; P.arms = [W(-10, 8, -20, 14), O(9, 7, 16, 4)]; P.spear = { a: Math.PI - 0.12, k: 0.86, g: 16 }; break;
+      case 'reap1': P.legPose = 'wide'; P.by = 5; P.sy = 0.95; P.tilt = 0.08; P.mouth = 'open'; P.arms = [W(4, 12, 12, 22), O(11, 1, 18, -6)]; P.spear = { a: 0.2, k: 1.05, g: 22, big: 1.2 }; break;
+      case 'stomp0': P.legPose = 'lift2'; P.by = -3; P.sy = 1.05; P.arms = [W(-10, -6, -13, -17), O(11, -3, 15, -13)]; P.spear = { a: UP - 0.12, k: 0.9, g: 34 }; break;
+      case 'stomp1': P.legPose = 'wide'; P.by = 6; P.sy = 0.9; P.mouth = 'open'; P.arms = [W(-12, 5, -19, 12), O(12, 5, 19, 11)]; P.spear = { a: UP - 0.42, k: 0.95, g: 26 }; break;
+      case 'shout0': P.legPose = 'crouch'; P.by = 4; P.sy = 0.93; P.arms = [W(-9, 7, -10, -2), O(9, 7, 6, 14)]; P.spear = { a: UP - 0.1, k: 0.95, g: 26 }; break;
+      case 'shout1': P.legPose = 'wide'; P.sy = 1.06; P.roar = 1; P.arms = [W(-12, -2, -22, -10), O(12, -2, 22, -9)]; P.spear = { a: UP - 0.36, k: 0.95, g: 26 }; break;
+      case 'point': P.legPose = 'plant'; P.mouth = 'open'; P.arms = [W(-4, 8, -1, 13), O(9, 9, 6, 17)]; P.spear = { a: Math.PI / 2 - 0.5, k: 0.72, g: 14, big: 1.35 }; break;
+      case 'plant': P.legPose = 'plant'; P.arms = [W(-11, 5, -17, 0), O(8, 10, 5, 18)]; P.spear = { a: UP, k: 1, g: 48 }; break;
+      case 'raise': P.legPose = 'plant'; P.sy = 1.05; P.arms = [W(-7, -11, -7, -23), O(10, 6, 16, 6)]; P.spear = { a: Math.PI / 2 - 0.14, k: 0.95, g: 40, big: 1.25 }; break;
+      case 'strike': P.legPose = 'lunge'; P.by = 6; P.sy = 0.93; P.mouth = 'open'; P.arms = [W(1, 12, 6, 20), O(11, 3, 17, -3)]; P.spear = { a: Math.PI / 2 - 0.05, k: 0.7, g: 16, big: 1.7 }; break;
+      case 'hurt': P.legPose = 'lift'; P.by = -1; P.sy = k ? 0.98 : 1.03; P.tilt = k ? -0.05 : -0.13; P.eyes = 'shut'; P.arms = [W(-12, -1, -19, -6), O(12, 1, 18, -4)]; P.spear = { a: UP - 0.5, k: 0.9, g: 26 }; break;
+      case 'broken': P.legPose = 'kneel'; P.by = 13; P.sy = 0.95; P.tilt = 0.1; P.eyes = 'shut'; P.headDrop = 3; P.arms = [W(-9, 9, -14, 15), O(7, 11, 4, 24)]; P.spear = { a: UP - 0.62, k: 0.86, g: 20 }; P.shield = 1.25; break;
+      case 'knee': P.legPose = 'kneel'; P.by = 13; P.headDrop = 2; P.mouth = 'line'; P.arms = [W(-10, 4, -17, 0), O(7, 11, 4, 24)]; P.spear = { a: UP, k: 0.95, g: 35 }; P.shield = 1.25; break;
+      case 'salute': P.legPose = 'kneel'; P.by = 13; P.mouth = 'line'; P.bare = 1; P.arms = [Object.assign(W(-10, -8, -13, -21), { prop: false }), O(7, 11, 4, 24)]; P.spear = null; P.shield = 1.25; break;
+    }
+    return P;
+  }
+  // the great spear: a long ash-black shaft with bronze rings, a leaf blade with a crimson tassel. big: the head's scale (nearer)
+  function drawGreatSpear(c, x, y, S) {
+    c.save(); c.translate(x, y); c.rotate(S.a);
+    const L = 78 * S.k, g = S.g * S.k, b = S.big || 1;
+    tInkLine(c, (cc) => { cc.moveTo(-g, 0); cc.lineTo(L - g, 0); }, '#4A3A34', 2.8);
+    toon(c, (cc) => { cc.moveTo(-g - 5, 0); cc.lineTo(-g + 1, -1.8); cc.lineTo(-g + 1, 1.8); cc.closePath(); }, '#B8862E', { sh: 0, lw: 1.2 });
+    c.translate(L - g, 0); c.scale(b, b);
+    toon(c, (cc) => { cc.moveTo(-3, 1); cc.quadraticCurveTo(-5, 7, -10, 8.6); cc.quadraticCurveTo(-7.6, 4.6, -7, 1); cc.moveTo(-3, -1); cc.quadraticCurveTo(-6, -5, -10.6, -5.4); cc.quadraticCurveTo(-8, -3, -7, -1); }, '#C8142C', { sh: 0, lw: 1.1 });
+    toon(c, (cc) => cc.rect(-3.4, -2.2, 3.8, 4.4), '#D8A83C', { sh: 0, lw: 1.1 });
+    toon(c, (cc) => { cc.moveTo(0, -2); cc.quadraticCurveTo(5, -6.4, 17, 0); cc.quadraticCurveTo(5, 6.4, 0, 2); cc.closePath(); }, '#C9CED8', { sh: 1.2, lw: 1.4 });
+    if (!TV.far) tLine(c, (cc) => { cc.moveTo(1.4, 0); cc.lineTo(13, 0); }, '#FFFFFF', 0.9, true);
+    c.restore();
+  }
+  function lordShield(c, x, y, r) {
+    toon(c, (cc) => circ(cc, x, y, r), '#3A3036', { sh: 2.2, lw: 2.4 });
+    tLine(c, (cc) => circ(cc, x, y, r * 0.86), '#D8A83C', r * 0.13);
+    toon(c, (cc) => circ(cc, x, y, r * 0.66), '#A81E2E', { sh: 1.4, lw: 1.2, hl: TV.far ? null : [x - r * 0.26, y - r * 0.3, r * 0.2, r * 0.1, -0.6] });
+    // a boar's mask in bronze: snout, two tusks, burning eyes
+    toon(c, (cc) => { cc.moveTo(x - r * 0.34, y - r * 0.4); cc.lineTo(x + r * 0.34, y - r * 0.4); cc.lineTo(x + r * 0.2, y + r * 0.34); cc.lineTo(x - r * 0.2, y + r * 0.34); cc.closePath(); }, '#D8A83C', { sh: 0, lw: 1.1 });
+    if (TV.far) return;
+    toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(x + sd * r * 0.18, y + r * 0.26); cc.quadraticCurveTo(x + sd * r * 0.5, y + r * 0.24, x + sd * r * 0.44, y - r * 0.1); cc.quadraticCurveTo(x + sd * r * 0.32, y + r * 0.08, x + sd * r * 0.18, y + r * 0.04); cc.closePath(); } }, '#FFF6E6', { sh: 0, lw: 0.8 });
+    c.fillStyle = TINK; c.beginPath(); circ(c, x - r * 0.15, y - r * 0.12, r * 0.07); circ(c, x + r * 0.15, y - r * 0.12, r * 0.07); circ(c, x - r * 0.07, y + r * 0.2, r * 0.045); circ(c, x + r * 0.07, y + r * 0.2, r * 0.045); c.fill();
+  }
+  // the head gear: a closed iron war helm with bronze edging, eyes burning in the T slot, and a tall crimson crest
+  function lordHelm(c, P) {
+    const IRON = '#3A3238', sw = Math.sin((P.ph || 0) * TAU) * 1.6;
+    const crest = (cc) => {
+      cc.moveTo(-5, -75); cc.quadraticCurveTo(-10, -84, -13.4 + sw, -95); cc.lineTo(-8.6 + sw, -94); cc.lineTo(-7.6 + sw, -103); cc.lineTo(-2.6 + sw, -98.6); cc.lineTo(0.6 + sw, -107); cc.lineTo(4 + sw, -99); cc.lineTo(9 + sw, -102.6); cc.lineTo(9.6 + sw, -94); cc.lineTo(14 + sw, -94.4); cc.quadraticCurveTo(10, -84, 5, -75); cc.closePath();
+    };
+    if (P.bare) {
+      // the helmet lifted off in the salute: short dark hair, an old scar, the helmet held up in the right hand
+      if (P.bare !== 2) {
+        hairCapFront(c, { hair: '#2A1A16' }, false);
+        tLine(c, (cc) => { cc.moveTo(-6.4, -66); cc.lineTo(-3.4, -55.6); }, '#7A2A22', 1.2, true);
+        const g = armGeo(P.arms[0], 1.32);
+        c.save(); c.translate(g.hx - 1, g.hy + 38); c.scale(0.78, 0.78); lordHelm(c, { bare: 0, ph: 0.2, eyes: 'none', mouth: 'grit' }); c.restore();
+      }
+      return;
+    }
+    toon(c, crest, '#D8182E', { sh: 2, lw: 1.8, hl: TV.far ? null : [-4 + sw * 0.6, -90, 1.2, 5, 0.1] });
+    const path = (cc) => {
+      cc.moveTo(-13, -51.4); cc.lineTo(-13.6, -64); cc.quadraticCurveTo(-13, -77.4, 0, -77.6); cc.quadraticCurveTo(13, -77.4, 13.6, -64); cc.lineTo(13, -51.4);
+      cc.lineTo(7.6, -48); cc.lineTo(2.2, -50.6); cc.lineTo(2.2, -56.6); cc.lineTo(-2.2, -56.6); cc.lineTo(-2.2, -50.6); cc.lineTo(-7.6, -48); cc.closePath();
+    };
+    toon(c, (cc) => circ(cc, 0, -60, 9), '#120A0E', { sh: 0, lw: 0 });
+    toon(c, path, IRON, { sh: 2.6, lw: 2, hl: TV.far ? null : [-6, -72, 3.4, 1.6, -0.4] });
+    // the eye slot and the burning eyes
+    const shut = P.eyes === 'shut';
+    toon(c, (cc) => { cc.moveTo(-10.4, -64.6); cc.lineTo(-1.8, -60.8); cc.lineTo(1.8, -60.8); cc.lineTo(10.4, -64.6); cc.lineTo(9.4, -57.6); cc.lineTo(2.2, -56.4); cc.lineTo(-2.2, -56.4); cc.lineTo(-9.4, -57.6); cc.closePath(); }, '#120A0E', { sh: 0, lw: 1.2 });
+    if (P.eyes === 'none') { /* an empty helmet */ } else if (shut) tLine(c, (cc) => { cc.moveTo(-8.4, -60); cc.lineTo(-3, -59); cc.moveTo(8.4, -60); cc.lineTo(3, -59); }, LORD_EYE, 1.4, true);
+    else {
+      toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 9, -62.6); cc.lineTo(sd * 2.8, -59.8); cc.quadraticCurveTo(sd * 5, -56.8, sd * 8.6, -58.6); cc.closePath(); } }, LORD_EYE, { sh: 0, lw: 0, raw: true });
+      if (P.closeup) {
+        // the stare-down: slit pupils in burning eyes, under a heavy iron brow
+        c.fillStyle = '#FFC24A'; c.beginPath(); for (const sd of [-1, 1]) { c.moveTo(sd * 8, -61.6); c.lineTo(sd * 3.6, -59.6); c.quadraticCurveTo(sd * 5.2, -57.6, sd * 7.9, -59); c.closePath(); } c.fill();
+        c.fillStyle = '#FFF4C8'; c.beginPath(); circ(c, -5.9, -59.7, 0.95); circ(c, 5.9, -59.7, 0.95); c.fill();
+        c.fillStyle = TINK; c.beginPath(); ell(c, -5.9, -59.6, 0.34, 1.1, 0); ell(c, 5.9, -59.6, 0.34, 1.1, 0); c.fill();
+        c.strokeStyle = '#5A4E58'; c.lineWidth = 0.35; c.beginPath(); c.moveTo(-10, -70); c.lineTo(-7.4, -73); c.moveTo(7, -53); c.lineTo(9.8, -55.4); c.moveTo(8.6, -71.6); c.lineTo(10.6, -69); c.stroke();
+      } else { c.fillStyle = '#FFE28A'; c.beginPath(); ell(c, -5.8, -59.8, 1.4, 1.1, 0.3); ell(c, 5.8, -59.8, 1.4, 1.1, -0.3); c.fill(); }
+    }
+    if (!TV.far) {
+      tLine(c, (cc) => { cc.moveTo(-12, -66.8); cc.quadraticCurveTo(-7, -68, 0, -63.6); cc.quadraticCurveTo(7, -68, 12, -66.8); }, '#D8A83C', 1.7);
+      // two boar tusks on the cheek plates
+      toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 8, -50.6); cc.quadraticCurveTo(sd * 14.6, -50.4, sd * 14.4, -57.4); cc.quadraticCurveTo(sd * 11.6, -53.8, sd * 8, -54); cc.closePath(); } }, '#FFF6E6', { sh: 0, lw: 1 });
+    }
+    if (P.mouth === 'open' || P.roar) toon(c, (cc) => ell(cc, 0, -51.4, 2.6, P.roar ? 3.6 : 2.4, 0), '#7A1420', { sh: 0, lw: 1.1 });
+  }
+  function lordCape(c, P) {
+    const s = Math.sin((P.ph || 0) * TAU) * 3, f = P.roar ? 8 : P.run != null ? 4 : 0, h = P.legPose === 'kneel' ? 13 : 0;
+    toon(c, (cc) => {
+      cc.moveTo(-15, -50); cc.quadraticCurveTo(-26 - f, -34, -25 - f + s, -7 - h); cc.lineTo(-19 + s, -10 - h); cc.lineTo(-13 + s, -4 - h); cc.lineTo(-5, -9 - h); cc.lineTo(3, -4 - h); cc.lineTo(11 + s, -9 - h); cc.lineTo(18 + s, -4 - h); cc.lineTo(26 + f + s, -8 - h); cc.quadraticCurveTo(26 + f, -34, 15, -50); cc.closePath();
+    }, '#A8182C', { sh: 3, lw: 2 });
+  }
+  function lordDress(c, bw) {
+    // spiked iron shoulder guards and the bronze boss on the cuirass
+    for (const sd of [-1, 1]) {
+      toon(c, (cc) => { cc.moveTo(sd * 6.4 * bw, -51); cc.quadraticCurveTo(sd * 12 * bw, -56, sd * 16 * bw, -47.4); cc.lineTo(sd * 14.8 * bw, -42); cc.quadraticCurveTo(sd * 11 * bw, -46.4, sd * 7.4 * bw, -45.4); cc.closePath(); }, '#4A4048', { sh: 1.4, lw: 1.6 });
+      if (!TV.far) toon(c, (cc) => { cc.moveTo(sd * 11 * bw, -52.6); cc.lineTo(sd * 14.6 * bw, -58); cc.lineTo(sd * 14.4 * bw, -50); cc.closePath(); }, '#D8A83C', { sh: 0, lw: 1.1 });
+    }
+    if (!TV.far) toon(c, (cc) => { cc.moveTo(0, -46); cc.lineTo(3.6, -42); cc.lineTo(0, -37); cc.lineTo(-3.6, -42); cc.closePath(); }, '#D8182E', { sh: 0, lw: 1.1 });
+  }
+  const LORD_LOW = { x0: -60, y0: -122, w: 120, h: 180 };   // the blade reaches past his feet toward the camera
+  function lordSprite(pose, k, b, mode) {
+    return sprite('toon:boss:ares_lord:front:' + pose + ':' + k + ':' + b + ':' + mode, pose === 'thrust1' || pose === 'strike' || pose === 'point' ? LORD_LOW : LORD_BOX, b, (c) => withToon(mode, 1.7, () => renderToon(c, 'ares_lord', 'front', lordPose(pose, k))));
+  }
+  // a war-hound seen from the front, feet at (0, 0), about 62 u tall: lean and deep-chested, a spiked bronze collar
+  TMOUNT.war_hounds = {
+    lord: true, riderScale: 1.9, box: { x0: -30, y0: -76, w: 60, h: 82 }, seat: [0, 0], h: 150,
+    draw(c, L, P) {
+      if (L === 'back') return null;
+      const rust = P.hound === 1, BODY = rust ? '#A8562E' : '#37313E', MUZ = rust ? '#E0A06A' : '#6A6072', CLAW = '#1A1020';
+      const run = P.pose === 'run', l = (sd, o) => run ? Math.max(0, Math.sin(P.f / 4 * TAU + (sd > 0 ? 0 : 2.2) + (o || 0))) : 0, dn = P.pose === 'leap' ? 6 : 0;
+      const tw = Math.sin(P.f / 4 * TAU) * 4;
+      tInkLine(c, (cc) => { cc.moveTo(8, -34); cc.quadraticCurveTo(20, -40, 18 + tw, -56); }, BODY, 3);
+      for (const sd of [-1, 1]) tLeg(c, [sd * 9, -28, sd * 13, -15 - l(sd, 2) * 4, sd * 11.5, -2 - l(sd, 2) * 7], 5, celOf(BODY), CLAW, 3.2);
+      toon(c, (cc) => ell(cc, 0, -32 + dn, 14, 15, 0), BODY, { sh: 2.6, hl: [-5, -40 + dn, 3, 1.6] });
+      for (const sd of [-1, 1]) {
+        if (P.pose === 'leap') tLeg(c, [sd * 8, -28, sd * 16, -20, sd * 18, -6], 6, BODY, CLAW, 4);
+        else tLeg(c, [sd * 7.4, -28, sd * 8.6, -14 - l(sd) * 5, sd * 8, -2.4 - l(sd) * 9], 6, BODY, CLAW, 4);
+      }
+      if (P.pose === 'howl') {
+        // muzzle to the sky
+        toon(c, (cc) => { cc.moveTo(-9, -42); cc.lineTo(-7, -56); cc.lineTo(-3, -74); cc.lineTo(4, -74); cc.lineTo(7, -56); cc.lineTo(9, -42); cc.closePath(); }, BODY, { sh: 2 });
+        toon(c, (cc) => { cc.moveTo(-3, -74); cc.lineTo(0.4, -64); cc.lineTo(4, -74); cc.closePath(); }, '#8A1E2E', { sh: 0, lw: 1.2 });
+        for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 6, -58); cc.lineTo(sd * 16, -54); cc.lineTo(sd * 8, -49); cc.closePath(); }, BODY, { sh: 0.6 });
+        tLine(c, (cc) => { cc.moveTo(-6, -58); cc.lineTo(-2.4, -61); cc.moveTo(6, -58); cc.lineTo(2.4, -61); }, LORD_EYE, 1.6, true);
+      } else {
+        for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 3, -60 + dn); cc.lineTo(sd * 10.4, -75 + dn); cc.lineTo(sd * 11.4, -56 + dn); cc.closePath(); }, BODY, { sh: 0.8, lw: 1.9 });
+        toon(c, (cc) => { cc.moveTo(-10.6, -58 + dn); cc.quadraticCurveTo(-9, -64 + dn, 0, -64 + dn); cc.quadraticCurveTo(9, -64 + dn, 10.6, -58 + dn); cc.quadraticCurveTo(10, -48 + dn, 5.4, -43 + dn); cc.lineTo(-5.4, -43 + dn); cc.quadraticCurveTo(-10, -48 + dn, -10.6, -58 + dn); cc.closePath(); }, BODY, { sh: 2, hl: [-4.6, -60 + dn, 2.2, 1.1] });
+        if (P.open > 0) mouthOpen(c, 0, -40 + dn, 5, 5 * P.open, true);
+        toon(c, (cc) => ell(cc, 0, -47 + dn, 5.8, 5, 0), MUZ, { sh: 1 });
+        toon(c, (cc) => ell(cc, 0, -50 + dn, 2.6, 1.8, 0), CLAW, { sh: 0, lw: 0.8 });
+        if (!(P.open > 0)) toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 3.8, -44 + dn); cc.lineTo(sd * 2.8, -40.4 + dn); cc.lineTo(sd * 1.6, -43.6 + dn); cc.closePath(); } }, '#FFF6E6', { sh: 0, lw: 0.8, raw: true });
+        toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 8.4, -57.6 + dn); cc.lineTo(sd * 2.4, -54 + dn); cc.quadraticCurveTo(sd * 5.4, -51.6 + dn, sd * 8.2, -54.4 + dn); cc.closePath(); } }, LORD_EYE, { sh: 0, lw: 1.3, raw: true });
+        tLine(c, (cc) => { cc.moveTo(-9.4, -60 + dn); cc.lineTo(-2, -55.8 + dn); cc.moveTo(9.4, -60 + dn); cc.lineTo(2, -55.8 + dn); }, TINK, 1.8, true);
+      }
+      const cy = P.pose === 'howl' ? -43 : -37 + dn;
+      toon(c, (cc) => { if (cc.roundRect) cc.roundRect(-10, cy, 20, 4, 2); else cc.rect(-10, cy, 20, 4); for (let i = 0; i < 4; i++) { const x = -7.2 + i * 4.8; cc.moveTo(x - 1.4, cy + 4); cc.lineTo(x, cy + 8); cc.lineTo(x + 1.4, cy + 4); } }, '#D8A83C', { sh: 0, lw: 1.3 });
+      return { eyes: P.pose === 'howl' ? null : [-5.6, -55 + dn, 5.6, -55 + dn] };
+    }
+  };
+  function drawHound(ctx, which, pose, f, open, x, y, s, a, flash) {
+    if (a <= 0.01) return;
+    const ps = pxScale(ctx) * s, far = isFar(ps), b = Math.min(4, lockedHob('b:hound', ps)), MT = TMOUNT.war_hounds;
+    const e = mountSprite('war_hounds', MT, 'front', pose, pose === 'run' ? f % 4 : 0, ':h' + which + (open ? ':o' : ''), b, far ? 'f' : 'n', { f, pose, open: open ? 1 : 0, hound: which });
+    ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.globalAlpha *= a;
+    ctx.fillStyle = 'rgba(26,16,32,0.32)'; ctx.beginPath(); ell(ctx, 0, 0, 19, 4.4, 0); ctx.fill();
+    blit(ctx, e, 0, 0, 1);
+    if (flash > 0.01) blitFlash(ctx, e, 0, 0, 1, flash);
+    const E = e.extra && e.extra.eyes;
+    if (E) for (let i = 0; i < E.length; i += 2) glow(ctx, E[i], E[i + 1], 6, LORD_EYE, 0.55);
+    ctx.restore();
+  }
+  // which figure and hound pose a boss state shows: [figure pose, frame, hound pose, hounds' mouths open, stretch]
+  const LORD_ATK = {
+    spear_thrust: ['thrust0', 'thrust1'], shield_wall: ['shield0', 'shield1'], spear_reap: ['reap0', 'reap1'], hound_rush: ['point', 'point'], hounds_of_war: ['point', 'point'],
+    war_stomp: ['stomp0', 'stomp1'], war_shout: ['shout0', 'shout1'], plant_spear: ['plant', 'plant'], war_cry: ['shout0', 'shout1'], lords_onslaught: ['thrust0', 'thrust1'], defeat_ares: ['raise', 'strike']
+  };
+  const LORD_ANIM = { stand: 'plant', victory: 'plant', plant: 'plant', kneel: 'knee', knee: 'knee', salute: 'salute', helmet: 'salute', raise: 'raise', strike: 'strike', shout: 'shout1', howl: 'plant' };
+  function lordFlames(ctx, x, y, w, h, t, sd) {
+    // three flat tongues, inked once: crest and spear burning in his last phase
+    const tongue = (k, col, ww, hh) => {
+      ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x - ww, y);
+      for (let i = 0; i < 3; i++) { const x0 = x - ww + i * ww * 2 / 3, x1 = x0 + ww * 2 / 3, tip = hh * (i === 1 ? 1 : 0.66) * (1 + 0.16 * Math.sin(t * 13 + i * 2.3 + sd + k)), xm = (x0 + x1) / 2 + Math.sin(t * 9 + i + sd) * ww * 0.18; ctx.quadraticCurveTo(x0, y - tip * 0.6, xm, y - tip); ctx.quadraticCurveTo(x1, y - tip * 0.55, x1, y - hh * (i < 2 ? 0.2 : 0)); }
+      ctx.quadraticCurveTo(x, y + ww * 0.7, x - ww, y); ctx.closePath(); ctx.fill();
+    };
+    tongue(0, '#E8301E', w, h); tongue(1, '#FF8A2A', w * 0.72, h * 0.72); tongue(2, '#FFE07A', w * 0.4, h * 0.42);
+  }
+  // one hound down the stripe towards the runner and past him, off to the verge, as it lands (a second one follows its own blow)
+  function lordHoundRun(ctx, which, u, f, s, sc) {
+    let zb = 455, h = 140, lm = 1.15; const C = G.CAM;
+    if (C && C.frame) { const F = C.frame(); h = num(F.height, 140) / 1.45 / sc; lm = num(F.latMul, 1.15) / 1.45 / sc; if (s.bx != null) zb = C.project(num(s.bx, 0), 405, 0, {}).z; }
+    const sd = which ? 1 : -1, v = Math.min(1, u * 1.5), d = Math.min(zb - 150, 360 * v), k = zb / (zb - d), hx = (sd * 67 * (1 - v) + sd * Math.max(0, u - 0.55) * 420) * lm * k, hy = h * (k - 1) + 4, hs = 1.12 * Math.min(k, 2.4), a = 1 - seg(u, 0.82, 1);
+    ctx.fillStyle = 'rgba(26,16,32,' + (0.3 * a) + ')'; ctx.beginPath(); ell(ctx, hx, hy, 26 * hs, 6 * hs, 0); ctx.fill();
+    for (let i = 1; i < 4; i++) { const q = 360 * Math.max(0, v - i * 0.12), kk = zb / (zb - Math.min(zb - 150, q)); if (q > 8) killDust(ctx, hx * 0.92, h * (kk - 1) + 2, clamp(u * 0.8 + i * 0.16, 0, 0.95), 2, 9 * kk, i); }
+    drawHound(ctx, which, v < 0.85 ? 'run' : 'leap', f, 1, hx, hy, hs, a, 0);
+  }
+  function drawLordBoss(ctx, id, MT, x, y, s) {
+    const t = num(s.t, 0), sc = num(s.scale, 1), RS = num(s.riderScale, 0) > 0 ? num(s.riderScale, 1.9) : MT.riderScale;
+    const flash = clamp(num(s.flash, 0), 0, 1), gone = clamp(num(s.mountGone, 0), 0, 1), dp = typeof s.duelPose === 'string' ? s.duelPose : null;
+    let tel = clamp(num(s.telegraph, 0), 0, 1); const att = s.attack || null, at = clamp(num(s.attackT, 0), 0, 1), phase = num(s.phase, 0);
+    if (dp === 'windup' && tel <= 0) tel = 1;
+    let r = BOSS_PH.get(s);
+    if (!r) { r = { ph: s.phase, t: -9 }; BOSS_PH.set(s, r); }
+    if (s.phase !== r.ph) { r.ph = s.phase; r.t = t; }
+    const entry = t >= r.t && t - r.t < 0.9, burning = s.burning != null ? !!s.burning : phase >= 2;
+    // the figure
+    let pose = 'run', k = Math.floor(fract(t * 1.9) * 4), hp = 'run', open = 0;
+    const AT = LORD_ATK[att] || (att ? LORD_ATK.spear_thrust : null);
+    const held = s.pose && LORD_ANIM[s.pose] ? LORD_ANIM[s.pose] : s.anim && LORD_ANIM[s.anim] && !dp ? LORD_ANIM[s.anim] : null;
+    if (held) { pose = held; k = held === 'plant' ? Math.floor(fract(t * 1.2) * 2) : 0; hp = pose === 'plant' || pose === 'raise' || pose === 'strike' ? 'howl' : 'run'; }
+    else if (dp === 'broken') { pose = 'broken'; k = 0; hp = 'stand'; }
+    else if (dp === 'hit' || dp === 'clash') { pose = 'hurt'; k = s.hitT != null && num(s.hitT, 0) > 0.08 ? 0 : 1; }
+    else if (dp === 'recover') { pose = AT && AT[1] !== 'point' ? AT[1] : 'shield0'; k = 0; }
+    else if (tel > 0 || dp === 'windup') { pose = (AT || LORD_ATK.spear_thrust)[0]; k = 0; open = tel > 0.5 ? 1 : 0; if (att === 'war_shout' || att === 'plant_spear' || att === 'war_cry' || att === 'defeat_ares') hp = 'howl'; }
+    else if (dp === 'active' || (att && at < 0.9)) { pose = (AT || LORD_ATK.spear_thrust)[1]; k = 0; open = 1; if (att === 'war_shout' || att === 'plant_spear' || att === 'war_cry' || att === 'defeat_ares') hp = 'howl'; }
+    else if (entry) { pose = phase >= 2 ? 'shout1' : 'plant'; k = 0; hp = 'howl'; }
+    const f = Math.floor(fract(t * 2.3) * 4), rush = att === 'hound_rush' || att === 'hounds_of_war';
+    ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc);
+    const lean = clamp(s.lean != null ? num(s.lean, 0) : num(s.vx, 0) / 300, -1, 1);
+    // contact shadow, then the ember rim: always in the last phase, else from the stage's escalation
+    ctx.fillStyle = 'rgba(26,16,32,0.34)'; ctx.beginPath(); ell(ctx, 0, 0, 44, 9, 0); ctx.fill();
+    // (he is always the last boss of his world, so the stage alone does not light him: the fire is his last phase's sign)
+    if (s.rider !== false && gone <= 0 && burning && !held && dp !== 'broken') emberRim(ctx, t, { h: MT.h * 0.86 }, 2);
+    // the hounds at his knees: they flee past him up the road when the fight is lost (mountGone)
+    const rushing = rush && (dp === 'active' || (!dp && att && tel <= 0 && at < 0.6)) ? 1 : 0;
+    const which = s.hound != null ? (num(s.hound, 0) ? 1 : 0) : Math.floor(t / 1.5) % 2;
+    const hounds = () => {
+      for (const h of [0, 1]) {
+        const sd = h ? 1 : -1; let hx = sd * 67, hy = 9, hs = 1.12, ha = 1, po = hp;
+        if (gone > 0) { const u = ease(gone); hx += sd * u * 40; hy -= u * 120; hs *= 1 - 0.72 * u; ha = 1 - seg(gone, 0.75, 1); po = 'run'; }
+        else if (rushing && s.houndHide !== false && which === h) continue;
+        else if (rush && tel > 0) { po = 'stand'; hy += 4; }
+        drawHound(ctx, h, po === 'stand' ? 'sit' : po, f + h * 2, open || po === 'sit' ? 1 : 0, hx, hy, hs, ha, flash * 0.6);
+      }
+    };
+    if (gone > 0) hounds();   // fleeing: behind him
+    if (s.rider !== false) {
+      ctx.save();
+      if (lean) ctx.transform(1, 0, -lean * 0.1, 1, 0, 0);
+      if (tel > 0 && !held) ctx.translate(Math.sin(t * 60) * 0.7, 0);
+      if (dp === 'active') ctx.scale(1.05, 1.05);
+      ctx.scale(RS, RS);
+      const ps = pxScale(ctx), far = isFar(ps), b = Math.min(4, lockedHob('b:ares_lord', ps));
+      const e = lordSprite(pose, k, b, far ? 'f' : 'n');
+      blit(ctx, e, 0, 0, 1);
+      if (flash > 0.01) blitFlash(ctx, e, 0, 0, 1, flash * 0.8);
+      const X = e.extra;
+      if (X && X.eyes && pose !== 'broken' && pose !== 'salute') for (let i = 0; i < 4; i += 2) glow(ctx, X.eyes[i], X.eyes[i + 1], 6 + tel * 4, LORD_EYE, 0.55 + 0.35 * tel);
+      if (X && burning && !held && pose !== 'broken') {
+        lordFlames(ctx, X.head[0] + 1, X.head[1] - 24, 7, 28, t, 0);
+        if (X.tip) lordFlames(ctx, X.tip[0], X.tip[1] + 4, 5, 19, t, 2);
+      }
+      ctx.restore();
+    }
+    if (gone <= 0) hounds();
+    // the blow as it lands (C3.3): 0.42 s from the first active frame, whatever the pose does after it
+    const act = !held && (dp === 'active' || (!dp && att && tel <= 0 && at < 0.6));
+    if (act && !r.act) { r.st = t; r.sa = att; r.sh = which; }
+    r.act = act;
+    const su = r.st != null && t >= r.st ? (t - r.st) / (r.sa === 'hound_rush' || r.sa === 'hounds_of_war' ? 0.62 : 0.42) : 1;
+    if (su < 1 && !s.icon) {
+      if (r.sa === 'hound_rush' || r.sa === 'hounds_of_war') lordHoundRun(ctx, r.sh, su, f, s, sc);
+      else if (G.ART.drawLordStrike) G.ART.drawLordStrike(ctx, r.sa, su, s);
+    }
+    const eu = (t - r.t) / 0.5;
+    if (entry && eu < 1 && r.t > 0 && G.ART.drawLordStrike) G.ART.drawLordStrike(ctx, 'war_cry', eu, s);
+    if (s.enraged) glowCore(ctx, 0, -MT.h * 0.55, MT.h * 0.6, '#FF3A1E', 0.12 + 0.06 * Math.sin(t * 10));
+    ctx.restore();
   }
 
   // ---- the betrayal, staged from behind (RESTYLE §2.5) ---------------------------------------------
@@ -8004,9 +8366,300 @@ window.G = window.G || {};
     }
   }
 
+  // ---- PLAYTEST3 C1.5: how a boss finishes the runner ---------------------------------------------------------
+  // drawBossKill(ctx, killId, 'back' | 'front', x, y, t01, s): the props and effects round the victim, whose feet stand at (x, y);
+  // the boss is about 60 u up the road (above on the screen). s: {scale, victimId, bossId, t, reduced}.
+  // killVictim(killId, t01, o) -> {dx, dy, rot, sx, sy, alpha, sil, silColor, hide, anim, animT}: what core applies to the victim's
+  // drawRunner (offsets in body units, feet as the origin). hide: this file draws the victim itself (a pig, a statue, a shade).
+  // An unknown id plays the labrys swing in the boss's own colour. No blood anywhere; reduced motion holds the hit pose and fades.
+  const KILL_IDS = ['kill_robe', 'kill_boar', 'kill_drakon', 'kill_swine', 'kill_labrys', 'kill_thread', 'kill_jar', 'kill_lyre', 'defeat_ares'];
+  const KILL_HIT = { kill_robe: 0.4, kill_boar: 0.368, kill_drakon: 0.409, kill_swine: 0.35, kill_labrys: 0.417, kill_thread: 0.364, kill_jar: 0.333, kill_lyre: 0.435, defeat_ares: 0.306 };
+  function killHit(kid) {
+    const K = G.DATA && G.DATA.BOSS_KILLS;
+    if (K) for (const b in K) if (K[b].id === kid && K[b].dur > 0) return clamp(num(K[b].hitAt, 0.7) / K[b].dur, 0.05, 0.9);
+    return KILL_HIT[kid] || KILL_HIT.kill_labrys;
+  }
+  function killVictim(killId, t01, o) {
+    const kid = KILL_IDS.indexOf(killId) >= 0 ? killId : 'kill_labrys', t = clamp(num(t01, 0), 0, 1), h = killHit(kid);
+    const V = { dx: 0, dy: 0, rot: 0, sx: 1, sy: 1, alpha: 1, sil: 0, silColor: '#FFFFFF', hide: false, anim: t < h ? 'run' : 'hurt', animT: t < h ? 0 : seg(t, h, h + 0.2) };
+    if (o && o.reduced) { V.anim = t < h ? 'run' : 'hurt'; V.animT = 0; V.sil = seg(t, h, h + 0.1) * 0.5; V.alpha = 1 - seg(t, 0.72, 0.95); V.hide = V.alpha <= 0.01; return V; }
+    const u = seg(t, h, 1);
+    // rotate about the body's middle, not the feet
+    const spin = (rot, sc, my) => { const m = (my || 36) * sc; V.rot = rot; V.sx = V.sy = sc; V.dx += -Math.sin(rot) * m; V.dy += -m + Math.cos(rot) * m - (36 - 36 * sc) * 0; };
+    if (t >= h && t < h + 0.03) V.sil = 1;
+    switch (kid) {
+      case 'kill_robe': {
+        if (t >= h) { const w = seg(u, 0, 0.5); V.dx = Math.sin(t * 120) * (1 + 3 * w); V.sx = 1 + 0.16 * w * Math.sin(t * 70); V.sy = 1 - 0.1 * w * Math.sin(t * 70); V.sil = Math.max(V.sil, 0.55 * w); V.silColor = '#8CFF6B'; V.hide = u >= 0.5; V.alpha = V.hide ? 0 : 1; }
+        break;
+      }
+      case 'kill_boar': {
+        if (t >= h) { const e = 1 - Math.pow(1 - u, 1.6); V.dx = e * 132; V.dy = -Math.sin(Math.min(1, u * 1.1) * Math.PI) * 170 - u * 26; spin(u * 13, 1 - 0.5 * u); V.anim = 'killed'; V.animT = 0.3; V.hide = u > 0.9; V.alpha = V.hide ? 0 : 1; }
+        break;
+      }
+      case 'kill_drakon': case 'kill_swine': {
+        if (t >= h) { V.hide = true; V.alpha = 0; }
+        break;
+      }
+      case 'kill_lyre': {
+        if (t >= h - 0.1) { V.hide = true; V.alpha = 0; }
+        break;
+      }
+      case 'kill_thread': {
+        if (t < h) { const w = seg(t, h * 0.35, h); V.sx = 1 - 0.14 * w; V.dx = Math.sin(t * 80) * 1.6 * w; V.anim = w > 0 ? 'hurt' : 'run'; V.animT = 0.5; }
+        else { const f = seg(u, 0.04, 0.42); V.anim = 'hurt'; V.animT = 0.5; V.dx = -94 * f; V.dy = -Math.sin(f * Math.PI) * 78 - 10 * f; spin(-f * 9.42, 0.86 - 0.44 * f); V.hide = f >= 1; V.alpha = V.hide ? 0 : 1; }
+        break;
+      }
+      case 'kill_jar': {
+        const f = seg(u, 0.06, 0.4);
+        if (t >= h) { V.anim = 'hurt'; V.animT = 0.4; const q = f * f; V.dx = 58 * q; V.dy = -96 * Math.sin(Math.min(1, f * 1.02) * Math.PI * 0.62) * 0.98; V.rot = q * 5; V.sx = 1 - 0.82 * q; V.sy = (1 - 0.86 * q) * (1 + 0.5 * Math.sin(f * Math.PI)); V.hide = f >= 1; V.alpha = V.hide ? 0 : 1; }
+        break;
+      }
+      case 'defeat_ares': {
+        if (t >= h) {
+          // down on one knee, held there a moment, then flat on the road
+          const kn = ease(seg(u, 0, 0.08)), fl = ease(seg(u, 0.26, 0.42));
+          V.anim = 'hurt'; V.animT = 0.6; V.sy = 1 - 0.24 * kn + 0.1 * fl; V.sx = 1 + 0.08 * kn; V.dy = 4 * kn; V.rot = 0.12 * kn + 1.4 * fl; V.dx = 20 * kn + 6 * fl;   // beside the blade, which lands in the road
+          V.dy += -5 * fl; if (fl >= 1) { V.anim = 'killed'; V.animT = 0; V.rot = 1.36; }
+        }
+        break;
+      }
+      default: {   // kill_labrys
+        if (t >= h) { const e = 1 - Math.pow(1 - seg(u, 0, 0.72), 1.5); V.anim = 'killed'; V.animT = 0.3; V.dx = 56 * e; V.dy = -300 * e; spin(u * 24, 1 - 0.9 * e); V.hide = u >= 0.72; V.alpha = V.hide ? 0 : 1; }
+      }
+    }
+    return V;
+  }
+  function killRobeShape(ctx, open) {
+    withToon('n', TOL, () => {
+      const w = 1 + open * 0.5;
+      toon(ctx, (cc) => { cc.moveTo(-15 * w, -56); cc.quadraticCurveTo(0, -63, 15 * w, -56); cc.lineTo(20 * w, -20); cc.quadraticCurveTo(11, -14, 6, -22); cc.quadraticCurveTo(0, -13, -6, -22); cc.quadraticCurveTo(-11, -14, -20 * w, -20); cc.closePath(); }, '#B86BFF', { sh: 2.8, hl: [-7, -47, 2.4, 5] });
+      tLine(ctx, (cc) => { cc.moveTo(-18 * w, -24); cc.quadraticCurveTo(-10, -18, -6, -25); cc.quadraticCurveTo(0, -16, 6, -25); cc.quadraticCurveTo(10, -18, 18 * w, -24); }, '#FFD23F', 2);
+      toon(ctx, (cc) => { circ(cc, -7, -36, 2.4); circ(cc, 8, -42, 1.9); circ(cc, 2, -29, 1.7); }, '#8CFF6B', { sh: 0, lw: 1 });
+    });
+  }
+  // a drop of ink-outlined flame, tip along angle a
+  function killFlame(ctx, x, y, a, L, w, cols) {
+    ctx.save(); ctx.translate(x, y); ctx.rotate(a);
+    for (let i = 0; i < 3; i++) {
+      const k = 1 - i * 0.3; ctx.beginPath(); ctx.moveTo(-w * 0.5 * k, 0); ctx.quadraticCurveTo(-w * 0.2, -w * k, L * 0.3 * k, -w * 0.62 * k); ctx.quadraticCurveTo(L * 0.66 * k, -w * 0.5 * k, L * k, 0); ctx.quadraticCurveTo(L * 0.66 * k, w * 0.5 * k, L * 0.3 * k, w * 0.62 * k); ctx.quadraticCurveTo(-w * 0.2, w * k, -w * 0.5 * k, 0); ctx.closePath();
+      ctx.fillStyle = cols[i]; ctx.fill(); if (i === 0) { ctx.strokeStyle = TINK; ctx.lineWidth = 1.8; ctx.stroke(); }
+    }
+    ctx.restore();
+  }
+  function killDust(ctx, x, y, u, n, r, seed) {
+    if (u <= 0 || u >= 1) return;
+    // one cloud: every puff inked first, then filled, so the ink only shows round the outside
+    ctx.save(); ctx.globalAlpha *= 1 - u * u; const Q = [];
+    for (let i = 0; i < n; i++) { const a = Math.PI + (i + 0.5) / n * Math.PI, d = r * (0.62 + 0.55 * ease(u)) * (0.86 + 0.3 * hash(i * 3.3 + (seed || 0))); Q.push([x + Math.cos(a) * d, y + Math.sin(a) * d * 0.36 - r * 0.06 - hash(i * 1.9) * r * 0.14, r * (0.15 + 0.1 * hash(i * 5.1 + 1)) * (1.15 - u * 0.8)]); }
+    ctx.fillStyle = TINK; ctx.beginPath(); for (const q of Q) circ(ctx, q[0], q[1], q[2] + 1.6); ctx.fill();
+    for (const c of [0, 1]) { ctx.fillStyle = c ? '#FFF2D6' : '#E2C696'; ctx.beginPath(); for (const q of Q) { if (c) circ(ctx, q[0] - q[2] * 0.2, q[1] - q[2] * 0.24, q[2] * 0.66); else circ(ctx, q[0], q[1], q[2]); } ctx.fill(); }
+    ctx.restore();
+  }
+  function killBurst(ctx, x, y, r, a, col, rot) {
+    if (a <= 0.01) return;
+    ctx.save(); ctx.globalAlpha *= clamp(a, 0, 1); ctx.translate(x, y); ctx.rotate(rot || 0);
+    ctx.beginPath(); star(ctx, 0, 0, r, r * 0.5, 9, 0.1); ctx.fillStyle = col; ctx.fill(); ctx.strokeStyle = TINK; ctx.lineWidth = Math.max(1.6, r * 0.05); ctx.stroke();
+    ctx.beginPath(); star(ctx, 0, 0, r * 0.62, r * 0.3, 9, 0.3); ctx.fillStyle = '#FFFFFF'; ctx.fill(); ctx.restore();
+  }
+  // the runner as a charcoal statue, and the same sprite split into falling blocks
+  function killStatue(ctx, id, sc, crumble) {
+    const ps = pxScale(ctx) * sc, b = Math.min(4, hob(ps));
+    const e = sprite('toon:' + id + ':statue:' + b, RUN_BOX, b, (c) => {
+      const P = footPose(id, 'hurt', 0, 'back', null);
+      withToon('g', TOL, () => renderToon(c, id, 'back', P));
+      c.save(); c.globalCompositeOperation = 'source-atop'; c.fillStyle = 'rgba(38,32,42,0.72)'; c.fillRect(-60, -130, 120, 150);
+      c.strokeStyle = '#FF9A3D'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(-9, -70); c.lineTo(-3, -60); c.lineTo(-8, -52); c.lineTo(1, -42); c.moveTo(9, -56); c.lineTo(4, -44); c.lineTo(10, -34); c.lineTo(3, -22); c.moveTo(-6, -34); c.lineTo(-10, -24); c.stroke(); c.restore();
+      return null;
+    });
+    if (crumble <= 0) { blit(ctx, e, 0, 0, sc); return; }
+    const N = 6, M = 3, cw = e.cv.width / M, ch = e.cv.height / N;
+    for (let j = 0; j < N; j++) for (let i = 0; i < M; i++) {
+      const del = (N - 1 - j) * 0.04 + hash(i * 2.7 + j) * 0.12, v = seg(crumble, 0.55 - (N - 1 - j) * 0.09 - del * 0.4, 1), y0 = (e.y0 + (j + 0.5) * e.h / N) * sc, x0 = (e.x0 + (i + 0.5) * e.w / M) * sc;
+      const yy = Math.min(-3 * sc * hash(i + j * 3), y0 + v * v * (-y0 + 8) * 1.4), xx = x0 * (1 + v * 0.5) + (hash(i * 5 + j) - 0.5) * 14 * v * sc;
+      ctx.save(); ctx.globalAlpha *= 1 - seg(crumble, 0.86, 1); ctx.translate(xx, yy); ctx.rotate(v * (hash(i * 9 + j * 4) - 0.5) * 2.4); const q = 1 - 0.35 * v;
+      ctx.drawImage(e.cv, i * cw, j * ch, cw, ch, -e.w / M / 2 * sc * q, -e.h / N / 2 * sc * q, e.w / M * sc * q, e.h / N * sc * q); ctx.restore();
+    }
+  }
+  function drawBossKill(ctx, killId, layer, x, y, t01, s) {
+    s = s || {};
+    const known = KILL_IDS.indexOf(killId) >= 0, kid = known ? killId : 'kill_labrys', t = clamp(num(t01, 0), 0, 1), h = killHit(kid), u = seg(t, h, 1), front = layer !== 'back';
+    const sc = num(s.scale, 1), id = String(s.victimId || s.victim || 'alkaios'), T = s.t != null ? num(s.t, 0) : t * 2, tint = known ? null : bannerOf(String(s.bossId || ''));
+    ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    if (s.reduced) {
+      if (front) { const a = seg(t, h, h + 0.12) * (1 - seg(t, 0.75, 1)); glow(ctx, 0, -40, 70, '#FFFFFF', a * 0.8); }
+      ctx.restore(); return;
+    }
+    const V = killVictim(kid, t);
+    switch (kid) {
+      case 'kill_robe': {
+        if (!front) break;
+        const pop = h + (1 - h) * 0.5;
+        if (t < pop) {
+          // the robe sails down from Deianira, opens over the runner and settles on the shoulders
+          const f = ease(seg(t, 0.12, h)), sway = Math.sin(t * 24) * 10 * (1 - f);
+          if (t > 0.1) { ctx.save(); ctx.translate(V.dx + sway, lerp(-120, 0, f) - Math.sin(f * Math.PI) * 40); ctx.rotate(sway * 0.02); const k = lerp(0.45, 1.06, f); ctx.scale(k, k); killRobeShape(ctx, 1 - f); ctx.restore(); }
+          if (t >= h) { glow(ctx, 0, -40, 46, '#7CFF6B', 0.7 * seg(u, 0, 0.4)); for (let i = 0; i < 6; i++) { const q = fract(T * 1.7 + i / 6), a = i * 1.05; ctx.globalAlpha = (1 - q) * seg(u, 0, 0.2); ctx.fillStyle = '#8CFF6B'; ctx.strokeStyle = TINK; ctx.lineWidth = 1.3; ctx.beginPath(); circ(ctx, Math.cos(a) * 20 + V.dx, -28 - q * 52, 3.4 * (1.1 - q * 0.5)); ctx.fill(); ctx.stroke(); } ctx.globalAlpha = 1; }
+        } else {
+          const q = seg(t, pop, pop + 0.26); starPuff(ctx, 0, -38, q, 1.9, '#C6FFA0'); killBurst(ctx, 0, -40, 44 * (0.6 + q), 1 - q * 1.8, '#C6FF9A', q);
+          const v = seg(t, pop + 0.02, 1), bo = v < 0.45 ? Math.sin(v / 0.45 * Math.PI) * 56 : Math.abs(Math.sin((v - 0.45) / 0.3 * Math.PI)) * 16 * (1 - seg(v, 0.45, 0.95));
+          ctx.save(); ctx.translate(8 * v, -12 - bo); ctx.rotate(v < 0.45 ? v * 14 : 6.28); drawHeadKey(ctx, id, 0, 0, 1.7); ctx.restore();   // only the headgear is left, spinning to rest
+        }
+        break;
+      }
+      case 'kill_boar': {
+        if (!front) { for (let i = 0; i < 5; i++) killDust(ctx, (i - 2) * 9, -46 + i * 12, seg(t, h - 0.3 + i * 0.05, h + i * 0.05), 4, 16, i); break; }
+        const q = seg(t, h - 0.02, h + 0.16);
+        // two ivory tusk sweeps scooping up from below
+        if (t > h - 0.06 && q < 1) { ctx.save(); ctx.globalAlpha = 1 - q * q; for (const sd of [-1, 1]) { ctx.beginPath(); ctx.arc(sd * 4, -34, 44, sd > 0 ? 0.2 : Math.PI - 0.2, sd > 0 ? 0.2 + 1.3 - q * 2.2 : Math.PI - 1.5 + q * 2.2, true); ctx.strokeStyle = TINK; ctx.lineWidth = 12 * (1 - q * 0.6); ctx.stroke(); ctx.strokeStyle = '#FFF6E0'; ctx.lineWidth = 8 * (1 - q * 0.6); ctx.stroke(); } ctx.restore(); }
+        killBurst(ctx, 2, -30, 36 + 20 * q, t >= h ? 1 - q : 0, '#FFD23F', q * 0.6);
+        killDust(ctx, 0, 0, seg(t, h, h + 0.3), 8, 52, 2);
+        // speed puffs along the arc, then the bump beyond the verge
+        for (let i = 1; i < 6; i++) { const tt = h + (1 - h) * (i * 0.14), W2 = killVictim(kid, Math.min(0.99, tt)), a = seg(t, tt, tt + 0.2); if (a > 0 && a < 1) { ctx.globalAlpha = (1 - a) * 0.85; ctx.fillStyle = '#FFFFFF'; ctx.strokeStyle = TINK; ctx.lineWidth = 1.4; ctx.beginPath(); circ(ctx, W2.dx, W2.dy - 24, 6.5 * (1 - a * 0.5)); ctx.fill(); ctx.stroke(); } } ctx.globalAlpha = 1;
+        killDust(ctx, 132, -24, seg(u, 0.86, 1.1), 7, 34, 8);
+        break;
+      }
+      case 'kill_drakon': {
+        const F = [['#1FA58E', '#5CF2D6', '#E9FFFB']][0];
+        if (!front) { if (t > h - 0.16) { const a = seg(t, h - 0.16, h) * (1 - seg(u, 0.55, 0.9)); ctx.globalAlpha = a; ctx.fillStyle = '#2A1A20'; ctx.beginPath(); ell(ctx, 0, 0, 46, 13, 0); ctx.fill(); ctx.globalAlpha = 1; } break; }
+        if (t >= h) { killStatue(ctx, id, 1, seg(u, 0.42, 0.98)); killDust(ctx, 0, 0, seg(u, 0.55, 1), 9, 48, 5); }
+        const fa = seg(t, h - 0.17, h - 0.05) * (1 - seg(u, 0.18, 0.34));
+        if (fa > 0) {
+          // the jet pours down the road from the Drakon's jaws and breaks round the runner
+          ctx.save(); const reach = seg(t, h - 0.17, h - 0.02), n = 9;
+          for (let i = 0; i < n; i++) { const p = fract(T * 2.6 + i / n) * reach, px = Math.sin(i * 2.4 + T * 9) * (4 + 14 * p), py = -168 + 150 * p; killFlame(ctx, px, py, Math.PI / 2, (26 + 30 * p) * fa, (10 + 20 * p) * fa, F); }
+          if (reach >= 1) for (let i = 0; i < 7; i++) { const a = Math.PI + (i + 0.5) / 7 * Math.PI; killFlame(ctx, Math.cos(a) * 14, -6 + Math.sin(a) * 5, a, (40 + 9 * Math.sin(T * 22 + i * 2)) * fa, 13 * fa, F); }
+          ctx.restore(); glow(ctx, 0, -40, 90, '#5CF2D6', 0.5 * fa);
+        }
+        for (let i = 0; i < 5; i++) { const q = fract(T * 0.9 + i / 5); if (t >= h && u < 0.6) { ctx.globalAlpha = (1 - q) * 0.75; ctx.fillStyle = '#5E5662'; ctx.beginPath(); circ(ctx, (hash(i * 7) - 0.5) * 24, -60 - q * 46, 5 + q * 7); ctx.fill(); } } ctx.globalAlpha = 1;
+        break;
+      }
+      case 'kill_swine': {
+        if (!front) break;
+        if (t < h) {
+          const f = seg(t, h * 0.4, h);
+          if (f > 0) { const px = lerp(20, 0, f) + Math.sin(f * 9) * 18 * (1 - f), py = lerp(-150, -46, f); for (let i = 5; i >= 0; i--) { const g2 = Math.max(0, f - i * 0.05), qx = lerp(20, 0, g2) + Math.sin(g2 * 9) * 18 * (1 - g2), qy = lerp(-150, -46, g2); ctx.save(); ctx.globalAlpha = 1 - i * 0.16; ctx.fillStyle = i % 2 ? '#7CFFE6' : '#FF9AC8'; ctx.strokeStyle = TINK; ctx.lineWidth = 1.4; ctx.beginPath(); star(ctx, qx, qy, 10 - i * 1.2, 4 - i * 0.5, 5, T * 8 + i); ctx.fill(); ctx.stroke(); ctx.restore(); } glow(ctx, px, py, 26, '#7CFFE6', 0.8); }
+        } else {
+          const bolt = seg(u, 0.5, 1), hop = u < 0.5 ? Math.abs(Math.sin(u * 14)) * 16 * (1 - u) : Math.abs(Math.sin(u * 40)) * 9, px = bolt * bolt * 260, py = -bolt * 26;
+          ctx.fillStyle = 'rgba(26,16,32,0.3)'; ctx.beginPath(); ell(ctx, px, py, 24 * (1 - hop / 60), 6, 0); ctx.fill();
+          ctx.save(); ctx.translate(px, py - hop); const tw = u < 0.12 ? 0.6 + u / 0.12 * 0.6 : 1.1, sq = 1 + 0.08 * Math.sin(u * 40); drawPig(ctx, -4, 0, 2.5 * tw * sq, id, bolt > 0 ? T * 7 : 0); ctx.restore();
+          for (let i = 0; i < 3; i++) killDust(ctx, px - 26 - i * 24, py + 1, bolt > 0.05 && bolt < 0.95 ? fract(T * 3 + i / 3) : 0, 3, 12, i);
+          const q = seg(t, h, h + 0.22); starPuff(ctx, 0, -34, q, 1.9, '#FFC0D8'); killBurst(ctx, 0, -36, 40 + q * 20, 1 - q * 1.6, '#FF9AC8', q);
+          // a startled mark over the pig
+          if (u > 0.16 && u < 0.5) { ctx.save(); ctx.translate(30, -62 - hop); ctx.rotate(0.2); ctx.fillStyle = '#FFE45E'; ctx.strokeStyle = TINK; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-3.4, -22); ctx.lineTo(3.4, -22); ctx.lineTo(1.8, -6); ctx.lineTo(-1.8, -6); ctx.closePath(); ctx.moveTo(2.6, 0); ctx.arc(0, 0, 2.6, 0, TAU); ctx.fill(); ctx.stroke(); ctx.restore(); }
+        }
+        break;
+      }
+      case 'kill_thread': {
+        const wrapN = clamp(seg(t, h * 0.3, h) * 3, 0, 3), dx = -98, slam = seg(u, 0.44, 0.52), da = seg(t, h * 0.5, h) * (1 - seg(u, 0.88, 1));
+        const wraps = (half) => {
+          if (wrapN <= 0 || V.hide) return;
+          ctx.save(); ctx.translate(V.dx, V.dy); ctx.rotate(V.rot); ctx.scale(V.sx, V.sy);
+          for (let i = 0; i < 3; i++) { const p = clamp(wrapN - i, 0, 1); if (p <= 0) continue; const yy = -54 + i * 13, rx = 17 + i; ctx.beginPath(); if (half) ctx.ellipse(0, yy, rx, 5, 0.12, Math.PI, Math.PI + Math.PI * Math.min(1, p * 2)); else ctx.ellipse(0, yy, rx, 5, 0.12, 0, Math.PI * clamp(p * 2 - 1, 0, 1)); ctx.strokeStyle = TINK; ctx.lineWidth = 6; ctx.stroke(); ctx.strokeStyle = '#F0303E'; ctx.lineWidth = 3.4; ctx.stroke(); }
+          ctx.restore();
+        };
+        if (!front) {
+          // the labyrinth door standing at the verge, dark inside until it slams
+          if (da > 0) { ctx.save(); ctx.globalAlpha = da; ctx.translate(dx, 4); const k = 0.95; ctx.scale(k, k); const shake = slam > 0 && slam < 1 ? Math.sin(t * 200) * 3 : 0; ctx.translate(shake, 0); withToon('n', 2, () => {
+            toon(ctx, (cc) => cc.rect(-40, -112, 80, 114), '#CDBB94', { sh: 3 }); toon(ctx, (cc) => cc.rect(-48, -124, 96, 15), '#E2D2AA', { sh: 2 }); toon(ctx, (cc) => cc.rect(-26, -96, 52, 98), '#1A1020', { sh: 0 });
+            tLine(ctx, (cc) => { cc.moveTo(-12, -40); cc.lineTo(-12, -72); cc.lineTo(14, -72); cc.lineTo(14, -34); cc.lineTo(-2, -34); cc.lineTo(-2, -58); cc.lineTo(5, -58); }, '#5A3E72', 3, true);
+            if (slam > 0) toon(ctx, (cc) => cc.rect(-26, -96 - 0 + 0, 52, 98 * slam), '#8A5A2E', { sh: 2 });
+            if (slam >= 1) { tLine(ctx, (cc) => { cc.moveTo(-9, -94); cc.lineTo(-9, 0); cc.moveTo(9, -94); cc.lineTo(9, 0); }, '#5A3418', 2, true); toon(ctx, (cc) => circ(cc, 16, -46, 4), '#FFC83D', { sh: 0, lw: 1.4 }); }
+          }); ctx.restore(); }
+          wraps(true); break;
+        }
+        if (t < h && t > h * 0.12) {   // the line from Ariadne's hand
+          const f = seg(t, h * 0.12, h * 0.34); ctx.beginPath(); ctx.moveTo(12, -132); ctx.quadraticCurveTo(46 * (1 - f) + 8 * Math.sin(T * 14), -96, lerp(12, 16, f), lerp(-132, -52, f)); ctx.strokeStyle = TINK; ctx.lineWidth = 5; ctx.stroke(); ctx.strokeStyle = '#F0303E'; ctx.lineWidth = 2.8; ctx.stroke();
+        }
+        wraps(false);
+        killBurst(ctx, 14, -32, 34 + 24 * seg(t, h, h + 0.1), t >= h ? 1 - seg(t, h, h + 0.12) : 0, '#FFD23F', 0.3);
+        if (slam > 0) { killDust(ctx, dx, 6, seg(u, 0.48, 0.8), 9, 58, 4); killBurst(ctx, dx, -54, 40, 1 - seg(u, 0.5, 0.62), '#FFE9B0', 0); }
+        break;
+      }
+      case 'kill_jar': {
+        const app = ease(seg(t, 0.02, h * 0.7)), clampT = seg(u, 0.4, 0.46), out = seg(u, 0.9, 1), jx = 58, jy = 6 - Math.sin(app * Math.PI) * 60 * (t < h ? 1 : 0), wob = clampT >= 1 && u < 0.75 ? Math.sin(t * 95) * 0.07 : 0, sq = 1 + (clampT > 0 && clampT < 1 ? 0.16 : 0);
+        if (!front) { ctx.fillStyle = 'rgba(26,16,32,0.32)'; ctx.globalAlpha = app; ctx.beginPath(); ell(ctx, jx, 5, 38, 8, 0); ctx.fill(); ctx.globalAlpha = 1; break; }
+        if (app > 0.01) {
+          ctx.save(); ctx.translate(jx, jy); ctx.rotate(wob + (t >= h && clampT < 1 ? -0.16 : 0)); ctx.scale(3.4 * app * sq * (1 - out * 0.3), 3.4 * app / sq * (1 - out * 0.3)); ctx.globalAlpha = 1 - out;
+          withToon('n', 0.8, () => {
+            drawToonJar(ctx, 0, 0, 1);
+            // a grinning face on the jar, and the lid: up while it sucks, clamped after
+            angryEye(ctx, -4, -13, 1.7, 1); angryEye(ctx, 4, -13, 1.7, -1);
+            toon(ctx, (cc) => { cc.moveTo(-5, -7); for (let i = 0; i < 5; i++) { cc.lineTo(-4 + i * 2, i % 2 ? -7 : -4.6); } cc.lineTo(5, -7); cc.quadraticCurveTo(0, -1.4, -5, -7); cc.closePath(); }, '#1C1020', { sh: 0, lw: 0.6 });
+            const lift = t < h - 0.04 ? 0 : (1 - clampT) * seg(t, h - 0.04, h);
+            ctx.save(); ctx.translate(lift * 8, -20.4 - lift * 9); ctx.rotate(lift * 0.7); toon(ctx, (cc) => ell(cc, 0, -1, 7.6, 2.4, 0), '#B0502A', { sh: 0.6, lw: 0.8 }); toon(ctx, (cc) => circ(cc, 0, -4, 1.5), '#2A1A20', { sh: 0, lw: 0.6 }); ctx.restore();
+          });
+          ctx.restore();
+        }
+        if (t >= h && clampT < 1) { // the wind being drawn in
+          ctx.save(); ctx.lineWidth = 2.6; for (let i = 0; i < 6; i++) { const q = fract(T * 2.4 + i / 6), r0 = 70 * (1 - q) + 6, a = i * 1.05 + q * 4; ctx.globalAlpha = Math.sin(q * Math.PI) * 0.9; ctx.strokeStyle = i % 2 ? '#E9D4FF' : '#B86BFF'; ctx.beginPath(); ctx.ellipse(jx - 6, -76, r0, r0 * 0.42, 0, a, a + 1.1); ctx.stroke(); } ctx.restore(); glow(ctx, jx, -72, 40, '#B86BFF', 0.7);
+        }
+        if (u > 0.76) { const q = seg(u, 0.76, 0.98); ctx.save(); ctx.globalAlpha = 1 - q * q; ctx.fillStyle = '#FFE45E'; ctx.strokeStyle = TINK; ctx.lineWidth = 2; ctx.beginPath(); star(ctx, jx + q * 12, -78 - q * 44, 13, 5.6, 5, q * 2); ctx.fill(); ctx.stroke(); ctx.restore(); killDust(ctx, jx, -66, seg(u, 0.76, 0.92), 4, 18, 3); }
+        break;
+      }
+      case 'kill_lyre': {
+        const sink = ease(seg(u, 0.2, 0.86)), pool = seg(t, h - 0.06, h + 0.1) * (1 - seg(u, 0.88, 1));
+        if (!front) {
+          if (pool > 0) { ctx.save(); ctx.fillStyle = TINK; ctx.beginPath(); ell(ctx, 0, 1, 48 * pool, 14 * pool, 0); ctx.fill(); ctx.fillStyle = '#2A1640'; ctx.beginPath(); ell(ctx, 0, 1, 45 * pool, 12 * pool, 0); ctx.fill(); ctx.strokeStyle = '#5CF2D6'; ctx.lineWidth = 2; for (let i = 0; i < 3; i++) { const r = (14 + i * 11) * pool, a = T * 3 + i * 2; ctx.beginPath(); ctx.ellipse(0, 1, r, r * 0.27, 0, a, a + 2.4); ctx.stroke(); } ctx.restore(); }
+          break;
+        }
+        // one chord: gold rings roll down the road over the runner
+        for (let i = 0; i < 3; i++) { const q = seg(t, 0.12 + i * 0.07, h + i * 0.06); if (q > 0 && q < 1) { ctx.globalAlpha = 1 - q * q; ctx.beginPath(); ctx.ellipse(0, lerp(-130, -20, q), 14 + 60 * q, 6 + 18 * q, 0, 0, TAU); ctx.strokeStyle = TINK; ctx.lineWidth = 6; ctx.stroke(); ctx.strokeStyle = '#FFE07A'; ctx.lineWidth = 3.4; ctx.stroke(); } }
+        for (let i = 0; i < 4; i++) { const q = seg(t, 0.1 + i * 0.05, h + 0.12 + i * 0.05); if (q > 0 && q < 1) { ctx.globalAlpha = Math.sin(q * Math.PI); noteGlyph(ctx, (i - 1.5) * 26 + Math.sin(q * 8 + i) * 8, lerp(-140, -50, q), 5.4, i % 2 ? '#7CC4F4' : '#FFE07A', i); } } ctx.globalAlpha = 1;
+        if (t >= h - 0.1) {
+          // the look back: front view, colour draining, then down into the shade
+          const a = 1 - seg(u, 0.72, 0.9), g = seg(t, h - 0.04, h + 0.12);
+          ctx.save(); if (sink > 0) { ctx.beginPath(); ctx.rect(-90, -200, 180, 202); ctx.ellipse(0, 1, 44, 12, 0, 0, Math.PI); ctx.clip(); }
+          toonFigAt0(ctx, id, 'front', 'hurt', g > 0 ? 1 : 0, 0, sink * 92, { onFoot: true, mode: 'n', a });
+          if (g > 0) toonFigAt0(ctx, id, 'front', 'hurt', 1, 0, sink * 92, { onFoot: true, mode: 'g', a: a * g });
+          ctx.restore();
+          for (let i = 0; i < 6; i++) { const q = fract(T * 0.8 + i / 6); if (u > 0.1) { ctx.globalAlpha = Math.sin(q * Math.PI) * (1 - seg(u, 0.86, 1)) * 0.9; ctx.fillStyle = '#5CF2D6'; ctx.strokeStyle = TINK; ctx.lineWidth = 1.2; ctx.beginPath(); circ(ctx, (hash(i * 3.1) - 0.5) * 76, -q * 58, 3.4 * (1 - q * 0.5)); ctx.fill(); ctx.stroke(); } }
+        }
+        break;
+      }
+      case 'defeat_ares': {
+        const q = seg(t, h, h + 0.09);
+        if (!front) {
+          // the road cracks under the blow, glowing red, and cools
+          if (t >= h) { const a = 1 - seg(u, 0.7, 1), k = ease(seg(u, 0, 0.06)); ctx.save(); ctx.globalAlpha = a; const hot = 1 - seg(u, 0.25, 0.7); for (const L of [[TINK, 1], ['#FF5A2E', 0.55 * hot]]) { if (L[1] <= 0.02) continue; ctx.fillStyle = L[0]; ctx.beginPath(); for (let i = 0; i < 8; i++) {
+              // each crack a jagged wedge, wide at the blow and running out to a point
+              const an = i / 8 * TAU + 0.25 + hash(i * 2.2) * 0.3, r1 = (20 + 12 * hash(i)) * k, r2 = (46 + 40 * hash(i * 3.7)) * k, w = 5.4 * L[1], pt = (r, b, o) => [Math.cos(an + b) * r - Math.sin(an) * o, (Math.sin(an + b) * r + Math.cos(an) * o) * 0.36];
+              const P = [pt(4, 0, -w), pt(r1, 0.16, -w * 0.6), pt(r1 * 1.4, -0.04, -w * 0.4), pt(r2 * (L[1] < 1 ? 0.86 : 1), 0.06, 0), pt(r1 * 1.4, -0.04, w * 0.4), pt(r1, 0.16, w * 0.6), pt(4, 0, w)];
+              P.forEach((q2, m) => (m ? ctx.lineTo(q2[0], q2[1]) : ctx.moveTo(q2[0], q2[1]))); ctx.closePath(); }
+            ctx.fill(); } ctx.restore(); }
+          break;
+        }
+        // the raised spear's red glint, then the blow
+        if (t < h) { const f = seg(t, h * 0.45, h); if (f > 0) { ctx.save(); ctx.globalAlpha = f; ctx.strokeStyle = '#FF3A2E'; ctx.lineWidth = 3; for (let i = 0; i < 8; i++) { const a = i / 8 * TAU, r = 96 * (1 - f) + 30; ctx.beginPath(); ctx.moveTo(Math.cos(a) * r, -36 + Math.sin(a) * r * 0.7); ctx.lineTo(Math.cos(a) * (r + 18), -36 + Math.sin(a) * (r + 18) * 0.7); ctx.stroke(); } ctx.restore(); } }
+        else {
+          if (q < 1) { ctx.save(); ctx.globalAlpha = 1 - q * q; ctx.fillStyle = '#FFF0C8'; ctx.strokeStyle = '#D8182E'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(-4, -190); ctx.lineTo(11 * (1 - q) + 2, -30); ctx.lineTo(0, -4); ctx.lineTo(-11 * (1 - q) - 2, -30); ctx.closePath(); ctx.stroke(); ctx.fill(); ctx.restore(); }
+          killBurst(ctx, 0, -26, 48 + 34 * q, 1 - q * q, '#FF4A2E', q * 0.4);
+          const rr = seg(t, h, h + 0.17); if (rr < 1) { ctx.globalAlpha = 1 - rr; ctx.beginPath(); ctx.ellipse(0, 0, 150 * ease(rr), 46 * ease(rr), 0, 0, TAU); ctx.strokeStyle = TINK; ctx.lineWidth = 9 * (1 - rr) + 2; ctx.stroke(); ctx.strokeStyle = '#FF8A3D'; ctx.lineWidth = 5 * (1 - rr) + 1; ctx.stroke(); ctx.globalAlpha = 1; }
+          killDust(ctx, 0, 2, seg(t, h, h + 0.16), 10, 66, 1); killDust(ctx, -22, 4, seg(u, 0.38, 0.56), 7, 40, 6);
+          for (let i = 0; i < 9; i++) { const p = fract(T * 0.5 + i / 9); ctx.globalAlpha = Math.sin(p * Math.PI) * 0.9 * (1 - seg(u, 0.85, 1)); ctx.fillStyle = i % 2 ? '#FFC04A' : '#FF5A2E'; ctx.beginPath(); circ(ctx, (hash(i * 4.4) - 0.5) * 150 + Math.sin(T * 2 + i) * 5, -p * 120, 2.8 * (1.2 - p)); ctx.fill(); } ctx.globalAlpha = 1;
+        }
+        break;
+      }
+      default: {   // kill_labrys
+        const col = tint || '#D8F0FF', q = seg(t, h - 0.05, h + 0.12);
+        if (!front) { for (let i = 0; i < 4; i++) killDust(ctx, (i - 1.5) * 12, -50 + i * 14, seg(t, h - 0.34 + i * 0.06, h - 0.02 + i * 0.05), 4, 15, i); break; }
+        if (q > 0 && q < 1) {   // the flat of the axe: one huge crescent from the lower left to the upper right
+          ctx.save(); ctx.globalAlpha = 1 - q * q * q; ctx.translate(0, -44); ctx.rotate(lerp(-0.9, 0.5, ease(q)));
+          ctx.beginPath(); ctx.arc(0, 0, 78, -2.6 + q, 0.5); ctx.arc(14, 10, 58, 0.42, -2.5 + q, true); ctx.closePath(); ctx.fillStyle = '#FFFFFF'; ctx.fill(); ctx.strokeStyle = TINK; ctx.lineWidth = 3; ctx.stroke();
+          ctx.beginPath(); ctx.arc(6, 5, 66, -2.2 + q, 0.4); ctx.strokeStyle = col; ctx.lineWidth = 8; ctx.stroke(); ctx.restore();
+        }
+        killBurst(ctx, 0, -40, 40 + 26 * seg(t, h, h + 0.12), t >= h ? 1 - seg(t, h, h + 0.13) : 0, '#FFD23F', t * 2);
+        if (t >= h) {
+          for (let i = 0; i < 6; i++) { const tt = h + (1 - h) * i * 0.075, W2 = killVictim('kill_labrys', tt), a = seg(t, tt, tt + 0.2); if (a > 0 && a < 1) { ctx.globalAlpha = 1 - a; ctx.fillStyle = '#FFFFFF'; ctx.strokeStyle = TINK; ctx.lineWidth = 1.4; ctx.beginPath(); circ(ctx, W2.dx * 0.92, W2.dy - 20 * W2.sy, 8 * W2.sy + 2); ctx.fill(); ctx.stroke(); } } ctx.globalAlpha = 1;
+          const w = seg(u, 0.7, 0.96); if (w > 0 && w < 1) { const a = Math.sin(w * Math.PI); ctx.save(); ctx.translate(56, -322); ctx.rotate(w * 1.6); ctx.beginPath(); star(ctx, 0, 0, 26 * a, 5 * a, 4, 0); ctx.fillStyle = '#FFFFFF'; ctx.fill(); ctx.strokeStyle = TINK; ctx.lineWidth = 1.8; ctx.stroke(); ctx.restore(); glow(ctx, 56, -322, 40, '#FFF6C0', a); }
+        }
+      }
+    }
+    ctx.restore();
+  }
+
   // ---- cartoon portrait busts (HUD circle, cards, results) -------------------------------------------
   function renderToonPortrait(c, id, w, h, thr) {
-    const ban = bannerOf(id);
+    const ban = /_lord$/.test(id) ? '#7A1420' : bannerOf(id);
     c.save();
     c.beginPath(); c.rect(0, 0, w, h); c.clip();
     c.fillStyle = thr ? '#2A2040' : ban; c.fillRect(0, 0, w, h);
@@ -8239,9 +8892,10 @@ window.G = window.G || {};
     if (thr) rim(-1.0, 0.95, 1.1, CU_VIOLET);
     if (!down) rim(0.45 * Math.PI, 0.92 * Math.PI, 1.0, CU_ORANGE);
   }
-  function closeupBg(c, w, h, cx, cy, down, thr, id) {
-    const base = down || thr ? CU_DEEP : bannerOf(id);
-    const ray = down || thr ? CU_VIOLET : lt(bannerOf(id), 0.3);
+  function closeupBg(c, w, h, cx, cy, down, thr, id, lord) {
+    // PLAYTEST3 C3.5: the final boss glares out of crimson with red embers, not violet and teal
+    const base = lord ? '#4A0E18' : down || thr ? CU_DEEP : bannerOf(id);
+    const ray = lord ? '#C8182E' : down || thr ? CU_VIOLET : lt(bannerOf(id), 0.3);
     c.fillStyle = base; c.fillRect(0, 0, w, h);
     const R = Math.hypot(Math.max(cx, w - cx), Math.max(cy, h - cy)) + 4;
     c.save(); c.translate(cx, cy);
@@ -8256,21 +8910,24 @@ window.G = window.G || {};
     c.fill();
     c.restore();
     // specks: teal (thrall) or orange
-    c.fillStyle = down || thr ? TEAL : '#FF9A3D';
-    c.globalAlpha = 0.7;
+    c.fillStyle = lord ? LORD_EYE : down || thr ? TEAL : '#FF9A3D';
+    c.globalAlpha = lord ? 0.95 : 0.7;
     c.beginPath();
     const r0 = Math.max(1, h * 0.007);
     for (let i = 0; i < 28; i++) circ(c, hash(i * 3.1 + 1) * w, hash(i * 5.3 + 2) * h, r0 * (0.6 + hash(i * 7.7) * 0.9));
     c.fill();
     c.globalAlpha = 1;
   }
+  function isFinalBoss(id) { const F = G.DATA && G.DATA.FINAL_BOSSES; return Array.isArray(F) ? F.indexOf(id) >= 0 : false; }
   function faceScaleOf(w, h) { return 0.30 * h < 0.12 * w ? Math.max(h, 0.40 * w) : h; }
   function drawFaceCloseup(ctx, id, w, h, o) {
     w = Math.max(1, num(w, 422)); h = Math.max(1, num(h, 363));
     // PLAYTEST1 §5.2: expr 'shout' (the ULTIMATE cut-in): the runner faces the camera head-on, shouting, on its banner rays
     const shout = o.expr === 'shout';
     const down = !shout && o.look !== 'up';
-    const thr = !!o.thrall;
+    // the final boss of a world is nobody's slave: his own figure and crimson panel, whatever o.thrall says
+    const lord = down && (o.final || isFinalBoss(id)) && !!TOON[id + '_lord'];
+    const thr = !!o.thrall && !lord;
     const glare = clamp(num(o.glare, 1), 0, 1);
     const cx = shout ? w * 0.5 : w * (down ? 0.56 : 0.44), cy = shout ? h * 0.55 : h * (down ? 0.62 : 0.40);
     // the panel clip, snapped to whole device px when the transform is a plain scale (a fractional clip edge costs an
@@ -8283,7 +8940,8 @@ window.G = window.G || {};
       ctx.beginPath(); ctx.rect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)); ctx.clip();
       ctx.setTransform(m);
     } else { ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip(); }
-    if (o.bg !== false) closeupBg(ctx, w, h, cx, cy, down, thr, id);
+    if (o.bg !== false) closeupBg(ctx, w, h, cx, cy, down, thr, id, lord);
+    if (lord) id = id + '_lord';
     const D = TOON[id];
     ctx.lineJoin = 'round'; ctx.lineCap = 'round';
     if (!D) {
@@ -8586,6 +9244,228 @@ window.G = window.G || {};
   const hasView = (s) => !!(s && (s.view === 'back' || s.view === 'front'));
 
   // =====================================================================================
+  // 13b. PLAYTEST2 §3.4-3.5: the summon reveal model, a front-view figure playing its signature attack in a loop
+  // =====================================================================================
+  // The loop (G.DATA.REVEAL): the steps (stepSec each, gapSec between), then the victory pose, breathing, until loopSec, then a
+  // short ease into the first wind-up. (The spec's run at the loop's end is left out on purpose: 16 run frames at this size
+  // are 5 M px, over the 3 M px budget, for 0.4 s of picture.) Every effect is flat, inked shapes in body units around the
+  // pose's own weapon hand, so it always starts at the weapon.
+  const RV_DEF = { loopSec: 2.2, stepSec: 0.32, gapSec: 0.12, victorySec: 0.5, runners: {} };
+  const RVK = { b: 5.66 };   // the largest px bucket of a reveal sprite
+  function rvData() { return (G.DATA && G.DATA.REVEAL) || RV_DEF; }
+  function rvRunner(id) { const R = rvData().runners; return (R && R[id]) || { style: 'strike', steps: [1, 2, 4], fx: ['club_arc', 'embers'] }; }
+  function rvBucket(px) { return Math.min(RVK.b, hob(px)); }
+  // the frames a runner's reveal uses: [anim, k] (at most 8, plus victory)
+  function rvFrames(id) {
+    const R = rvRunner(id), out = [];
+    if (R.style === 'cast') out.push(['cast', 0], ['cast', 1]);
+    else for (const st of R.steps) { const k = (clamp(st, 1, 4) - 1) * 2; if (!out.some((q) => q[1] === k)) out.push(['strike', k], ['strike', k + 1]); }
+    out.push(['pose', 1]);
+    return out;
+  }
+  // the moment of the loop: {anim, k, step (index), n, last, u: 0..1 since the release (−1 in a wind-up), w: wind-up 0..1}
+  const RVT = { anim: '', k: 0, i: 0, n: 1, last: false, u: -1, w: 0, vic: -1 };
+  function rvAt(id, t, still) {
+    const C = rvData(), R = rvRunner(id), cast = R.style === 'cast', S = R.steps, o = RVT;
+    const st = num(C.stepSec, 0.32), cyc = st + num(C.gapSec, 0.12), loop = Math.max(num(C.loopSec, 2.2), S.length * cyc + 0.45);
+    // a cast lists its two frames twice: 1, 2, 1, 2 = two casts of two steps each
+    const n = cast ? Math.max(1, Math.floor(S.length / 2)) : S.length, dur = cast ? cyc * 2 : cyc;
+    o.n = n; o.vic = -1; o.w = 0; o.u = -1;
+    if (still) { o.i = n - 1; o.last = true; o.anim = cast ? 'cast' : 'strike'; o.k = cast ? 1 : (S[n - 1] - 1) * 2 + 1; o.u = 0.35; return o; }
+    t = Math.max(0, t) % loop;
+    const i = Math.floor(t / dur);
+    if (i >= n) { o.i = n; o.last = false; o.anim = 'pose'; o.k = 1; o.vic = t - n * dur; o.loopLeft = loop - t; return o; }
+    const x = (t - i * dur) / dur, rel = cast ? 0.42 : 0.3;
+    o.i = i; o.last = i === n - 1; o.anim = cast ? 'cast' : 'strike';
+    const f = x < rel ? 0 : 1;
+    o.k = cast ? f : (S[i] - 1) * 2 + f;
+    if (f) o.u = (x - rel) / (1 - rel); else o.w = x / rel;
+    return o;
+  }
+  // ---- effect pieces (body units; ctx is at the feet) ----
+  function rvFill(c, col, a, ink0) { const ga = c.globalAlpha; c.globalAlpha = ga * clamp(a, 0, 1); c.fillStyle = col; c.fill(); if (ink0) { c.strokeStyle = TINK; c.lineWidth = ink0; c.lineJoin = 'round'; c.stroke(); } c.globalAlpha = ga; }
+  function rvLine(c, col, w, a) { const ga = c.globalAlpha; c.globalAlpha = ga * clamp(a, 0, 1); c.lineCap = 'round'; c.lineJoin = 'round'; c.strokeStyle = TINK; c.lineWidth = w + 2; c.stroke(); c.strokeStyle = col; c.lineWidth = w; c.stroke(); c.globalAlpha = ga; }
+  function rvStar(c, x, y, r, col, a, rot) { c.beginPath(); star(c, x, y, r, r * 0.38, 4, rot || 0); rvFill(c, col, a, 1.4); }
+  // a tapering crescent swept from a0 to a1 round (x, y); u 0..1 sweeps, then fades
+  function rvSweep(c, x, y, r, a0, a1, wd, u, col, core, sq) {
+    const head = ease(clamp(u / 0.45, 0, 1)), tail = ease(clamp((u - 0.35) / 0.65, 0, 1)), A0 = lerp(a0, a1, tail), A1 = lerp(a0, a1, head);
+    if (Math.abs(A1 - A0) < 0.05) return;
+    const N = 14, al = 1 - seg(u, 0.7, 1);
+    for (let pass = 0; pass < 2; pass++) {
+      const W = wd * (pass ? 0.45 : 1), rr = r + (pass ? wd * 0.12 : 0);
+      c.beginPath();
+      for (let i = 0; i <= N; i++) { const q = i / N, a = lerp(A0, A1, q), w = W * Math.sin(Math.min(1, q * 1.12) * Math.PI * 0.55) * 0.5; const X = x + Math.cos(a) * (rr + w), Y = y + Math.sin(a) * (rr + w) * sq; if (i) c.lineTo(X, Y); else c.moveTo(X, Y); }
+      for (let i = N; i >= 0; i--) { const q = i / N, a = lerp(A0, A1, q), w = W * Math.sin(Math.min(1, q * 1.12) * Math.PI * 0.55) * 0.5; c.lineTo(x + Math.cos(a) * (rr - w), y + Math.sin(a) * (rr - w) * sq); }
+      c.closePath(); rvFill(c, pass ? core : col, al, pass ? 0 : 1.8);
+    }
+  }
+  function rvSweepStep(c, e, r, wd, col, core) {   // the arc follows the strike: 1 down across, 2 back across, 4 overhead
+    const u = e.u; if (u < 0) return;
+    if (e.step === 4) rvSweep(c, e.sd * 4, -44, r, -Math.PI * 0.5 - e.sd * 1.0, -Math.PI * 0.5 - e.sd * (Math.PI + 0.55), wd * 1.15, u, col, core, 0.95);
+    else if (e.step === 2) rvSweep(c, 0, -40, r, e.sd > 0 ? Math.PI - 0.2 : 0.2, e.sd > 0 ? -0.35 : Math.PI + 0.35, wd, u, col, core, 0.62);
+    else rvSweep(c, 0, -42, r, e.sd > 0 ? -0.9 : Math.PI + 0.9, e.sd > 0 ? Math.PI - 0.5 : 0.5, wd, u, col, core, 0.72);
+  }
+  function rvThrust(c, e, len, col, core) {   // speed lines along the weapon and a flash at the tip
+    const u = e.u; if (u < 0) return;
+    const p = ease(clamp(u / 0.4, 0, 1)), al = 1 - seg(u, 0.5, 1), ca = Math.cos(e.ang), sa = Math.sin(e.ang);
+    for (const o of [-7, 0, 7]) { const L = len * (o ? 0.7 : 1); c.beginPath(); c.moveTo(e.hx - sa * o + ca * L * p * 0.35, e.hy + ca * o + sa * L * p * 0.35); c.lineTo(e.hx - sa * o + ca * L * p, e.hy + ca * o + sa * L * p); rvLine(c, o ? col : core, o ? 1.6 : 2.6, al); }
+    rvStar(c, e.hx + ca * (len * p + 5), e.hy + sa * (len * p + 5), 11 * (1 - u * 0.5), core, al, u);
+  }
+  function rvDots(c, e, n, col, r, rise, sprd, x0, y0) {
+    for (let i = 0; i < n; i++) { const p = fract(e.t * 0.9 + i / n + hash(i) * 0.3), a = hash(i * 3 + 1) * TAU; c.beginPath(); circ(c, x0 + Math.cos(a) * sprd * (0.3 + p), y0 + Math.sin(a) * sprd * 0.4 - rise * p, r * (1.1 - p * 0.7)); rvFill(c, col, Math.sin(p * Math.PI), r > 1.7 ? 1 : 0); }
+  }
+  function rvShot(c, kind, x, y, a, k, al) {   // one of the runner's real projectiles
+    if (al <= 0.01 || typeof ART.drawProjectile !== 'function') return;
+    c.save(); c.translate(x, y); c.scale(k, k); c.globalAlpha *= al;
+    ART.drawProjectile(c, kind, 0, 0, a, { t: 0.3, vx: Math.cos(a) * 300, vy: Math.sin(a) * 300, r: 8, scale: 1, still: true });
+    c.restore();
+  }
+  function rvFan(c, e, kind, k) {   // three shots out to the weapon side, high to low
+    if (e.u < 0) return;
+    const p = e.u, base = e.sd > 0 ? 0 : Math.PI;
+    for (let i = -1; i <= 1; i++) { const a = base + e.sd * i * 0.42 - e.sd * 0.16, d = 14 + 62 * ease(clamp(p * 1.25, 0, 1)); rvShot(c, kind, e.hx + Math.cos(a) * d, e.hy + Math.sin(a) * d, a, k, 1 - seg(p, 0.65, 1)); }
+  }
+  // layer 0 = behind the figure, 1 = in front
+  const RVFX = {
+    club_arc: (c, e, L) => { if (L) rvSweepStep(c, e, 42, 17, '#F0B044', '#FFF2C0'); },
+    ground_crack: (c, e, L) => {
+      if (L || e.step !== 4 || e.u < 0.12) return;
+      const u = (e.u - 0.12) / 0.88, al = 1 - seg(u, 0.6, 1), p = ease(clamp(u * 3, 0, 1));
+      c.beginPath(); ell(c, 0, 2, 22 + 40 * p, 5 + 7 * p, 0); rvLine(c, '#F6DDA0', 2.4, al);
+      c.beginPath();
+      for (const q of [[-1, 0.1], [-0.6, 0.9], [0.55, 1], [1, 0.15]]) { let x = q[0] * 10, y = 2 + q[1] * 3; c.moveTo(x, y); for (let i = 1; i <= 3; i++) { x += q[0] * 13 * p; y += (q[1] * 5 + (i % 2 ? -2.4 : 2.4)) * p; c.lineTo(x, y); } }
+      c.strokeStyle = TINK; c.lineWidth = 2.4; const ga = c.globalAlpha; c.globalAlpha = ga * al; c.stroke(); c.globalAlpha = ga;
+      for (let i = 0; i < 6; i++) { const a = -0.3 - i * 0.5, d = 20 + 34 * p; c.beginPath(); circ(c, Math.cos(a) * d, 2 + Math.sin(a) * d * 0.55, 3.4 * (1 - u * 0.7)); rvFill(c, '#CFA871', al, 1.2); }
+    },
+    robe_unfurl: (c, e, L) => {
+      if (!L || e.u < 0) return;
+      const p = ease(clamp(e.u * 2, 0, 1)), al = 1 - seg(e.u, 0.72, 1), s = e.sd, w = 46 * p, f = Math.sin(e.t * 9) * 3;
+      c.beginPath(); c.moveTo(e.hx - s * 3, e.hy - 5); c.bezierCurveTo(e.hx + s * w * 0.4, e.hy - 16 - f, e.hx + s * w * 0.7, e.hy - 2 + f, e.hx + s * w, e.hy - 12);
+      c.lineTo(e.hx + s * (w + 3), e.hy + 24 * p + f); c.bezierCurveTo(e.hx + s * w * 0.7, e.hy + 33 * p, e.hx + s * w * 0.4, e.hy + 17 * p - f, e.hx - s * 2, e.hy + 28 * p); c.closePath(); rvFill(c, '#A45CF0', al, 2.2);
+      c.beginPath(); c.moveTo(e.hx + s * (w + 1), e.hy + 19 * p + f); c.bezierCurveTo(e.hx + s * w * 0.7, e.hy + 28 * p, e.hx + s * w * 0.4, e.hy + 12 * p - f, e.hx - s, e.hy + 23 * p); const ga = c.globalAlpha; c.globalAlpha = ga * al; c.strokeStyle = '#FFD23F'; c.lineWidth = 2.6; c.stroke(); c.globalAlpha = ga;
+    },
+    poison_motes: (c, e, L) => { if (L && e.u >= 0) rvDots(c, e, 7, '#8CE63C', 2.6, 26, 24, e.hx + e.sd * 20, e.hy + 14); },
+    bow_draw: (c, e, L) => { if (!L || e.w <= 0) return; const p = e.w; c.beginPath(); ell(c, e.hx, e.hy, 20 - 12 * p, 20 - 12 * p, 0); rvLine(c, '#FFE08A', 1.6, p); },
+    arrow_fan: (c, e, L) => { if (L) rvFan(c, e, 'calydonian_bow', 1.1); },
+    purple_flame: (c, e, L) => {
+      if (!L) return;
+      const s = e.u < 0 ? 0.5 + 0.6 * e.w : 1.4 * (1 - seg(e.u, 0.5, 1)), f = Math.sin(e.t * 22) * 1.6; if (s < 0.05) return;
+      for (const q of [['#A63CF0', 1, 1.8], ['#E7B0FF', 0.52, 0]]) { const k = s * q[1], x = e.hx, y = e.hy - 2; c.beginPath(); c.moveTo(x - 8 * k, y); c.quadraticCurveTo(x - 9 * k, y - 12 * k, x + f * k, y - 25 * k); c.quadraticCurveTo(x + 2 * k, y - 14 * k, x + 6 * k, y - 17 * k); c.quadraticCurveTo(x + 11 * k, y - 6 * k, x + 7 * k, y); c.quadraticCurveTo(x, y + 5 * k, x - 8 * k, y); c.closePath(); rvFill(c, q[0], 1, q[2]); }
+    },
+    tooth_sparks: (c, e, L) => { if (!L || e.u < 0) return; const p = ease(clamp(e.u * 1.3, 0, 1)); for (let i = 0; i < 5; i++) { const a = (e.sd > 0 ? 0 : Math.PI) + (i - 2) * 0.4, d = 12 + 46 * p, x = e.hx + Math.cos(a) * d, y = e.hy + Math.sin(a) * d + 20 * p * p; c.beginPath(); c.moveTo(x - 3, y - 3); c.quadraticCurveTo(x, y - 5, x + 3, y - 3); c.lineTo(x, y + 6); c.closePath(); rvFill(c, i % 2 ? '#FFF2D8' : '#FFB05A', 1 - seg(e.u, 0.6, 1), 1.2); } },
+    wand_spiral: (c, e, L) => {
+      if (!L || e.u < 0) return;
+      const p = ease(clamp(e.u * 1.6, 0, 1)); c.beginPath();
+      for (let i = 0; i <= 30; i++) { const q = i / 30 * p, a = q * 11 + e.t * 3, r = 2 + q * 17, X = e.hx + e.sd * (6 + q * 34) + Math.cos(a) * r * 0.8, Y = e.hy - 8 + Math.sin(a) * r; if (i) c.lineTo(X, Y); else c.moveTo(X, Y); }
+      rvLine(c, '#5CF2D6', 2.4, 1 - seg(e.u, 0.6, 1));
+      rvStar(c, e.hx + e.sd * 8, e.hy - 12, 6, '#E8FFFA', 1 - e.u, e.t * 4);
+    },
+    pig_puff: (c, e, L) => {
+      if (!L || !e.last || e.u < 0.3) return;
+      const u = (e.u - 0.3) / 0.7, x = e.hx + e.sd * 40, y = -20 - Math.sin(Math.min(1, u * 1.4) * Math.PI) * 12, k = ease(clamp(u * 4, 0, 1));
+      for (let i = 0; i < 6; i++) { const a = i * TAU / 6, d = 8 + 13 * u; c.beginPath(); circ(c, x + Math.cos(a) * d, y + Math.sin(a) * d * 0.8, 6 * (1 - u)); rvFill(c, '#FFFFFF', 1 - u, 1); }
+      const P = (X, Y, rx, ry, col, lw) => { c.beginPath(); ell(c, x + X * k, y + Y * k, rx * k, ry * k, 0); rvFill(c, col, 1, lw); };
+      P(-6, -8, 3.4, 4.4, '#F08AA8', 1.4); P(6, -8, 3.4, 4.4, '#F08AA8', 1.4); P(0, 0, 10.5, 9.5, '#FFB0C4', 1.8); P(0, 2.4, 4.8, 3.4, '#F08AA8', 1.2); P(-1.7, 2.4, 0.8, 1.2, TINK, 0); P(1.7, 2.4, 0.8, 1.2, TINK, 0); P(-4.6, -2.6, 1.3, 1.7, TINK, 0); P(4.6, -2.6, 1.3, 1.7, TINK, 0);
+    },
+    axe_arcs: (c, e, L) => { if (L) { rvSweepStep(c, e, 40, 13, '#7FC0FF', '#FFFFFF'); if (e.step !== 4 && e.u >= 0) rvSweep(c, 0, -34, 28, e.sd > 0 ? Math.PI + 0.7 : -0.7, e.sd > 0 ? 0.6 : Math.PI - 0.6, 9, clamp(e.u * 1.1 - 0.1, 0, 1), '#3E8EE0', '#CDE8FF', 0.72); } },
+    spin_ring: (c, e, L) => {
+      if (e.step !== 4 || e.u < 0) return;
+      const p = ease(clamp(e.u * 2.4, 0, 1)), al = 1 - seg(e.u, 0.6, 1), r = 30 + 22 * p;
+      c.beginPath(); c.ellipse(0, -34, r, r * 0.28, 0, L ? 0 : Math.PI, L ? Math.PI : TAU); rvLine(c, '#CDE8FF', 4.6, al);
+      c.beginPath(); c.ellipse(0, -28, r * 0.8, r * 0.22, 0, L ? 0.3 : Math.PI + 0.3, L ? Math.PI - 0.5 : TAU - 0.4); rvLine(c, '#7FC0FF', 2.6, al);
+    },
+    thread_whip: (c, e, L) => {
+      if (!L || e.u < 0) return;
+      const p = ease(clamp(e.u * 2, 0, 1)), s = e.step === 4 ? -e.sd : e.sd, al = 1 - seg(e.u, 0.7, 1); c.beginPath(); c.moveTo(e.hx, e.hy);
+      for (let i = 1; i <= 20; i++) { const q = i / 20; c.lineTo(e.hx + s * q * 64 * p, e.hy - Math.sin(q * 8 - e.u * 9) * 11 * q * (1.2 - e.u) - q * 10); }
+      rvLine(c, '#F0303E', 2.4, al);
+    },
+    thread_snap: (c, e, L) => { if (!L || e.u < 0.25) return; const s = e.step === 4 ? -e.sd : e.sd, u = (e.u - 0.25) / 0.75; rvStar(c, e.hx + s * 64, e.hy - 12, 13 * (1 - u * 0.6), '#FFE07A', 1 - u, u * 2); rvStar(c, e.hx + s * 64, e.hy - 12, 6 * (1 - u), '#FFFFFF', 1 - u, u * 2 + 0.7); },
+    lid_lift: (c, e, L) => {
+      if (!L || e.u < 0) return;
+      const u = e.u, y = e.hy - 8 - Math.sin(Math.min(1, u * 1.15) * Math.PI) * 24;
+      c.beginPath(); c.moveTo(e.hx - 5, e.hy - 6); c.lineTo(e.hx - 13, e.hy - 34); c.lineTo(e.hx + 13, e.hy - 34); c.lineTo(e.hx + 5, e.hy - 6); c.closePath(); rvFill(c, '#FFF0A8', 0.75 * (1 - seg(u, 0.5, 1)), 0);
+      c.save(); c.translate(e.hx + e.sd * 6 * u, y); c.rotate(e.sd * u * 2.4); c.beginPath(); c.rect(-7, -2, 14, 4); rvFill(c, '#E0A060', 1, 1.6); c.beginPath(); circ(c, 0, -3.6, 2.2); rvFill(c, '#FFD23F', 1, 1.2); c.restore();
+    },
+    wisps: (c, e, L) => {
+      if (!L || e.u < 0) return;
+      ['#B06BFF', '#FF7AB8', '#7CE8FF'].forEach((col, i) => { const p = clamp(e.u * 1.25 - i * 0.12, 0, 1); if (p <= 0) return; const a = -Math.PI / 2 + (i - 1) * 0.85 + Math.sin(e.t * 6 + i) * 0.15, d = 14 + 44 * ease(p), x = e.hx + Math.cos(a) * d, y = e.hy - 6 + Math.sin(a) * d, al = 1 - seg(e.u, 0.75, 1);
+        c.beginPath(); c.moveTo(x - 6, y); c.quadraticCurveTo(x - 6, y - 8, x, y - 8); c.quadraticCurveTo(x + 6, y - 8, x + 6, y); c.quadraticCurveTo(x + 4, y + 9, x - Math.cos(a) * 9, y + 12); c.quadraticCurveTo(x - 5, y + 8, x - 6, y); c.closePath(); rvFill(c, col, al, 1.6);
+        c.beginPath(); circ(c, x - 2.2, y - 2, 1.2); circ(c, x + 2.2, y - 2, 1.2); rvFill(c, TINK, al, 0); });
+    },
+    lyre_rings: (c, e, L) => { if (L || e.u < 0) return; for (let i = 0; i < 3; i++) { const p = clamp(e.u * 1.4 - i * 0.16, 0, 1); if (p > 0) { c.beginPath(); circ(c, e.hx, e.hy - 6, 10 + 44 * ease(p)); rvLine(c, i % 2 ? '#7CC4F4' : '#FFD66B', 2.4, 1 - p); } } },
+    notes: (c, e, L) => { if (!L || e.u < 0) return; for (let i = 0; i < 4; i++) { const p = clamp(e.u * 1.2 - i * 0.08, 0, 1), s = i % 2 ? -1 : 1, ga = c.globalAlpha; c.globalAlpha = ga * Math.sin(p * Math.PI); noteGlyph(c, e.hx + s * (10 + 34 * p), e.hy - 14 - (14 + i * 7) * p, 4.6, TINK, i % 2); noteGlyph(c, e.hx + s * (10 + 34 * p), e.hy - 14.6 - (14 + i * 7) * p, 3.7, i % 2 ? '#FFFFFF' : '#FFD66B', i % 2); c.globalAlpha = ga; } },
+    caduceus_bolt: (c, e, L) => { if (!L || e.u < 0) return; const p = ease(clamp(e.u * 1.4, 0, 1)), a = e.sd > 0 ? -0.25 : Math.PI + 0.25; rvShot(c, 'caduceus_bolt', e.hx + Math.cos(a) * (14 + 54 * p), e.hy + Math.sin(a) * (14 + 54 * p), a, 1.35, 1 - seg(e.u, 0.65, 1)); rvStar(c, e.hx, e.hy - 10, 11 * (1 - e.u), '#FFE07A', 1 - e.u, e.u * 3); },
+    wing_feathers: (c, e, L) => { if (L || e.u < 0) return; for (let i = 0; i < 6; i++) { const p = clamp(e.u * 1.1 - (i % 3) * 0.07, 0, 1), s = i % 2 ? 1 : -1; c.save(); c.translate(s * (14 + 30 * p + i * 2), -6 - 26 * p * (1 + i * 0.12)); c.rotate(s * (0.7 + p * 2.4)); c.beginPath(); ell(c, 0, 0, 2.7, 7.4, 0); rvFill(c, '#FFFFFF', 1 - seg(p, 0.7, 1), 1.3); c.restore(); } },
+    silver_fan: (c, e, L) => { if (L) rvFan(c, e, 'silver_arrows', 1.15); },
+    moon_glint: (c, e, L) => { if (L) return; const a = e.u < 0 ? e.w * 0.8 : 1 - seg(e.u, 0.6, 1); c.beginPath(); c.arc(0, -70, 34, -2.2, 2.2, true); c.arc(-11, -70, 29, 1.75, -1.75, false); c.closePath(); rvFill(c, '#E4EDFF', a * 0.95, 2); if (e.u >= 0) rvStar(c, 22, -96, 9 * (1 - e.u * 0.5), '#FFFFFF', a, e.t * 2); },
+    harpe_crescent: (c, e, L) => { if (L) rvSweepStep(c, e, 41, 14, '#DDE6EE', '#FFFFFF'); },
+    shield_flash: (c, e, L) => { if (!L || e.step !== 4 || e.u < 0.1) return; const u = (e.u - 0.1) / 0.9, x = e.ox, y = e.oy; for (let i = 0; i < 6; i++) { const a = i * TAU / 6 + 0.3; c.beginPath(); c.moveTo(x + Math.cos(a) * 12, y + Math.sin(a) * 12); c.lineTo(x + Math.cos(a) * (18 + 16 * u), y + Math.sin(a) * (18 + 16 * u)); rvLine(c, '#FFF6C8', 2, 1 - u); } rvStar(c, x, y, 15 * (1 - u * 0.4), '#FFFFFF', 1 - u, 0.4 + u); },
+    venom_spit: (c, e, L) => { if (!L || e.u < 0) return; const p = ease(clamp(e.u * 1.3, 0, 1)); for (let i = -1; i <= 1; i++) { const a = (e.sd > 0 ? 0 : Math.PI) + i * 0.36, d = 10 + 58 * p; rvShot(c, 'serpent_spit', e.hx + Math.cos(a) * d, e.hy + Math.sin(a) * d + 12 * p * p, a, 1.4, 1 - seg(e.u, 0.65, 1)); } },
+    hiss_lines: (c, e, L) => { if (L || e.u < 0) return; for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + (i - 2) * 0.5, p = clamp(e.u * 1.5, 0, 1); c.beginPath(); for (let j = 0; j <= 8; j++) { const d = 26 + (6 + 20 * p) * j / 8, w = Math.sin(j * 1.6 + e.t * 20) * 2.4, X = Math.cos(a) * d - Math.sin(a) * w, Y = -66 + Math.sin(a) * d + Math.cos(a) * w; if (j) c.lineTo(X, Y); else c.moveTo(X, Y); } rvLine(c, '#B8F05A', 1.9, 1 - seg(e.u, 0.6, 1)); } },
+    spear_lines: (c, e, L) => { if (L) rvThrust(c, e, 40, '#FFE6A0', '#FFFFFF'); },
+    owl_flash: (c, e, L) => {
+      if (L || e.step !== 4 || e.u < 0) return;
+      const u = e.u, al = 1 - seg(u, 0.65, 1), k = 0.9 + 0.35 * ease(clamp(u * 3, 0, 1)), y = -92;
+      c.save(); c.translate(0, y); c.scale(k, k);
+      for (const s of [-1, 1]) for (let i = 0; i < 5; i++) { c.save(); c.rotate(s * (0.62 + i * 0.27)); c.translate(0, -(40 - i * 3.4)); c.beginPath(); ell(c, 0, 0, 6.2, 17 - i * 1.4, 0); rvFill(c, i % 2 ? '#E3C98A' : '#F3E3B0', al, 1.8); c.restore(); }
+      c.beginPath(); c.moveTo(-14, -20); c.lineTo(-8, -14); c.quadraticCurveTo(0, -17, 8, -14); c.lineTo(14, -20); c.quadraticCurveTo(18, 6, 0, 12); c.quadraticCurveTo(-18, 6, -14, -20); c.closePath(); rvFill(c, '#FFF4D0', al, 2);
+      for (const s of [-1, 1]) { c.beginPath(); circ(c, s * 6, -6, 4.6); rvFill(c, '#FFC83D', al, 1.4); c.beginPath(); circ(c, s * 6, -6, 2); rvFill(c, TINK, al, 0); }
+      c.beginPath(); c.moveTo(-2, -2); c.lineTo(2, -2); c.lineTo(0, 3); c.closePath(); rvFill(c, '#E8903A', al, 1); c.restore();
+    },
+    sword_arcs: (c, e, L) => { if (L) rvSweepStep(c, e, 42, 16, '#FF5A3A', '#FFE0B0'); },
+    embers: (c, e, L) => { if (L && e.u >= 0) rvDots(c, e, 8, '#FF9A3A', 2.2, 44, 36, 0, -20); },
+    sun_arrows: (c, e, L) => { if (L) rvFan(c, e, 'sun_arrows', 1.15); },
+    gold_rays: (c, e, L) => { if (L) return; const a = e.u < 0 ? e.w * 0.7 : 1 - seg(e.u, 0.6, 1); c.beginPath(); for (let i = 0; i < 12; i++) { const q = i * TAU / 12 + e.t * 0.6, r1 = 30, r2 = i % 2 ? 46 : 56; c.moveTo(Math.cos(q - 0.1) * r1, -58 + Math.sin(q - 0.1) * r1); c.lineTo(Math.cos(q) * r2, -58 + Math.sin(q) * r2); c.lineTo(Math.cos(q + 0.1) * r1, -58 + Math.sin(q + 0.1) * r1); c.closePath(); } rvFill(c, '#FFD23F', a, 1.4); },
+    long_thrust: (c, e, L) => { if (L && e.step === 4) rvThrust(c, e, 58, '#8CC4FF', '#FFFFFF'); },
+    bident_sweep: (c, e, L) => { if (L) rvSweepStep(c, e, 44, 15, '#4A7CFF', '#CFE4FF'); },
+    soul_wisps: (c, e, L) => { if (e.u < 0) return; for (let i = 0; i < 4; i++) { if ((i % 2) !== L) continue; const a = e.t * 3 + i * TAU / 4, x = Math.cos(a) * 42, y = -34 - i * 9 + Math.sin(a) * 9; c.beginPath(); c.moveTo(x - 4.6, y + 1); c.quadraticCurveTo(x - 4, y - 7, x + Math.sin(e.t * 9 + i) * 2.4, y - 13); c.quadraticCurveTo(x + 5, y - 6, x + 4.6, y + 1); c.quadraticCurveTo(x, y + 6, x - 4.6, y + 1); c.closePath(); rvFill(c, '#6FB4FF', 1 - seg(e.u, 0.7, 1), 1.5); } },
+    trident_jab: (c, e, L) => { if (L && e.step !== 4) rvThrust(c, e, 44, '#7CE0F0', '#FFFFFF'); },
+    water_arc: (c, e, L) => {
+      if (!L || e.u < 0) return;
+      rvSweep(c, 0, -38, 46, e.sd > 0 ? -1.2 : Math.PI + 1.2, e.sd > 0 ? Math.PI - 0.3 : 0.3, e.step === 4 ? 21 : 13, e.u, '#2E9CE8', '#BFF0FF', 0.7);
+      for (let i = 0; i < 6; i++) { const p = clamp(e.u * 1.2, 0, 1), a = -Math.PI * (0.1 + i * 0.16), d = 34 + 26 * p; c.beginPath(); circ(c, Math.cos(a) * d, -38 + Math.sin(a) * d * 0.8 + 22 * p * p, 3.2 * (1 - p * 0.6)); rvFill(c, '#E8FBFF', 1 - p, 1.2); }
+    },
+    bolt_down: (c, e, L) => {
+      if (!L || e.u < 0) return;
+      const al = 1 - seg(e.u, 0.45, 0.95), top = -128, x1 = e.hx, y1 = e.hy - 4, flick = Math.floor(e.t * 24) % 2 ? 3 : -3;
+      const p = [[x1 + 18, top], [x1 - 6 + flick, lerp(top, y1, 0.36)], [x1 + 9 + flick, lerp(top, y1, 0.42)], [x1 - 5, lerp(top, y1, 0.72)], [x1 + 5, lerp(top, y1, 0.76)], [x1, y1]];
+      for (const q of [[TINK, 10], ['#FFD23F', 6.6], ['#FFFFFF', 2.8]]) { const ga = c.globalAlpha; c.globalAlpha = ga * al; c.beginPath(); p.forEach((v, i) => i ? c.lineTo(v[0], v[1]) : c.moveTo(v[0], v[1])); c.lineJoin = 'miter'; c.lineCap = 'butt'; c.strokeStyle = q[0]; c.lineWidth = q[1]; c.stroke(); c.globalAlpha = ga; }
+    },
+    hand_glow: (c, e, L) => { if (!L) return; const a = e.u < 0 ? e.w * 0.6 : 1 - seg(e.u, 0.6, 1); if (e.u >= 0) for (let i = 0; i < 7; i++) { const q = i * TAU / 7 + e.u; c.beginPath(); c.moveTo(e.hx + Math.cos(q) * 9, e.hy + Math.sin(q) * 9); c.lineTo(e.hx + Math.cos(q) * (13 + 11 * e.u), e.hy + Math.sin(q) * (13 + 11 * e.u)); rvLine(c, '#FFE97A', 1.7, a); } rvStar(c, e.hx, e.hy, 12 * a, '#FFFBE0', a, e.t * 5); },
+  };
+  const RVE = {};
+  /** feet at (w/2, 0.9 h), body height 0.72 h, the shadow, the pose of the loop at tSec and its effect. o = {still, mini}. */
+  function drawRevealModel(ctx, id, w, h, t, o) {
+    id = String(id || 'alkaios'); o = o || {};
+    const D = TOON[id] || { h: 1, build: 1 }, R = rvRunner(id), still = !!o.still;
+    const M = rvAt(id, t, still), anim = M.anim, k = M.k;
+    const K = 0.72 * h / 86, wk = Math.min(1, w / (K * 88));   // the body keeps inside a narrow box
+    const U = K * wk, cx = w / 2, cy = h * 0.9;
+    ctx.translate(cx, cy); ctx.scale(U, U);
+    // the ground shadow
+    ctx.fillStyle = 'rgba(26,16,32,0.28)'; ctx.beginPath(); ell(ctx, 0, 1, 27 * D.build, 6.5, 0); ctx.fill();
+    const b = rvBucket(pxScale(ctx)), e = toonFig(id, 'front', anim, k, b, 'n', false, { onFoot: true });
+    const H = (e.extra && e.extra.hand) || [-20, -40, -Math.PI / 2, 20, -40];
+    const E = RVE;
+    E.t = still ? 0.4 : Math.max(0, t); E.u = M.u; E.w = M.w; E.step = R.style === 'strike' && M.vic < 0 ? R.steps[Math.min(M.i, R.steps.length - 1)] : 0; E.last = M.last;
+    E.hx = H[0]; E.hy = H[1]; E.ang = H[2]; E.ox = H[3]; E.oy = H[4]; E.sd = H[0] >= 0 ? 1 : -1;
+    const fx = (L) => { if (M.vic >= 0) return; for (const q of R.fx || []) if (RVFX[q]) { ctx.save(); try { RVFX[q](ctx, E, L); } catch (err) { report(err); } ctx.restore(); } };
+    fx(0);
+    // draw-time life on top of the cached frame: a stretch at the release, a settle, breathing in the victory pose
+    let sy = 1, dy = 0, rot = 0;
+    if (!still) {
+      if (M.vic >= 0) { sy = 1 + 0.018 * Math.sin(M.vic * 7) + 0.07 * Math.exp(-7 * M.vic) * Math.cos(M.vic * 22); dy = -5 * Math.exp(-6 * M.vic) * Math.abs(Math.sin(M.vic * 13)); if (M.loopLeft < 0.1) sy *= 0.96; }
+      else if (M.u >= 0) { sy = 1 + 0.07 * Math.exp(-6 * M.u) * Math.cos(M.u * 11); rot = 0.035 * E.sd * Math.exp(-4 * M.u) * Math.sin(M.u * 14); }
+      else sy = 1 - 0.05 * ease(M.w);
+    }
+    ctx.save(); ctx.translate(0, dy); if (rot) ctx.rotate(rot); ctx.scale(1 + (1 - sy) * 0.5, sy);
+    blit(ctx, e, 0, 0, 1);
+    ctx.restore();
+    fx(1);
+  }
+
+  // =====================================================================================
   // 14. Public API
   // =====================================================================================
   function initChars() {
@@ -8620,7 +9500,8 @@ window.G = window.G || {};
     if (cachePx < 0) cachePx = 0;
     lastVehicle = null;
     // a full trim (the face close-ups, a scene change) also drops pending pre-warm work, so it never re-fills what was freed
-    if (keep === 0) { WARM.q.length = 0; WARM.seen.clear(); }
+    if (keep === 0) WARM.q.length = 0;
+    WARM.seen.clear();   // what was dropped may be pre-warmed again (a frame still cached costs nothing)
   }
   ART.initChars = initChars;
   ART.trimCharsCaches = trimCharsCaches;
@@ -8636,6 +9517,10 @@ window.G = window.G || {};
   ART.drawPortrait = guard(drawPortrait);
   ART.drawHeadKey = guard(drawHeadKey);
   ART.drawBetrayal = guard(function (ctx, moveId, victimId, x, y, t01, s) { if (hasView(s)) drawToonBetrayal(ctx, moveId, victimId, num(x, 0), num(y, 0), t01, s); else drawBetrayal(ctx, moveId, victimId, x, y, t01); });
+  // PLAYTEST3 C1.5 / part D
+  ART.drawBossKill = guard(function (ctx, killId, layer, x, y, t01, s) { drawBossKill(ctx, String(killId || ''), layer, num(x, 0), num(y, 0), t01, s); });
+  ART.killVictim = function (killId, t01, o) { try { return killVictim(String(killId || ''), t01, o); } catch (err) { report(err); return { dx: 0, dy: 0, rot: 0, sx: 1, sy: 1, alpha: 1, sil: 0, silColor: '#FFFFFF', hide: false }; } };
+  ART.KILL_IDS = KILL_IDS.slice();
   ART.BETRAYER_DX = BETRAYER_DX;            // side view: the betrayer's deck offset
   ART.BETRAYER_DX_BACK = TBETRAY_DX_FOOT;   // back view: the betrayer's lateral offset, on foot (DUEL §1.2, +40 u)
   ART.BETRAYER_DX_DECK = TBETRAY_DX;        // the old deck offset (RESTYLE §2.5, +18 u), for s.onFoot === false
@@ -8662,6 +9547,9 @@ window.G = window.G || {};
     return st;
   };
   ART.warmRunner = function (id, set, px, view) { try { return warmRunner(id, set, num(px, 0), view); } catch (err) { report(err); return 0; } };
+  // PLAYTEST2 §3.5
+  ART.drawRevealModel = guard(function (ctx, id, w, h, t, o) { drawRevealModel(ctx, id, num(w, 200), num(h, 300), num(t, 0), o); });
+  ART.revealFrames = function (id) { return rvFrames(String(id)); };
   ART.RUN_BOX = RUN_BOX;
   // test hook: one on-foot figure rendered straight into ctx (no cache, no clip) so a test can measure its real extent
   // test hook: the box fit of an on-foot pose; for the run cycle (PLAYTEST1 §4.1) also the feet {footR, footL: [x, height

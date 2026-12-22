@@ -4767,8 +4767,8 @@ window.G = window.G || {};
 
   // ================================================================== RESTYLE P3: the perspective backdrop (RESTYLE §1.5 step 1, §2.2)
   // When weather.cam (a G.CAM.frame() snapshot) is set, drawBackground and drawForeground draw in screen space (CSS px)
-  // over the full W x H plus cam.overscan px past every edge: sky, sun, 3 rows of clouds, the far ridge (a cached 2·W
-  // tile, parallax 0.05 with camY), the ground with cross stripes, the projected road (cross bands every 80 world x
+  // over the full W x H plus cam.overscan px past every edge: sky, sun, 3 rows of clouds, far mountains and near hills
+  // (two cached tiles, parallax 0.03 and 0.06 with camY), the ground with cross stripes, the projected road (cross bands every 80 world x
   // scrolling with scrollX, lane dashes at y 370 and 440, kerbs), scenery billboards beside the road, the bridge deck
   // and rails, and the storm, night and eclipse tints. Below the zMin line the road and ground continue with the true
   // perspective (nothing in the world is projected there, the backdrop just extends the road edges).
@@ -4825,8 +4825,10 @@ window.G = window.G || {};
   }
   function cCloud(B, v, w, res) {
     const h = w * 0.5;
-    return cache('cb:cloud:' + B.cloud + ':' + v + ':' + Math.round(w), w + 8, h * 1.35 + 8, (c) => {
-      c.translate(0, h * 0.35);
+    // (the canvas leaves room for the end puffs and their ink, so no cloud has a cut-off straight side)
+    const m = Math.ceil(w * 0.14);
+    return cache('cb:cloud:' + B.cloud + ':' + v + ':' + Math.round(w), w + 8 + m * 2, h * 1.35 + 8, (c) => {
+      c.translate(m, h * 0.35);
       const R = rng(v * 97 + 13);
       const n = 4 + (v % 3);
       const puffs = [];
@@ -4845,59 +4847,187 @@ window.G = window.G || {};
       c.restore();
     }, { res, rk: 'cb' });
   }
-  // the far ridge: a seamless 2·W tile (integer sine frequencies over the tile), cached per biome, W and ridge height
-  function cRidge(key, B, W, rh, res) {
-    const TWd = Math.round(W * 2);
-    return cache('cb:ridge:' + key + ':' + TWd + ':' + Math.round(rh), TWd, rh + 6, (c) => {
-      const R = rng(key.length * 131 + 7);
-      const wave = (amp, terms, seed) => {
-        const T = []; const r2 = rng(seed);
-        for (let i = 0; i < terms.length; i++) T.push([terms[i], r2() * TAU, 1 / (i + 1)]);
-        return (x) => { let v = 0, n = 0; for (const t of T) { v += Math.sin(TAU * t[0] * x / TWd + t[1]) * t[2]; n += t[2]; } return amp * (0.5 + 0.5 * v / n); };
-      };
-      const lw = Math.max(2, rh * 0.035);
-      const band = (fn, base, col) => {
-        c.beginPath(); c.moveTo(-10, rh + 6);
-        for (let x = -10; x <= TWd + 10; x += 6) c.lineTo(x, base - fn(((x % TWd) + TWd) % TWd));
-        c.lineTo(TWd + 10, rh + 6); c.closePath();
-        c.fillStyle = col; c.fill();
-        c.lineWidth = lw; c.strokeStyle = ct().ink; c.lineJoin = 'round'; c.stroke();
-      };
-      const far = wave(rh * 0.85, [2, 3, 5, 9], key.length * 7 + 1);
-      band(far, rh + 2, B.ridge[0]);
-      if (B.feature === 'snow') {   // snow caps on the far peaks
-        c.save(); c.beginPath(); c.moveTo(-10, rh + 6);
-        for (let x = -10; x <= TWd + 10; x += 6) c.lineTo(x, rh + 2 - far(((x % TWd) + TWd) % TWd));
-        c.lineTo(TWd + 10, rh + 6); c.closePath(); c.clip();
-        c.fillStyle = '#FFFFFF'; c.fillRect(0, 0, TWd, rh * 0.42);
+  // ---- PLAYTEST2 §8: two hill tiles that sit on the ground, nothing floating.
+  //   cFar:  the far mountains (parallax 0.03), no buildings; their foot is hazed by colour inside the opaque tile.
+  //   cNear: the near hills (0.06). Every landmark stands on a terrace: the crest is flattened under its footprint + 20 %
+  //          and eased back over 30 % more; the landmark is painted first with its foundation 4 px below the terrace line
+  //          and the hill is painted over it, so the hill always covers the base. The foot blends into farGround,
+  //          which is also the colour the ground starts with.
+  const LAND = {   // u: place along the tile; w: footprint in ridge heights; trees: clumps on the crest
+    argos: { far: 'roll', marks: [['temple', 0.24, 0.42], ['village', 0.56, 0.66], ['temple', 0.86, 0.3]], tree: 'cypress', trees: [0.12, 0.38, 0.72] },
+    thessaly: { far: 'snow', marks: [['shrine', 0.22, 0.26], ['hut', 0.6, 0.28]], tree: 'pine', trees: [0.1, 0.36, 0.46, 0.8, 0.9] },
+    obsidian: { fog: 0.13, far: 'mesa', marks: [['spikes', 0.18, 0.4], ['arch', 0.52, 0.36], ['spikes', 0.82, 0.46]], tree: 'dead', trees: [0.35, 0.68] },
+    groves: { far: 'roll', marks: [['temple', 0.26, 0.38], ['farm', 0.62, 0.42]], tree: 'olive', trees: [0.1, 0.42, 0.48, 0.8, 0.88] },
+    etna: { fog: 0.13, far: 'volcano', marks: [['tower', 0.24, 0.2], ['tower', 0.74, 0.16]], tree: 'dead', trees: [0.12, 0.42, 0.56, 0.9] },
+    broken_gates: { fog: 0.2, far: 'cliff', marks: [['gate', 0.28, 0.5], ['stumps', 0.66, 0.44]], tree: 'dead', trees: [0.1, 0.48, 0.86] },
+  };
+  const HILL = { probe: Object.create(null), fg: Object.create(null) };
+  function farGround(key) {
+    const B = CB[key] || CB.argos;
+    return HILL.fg[key] || (HILL.fg[key] = mix(B.ground[0], B.sky[1], (LAND[key] || LAND.argos).fog || 0.35));
+  }
+  function waveFn(TWd, terms, seed) {   // 0..1, seamless over the tile
+    const T = [], r2 = rng(seed);
+    let n = 0;
+    for (let i = 0; i < terms.length; i++) { T.push([terms[i], r2() * TAU, 1 / (i + 1)]); n += 1 / (i + 1); }
+    return (x) => { let v = 0; for (const t of T) v += Math.sin(TAU * t[0] * x / TWd + t[1]) * t[2]; return 0.5 + 0.5 * v / n; };
+  }
+  // one opaque hill: the outline of the crest only (no ink down the sides or along the foot)
+  function hillBand(c, TWd, h, crest, fill, inkCol, lw) {
+    c.beginPath(); c.moveTo(-4, h);
+    for (let x = -4; x <= TWd + 4; x += 2) c.lineTo(x, crest(((x % TWd) + TWd) % TWd));
+    c.lineTo(TWd + 4, h); c.closePath(); c.fillStyle = fill; c.fill();
+    c.beginPath();
+    for (let x = -4; x <= TWd + 4; x += 2) { const y = crest(((x % TWd) + TWd) % TWd); if (x < -2) c.moveTo(x, y); else c.lineTo(x, y); }
+    c.lineWidth = lw; c.strokeStyle = inkCol; c.lineJoin = 'round'; c.lineCap = 'butt'; c.stroke();
+  }
+  function cFar(key, B, W, rh, res) {
+    const TWd = Math.round(W * 1.2), h = rh + 4;
+    return cache('cb:far:' + key + ':' + TWd + ':' + Math.round(rh), TWd, h, (c) => {
+      const kind = (LAND[key] || LAND.argos).far, seed = key.length * 7 + 1;
+      const base = kind === 'cliff' ? mix(B.ridge[0], '#1A1440', 0.18) : mix(B.ridge[0], B.sky[1], 0.35), ink = mix(ct().ink, base, 0.4), lw = Math.max(1.4, rh * 0.026);
+      const peaks = [];
+      let crest;
+      if (kind === 'snow' || kind === 'cliff') {
+        const R = rng(seed), n = 5;
+        for (let i = 0; i < n; i++) peaks.push({ x: TWd * (i + 0.3 + R() * 0.4) / n, y: rh * (0.55 + 0.4 * R()), w: rh * (1.1 + R() * 0.7) });
+        const w0 = waveFn(TWd, [3, 7, 11], seed);
+        crest = (x) => {
+          let v = rh * (0.2 + 0.16 * w0(x));
+          for (const p of peaks) { let d = Math.abs(x - p.x); d = Math.min(d, TWd - d); v = Math.max(v, p.y * (1 - (kind === 'cliff' ? (d < p.w * 0.16 ? d / p.w * 0.35 : 0.2 + Math.floor((d / p.w - 0.16) * 5) * 0.17 + smooth01(((d / p.w - 0.16) * 5 % 1) * 3 - 1) * 0.17) : d / p.w))); }
+          return h - v;
+        };
+      } else if (kind === 'mesa') {
+        const w0 = waveFn(TWd, [2, 3, 5], seed);
+        crest = (x) => { const v = w0(x) * 4.2, f = Math.floor(v); return h - rh * (0.2 + 0.19 * (f + smooth01((v - f - 0.62) / 0.38))); };
+      } else {
+        const w0 = waveFn(TWd, [2, 3, 5], seed);
+        crest = (x) => h - rh * (0.3 + (kind === 'volcano' ? 0.22 : 0.58) * w0(x));
+      }
+      const foot = mix(base, B.sky[1], 0.45);
+      const g = c.createLinearGradient(0, h - rh, 0, h);
+      g.addColorStop(0, base); g.addColorStop(0.45, base); g.addColorStop(1, foot);
+      if (kind === 'volcano') {   // Etna's cone behind the low range, with a lava line and smoke
+        const vx = TWd * 0.36, vw = rh * 1.55, cw = vw * 0.15, top = h - rh * 0.86;
+        const smoke = mix(B.cloud, B.sky[0], 0.25);
+        c.fillStyle = smoke;
+        c.beginPath(); for (const q of [[0, -0.02, 0.09], [0.1, -0.05, 0.08], [0.22, -0.07, 0.07], [0.34, -0.08, 0.05]]) circ(c, vx + q[0] * rh, top + q[1] * rh, q[2] * rh); c.fill();
+        const cone = (q) => { q.moveTo(vx - vw, h); q.quadraticCurveTo(vx - vw * 0.36, h - rh * 0.3, vx - cw, top); q.quadraticCurveTo(vx, top + rh * 0.07, vx + cw, top); q.quadraticCurveTo(vx + vw * 0.36, h - rh * 0.3, vx + vw, h); q.closePath(); };
+        c.beginPath(); cone(c); const cg = c.createLinearGradient(0, top, 0, h); const cc = mix(B.ridge[1], B.sky[1], 0.2);
+        cg.addColorStop(0, cc); cg.addColorStop(0.5, cc); cg.addColorStop(1, foot); c.fillStyle = cg; c.fill();
+        c.strokeStyle = ink; c.lineWidth = lw; c.stroke();
+        c.save(); c.beginPath(); cone(c); c.clip();
+        c.fillStyle = '#FF7A2A'; c.beginPath(); c.moveTo(vx - cw * 1.2, top - 3); c.lineTo(vx + cw * 1.2, top - 3); c.lineTo(vx + cw * 0.8, top + rh * 0.12); c.lineTo(vx + cw * 0.25, top + rh * 0.1);
+        c.lineTo(vx + cw * 0.5, top + rh * 0.42); c.lineTo(vx + cw * 0.05, top + rh * 0.2); c.lineTo(vx - cw * 0.35, top + rh * 0.3); c.lineTo(vx - cw * 0.7, top + rh * 0.09); c.closePath(); c.fill();
         c.restore();
       }
-      if (B.feature === 'volcano') {   // Etna's cone with a glowing crater
-        const vx = TWd * 0.3, vw = rh * 1.6;
-        c.beginPath(); c.moveTo(vx - vw, rh + 6); c.lineTo(vx - vw * 0.18, 2); c.lineTo(vx + vw * 0.18, 2); c.lineTo(vx + vw, rh + 6); c.closePath();
-        c.fillStyle = B.ridge[1]; c.fill(); c.lineWidth = lw; c.strokeStyle = ct().ink; c.stroke();
-        c.beginPath(); c.moveTo(vx - vw * 0.18, 2); c.lineTo(vx - vw * 0.05, rh * 0.35); c.lineTo(vx + vw * 0.08, rh * 0.25); c.lineTo(vx + vw * 0.18, 2); c.closePath();
-        c.fillStyle = '#FF7A2A'; c.fill(); c.stroke();
+      hillBand(c, TWd, h, crest, g, ink, lw);
+      if (kind === 'snow') {   // a cap on each peak, clipped to the mountain, with a zigzag snow line
+        c.save(); c.beginPath(); c.moveTo(-4, h); for (let x = -4; x <= TWd + 4; x += 2) c.lineTo(x, crest(((x % TWd) + TWd) % TWd) + lw * 0.5); c.lineTo(TWd + 4, h); c.closePath(); c.clip();
+        c.fillStyle = '#FFFFFF';
+        for (const p of peaks) for (const ox of [-TWd, 0, TWd]) {
+          const x = p.x + ox, y = h - p.y, d = p.y * 0.34, hw = p.w * 0.36;
+          c.beginPath(); c.moveTo(x, y - 4); c.lineTo(x + hw, y + d); c.lineTo(x + hw * 0.55, y + d * 0.8); c.lineTo(x + hw * 0.25, y + d * 1.15); c.lineTo(x - hw * 0.1, y + d * 0.75);
+          c.lineTo(x - hw * 0.45, y + d * 1.1); c.lineTo(x - hw, y + d); c.closePath(); c.fill();
+        }
+        c.restore();
       }
-      const near = wave(rh * 0.45, [3, 4, 7, 11], key.length * 13 + 5);
-      band(near, rh + 4, B.ridge[1]);
-      // silhouettes on the near band: temples, spikes or gate pillars
-      for (let i = 0; i < 4; i++) {
-        const x = TWd * (i + 0.2 + R() * 0.6) / 4, by = rh + 4 - near(x) + 2;
-        c.fillStyle = B.ridge[1]; c.strokeStyle = ct().ink; c.lineWidth = lw;
-        c.beginPath();
-        if (B.feature === 'temple') {
-          const s = rh * 0.32;
-          c.rect(x - s, by - s * 0.9, s * 2, s * 0.9); c.moveTo(x - s * 1.2, by - s * 0.9); c.lineTo(x, by - s * 1.45); c.lineTo(x + s * 1.2, by - s * 0.9); c.closePath();
-        } else if (B.feature === 'spikes') {
-          const s = rh * (0.3 + R() * 0.3);
-          c.moveTo(x - s * 0.4, by); c.lineTo(x - s * 0.05, by - s * 1.6); c.lineTo(x + s * 0.4, by); c.closePath();
-        } else if (B.feature === 'gates') {
-          const s = rh * 0.5;
-          c.rect(x - s * 0.7, by - s * 1.3, s * 0.28, s * 1.3); c.rect(x + s * 0.42, by - s * 1.3, s * 0.28, s * 1.3); c.rect(x - s * 0.85, by - s * 1.45, s * 1.7, s * 0.22);
-        } else continue;
-        c.fill(); c.stroke();
+    }, { res, ax: 0, ay: 0, rk: 'cb', bk: key });
+  }
+  // little buildings, (x, y) = the middle of the foundation line, w = footprint; all opaque
+  function landmark(c, kind, x, y, w, B, hill, lw) {
+    const ink = ct().ink;
+    const st = mix(B.stone, B.sky[1], 0.16), sh = mix(st, ink, 0.24), ac = mix(B.accent, B.sky[1], 0.12);
+    const rf = key2roof(B);
+    const box = (x0, y0, ww, hh, col) => { c.beginPath(); c.rect(x0, y0, ww, hh); c.fillStyle = col; c.fill(); c.stroke(); };
+    const pol = (pts, col) => { c.beginPath(); poly(c, pts); c.fillStyle = col; c.fill(); c.stroke(); };
+    c.strokeStyle = ink; c.lineWidth = lw; c.lineJoin = 'round'; c.lineCap = 'round';
+    const house = (hx, hw, hh) => {
+      box(hx - hw / 2, y - hh, hw, hh, st);
+      pol([hx - hw * 0.62, y - hh, hx, y - hh - hw * 0.42, hx + hw * 0.62, y - hh], rf);
+      c.fillStyle = mix(ink, st, 0.2); c.fillRect(hx - hw * 0.11, y - hh * 0.55, hw * 0.22, hh * 0.55);
+    };
+    switch (kind) {
+      case 'temple': case 'shrine': {
+        const n = kind === 'temple' ? 5 : 3, stp = w * 0.055, top = y - stp * 2, ch = w * (kind === 'temple' ? 0.4 : 0.6), cw = w * (kind === 'temple' ? 0.085 : 0.13);
+        box(x - w / 2, y - stp, w, stp + 1, st); box(x - w * 0.46, top, w * 0.92, stp, st);
+        c.fillStyle = sh; c.fillRect(x - w * 0.4, top - ch, w * 0.8, ch);
+        c.lineWidth = lw * 0.7;
+        for (let i = 0; i < n; i++) { const cx = x - w * 0.37 + w * 0.74 * i / (n - 1); box(cx - cw / 2, top - ch, cw, ch, st); }
+        c.lineWidth = lw;
+        box(x - w * 0.46, top - ch - w * 0.07, w * 0.92, w * 0.07, st);
+        pol([x - w * 0.52, top - ch - w * 0.07, x, top - ch - w * 0.27, x + w * 0.52, top - ch - w * 0.07], ac);
+        break;
       }
+      case 'village': house(x - w * 0.29, w * 0.3, w * 0.2); house(x + w * 0.31, w * 0.27, w * 0.17); house(x + w * 0.02, w * 0.33, w * 0.27); break;
+      case 'hut': house(x, w * 0.8, w * 0.46); box(x + w * 0.16, y - w * 0.95, w * 0.14, w * 0.24, sh); break;
+      case 'farm': box(x - w * 0.42, y - w * 0.2, w * 0.4, w * 0.2, st); pol([x - w * 0.48, y - w * 0.2, x - w * 0.36, y - w * 0.32, x + w * 0.02, y - w * 0.32, x + w * 0.06, y - w * 0.2], rf); house(x + w * 0.2, w * 0.42, w * 0.32); break;
+      case 'tower': {
+        const hh = w * 1.9;
+        pol([x - w * 0.42, y, x - w * 0.32, y - hh, x + w * 0.1, y - hh, x + w * 0.16, y - hh * 0.84, x + w * 0.32, y - hh * 0.78, x + w * 0.42, y], st);
+        c.fillStyle = mix(ink, st, 0.2); c.fillRect(x - w * 0.08, y - hh * 0.62, w * 0.16, w * 0.3);
+        c.fillStyle = B.fire; c.beginPath(); poly(c, [x - w * 0.24, y - hh, x - w * 0.18, y - hh - w * 0.3, x - w * 0.1, y - hh - w * 0.12, x - w * 0.02, y - hh - w * 0.34, x + w * 0.06, y - hh]); c.fill();
+        break;
+      }
+      case 'spikes': for (const q of [[-0.3, 0.36, 0.62], [0.3, 0.34, 0.5], [0, 0.42, 1.0]]) { const sx = x + q[0] * w, sw = q[1] * w, hh = q[2] * w * 0.95;
+        pol([sx - sw / 2, y, sx - sw * 0.06, y - hh, sx + sw * 0.1, y - hh * 0.93, sx + sw / 2, y], mix(hill, ink, 0.22));
+        c.fillStyle = mix(hill, '#FFFFFF', 0.16); c.beginPath(); poly(c, [sx - sw * 0.34, y, sx - sw * 0.05, y - hh * 0.9, sx - sw * 0.04, y]); c.fill(); } break;
+      case 'arch': box(x - w * 0.46, y - w * 0.72, w * 0.2, w * 0.72, st); box(x + w * 0.24, y - w * 0.56, w * 0.2, w * 0.56, st);
+        pol([x - w * 0.52, y - w * 0.72, x - w * 0.52, y - w * 0.86, x + w * 0.12, y - w * 0.86, x + w * 0.02, y - w * 0.72], st); break;
+      case 'gate': box(x - w / 2, y - w * 0.07, w, w * 0.07 + 1, st); box(x - w * 0.42, y - w * 0.14, w * 0.84, w * 0.07, st);
+        box(x - w * 0.36, y - w * 0.84, w * 0.17, w * 0.7, st); box(x + w * 0.19, y - w * 0.84, w * 0.17, w * 0.7, st);
+        pol([x - w * 0.44, y - w * 0.84, x - w * 0.44, y - w * 0.97, x + w * 0.08, y - w * 0.97, x - w * 0.02, y - w * 0.84], st);
+        pol([x + w * 0.16, y - w * 0.84, x + w * 0.24, y - w * 0.95, x + w * 0.42, y - w * 0.95, x + w * 0.42, y - w * 0.84], st);
+        c.fillStyle = B.accent; c.fillRect(x - w * 0.19 + lw * 0.5, y - w * 0.56, w * 0.38 - lw, w * 0.42 - lw * 0.5); break;
+      case 'stumps': [[-0.36, 0.34], [-0.1, 0.58], [0.16, 0.24], [0.38, 0.46]].forEach((q) => { const hh = q[1] * w; pol([x + q[0] * w - w * 0.07, y, x + q[0] * w - w * 0.07, y - hh, x + q[0] * w, y - hh * 0.88, x + q[0] * w + w * 0.07, y - hh * 1.05, x + q[0] * w + w * 0.07, y], st); }); break;
+      default: house(x, w * 0.7, w * 0.4);
+    }
+  }
+  function key2roof(B) { return B === CB.thessaly ? '#8A6A5A' : mix('#D8694A', B.sky[1], 0.15); }
+  function hillTree(c, kind, x, y, h, B, lw) {
+    const lf = mix(B.leaf, B.sky[1], 0.12), tr = B.trunk;
+    c.strokeStyle = ct().ink; c.lineWidth = lw; c.lineJoin = 'round'; c.lineCap = 'round';
+    if (kind === 'cypress') { c.beginPath(); c.moveTo(x, y - h); c.quadraticCurveTo(x + h * 0.24, y - h * 0.35, x + h * 0.1, y); c.lineTo(x - h * 0.1, y); c.quadraticCurveTo(x - h * 0.24, y - h * 0.35, x, y - h); c.closePath(); c.fillStyle = lf; c.fill(); c.stroke(); }
+    else if (kind === 'pine') { c.beginPath(); poly(c, [x, y - h, x + h * 0.2, y - h * 0.5, x + h * 0.12, y - h * 0.5, x + h * 0.28, y - h * 0.08, x + h * 0.05, y - h * 0.08, x + h * 0.05, y, x - h * 0.05, y, x - h * 0.05, y - h * 0.08, x - h * 0.28, y - h * 0.08, x - h * 0.12, y - h * 0.5, x - h * 0.2, y - h * 0.5]); c.fillStyle = lf; c.fill(); c.stroke(); }
+    else if (kind === 'olive') { c.beginPath(); c.moveTo(x, y); c.lineTo(x, y - h * 0.4); c.lineWidth = lw * 2.2; c.stroke(); c.lineWidth = lw; c.beginPath(); ell(c, x, y - h * 0.55, h * 0.44, h * 0.32); c.fillStyle = lf; c.fill(); c.stroke(); }
+    else { c.lineWidth = lw * 1.5; c.strokeStyle = mix(tr, ct().ink, 0.45); c.beginPath(); c.moveTo(x, y); c.lineTo(x, y - h); c.moveTo(x, y - h * 0.45); c.lineTo(x - h * 0.26, y - h * 0.8); c.moveTo(x, y - h * 0.6); c.lineTo(x + h * 0.24, y - h * 0.92); c.stroke(); }
+  }
+  function nearColor(key, B) { return mix(B.ridge[1], B.ground[0], 0.3); }
+  function cNear(key, B, W, rh, res) {
+    const TWd = Math.round(W * 1.45), h = Math.round(rh * 0.92) + 2;
+    return cache('cb:near:' + key + ':' + TWd + ':' + Math.round(rh), TWd, h, (c) => {
+      const D = LAND[key] || LAND.argos, seed = key.length * 13 + 5, lw = Math.max(1, rh * 0.02);
+      const w0 = waveFn(TWd, [2, 3, 5], seed);
+      const raw = (x) => h - 2 - rh * (0.30 + 0.25 * w0(((x % TWd) + TWd) % TWd));
+      const marks = D.marks.map((m) => { const w = m[2] * rh, x = m[1] * TWd; return { k: m[0], x, w, y: raw(x) }; });
+      const crest = (x) => {
+        let y = raw(x);
+        for (const m of marks) {
+          const d = Math.abs(x - m.x), a = m.w * 0.7, b = m.w;   // flat to footprint/2 + 20 %, eased over 30 % more
+          if (d < b) y = lerp(m.y, y, smooth01((d - a) / (b - a)));
+        }
+        return y;
+      };
+      const col = nearColor(key, B), foot = farGround(key);
+      // trees and landmarks first ...
+      const R = rng(seed + 3);
+      for (const u of D.trees) {
+        const n = 2 + (R() * 3 | 0);
+        for (let i = 0; i < n; i++) { const x = u * TWd + (i - (n - 1) / 2) * rh * 0.13 + R() * 3; hillTree(c, D.tree, x, crest(x) + 3, rh * (0.17 + R() * 0.1), B, lw); }
+      }
+      for (const m of marks) { c.save(); landmark(c, m.k, m.x, m.y + 4, m.w, B, col, lw); c.restore(); }
+      // ... then the hill over their bases
+      const hTop = h - 2 - rh * 0.55, g = c.createLinearGradient(0, hTop, 0, h);
+      g.addColorStop(0, col); g.addColorStop(0.55, mix(col, foot, 0.25)); g.addColorStop(1, foot);
+      hillBand(c, TWd, h, crest, g, mix(ct().ink, col, 0.12), Math.max(1.5, rh * 0.028));
+      // flat cel folds and a few bushes well inside the hill
+      c.save(); c.beginPath(); c.moveTo(-4, h); for (let x = -4; x <= TWd + 4; x += 2) c.lineTo(x, crest(((x % TWd) + TWd) % TWd) + rh * 0.05); c.lineTo(TWd + 4, h); c.closePath(); c.clip();
+      const w1 = waveFn(TWd, [3, 5, 8], seed + 9);
+      c.beginPath(); c.moveTo(-4, h); for (let x = -4; x <= TWd + 4; x += 3) c.lineTo(x, h - rh * (0.1 + 0.2 * w1(((x % TWd) + TWd) % TWd))); c.lineTo(TWd + 4, h); c.closePath();
+      c.fillStyle = mix(col, foot, 0.55); c.fill();
+      const g2 = c.createLinearGradient(0, h - rh * 0.17, 0, h - 1); g2.addColorStop(0, rgba(foot, 0)); g2.addColorStop(1, foot); c.fillStyle = g2; c.fillRect(0, h - rh * 0.17, TWd, rh * 0.17);
+      c.restore();
+      HILL.probe[key] = { TWd, h, marks: marks.map((m) => ({ kind: m.k, x: m.x, w: m.w, base: m.y + 4, crest0: crest(m.x - m.w / 2), crest1: crest(m.x + m.w / 2) })) };
     }, { res, ax: 0, ay: 0, rk: 'cb', bk: key });
   }
   // billboard props, front view, drawn in world units with (0, 0) at the foot. Returns [width, height]
@@ -4906,6 +5036,7 @@ window.G = window.G || {};
     brazier: [26, 52], spike: [34, 96], vent: [64, 30], gate: [100, 150], deadtree: [60, 96],
   };
   function drawProp(c, kind, B) {
+    if (kind === 'palisade' || kind === 'spear_banner' || kind === 'camp_brazier' || kind === 'shield_stack') { drawCampProp(c, kind); return; }
     CK.ow = 3.2;
     const st = B.stone, lf = B.leaf, tr = B.trunk;
     switch (kind) {
@@ -4951,20 +5082,23 @@ window.G = window.G || {};
   // PLAYTEST1 §4.2: every pass multiplies the caller's globalAlpha (the biome crossfade draws the incoming scene at
   // smooth01(blend), and nothing inside resets it to 1, so the incoming road no longer pops in at full alpha); far
   // ground stripes, kerb stripes, cross bands and lane dashes thinner than 2 px are drawn at alpha height/2 (no shimmer);
-  // a haze band over the last 22 px of road before the horizon fades them into the distance; props fade in from the
-  // horizon and out near the camera, with a per-prop sprite bucket chosen with hysteresis (no size snaps).
+  // props fade in far away and out near the camera, with a per-prop sprite bucket chosen with hysteresis (no size snaps).
+  // PLAYTEST2 §8: no haze strip any more. The haze is a colour change in the ground and road themselves (farGround at
+  // the horizon, the true colour 5 % of H lower), the same on both sides of the horizon, and the road runs to zSurf.
   const SKYG = new Map();   // gradient per biome|top|horizon|ctx (two biomes during a crossfade: no new gradient a frame)
-  const HAZEG = new Map();
+  const GNDG = new Map(), ROADG = new Map(), KERBG = new Map(), CHASMG = new Map();
   function gradOf(M, ctx, key, y0, y1, stops) {
     let e = M.get(key);
     if (e && e.ctx === ctx) return e.g;
     if (M.size > 24) M.clear();
     const g = ctx.createLinearGradient(0, y0, 0, y1);
-    for (let i = 0; i < stops.length; i += 2) g.addColorStop(stops[i], stops[i + 1]);
+    const st = typeof stops === 'function' ? stops() : stops;
+    for (let i = 0; i < st.length; i += 2) g.addColorStop(st[i], st[i + 1]);
     M.set(key, { g, ctx });
     return g;
   }
-  const HAZE = { px: 22, solid: 4, above: 8, a: 0.85 };
+  const ZSURF = 40000;
+  const SCP = { hz: 0, roadEnd: 0, key: '', rh: 0, nearX: 0, nearY: 0, W: 0, res: 1 };   // for _sceneProbe
   function camScene(ctx, key, cam, scrollX, t) {
     const B = CB[key] || CB.argos;
     const W = cam.W, H = cam.H, ov = cam.overscan || 16, hz = cam.horizonY;
@@ -4981,29 +5115,38 @@ window.G = window.G || {};
     if (sun.canvas) ctx.drawImage(sun.canvas, W * 0.74 - sr * 1.3, hz * 0.32 - sr * 1.3, sr * 2.6, sr * 2.6);
     // 3 rows of puffy clouds drifting slowly, with a little parallax on camY
     const lat = (cam.camY - 405) * cam.latMul * (cam.kR || 1);
+    const rh = Math.max(26, Math.min(Math.max(H * 0.1, Math.min(W, H) * 0.14), hz * 0.45));
+    const cloudLow = hz - 1.05 * rh;   // no cloud hangs lower than the mountain tops
     for (let row = 0; row < 3; row++) {
-      const cw = clamp(Math.min(W, H * 1.2) * (0.13 + row * 0.04), 60, 190) * (B.feature === 'volcano' ? 1.2 : 1);
+      const cw = Math.min(clamp(Math.min(W, H * 1.2) * (0.13 + row * 0.04), 60, 190) * (B.feature === 'volcano' ? 1.2 : 1), hz * 0.55);
       const yy = hz * (0.12 + row * 0.24) + T * 0.2;
       const span = W + cw * 2 + 40, n = 2 + (W > 700 ? 2 : 1);
       for (let i = 0; i < n; i++) {
         const sp = 6 + row * 5;
         let x = (hash(row * 17 + i * 5) * span + i * span / n - t * sp - lat * (0.01 + row * 0.01)) % span; if (x < 0) x += span;
-        const e = cCloud(B, (row * 3 + i) % 6, Math.round(cw / 20) * 20, res);
-        if (e.canvas) ctx.drawImage(e.canvas, x - cw - 20, yy - e.h * 0.35 + hash(row * 7 + i) * hz * 0.08, e.w, e.h);
+        const e = cCloud(B, (row * 3 + i) % 6, Math.max(20, Math.round(cw / 20) * 20), res);
+        if (e.canvas) ctx.drawImage(e.canvas, x - cw - 20, Math.min(yy - e.h * 0.35 + hash(row * 7 + i) * hz * 0.08, cloudLow - e.h + 6), e.w, e.h);
       }
     }
-    // far ridge, sitting on the horizon; sideways with camY only (parallax 0.05)
-    const rh = Math.max(26, Math.min(H * 0.1, hz * 0.45));
-    const rid = cRidge(key, B, W, rh, res);
-    if (rid.canvas) {
-      const TWd = rid.w;
-      let off = (-(cam.camY - 405) * cam.latMul * (cam.kR || 1) * 0.05 * 4) % TWd; if (off > 0) off -= TWd;
-      for (let x = off - TWd * 0.25; x < R; x += TWd) ctx.drawImage(rid.canvas, x, hz - rh - 2, TWd, rid.h);
+    // the far mountains, then the near hills with their landmarks; sideways with camY only
+    const par = -(cam.camY - 405) * cam.latMul * (cam.kR || 1) * 4;
+    for (let i = 0; i < 2; i++) {
+      const e = i ? cNear(key, B, W, rh, res) : cFar(key, B, W, rh, res);
+      if (!e.canvas) continue;
+      let off = (par * (i ? 0.06 : 0.03) - e.w * 0.12) % e.w; if (off > 0) off -= e.w;
+      const y = hz - e.h + 2;
+      if (i) { SCP.nearX = off; SCP.nearY = y; }
+      for (let x = off; x < R; x += e.w) if (x + e.w > L) ctx.drawImage(e.canvas, x, y, e.w, e.h);
     }
-    // ground with cross stripes every 160 world x (the classic speed cue across the whole width)
-    ctx.fillStyle = B.ground[0]; ctx.fillRect(L, hz, R - L, Bt - hz);
+    SCP.hz = hz; SCP.key = key; SCP.rh = rh; SCP.W = W; SCP.res = res;
+    // the ground starts in farGround (where the hills end) and reaches its own colour 5 % of H lower: this is the haze
+    const fg = farGround(key), hzH = H * 0.05;
+    ctx.fillStyle = gradOf(GNDG, ctx, key + '|' + hz + '|' + H, hz, hz + hzH, [0, fg, 1, B.ground[0]]);
+    // (while a biome fades in, the hills above are 3 stacked layers: as many ground coats keep the two sides of the horizon equal)
+    for (let i = ga0 < 0.999 ? 3 : 1; i > 0; i--) ctx.fillRect(L, hz, R - L, Bt - hz);
     const zFar = 2400, zNear = bzOfSy(cam, Bt);
-    const xNear = bx(cam, zNear), xFar = bx(cam, zFar);
+    const xNear = bx(cam, zNear), xFar = bx(cam, zFar), zS = ZSURF;
+    SCP.roadEnd = bsy(cam, zS);
     ctx.fillStyle = B.ground[1];
     ctx.beginPath();
     let farM = false;
@@ -5020,13 +5163,11 @@ window.G = window.G || {};
     }
     if (!farM) ctx.fill();
     ctx.globalAlpha = ga0;
-    // a thin haze line where the ground meets the ridge
-    ctx.fillStyle = rgba(B.sky[1], 0.55); ctx.fillRect(L, hz, R - L, Math.max(2, H * 0.006));
     // bridge: a chasm instead of the ground beside the road
     const br = WX.bridge;
     if (br > 0.01) {
       ctx.globalAlpha = ga0 * br;
-      ctx.fillStyle = '#2A1E3E'; ctx.fillRect(L, hz + 1, R - L, Bt - hz);
+      ctx.fillStyle = gradOf(CHASMG, ctx, key + '|' + hz + '|' + H, hz, hz + hzH * 1.6, () => [0, fg, 0.5, mix(fg, '#2A1E3E', 0.75), 1, '#2A1E3E']); ctx.fillRect(L, hz, R - L, Bt - hz);
       ctx.fillStyle = '#3A2C56';
       ctx.beginPath();
       for (let i = 0; i < 6; i++) { const z = 300 * Math.pow(1.45, i); const sy = bsy(cam, z); ctx.rect(L, sy, R - L, Math.max(1, (bsy(cam, z / 1.2) - sy) * 0.4)); }
@@ -5034,15 +5175,15 @@ window.G = window.G || {};
       ctx.globalAlpha = ga0;
     }
     // billboards beside the road, far to near (front view only)
-    if (br < 0.99) { ctx.globalAlpha = ga0 * (1 - br); drawProps(ctx, key, B, cam, scrollX, xNear, xFar, res, zFar); ctx.globalAlpha = ga0; }
+    if (br < 0.99) { ctx.globalAlpha = ga0 * (1 - br); drawProps(ctx, key, B, cam, scrollX, xNear, bx(cam, PP.zFar), res); ctx.globalAlpha = ga0; }
     // the road: kerbs, surface, cross bands, lane dashes
     const ry0 = 300, ry1 = 510, kw = 12;
     const zN = zNear, zF = zFar;
     if (br < 0.99) {
       const gk2 = ga0 * (1 - br);
       ctx.globalAlpha = gk2;
-      ctx.fillStyle = B.kerb[1];
-      ctx.beginPath(); gquad(ctx, cam, ry0 - kw, ry1 + kw, zN, zF); ctx.fill();
+      ctx.fillStyle = gradOf(KERBG, ctx, key + '|' + hz + '|' + H, hz, hz + hzH, () => [0, mix(mix(B.kerb[0], B.kerb[1], 0.5), fg, 0.5), 0.6, mix(B.kerb[0], B.kerb[1], 0.6), 1, B.kerb[1]]);
+      ctx.beginPath(); gquad(ctx, cam, ry0 - kw, ry1 + kw, zN, zS); ctx.fill();
       ctx.fillStyle = B.kerb[0];
       ctx.beginPath();
       farM = false;
@@ -5061,8 +5202,9 @@ window.G = window.G || {};
       if (!farM) ctx.fill();
       ctx.globalAlpha = ga0;
     }
-    ctx.fillStyle = br > 0.5 ? '#9A6A44' : B.road;
-    ctx.beginPath(); gquad(ctx, cam, ry0, ry1, zN, zF); ctx.fill();
+    const rcol = br > 0.5 ? '#9A6A44' : B.road;
+    ctx.fillStyle = gradOf(ROADG, ctx, key + (br > 0.5 ? 'b|' : '|') + hz + '|' + H, hz, hz + hzH, () => [0, mix(rcol, fg, 0.6), 1, rcol]);
+    ctx.beginPath(); gquad(ctx, cam, ry0, ry1, zN, zS); ctx.fill();
     // cross bands every 80 world x scrolling with scrollX (planks on the bridge)
     const bw = br > 0.5 ? 20 : 80;
     ctx.fillStyle = br > 0.5 ? '#86583A' : B.roadDark;
@@ -5101,34 +5243,30 @@ window.G = window.G || {};
       if (!farM) ctx.fill();
       ctx.globalAlpha = ga0;
     }
-    // road edge ink lines (straight lines through the vanishing point)
-    ctx.strokeStyle = ct().ink; ctx.lineWidth = Math.max(1.5, (cam.kR || 1) * 1.6); ctx.lineCap = 'round';
-    ctx.beginPath();
+    // road edge ink lines, straight to the vanishing point and thinning with the distance (so they never blob there)
+    const lwN = Math.max(1.5, (cam.kR || 1) * 1.6), sN = bsy(cam, zN), sF = bsy(cam, zS), sT = hz + H * 0.12;
     const yy0 = br > 0.5 ? ry0 : ry0 - kw, yy1 = br > 0.5 ? ry1 : ry1 + kw;
-    for (let i = 0; i < 2; i++) { const y = i ? yy1 : yy0; ctx.moveTo(bsx(cam, y, zN), bsy(cam, zN)); ctx.lineTo(bsx(cam, y, zF), bsy(cam, zF)); }
-    ctx.stroke();
-    if (br > 0.01) drawRails(ctx, cam, scrollX, xNear, xFar, br);
-    // the horizon haze (PLAYTEST1 §4.2): sky[1] at 0.85 over the last 22 px of ground above horizonY + 4, fading to 0 below
-    // and a little above, so bands, dashes, kerbs and props melt into the distance instead of ending at a hard line
-    // (the road itself ends at zFar, a few px under the horizon: the solid part reaches down to that end, then fades)
-    const sEnd = Math.max(hz + HAZE.solid, bsy(cam, zF));
-    const hy0 = hz - HAZE.above, hy1 = sEnd + HAZE.px;
-    const hk = key + '|' + hz + '|' + Math.round(sEnd);
-    const f1 = HAZE.above / (hy1 - hy0), f2 = (sEnd - hy0) / (hy1 - hy0);
-    ctx.fillStyle = gradOf(HAZEG, ctx, hk, hy0, hy1, [0, rgba(B.sky[1], 0), f1, rgba(B.sky[1], HAZE.a), f2, rgba(B.sky[1], HAZE.a), 1, rgba(B.sky[1], 0)]);
-    ctx.fillRect(L, hy0, R - L, hy1 - hy0);
+    ctx.fillStyle = ct().ink;
+    ctx.beginPath();
+    for (let i = 0; i < 2; i++) {
+      const y = i ? yy1 : yy0, xN = bsx(cam, y, zN), xF = bsx(cam, y, zS), xT = lerp(xF, xN, (sT - sF) / (sN - sF)), a = lwN * 0.75, b = 0.4;
+      ctx.moveTo(xN - a, sN); ctx.lineTo(xT - a * 0.8, sT); ctx.lineTo(xF - b, sF); ctx.lineTo(xF + b, sF); ctx.lineTo(xT + a * 0.8, sT); ctx.lineTo(xN + a, sN); ctx.closePath();
+    }
+    ctx.fill();
+    if (br > 0.01) drawRails(ctx, cam, scrollX, xNear, bx(cam, PP.zFar), br);
   }
   // ---- props (PLAYTEST1 §4.2, §4.3): a pooled list of reused tuples; fade-in alpha smoothstep(zFar, zFar - 600, z),
   // fade-out near x (1 - smoothstep(1.2 H, 1.6 H, h)); the sprite bucket of each prop instance is chosen once from the
-  // ladder {0.5, 1, 2.5} and changed only past ±30% (stored by road index k*2 + side in a small ring per biome), so a
-  // prop crosses at most 2 bucket changes on its approach;
+  // ladder {0.25, 0.5, 1, 2.5} and changed only past ±30% (stored by road index k*2 + side in a small ring per biome), so a
+  // prop crosses at most 3 bucket changes on its approach (PLAYTEST2 §8.2: props now come from depth 4800; each has a
+  // contact shadow at its foot, and beyond 2400 only every second slot is used, the others fade in at 2500);
   // drawn with fractional sizes so the sprite scales smoothly between buckets. propProbe() lists the last frame's props.
-  const PBL = [0.5, 1, 2.5];
+  const PBL = [0.25, 0.5, 1, 2.5];
   function pickLadder(L, need) {
     for (let i = 0; i < L.length; i++) if (L[i] * 1.25 >= need) return i;
     return L.length - 1;
   }
-  const PP = { list: [], n: 0, probe: [], pn: 0, ring: Object.create(null), changes: 0, fadeZ: 600 };
+  const PP = { list: [], n: 0, probe: [], pn: 0, ring: Object.create(null), changes: 0, fadeZ: 600, zFar: 4800, zOdd: 2500 };
   function propRing(key) {
     let r = PP.ring[key];
     if (!r) r = PP.ring[key] = { idx: new Float64Array(256).fill(NaN), b: new Int8Array(256) };
@@ -5144,21 +5282,29 @@ window.G = window.G || {};
     if (e && e.canvas) { e.used = CC.tick; return e; }
     return (arr[li] = cProp(kind, key, B, PBL[li]));
   }
-  function drawProps(ctx, key, B, cam, scrollX, xNear, xFar, res, zFar) {
+  function drawProps(ctx, key, B, cam, scrollX, xNear, xFar, res) {
     const dpr = pxScale(ctx);   // device px per CSS px (dpr·Z)
     const list = PP.list;
     let n = 0;
-    zFar = zFar || 2400;
+    const xOdd = bx(cam, PP.zOdd);
+    // PLAYTEST3 C3.6: while the war-camp gate is on the road, new slots coming into view are the camp's (all of them when the
+    // gate appears close by); the row is denser, and no prop stands beyond the gate
+    const camp = CC.tick - GATE.t < 600;
+    if (!camp) GATE.k0 = null;
+    else if (GATE.k0 == null) GATE.k0 = GATE.dist < 1800 ? -Infinity : Math.floor((bx(cam, 2300) + scrollX) / 120);
+    const xGate = camp ? cam.anchorX + GATE.dist - 60 : Infinity;
     for (let side = 0; side < 2; side++) {
       for (let k = Math.floor((xNear + scrollX) / 120) - 1; k * 120 - scrollX < xFar; k++) {
         const hs = hash(k * 2 + side * 7919 + key.length * 104729);
-        if (hs < 0.22) continue;
+        const cp = camp && k >= GATE.k0;
+        if (!cp && hs < 0.22) continue;
         const x = k * 120 + 60 + (hash(k * 5 + side * 31) - 0.5) * 120 - scrollX;
-        if (x < xNear || x > xFar) continue;
+        if (x < xNear || x > xFar || x > xGate || ((k & 1) && x > xOdd)) continue;
         const p = list[n] || (list[n] = { x: 0, y: 0, kind: '', idx: 0 });
         p.x = x;
         p.y = side ? 550 + hash(k * 3 + 11) * 100 : -140 + hash(k * 3 + 17) * 100;
         p.kind = B.props[(hash(k * 13 + side * 3 + 5) * B.props.length) | 0];
+        if (cp) { p.kind = CAMP[(((k + side * 3) % CAMP.length) + CAMP.length) % CAMP.length]; p.y = side ? 578 + hash(k * 3 + 11) * 40 : 232 - hash(k * 3 + 17) * 40; }
         p.idx = k * 2 + side;
         n++;
       }
@@ -5174,6 +5320,16 @@ window.G = window.G || {};
     const ring = propRing(key);
     const ga = ctx.globalAlpha;
     const H = cam.H;
+    // the contact shadows of all props in one path, under every sprite (too small to see on props a few px wide)
+    ctx.globalAlpha = ga * 0.2; ctx.fillStyle = ct().ink; ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const p = list[i], z = Math.max(bz(cam, p.x), 30), k = cam.f / z, d = PROP[p.kind] || PROP.rock, sw = d[0] * k;
+      if (sw < 5 || d[1] * k > 1.4 * H) continue;
+      const sx = bsx(cam, p.y, z), sy = bsy(cam, z);
+      if (sx + sw < -20 || sx - sw > cam.W + 20) continue;
+      ctx.moveTo(sx + sw * 0.66, sy); ctx.ellipse(sx + sw * 0.06, sy, sw * 0.6, Math.max(0.8, sw * 0.13), 0, 0, TAU);
+    }
+    ctx.fill();
     for (let i = 0; i < n; i++) {
       const p = list[i];
       const z = Math.max(bz(cam, p.x), 30);
@@ -5182,7 +5338,7 @@ window.G = window.G || {};
       const d = PROP[p.kind] || PROP.rock;
       if (sx + d[0] * k < -cam.overscan - 20 || sx - d[0] * k > cam.W + cam.overscan + 20) continue;
       const hpx = d[1] * k;
-      const a = smooth01((zFar - z) / PP.fadeZ) * (1 - smooth01((hpx - 1.2 * H) / (0.4 * H)));
+      const a = ((p.idx >> 1) & 1 ? smooth01((PP.zOdd - z) / 400) : smooth01((PP.zFar - z) / PP.fadeZ)) * (1 - smooth01((hpx - 1.2 * H) / (0.4 * H)));
       if (a <= 0.004) continue;
       // the bucket with hysteresis: keep it while the need stays within 0.7x..1.3x of it
       const need = k * dpr;
@@ -5196,15 +5352,15 @@ window.G = window.G || {};
       ring.idx[sl] = p.idx; ring.b[sl] = li;
       const e = cPropL(p.kind, key, B, li);
       if (e.canvas) { ctx.globalAlpha = ga * a; ctx.drawImage(e.canvas, sx - e.ax * k, sy - e.ay * k, e.w * k, e.h * k); }
-      if (PP.pn < 128) {
-        const q = PP.probe[PP.pn] || (PP.probe[PP.pn] = { key: '', idx: 0, alpha: 0, h: 0, b: 0, sy: 0 });
-        q.key = key; q.idx = p.idx; q.alpha = ga * a; q.h = hpx; q.b = PBL[li]; q.sy = sy;
+      if (PP.pn < 192) {
+        const q = PP.probe[PP.pn] || (PP.probe[PP.pn] = { key: '', idx: 0, alpha: 0, h: 0, b: 0, sy: 0, gy: 0 });
+        q.key = key; q.idx = p.idx; q.alpha = ga * a; q.h = hpx; q.b = PBL[li]; q.sy = sy; q.gy = cam.horizonY + cam.height * cam.f / z;
         PP.pn++;
       }
     }
     ctx.globalAlpha = ga;
   }
-  // PLAYTEST1 §4.2: each biome's prop kinds x the 3 prop buckets {0.5, 1, 2.5} built ahead of time, one sprite per >= 8 ms
+  // PLAYTEST1 §4.2: each biome's prop kinds x the 4 prop buckets built ahead of time, one sprite per >= 8 ms
   const PW = { q: [], done: Object.create(null), lastT: 0 };
   function queuePropWarm(key) {
     if (!key || PW.done[key]) return;
@@ -5215,7 +5371,7 @@ window.G = window.G || {};
     for (const kind of B.props) {
       if (seen[kind]) continue;
       seen[kind] = 1;
-      for (let li = 0; li < 3; li++) PW.q.push([key, kind, li]);
+      for (let li = 0; li < PBL.length; li++) PW.q.push([key, kind, li]);
     }
   }
   function runPropWarm() {
@@ -5255,6 +5411,219 @@ window.G = window.G || {};
     ctx.globalAlpha = ga;
   }
 
+  // ================================================================ PLAYTEST3 C3.6: the war-camp gate, the teaser, the story pictures
+  // Gate units are world u with the foot of the gate's middle at (0, 0). The towers stand outside the kerbs (the road is 241 u wide
+  // here); the doorway is 356 u wide. Above the doors a gap shows Mount Olympus. Four cached layers: vista, left door, right door, front.
+  const GT = { half: 330, top: 372, dw: 178, dh: 178, lint: 274, lintH: 48 };
+  function gateLayer(name, w, h, ax, ay, res, paint) {
+    return cache('cb:gate:' + name, w, h, paint, { res, ax, ay, rk: 'cb', bk: 'etna' });
+  }
+  // Mount Olympus as on the icon: sun and rays, the blue mountain, a green shoulder, the orange-roofed temple. (cx, y) = its foot line
+  function olympus(c, cx, y, w, o) {
+    o = o || NO;
+    const h = w * 0.62, ty = y - h, r = w * 0.3, ow = CK.ow;
+    if (o.sky !== false) { const g = c.createLinearGradient(0, ty - w * 0.4, 0, y); g.addColorStop(0, '#2FB4EE'); g.addColorStop(1, '#BDF0FF'); c.fillStyle = g; c.fillRect(cx - w * 1.2, ty - w, w * 2.4, h + w); }
+    c.fillStyle = 'rgba(255,246,200,0.5)';
+    for (let i = 0; i < 12; i++) { const a = i * TAU / 12 + 0.13; c.beginPath(); c.moveTo(cx, ty - w * 0.06); c.lineTo(cx + Math.cos(a) * w * 3.4, ty + Math.sin(a) * w * 3.4); c.lineTo(cx + Math.cos(a + 0.22) * w * 3.4, ty + Math.sin(a + 0.22) * w * 3.4); c.closePath(); c.fill(); }
+    kC(c, cx, ty - w * 0.06, r, '#FFD23E', { sd: r * 0.12, hi: [cx - r * 0.4, ty - w * 0.06 - r * 0.45, r * 0.2, r * 0.13] });
+    kP(c, [cx - w * 0.74, y + 8, cx - w * 0.44, y - h * 0.5, cx - w * 0.33, y - h * 0.43, cx - w * 0.17, y - h * 0.98, cx + w * 0.17, y - h * 0.98, cx + w * 0.3, y - h * 0.5, cx + w * 0.42, y - h * 0.58, cx + w * 0.74, y + 8], '#6F9BE0', { sd: w * 0.09 });
+    c.fillStyle = '#FFFFFF'; c.beginPath(); poly(c, [cx - w * 0.165, y - h * 0.96, cx + w * 0.165, y - h * 0.96, cx + w * 0.235, y - h * 0.72, cx + w * 0.13, y - h * 0.8, cx + w * 0.03, y - h * 0.68, cx - w * 0.08, y - h * 0.82, cx - w * 0.21, y - h * 0.71]); c.fill();
+    // the temple
+    const b = w * 0.36, by = y - h * 0.95, ch = b * 0.4; CK.ow = ow * 0.75;
+    kP(c, [cx - b * 0.56, by - b * 0.09, cx + b * 0.56, by - b * 0.09, cx + b * 0.56, by, cx - b * 0.56, by], '#FFF6E4', { sd: 1 });
+    c.fillStyle = '#8A5A3C'; c.fillRect(cx - b * 0.44, by - b * 0.09 - ch, b * 0.88, ch);
+    for (let i = 0; i < 4; i++) { const x = cx - b * 0.4 + b * 0.8 * i / 3; kP(c, [x - b * 0.06, by - b * 0.09 - ch, x + b * 0.06, by - b * 0.09 - ch, x + b * 0.06, by - b * 0.09, x - b * 0.06, by - b * 0.09], '#FFF6E4', { sd: b * 0.02 }); }
+    kP(c, [cx - b * 0.62, by - b * 0.09 - ch, cx, by - b * 0.46 - ch, cx + b * 0.62, by - b * 0.09 - ch], '#F2762E', { sd: b * 0.05 });
+    CK.ow = ow;
+  }
+  function paintGateVista(c) {
+    CK.ow = 2.6;
+    c.save(); c.beginPath(); c.rect(-GT.dw - 4, -GT.lint - 4, GT.dw * 2 + 8, GT.lint + 6); c.clip();
+    olympus(c, 0, -112, 152);
+    // the hills below it and the road running on up to the mountain
+    kB(c, [-230, 10, -200, -104, -110, -138, -30, -112, 40, -122, 130, -140, 210, -100, 230, 10], '#62B84E', { sd: 8 });
+    kP(c, [-120, 6, -24, -96, 6, -112, -10, -120, 2, -120, 22, -110, 14, -92, 120, 6], '#E9B872', { sd: 5 });
+    c.restore();
+  }
+  function paintGateDoor(c, sd) {   // one leaf, hinge at x = 0, reaching GT.dw towards sd
+    const w = GT.dw + 1, h = GT.dh, X = (v) => v * sd; CK.ow = 4;
+    kP(c, [X(0), -h, X(w), -h, X(w), 0, X(0), 0], '#7A4A2A', { sd: 6 });
+    c.fillStyle = '#653B20'; for (let i = 1; i < 6; i += 2) c.fillRect(Math.min(X(i * w / 6), X((i + 1) * w / 6)), -h + 3, w / 6, h - 6);
+    for (let i = 1; i < 6; i++) kLine(c, [X(i * w / 6), -h + 4, X(i * w / 6), -3], 2.4);
+    for (const y of [-h + 22, -h * 0.5, -26]) {
+      kP(c, [X(2), y - 9, X(w - 3), y - 9, X(w - 3), y + 9, X(2), y + 9], '#4C4658', { sd: 3 });
+      for (let i = 0; i < 6; i++) { c.fillStyle = '#A9A2BC'; c.beginPath(); circ(c, X(16 + i * (w - 32) / 5), y - 1, 3.4); c.fill(); }
+    }
+    kC(c, X(w - 22), -h * 0.5 + 24, 12, '#B8862E', { sd: 2 }); kC(c, X(w - 22), -h * 0.5 + 24, 5.4, '#4A2C18', { sd: 0 });
+  }
+  function boarHelm(c, x, y, s) {   // a bronze helmet with boar tusks and a red crest, front view
+    c.save(); c.translate(x, y); c.scale(s, s); const ow = CK.ow; CK.ow = 3.2;
+    kB(c, [-9, -44, -30, -76, 0, -92, 30, -76, 9, -44], '#D4222E', { sd: 5 });
+    kB(c, [-32, 2, -34, -30, -20, -50, 0, -56, 20, -50, 34, -30, 32, 2, 22, 22, 12, 24, 8, -4, -8, -4, -12, 24, -22, 22], '#C9862B', { sd: 6, hi: [-16, -36, 4, 9] });
+    c.fillStyle = ct().ink; for (const d of [-1, 1]) { c.beginPath(); poly(c, [d * 5, -14, d * 24, -22, d * 22, -8, d * 7, -5]); c.fill(); c.fillStyle = '#FF5A2E'; c.beginPath(); ell(c, d * 14, -13, 3.6, 2.6); c.fill(); c.fillStyle = ct().ink; }
+    kP(c, [-3.4, -20, 3.4, -20, 2.4, 6, -2.4, 6], '#E0A84A', { sd: 1 });
+    for (const d of [-1, 1]) kP(c, [d * 14, 12, d * 34, 14, d * 46, -4, d * 47, -24, d * 53, -4, d * 40, 25, d * 16, 25], '#FFF3D6', { sd: 3 });
+    CK.ow = ow; c.restore();
+  }
+  function paintGateFront(c) {
+    CK.ow = 4.4;
+    const H = GT.half, T = GT.top;
+    c.fillStyle = 'rgba(26,16,32,0.36)'; for (const d of [-1, 1]) { c.beginPath(); ell(c, d * 256, 2, 96, 13); c.fill(); }
+    for (const d of [-1, 1]) {
+      const a = d * GT.dw, b = d * H, X = (u) => a + (b - a) * u;
+      // the tower, its courses, the arrow slit and the battlements
+      kP(c, [X(-0.02), -T + 40, X(1.02), -T + 40, X(1.06), 0, X(-0.04), 0], '#8E8290', { sd: d > 0 ? 12 : 9 });
+      c.fillStyle = '#766A7A';
+      for (let i = 0; i < 9; i++) for (let j = 0; j < 3; j++) if (hash(i * 7 + j * 3 + d) > 0.52) { const u = 0.07 + j * 0.31 + (i & 1 ? 0.08 : 0), yy = -T + 62 + i * 34; c.fillRect(Math.min(X(u), X(u + 0.2)), yy, Math.abs(b - a) * 0.2, 13); }
+      kP(c, [X(0.43), -196, X(0.57), -196, X(0.57), -148, X(0.43), -148], '#2A1E2E', { sd: 0 });
+      kP(c, [X(-0.1), -T + 26, X(1.1), -T + 26, X(1.1), -T + 46, X(-0.1), -T + 46], '#A79AA8', { sd: 4 });
+      for (let i = 0; i < 4; i++) kP(c, [X(-0.1 + i * 0.32), -T, X(0.14 + i * 0.32), -T, X(0.14 + i * 0.32), -T + 27, X(-0.1 + i * 0.32), -T + 27], '#A79AA8', { sd: 4 });
+      kP(c, [X(-0.12), -22, X(1.12), -22, X(1.16), 0, X(-0.14), 0], '#6C6070', { sd: 4 });
+      // a long red banner with a spear on the tower
+      const m = X(0.5), k = 34;
+      kLine(c, [m - k - 6, -T + 66, m + k + 6, -T + 66], 9); kP(c, [m - k - 6, -T + 64, m + k + 6, -T + 64, m + k + 6, -T + 69, m - k - 6, -T + 69], '#C9862B', { sd: 0, ink: 0 });
+      kP(c, [m - k, -T + 70, m + k, -T + 70, m + k, -T + 156, m, -T + 176, m - k, -T + 156], '#D4222E', { sd: 6 });
+      kLine(c, [m, -T + 82, m, -T + 158], 8); c.fillStyle = '#FFD98A'; c.fillRect(m - 2, -T + 96, 4, 60);
+      kP(c, [m, -T + 76, m + 10, -T + 96, m, -T + 104, m - 10, -T + 96], '#FFD98A', { sd: 2 });
+    }
+    // the timber lintel over the doorway, carried by two corner braces, a helmet on it
+    const y0 = -GT.lint - GT.lintH;
+    for (const d of [-1, 1]) kP(c, [d * GT.dw, -GT.lint + 44, d * GT.dw, -GT.lint, d * (GT.dw - 46), -GT.lint], '#5A3620', { sd: 3 });
+    kP(c, [-GT.dw - 22, y0, GT.dw + 22, y0, GT.dw + 22, -GT.lint, -GT.dw - 22, -GT.lint], '#6A3F24', { sd: 9 });
+    for (const y of [y0 + 17, y0 + 34]) kLine(c, [-GT.dw - 18, y, GT.dw + 18, y], 1.8);
+    for (const d of [-1, 1]) { kP(c, [d * 108 - 9, y0 - 3, d * 108 + 9, y0 - 3, d * 108 + 9, -GT.lint + 3, d * 108 - 9, -GT.lint + 3], '#4C4658', { sd: 3 }); kP(c, [d * 62, y0, d * 74, y0 - 34, d * 86, y0], '#4A2C18', { sd: 2 }); kP(c, [d * 128, y0, d * 140, y0 - 34, d * 152, y0], '#4A2C18', { sd: 2 }); }
+    boarHelm(c, 0, -GT.lint - 26, 0.9);
+  }
+  const GATE = { t: -1e9, x: 0, k0: null };
+  function drawFinalGate(ctx, id, o) {
+    o = o || NO;
+    camConsts();
+    // the camp's verge props replace the biome's from here on (see drawProps)
+    GATE.t = now(); GATE.dist = +o.dist || 0;
+    const sx = +o.sx || 0, sy = +o.sy || 0, k = +o.k > 0 ? +o.k : 1, t = +o.t || 0;
+    const res = clamp(resBucket(pxScale(ctx) * k, 2), 0.5, 2), open = clamp(+o.open01 || 0, 0, 1), por = clamp(+o.portal01 || 0, 0, 1), fl = clamp(+o.flicker01 || 0, 0, 1), ga = ctx.globalAlpha;
+    ctx.save(); ctx.translate(sx, sy); ctx.scale(k, k);
+    // far off it comes out of the haze
+    const far = GATE.dist > 1500 ? smooth01((2500 - GATE.dist) / 800) : 1; if (far <= 0.01) { ctx.restore(); return; }
+    ctx.globalAlpha = ga * far;
+    const put = (e) => { if (e && e.canvas) ctx.drawImage(e.canvas, -e.ax, -e.ay, e.w, e.h); };
+    put(gateLayer('vista', 372, 292, 186, 284, res, paintGateVista));
+    if (por > 0) {
+      // the light behind the opening doors: dark sky first, so the spiral burns
+      ctx.fillStyle = rgba('#1C1240', 0.75 * por * (1 - fl * 0.6)); ctx.fillRect(-GT.dw, -GT.lint, GT.dw * 2, GT.lint);
+      const P = o.portal || NO;
+      if (G.ART.drawPortal) { ctx.save(); ctx.beginPath(); ctx.rect(-GT.dw, -GT.lint, GT.dw * 2, GT.lint + 8); ctx.clip(); G.ART.drawPortal(ctx, 0, 0, 236, 252, t, { a: por, flicker: fl, color: P.color, color2: P.color2 }); ctx.restore(); ctx.globalAlpha = ga * far; }
+    }
+    // the leaves turn on their hinges away from the camera: narrower, and their free edge rises a little
+    const cs = Math.max(0.13, Math.cos(open * 1.44)), rise = Math.sin(open * 1.44) * 0.1;
+    for (const d of [-1, 1]) {
+      const e = gateLayer(d < 0 ? 'doorL' : 'doorR', 200, 214, d < 0 ? 8 : 192, 205, res, (c) => paintGateDoor(c, -d));
+      ctx.save(); ctx.beginPath(); ctx.rect(-GT.dw, -GT.lint, GT.dw * 2, GT.lint + 10); ctx.clip();
+      ctx.transform(cs, d * rise, 0, 1, d * GT.dw, 0); put(e);
+      if (open > 0.02) { ctx.fillStyle = rgba('#1A1020', 0.4 * open); ctx.fillRect(d < 0 ? 0 : -GT.dw, -GT.dh, GT.dw, GT.dh); }
+      ctx.restore();
+    }
+    // the light falls out onto the road
+    if (por > 0 && fl < 1) { const a = por * (1 - fl), g = ctx.createLinearGradient(0, 0, 0, 64), c1 = (o.portal && o.portal.color) || TEAL; g.addColorStop(0, rgba(c1, 0.55 * a)); g.addColorStop(1, rgba(c1, 0)); ctx.fillStyle = g; ctx.beginPath(); poly(ctx, [-150, 0, 150, 0, 205, 64, -205, 64]); ctx.fill(); }
+    put(gateLayer('front', 720, 440, 360, 426, res, paintGateFront));
+    // two torches on the towers' inner corners
+    for (const d of [-1, 1]) {
+      const x = d * 206, y = -120, f = Math.sin(t * 11 + d) * 3;
+      ctx.lineJoin = 'round'; ctx.strokeStyle = ct().ink; ctx.lineWidth = 4;
+      ctx.fillStyle = '#4C4658'; ctx.beginPath(); poly(ctx, [x - 9, y, x + 9, y, x + 4, y + 26, x - 4, y + 26]); ctx.stroke(); ctx.fill();
+      for (const q of [[1, '#FF6A1E', 1], [0.55, '#FFE07A', 0]]) { ctx.beginPath(); ctx.moveTo(x - 10 * q[0], y); ctx.quadraticCurveTo(x - 13 * q[0], y - 15 * q[0], x + f * 0.8, y - (32 + f) * q[0]); ctx.quadraticCurveTo(x + 14 * q[0], y - 14 * q[0], x + 10 * q[0], y); ctx.closePath(); if (q[2]) ctx.stroke(); ctx.fillStyle = q[1]; ctx.fill(); }
+    }
+    ctx.restore();
+  }
+  // the camp's four verge props, each on its own ground (contact shadows come from drawProps)
+  Object.assign(PROP, { palisade: [128, 84], spear_banner: [50, 168], camp_brazier: [48, 66], shield_stack: [78, 52] });
+  const CAMP = ['palisade', 'spear_banner', 'palisade', 'camp_brazier', 'palisade', 'shield_stack', 'spear_banner'];
+  function drawCampProp(c, kind) {
+    CK.ow = 3.4;
+    if (kind === 'palisade') {
+      for (let i = 0; i < 6; i++) { const x = -52 + i * 21, h = 70 + hash(i * 3 + 2) * 13; kP(c, [x - 11, 0, x - 11, -h + 15, x, -h, x + 11, -h + 15, x + 11, 0], i & 1 ? '#8A5A34' : '#7A4C2A', { sd: 4 }); }
+      for (const y of [-22, -50]) kP(c, [-64, y - 5, 64, y - 5, 64, y + 5, -64, y + 5], '#C9A063', { sd: 2 });
+      kB(c, [-66, 2, -58, -9, -30, -6, 0, -10, 32, -6, 60, -9, 66, 2], '#4A3C40', { sd: 2 });
+    } else if (kind === 'spear_banner') {
+      kP(c, [-3.4, -140, 3.4, -140, 4, 0, -4, 0], '#8A5A34', { sd: 1.5 });
+      kP(c, [0, -168, 9, -148, 0, -138, -9, -148], '#D8DCE8', { sd: 3 });
+      kP(c, [-23, -132, 23, -132, 23, -126, -23, -126], '#C9862B', { sd: 1 });
+      kP(c, [-20, -126, 20, -126, 20, -66, 8, -76, 0, -62, -8, -76, -20, -66], '#D4222E', { sd: 4 });
+      c.fillStyle = '#FFD98A'; c.fillRect(-1.8, -110, 3.6, 30); c.beginPath(); poly(c, [0, -122, 6, -110, 0, -104, -6, -110]); c.fill();
+      kB(c, [-15, 2, -11, -10, 0, -13, 12, -9, 16, 2], '#6C6070', { sd: 3 });
+    } else if (kind === 'camp_brazier') {
+      for (const q of [[-15, -26, -20, 0], [15, -26, 20, 0], [0, -26, 0, 1]]) kL(c, q[0] * 0.8, q[1], q[2], q[3], 3, 2.6, '#4C4658', { sd: 0 });
+      kB(c, [-22, -38, 22, -38, 16, -23, -16, -23], '#4C4658', { sd: 4 });
+      kB(c, [-16, -38, -12, -52, -4, -46, 2, -66, 9, -48, 14, -54, 16, -38], '#FF6A1E', { sd: 0 }); kB(c, [-8, -38, -3, -48, 2, -54, 7, -44, 8, -38], '#FFE07A', { sd: 0, ink: 0 });
+    } else {
+      kC(c, 20, -25, 24, '#8A2028', { sd: 5 }); kC(c, 20, -25, 8, '#C9862B', { sd: 2 });
+      kC(c, -14, -22, 21, '#C9862B', { sd: 5, hi: [-22, -31, 4, 3] }); kC(c, -14, -22, 13, '#D4222E', { sd: 3 }); kC(c, -14, -22, 5, '#FFD98A', { sd: 1 });
+      kB(c, [-34, 2, -20, -5, 10, -4, 40, -5, 44, 2], '#4A3C40', { sd: 1 });
+    }
+  }
+  // C2: a closed gate with the next world's light behind it, for the results screen. (0, 0) to (w, h)
+  function drawTeaser(ctx, worldId, w, h, t) {
+    t = +t || 0;
+    const W = (G.DATA && G.DATA.WORLDS) || NO, L = Array.isArray(W) ? W : Object.keys(W).map((q) => Object.assign({ id: q }, W[q])), D = L.find((q) => q && q.id === worldId) || NO, P = D.portal || NO;
+    const id = String(worldId || ''), c1 = P.color || TEAL, c2 = P.color2 || '#7B3FF2';
+    ctx.save(); ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip();
+    const sky = /ocean|sea/.test(id) ? ['#0E4C8A', '#2FB4EE'] : /olymp/.test(id) ? ['#2FB4EE', '#FFF0B0'] : ['#20144A', '#5A3A9A'], g = ctx.createLinearGradient(0, 0, 0, h); g.addColorStop(0, sky[0]); g.addColorStop(1, sky[1]); ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    const k = Math.min(w / 420, h / 330), cx = w / 2, gy = h * 0.9;
+    ctx.translate(cx, gy); ctx.scale(k, k); ctx.lineJoin = 'round';
+    const X = w / 2 / k + 4, ow = CK.ow;
+    CK.ow = 4;
+    if (/ocean|sea/.test(id)) { for (let i = 0; i < 3; i++) { ctx.fillStyle = ['#1C78BE', '#1660A0', '#104A82'][i]; ctx.beginPath(); ctx.moveTo(-X, 60); for (let x = -X; x <= X; x += 12) ctx.lineTo(x, -70 + i * 30 + Math.sin(x * 0.045 + i * 2 + t * (1 + i * 0.3)) * 9); ctx.lineTo(X, 60); ctx.closePath(); ctx.fill(); } } else if (/olymp/.test(id)) olympus(ctx, 0, 6, 330, { sky: false });
+    else { for (let i = 0; i < 9; i++) { const x = -X + (i + 0.5) * X * 2 / 9, d = 50 + 60 * hash(i + 3); kP(ctx, [x - 22, -h / k, x + 22, -h / k, x, -h / k * 0.98 + d], '#33246A', { sd: 5 }); } }
+    if (G.ART.drawPortal) G.ART.drawPortal(ctx, 0, 0, 150, 200, t, { a: 1, color: c1, color2: c2 });
+    kB(ctx, [-X - 20, 70, -X - 20, -4, -90, -10, 0, -3, 90, -10, X + 20, -4, X + 20, 70], /ocean|sea/.test(id) ? '#E9C98A' : /olymp/.test(id) ? '#62B84E' : '#3C2C66', { sd: 5 });
+    // the shut arch: two pillars, a lintel, a chain and a lock
+    for (const d of [-1, 1]) { kP(ctx, [d * 84, -196, d * 122, -196, d * 126, 2, d * 80, 2], '#9A90B4', { sd: 6 }); kP(ctx, [d * 76, -210, d * 130, -210, d * 130, -194, d * 76, -194], '#B8AED0', { sd: 3 }); }
+    kP(ctx, [-140, -244, 140, -244, 130, -209, -130, -209], '#B8AED0', { sd: 6 });
+    for (const q of [[-86, -170, 86, -62], [86, -170, -86, -62]]) for (let i = 0; i <= 9; i++) { const x = lerp(q[0], q[2], i / 9), y = lerp(q[1], q[3], i / 9) + Math.sin(i / 9 * Math.PI) * 9; ctx.beginPath(); ctx.ellipse(x, y, 10, 6, Math.atan2(q[3] - q[1], q[2] - q[0]) * (i & 1 ? 1 : 0.7), 0, TAU); ctx.strokeStyle = ct().ink; ctx.lineWidth = 8; ctx.stroke(); ctx.strokeStyle = '#C9862B'; ctx.lineWidth = 3.6; ctx.stroke(); }
+    ctx.beginPath(); ctx.arc(0, -124, 17, Math.PI, TAU); ctx.strokeStyle = ct().ink; ctx.lineWidth = 13; ctx.stroke(); ctx.strokeStyle = '#D8DCE8'; ctx.lineWidth = 6.4; ctx.stroke();
+    kB(ctx, [-26, -124, 26, -124, 28, -84, 0, -78, -28, -84], '#FFC83D', { sd: 6, hi: [-13, -114, 5, 3] }); kC(ctx, 0, -106, 5.4, ct().ink, { sd: 0, ink: 0 }); kP(ctx, [-2.6, -104, 2.6, -104, 4, -91, -4, -91], ct().ink, { sd: 0, ink: 0 });
+    CK.ow = ow; ctx.restore();
+  }
+  // C7: the story pictures: drawStory(ctx, key, w, h, t) for 'gates_burst', 'stolen_shears', 'heroes_in_thrall', 'alkaios_runs'; false = unknown key
+  const STORYK = { gates_burst: 1, stolen_shears: 2, heroes_in_thrall: 3, alkaios_runs: 4 };
+  function drawStory(ctx, key, w, h, t) {
+    const n = STORYK[key]; if (!n) return false;
+    t = +t || 0.35;
+    const k = Math.max(w / 480, h / 300), W = w / k, H = h / k, cx = W / 2, hz = H * 0.5, ow = CK.ow, A = G.ART;
+    ctx.save(); ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip(); ctx.scale(k, k); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    const camp = n === 4, g = ctx.createLinearGradient(0, 0, 0, hz); g.addColorStop(0, camp ? '#FF6A3D' : '#2FB4EE'); g.addColorStop(1, camp ? '#FFC06B' : '#BDF0FF'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, hz + 4);
+    CK.ow = 3;
+    if (!camp) olympus(ctx, cx, hz + 6, 150, { sky: false });
+    if (n === 1 && A.drawPortal) A.drawPortal(ctx, cx, hz - 78, 46, 60, t, { a: 1, color: '#FFF3B0', color2: '#FFC83D' });
+    ctx.fillStyle = camp ? '#5A4A50' : '#62B84E'; ctx.fillRect(0, hz, W, H - hz); ctx.fillStyle = ct().ink; ctx.fillRect(0, hz - 1.5, W, 3);
+    ctx.fillStyle = camp ? '#4E4046' : '#56A845'; for (let i = 0; i < 5; i++) ctx.fillRect(0, hz + 8 + i * i * 9, W, 4 + i * 5);
+    const wide = n === 1 ? 210 : 290;
+    kP(ctx, [cx - wide, H + 12, cx - 13, hz, cx + 13, hz, cx + wide, H + 12], camp ? '#A8988C' : '#E9B872', { sd: 0 });
+    ctx.fillStyle = camp ? '#FFD2A0' : '#FFF4D6'; for (let i = 0; i < 4; i++) { const u0 = [0.1, 0.24, 0.46, 0.76][i], u1 = u0 + [0.06, 0.1, 0.15, 0.2][i], hh = H + 12 - hz; for (const d of [-0.34, 0.34]) { ctx.beginPath(); poly(ctx, [cx + d * wide * u0 - 5 * u0, hz + hh * u0, cx + d * wide * u0 + 5 * u0, hz + hh * u0, cx + d * wide * u1 + 5 * u1, hz + hh * u1, cx + d * wide * u1 - 5 * u1, hz + hh * u1]); ctx.fill(); } }
+    if (camp) drawFinalGate(ctx, 'war_camp', { sx: cx, sy: hz + 22, k: 0.4, dist: 300, t });
+    const run = (id, x, y, s, ph, o) => { if (!A.drawRunner) return; ctx.save(); ctx.fillStyle = 'rgba(26,16,32,0.28)'; ctx.beginPath(); ell(ctx, x, y, 17 * s, 4.4 * s); ctx.fill(); ctx.translate(x, y); ctx.scale(s, s); A.drawRunner(ctx, id, 0, 0, Object.assign({ view: 'back', anim: 'run', onFoot: true, t, runPhase: (ph + t * 1.6) % 1, speed: 220, facing: 1, depth: 1, alt: 0, alpha: 1, lean: 0 }, o || {})); ctx.restore(); };
+    if (n === 1) { run('alkaios', cx, H - 26, 1.25, 0.2); }
+    else if (n === 2) {   // shoulder to shoulder below Olympus
+      const L = [['orpheus', -66, 28, 0.72], ['pandora', 0, 24, 0.72], ['circe', 66, 28, 0.72], ['atalanta', -138, 72, 1.12], ['penthesilea', -48, 78, 1.12], ['deianira', 48, 78, 1.12], ['medea', 138, 72, 1.12]];
+      L.forEach((q, i) => run(q[0], cx + q[1], hz + q[2] + (H - hz) * (i < 3 ? 0.06 : 0.34), q[3], i * 0.17));
+    } else if (n === 3) {   // Alkaios draws ahead of a rival, a beaten one running at his side as a Shade
+      run('atalanta', cx + 98, H - 62, 1.24, 0.6, { lean: 0.3 });
+      run('deianira', cx - 116, H - 40, 1.24, 0.35, { anim: 'shade', animT: null });
+      run('alkaios', cx - 12, H - 28, 1.5, 0.1, { lean: -0.2 });
+      ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 3; ctx.globalAlpha *= 0.85; ctx.beginPath(); for (const q of [[-62, -50], [-70, -78], [40, -36], [46, -70]]) { ctx.moveTo(cx + q[0], H + q[1]); ctx.lineTo(cx + q[0] * 1.12, H + q[1] + 28); } ctx.stroke();
+    } else if (n === 4) {
+      if (A.drawBoss) { ctx.save(); ctx.translate(cx + 26, hz + 76); ctx.scale(0.7, 0.7); A.drawBoss(ctx, 'ares', 0, 0, { view: 'front', t, scale: 1, hp: 1, phase: 0, facing: -1, vx: 0, depth: 1, alt: 0, alpha: 1, uid: 'story', final: true }); ctx.restore(); }
+      run('alkaios', cx - 92, H - 24, 1.35, 0.2, { lean: 0.25 });
+    }
+    CK.ow = ow; ctx.restore();
+    return true;
+  }
+
+  // build a biome's two hill tiles before its first frame (at the layout of the last frame drawn)
+  function warmHills(key) {
+    if (!SCP.W || !CB[key]) return;
+    cFar(key, CB[key], SCP.W, SCP.rh, SCP.res); cNear(key, CB[key], SCP.W, SCP.rh, SCP.res);
+  }
   function drawBackgroundCam(ctx, scrollX, t, biomeId, weather) {
     const cam = weather.cam;
     camConsts();
@@ -5407,11 +5776,28 @@ window.G = window.G || {};
     return out;
   };
   ART._propProbe = ART.util.propProbe;
+  const safe3 = (n, fn) => function (ctx) { if (!ctx) return undefined; const ga = ctx.globalAlpha; ctx.save(); try { return fn.apply(null, arguments); } catch (e) { if (BGV.warned++ < 6) console.warn('[art_world] ' + n + ' failed', e); return undefined; } finally { ctx.restore(); ctx.globalAlpha = ga; } };
+  ART.drawFinalGate = safe3('drawFinalGate', drawFinalGate);
+  ART.drawTeaser = safe3('drawTeaser', drawTeaser);
+  ART.drawStory = safe3('drawStory', drawStory);
+  // PLAYTEST2 §8.3: the last frame's scene, in screen px. Landmarks: base = the foundation line, crest0/1 = the hill's crest
+  // at both ends of the footprint (base must be on or below both); props: foot = where the sprite stands, ground = the
+  // projected ground there; haze = translucent full-width fills over the horizon (always 0: there is no strip any more).
+  ART._sceneProbe = () => {
+    const P = HILL.probe[SCP.key], out = { key: SCP.key, horizonY: SCP.hz, ridgeH: SCP.rh, roadEnd: SCP.roadEnd, haze: 0, landmarks: [], props: [] };
+    if (P) for (const m of P.marks) out.landmarks.push({ kind: m.kind, x0: SCP.nearX + m.x - m.w / 2, x1: SCP.nearX + m.x + m.w / 2, base: SCP.nearY + m.base, crest0: SCP.nearY + m.crest0, crest1: SCP.nearY + m.crest1 });
+    for (let i = 0; i < PP.pn; i++) { const q = PP.probe[i]; out.props.push({ key: q.key + ':' + q.idx, foot: q.sy, ground: q.gy, alpha: q.alpha, h: q.h }); }
+    return out;
+  };
+  // PLAYTEST2 §7.2: page background colours per biome (the UI uses `road` behind the canvas)
+  ART.biomeColors = (id) => { const B = CB[biomeKey(id)] || CB.argos; return { sky: B.sky[0], ground: B.ground[0], road: B.road }; };
   ART.util.pt1Stats = () => ({ propBucketChanges: PP.changes, enemyBucketChanges: EB.changes, enemyWarmQueued: EW.q.length, enemyWarmBuilt: EW.built, propWarmQueued: PW.q.length });
   // pre-warm a biome's prop sprites (core may call it at run start or at the previous leg's boss warning)
-  ART.warmBiome = function (biomeId) { try { queuePropWarm(biomeKey(biomeId)); } catch (e) { /* lazily later */ } };
+  ART.warmBiome = function (biomeId) { try { queuePropWarm(biomeKey(biomeId)); warmHills(biomeKey(biomeId)); } catch (e) { /* lazily later */ } };
   // art_chars calls this on every drawBoss: a boss on the road means the next biome is near (see drawBackground)
   ART.util.noteBoss = () => { BG.bossT = now(); };
+  // PLAYTEST3 C4.3: true on a road so dark that ink outlines vanish (Etna's ash, night): the pickups then get a light edge
+  ART.util.lowLight = () => SCP.key === 'etna' || WX.night > 0.35 || WX.eclipse > 0.35;
   ART.util.tube = tube;
   ART.util.softDot = softDot;
   ART.util.biomes = BIOMES;

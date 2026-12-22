@@ -1335,6 +1335,7 @@ window.G = window.G || {};
           const ok = spec.fire(c);
           if (ok === false) { w.mem.pending = true; return false; }
           w.mem.pending = false;
+          w.fireN = num(w.fireN, 0) + 1;   // PLAYTEST2 §1.3: core plays a Shade's attack pose when this moves
           return true;
         }, false);
       },
@@ -1353,7 +1354,7 @@ window.G = window.G || {};
           // a targeted weapon with no target holds at 0 and fires the moment one appears (DESIGN §4.0)
           if (w.mem.pending && !spec.alwaysOn) {
             const c0 = ctx(w, world);
-            if (spec.fire(c0) !== false) { w.mem.pending = false; w.timer = effCd(c0); }
+            if (spec.fire(c0) !== false) { w.mem.pending = false; w.timer = effCd(c0); w.fireN = num(w.fireN, 0) + 1; }
           }
           runQueue(w, world);
           if (spec.update) spec.update(ctx(w, world), dt);
