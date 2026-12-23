@@ -1695,6 +1695,38 @@ window.G = window.G || {};
   };
   Object.keys(W24_SFX).forEach((n) => def(n, W24_SFX[n][0], W24_SFX[n][1]));
 
+  // ------------------------------------------------------------------ TUTORIAL C.5: the prologue
+  const PRO_SFX = {
+    pro_ok: [(b) => { // a step done: two short notes going up
+      [[0, 659.26], [0.075, 987.77]].forEach((q) => { b.tone({ t: q[0], type: 'triangle', f: q[1], d: 0.2, g: 0.42, a: 0.003 }); b.tone({ t: q[0], f: q[1] * 2, d: 0.1, g: 0.08, a: 0.003 }); });
+    }, { vol: 0.6, prio: 4, gap: 0.12 }],
+    pro_retry: [(b) => { // not this one: two soft low notes, a question more than a punishment
+      [[0, 246.94], [0.13, 207.65]].forEach((q) => b.tone({ t: q[0], type: 'triangle', f: q[1], d: 0.24, g: 0.5, a: 0.012, filt: LP(900) }));
+      b.noise({ d: 0.05, g: 0.12, a: 0.004, filt: LP(600) });
+    }, { vol: 0.55, prio: 4, gap: 0.25 }],
+    pro_strike: [(b) => { // the biggest thunder on the road: three cracks in one, the ground answers, a long roll away
+      if (!b.rider) b.duck(0, 0.02, 1.6, 0.8);
+      crack(b, 0, 1.25); crack(b, 0.035, 0.9); crack(b, 0.12, 0.6);
+      b.tone({ f: 150, f1: 26, d: 1.1, g: 1.1, a: 0.001 }); b.tone({ t: 0.02, type: 'sawtooth', f: 62, f1: 34, d: 0.8, g: 0.35, a: 0.004, filt: LP(420) });
+      W4A.quake(b, 0.04, 1); W4A.roll(b, 0.12, 2.1, 1.05); W4A.roll(b, 0.75, 1.3, 0.5);
+    }, { vol: 1.0, prio: 6, gap: 1 }],
+    pro_fall: [(b) => { // 2.6 s of wind: it swells, whistles past the ears and drops
+      b.noise({ d: 2.6, g: 0.75, a: 0.7, sh: 'lin', filt: BP(420, 0.9, 1500), am: [7, 0.25] });
+      b.noise({ t: 0.15, d: 2.3, g: 0.3, a: 1.1, sh: 'lin', filt: BP(1900, 3.2, 3400), am: [4.5, 0.4] });
+      b.tone({ t: 0.1, f: 520, f1: 150, d: 2.3, g: 0.12, a: 0.5, sh: 'lin', vib: [5, 0.03] });
+    }, { vol: 0.75, prio: 5, gap: 1 }],
+    pro_gear: [(b) => { // a strap gives: a small metal ping that rings on
+      [[1318.5, 0.3, 0.5], [2093, 0.13, 0.34], [3322, 0.07, 0.2]].forEach((q) => b.tone({ type: 'triangle', f: q[0], d: q[2], g: q[1], a: 0.001 }));
+      b.noise({ d: 0.03, g: 0.4, a: 0.0008, filt: HP(4200) });
+    }, { vol: 0.6, prio: 4, gap: 0.1 }],
+    pro_land: [(b) => { // flat on the road: a thud, a little bounce, dust and pebbles
+      b.tone({ f: 120, f1: 40, d: 0.32, g: 1.0, a: 0.002 }); b.noise({ d: 0.12, g: 0.75, a: 0.001, filt: LP(900) });
+      b.tone({ t: 0.2, f: 95, f1: 50, d: 0.14, g: 0.45, a: 0.002 }); b.noise({ t: 0.06, d: 0.5, g: 0.3, a: 0.05, sh: 'lin', filt: BP(1500, 0.7, 700) });
+      for (let i = 0; i < 5; i++) b.noise({ t: 0.26 + i * 0.075, d: 0.025, g: 0.3 - i * 0.045, a: 0.001, filt: BP(2100 + (i * 541) % 1300, 3) });
+    }, { vol: 0.9, prio: 5, gap: 0.5 }],
+  };
+  Object.keys(PRO_SFX).forEach((n) => def(n, PRO_SFX[n][0], PRO_SFX[n][1]));
+
   // ------------------------------------------------------------------ ECONOMY §1.3, §7.1: Fate Thread pickups, hero training
   // All under 0.7 s. fate_pickup honours the `pitch` opt (core raises it for a quick run of pickups).
   const ECON_SFX = {

@@ -6016,7 +6016,7 @@ window.G = window.G || {};
     const h = w * 0.62, ty = y - h, r = w * 0.3, ow = CK.ow;
     if (o.sky !== false) { const g = c.createLinearGradient(0, ty - w * 0.4, 0, y); g.addColorStop(0, '#2FB4EE'); g.addColorStop(1, '#BDF0FF'); c.fillStyle = g; c.fillRect(cx - w * 1.2, ty - w, w * 2.4, h + w); }
     c.fillStyle = 'rgba(255,246,200,0.5)';
-    for (let i = 0; i < 12; i++) { const a = i * TAU / 12 + 0.13; c.beginPath(); c.moveTo(cx, ty - w * 0.06); c.lineTo(cx + Math.cos(a) * w * 3.4, ty + Math.sin(a) * w * 3.4); c.lineTo(cx + Math.cos(a + 0.22) * w * 3.4, ty + Math.sin(a + 0.22) * w * 3.4); c.closePath(); c.fill(); }
+    if (o.rays !== false) for (let i = 0; i < 12; i++) { const a = i * TAU / 12 + 0.13; c.beginPath(); c.moveTo(cx, ty - w * 0.06); c.lineTo(cx + Math.cos(a) * w * 3.4, ty + Math.sin(a) * w * 3.4); c.lineTo(cx + Math.cos(a + 0.22) * w * 3.4, ty + Math.sin(a + 0.22) * w * 3.4); c.closePath(); c.fill(); }
     kC(c, cx, ty - w * 0.06, r, '#FFD23E', { sd: r * 0.12, hi: [cx - r * 0.4, ty - w * 0.06 - r * 0.45, r * 0.2, r * 0.13] });
     kP(c, [cx - w * 0.74, y + 8, cx - w * 0.44, y - h * 0.5, cx - w * 0.33, y - h * 0.43, cx - w * 0.17, y - h * 0.98, cx + w * 0.17, y - h * 0.98, cx + w * 0.3, y - h * 0.5, cx + w * 0.42, y - h * 0.58, cx + w * 0.74, y + 8], '#6F9BE0', { sd: w * 0.09 });
     c.fillStyle = '#FFFFFF'; c.beginPath(); poly(c, [cx - w * 0.165, y - h * 0.96, cx + w * 0.165, y - h * 0.96, cx + w * 0.235, y - h * 0.72, cx + w * 0.13, y - h * 0.8, cx + w * 0.03, y - h * 0.68, cx - w * 0.08, y - h * 0.82, cx - w * 0.21, y - h * 0.71]); c.fill();
@@ -6384,6 +6384,63 @@ window.G = window.G || {};
     CK.ow = ow; ctx.restore();
   }
   function drawEnding(ctx, w, h, t, o) { camConsts(); drawWorldStory(ctx, 7, w, h, +t || 0, o || NO); return true; }
+  // ================================================================ TUTORIAL D.5: the fall from Olympus
+  // CSS px, the whole screen. 'back' is opaque: the sky deepens to daylight, Olympus shrinks away above, clouds streak up past him and
+  // the green land comes near below; 'front' = three near clouds. Two small cached sprites, freed with the biome's own by trimCaches.
+  const FALLC = [[0.1, 0.02, 0.5], [0.86, 0.16, 0.62], [0.3, 0.33, 0.36], [0.7, 0.47, 0.42], [0.02, 0.6, 0.7], [0.95, 0.74, 0.5], [0.42, 0.88, 0.34]];
+  function fallCloud(res) {
+    return cache('cb:pro:cloud', 260, 130, (c) => {
+      const ow = CK.ow; CK.ow = 5;
+      cel(c, (q) => { q.moveTo(-112, 50); q.bezierCurveTo(-134, 16, -98, -10, -76, 4); q.bezierCurveTo(-70, -48, -16, -58, 0, -24); q.bezierCurveTo(22, -54, 74, -40, 70, 2); q.bezierCurveTo(100, -8, 130, 18, 112, 50); q.closePath(); }, '#FFFFFF', { sd: 12, shadow: '#CFE0F6' });
+      CK.ow = ow;
+    }, { res, ax: 130, ay: 68, rk: 'cb', bk: 'argos' });
+  }
+  function drawPrologueFall(ctx, layer, W, H, t01, s) {
+    s = s || NO; camConsts(); ct();
+    const t = s.reduced ? 1.2 : +s.t || 0, u = s.reduced ? 0.45 : clamp(+t01 || 0, 0, 1), mn = Math.min(W, H), ga = ctx.globalAlpha, res = resBucket(Math.min(2, +s.px || 1) * mn / 420, 2);
+    const cl = fallCloud(res);
+    if (layer === 'back') {
+      const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#2A62BE'); g.addColorStop(0.55, '#5EB8F2'); g.addColorStop(1, '#CDEFFF');
+      ctx.fillStyle = g; ctx.fillRect(-20, -20, W + 40, H + 40);
+      // the mountain he was thrown from, going up and away
+      const e = cache('cb:pro:olympus', 420, 380, (c) => { const ow = CK.ow; CK.ow = 4; olympus(c, 0, 0, 230, { sky: false, rays: false }); CK.ow = ow; }, { res, ax: 210, ay: 290, rk: 'cb', bk: 'argos' });
+      const z = mn / 420 * lerp(1.7, 0.5, 1 - (1 - u) * (1 - u)), my = Math.max(lerp(H * 0.42, H * 0.2, u), 215 * z);
+      ctx.save(); ctx.beginPath(); ctx.rect(-20, -20, W + 40, H + 40); ctx.clip();
+      ctx.fillStyle = 'rgba(255,246,200,0.16)'; ctx.beginPath();
+      for (let i = 0; i < 12; i++) { const a = i * TAU / 12 + 0.13, R = (W + H) * 0.75, sy = my - 156 * z; ctx.moveTo(W / 2, sy); ctx.lineTo(W / 2 + Math.cos(a) * R, sy + Math.sin(a) * R); ctx.lineTo(W / 2 + Math.cos(a + 0.22) * R, sy + Math.sin(a + 0.22) * R); ctx.closePath(); }
+      ctx.fill();
+      blit(ctx, e, W / 2, my, z);
+      for (const d of [[-0.62, 0.02, 0.9], [0.6, 0.05, 1], [0, 0.12, 1.25]]) blit(ctx, cl, W / 2 + d[0] * 170 * z, my + d[1] * 200 * z + 6 * z, z * d[2], d[0] > 0);
+      // the land below: hills and the Mortal Road, rising to meet him
+      const ly = H * lerp(1.12, 0.8, u * u);
+      if (ly < H + 30) {
+        const ow = CK.ow; CK.ow = 3;
+        kB(ctx, [-60, H + 90, -50, ly + 26, W * 0.18, ly + 2, W * 0.42, ly + 16, W * 0.7, ly - 4, W + 40, ly + 20, W + 60, H + 90], '#7CC95A', { sd: 0 });
+        kP(ctx, [W * 0.5 - mn * 0.24, H + 40, W * 0.55 - 5, ly + 12, W * 0.55 + 5, ly + 12, W * 0.5 + mn * 0.24, H + 40], '#E9B872', { sd: 0 });
+        CK.ow = ow;
+      }
+      // clouds and streaks of wind going up
+      const far = H * 1.36;
+      for (let i = 0; i < FALLC.length; i++) {
+        const q = FALLC[i], y = H * 1.18 - ((q[1] * far + t * H * (0.85 + 0.7 * q[2])) % far);
+        ctx.globalAlpha = ga * 0.92; blit(ctx, cl, q[0] * W, y, mn / 420 * q[2] * 1.15, i & 1);
+      }
+      if (!s.reduced) {
+        ctx.fillStyle = '#FFFFFF'; ctx.globalAlpha = ga * 0.6; ctx.beginPath();
+        for (let i = 0; i < 14; i++) { const x = hash(i * 7 + 2) * W, L = H * (0.1 + 0.12 * hash(i + 40)), y = H - ((hash(i + 9) * (H + L) + t * H * (1.9 + hash(i + 70))) % (H + L)), w = 1.6 + 2.4 * hash(i + 20); ctx.moveTo(x, y); ctx.lineTo(x + w, y + L * 0.5); ctx.lineTo(x, y + L); ctx.lineTo(x - w, y + L * 0.5); ctx.closePath(); }
+        ctx.fill();
+      }
+      ctx.restore();
+    } else {
+      const far = H * 2.1;
+      for (const q of [[-0.04, 0.2, 1.25], [1.04, 0.62, 1.4], [0.08, 0.95, 1.1]]) {
+        const y = H * 1.5 - ((q[1] * far + t * H * 2) % far);
+        ctx.globalAlpha = ga * 0.94; blit(ctx, cl, q[0] * W, y, mn / 420 * q[2], q[0] > 0.5);
+      }
+    }
+    ctx.globalAlpha = ga;
+    return true;
+  }
   // the world chip's badge: (0, 0) to (size, size); readable at 28 px: one shape on a round field
   function drawWorldIcon(ctx, worldId, size) {
     const id = String(worldId || ''), k = (+size || 28) / 28, ow = CK.ow, n = /under/.test(id) ? 1 : /ocean|sea/.test(id) ? 2 : /olymp/.test(id) ? 3 : 0;
@@ -6591,6 +6648,7 @@ window.G = window.G || {};
   ART.drawTeaser = safe3('drawTeaser', drawTeaser);
   ART.drawStory = safe3('drawStory', drawStory);
   ART.drawEnding = safe3('drawEnding', drawEnding);
+  ART.drawPrologueFall = safe3('drawPrologueFall', drawPrologueFall);
   ART.drawWorldIcon = safe3('drawWorldIcon', drawWorldIcon);
   // PLAYTEST2 §8.3: the last frame's scene, in screen px. Landmarks: base = the foundation line, crest0/1 = the hill's crest
   // at both ends of the footprint (base must be on or below both); props: foot = where the sprite stands, ground = the

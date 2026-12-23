@@ -4287,8 +4287,10 @@ window.G = window.G || {};
     ['defeat_strike', 'portal_open', 'portal_enter', 'portal_die', 'gate_open', 'gate_shut', 'world_clear', 'glass_shatter']);
   /* WORLDS C.5: the three new defeats and the arrival (the atk_ and mount_ names come from BOSSES and MOUNTS) */
   const W24_SOUNDS = ['defeat_hades', 'defeat_poseidon', 'defeat_zeus', 'portal_arrive'];
+  /* TUTORIAL C.5: the prologue: a passed step, a wrong answer, Zeus's last bolt, the fall's wind, a piece of gear lost, the landing */
+  const PRO_SOUNDS = ['pro_ok', 'pro_retry', 'pro_strike', 'pro_fall', 'pro_gear', 'pro_land'];
   const SOUNDS = (function buildSounds() {
-    const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS, RESTYLE_SOUNDS, DUEL_SOUNDS, GACHA_SOUNDS, HEART_RUNNER_SOUNDS, ECON_SOUNDS, PT1_SOUNDS, PT2_SOUNDS, PT3_SOUNDS, W24_SOUNDS);
+    const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS, RESTYLE_SOUNDS, DUEL_SOUNDS, GACHA_SOUNDS, HEART_RUNNER_SOUNDS, ECON_SOUNDS, PT1_SOUNDS, PT2_SOUNDS, PT3_SOUNDS, W24_SOUNDS, PRO_SOUNDS);
     for (const id of WEAPON_ORDER) s.push('fire_' + id);
     for (const id of RUNNER_ORDER) s.push('ability_' + id);
     for (const id of RUNNER_ORDER) if (id !== FIRST_RUNNER && RUNNERS[id].betrayMove) s.push('betray_' + id);   // GODS §1.1: none for gacha-only
@@ -4493,6 +4495,7 @@ window.G = window.G || {};
       stats: { runs: 0, bestDistance: 0, bestLegs: 0, kills: 0, longestChain: 0, mostTurnings: 0 },
       settings: Object.assign({}, SETTINGS_DEFAULTS),
       story: { introSeen: false },
+      prologueSeen: false,                                      // TUTORIAL D.1: the prologue was played or skipped (true wins on merge)
       lastSeen: 0,
       savedAt: 0,
       runnerStats: {},
@@ -4727,6 +4730,113 @@ window.G = window.G || {};
     return dmg + ' \u00b7 ' + second;
   }
 
+  /*
+   * TUTORIAL.md: the prologue. Alkaios at full strength at the gates of Olympus learns the buttons, then the red and the blue
+   * warnings, and Zeus throws him down to the start of the Mortal Road. The gear lives here only: it is never read from the save
+   * and never written to it. Core plays it (G.Game.startPrologue), the UI draws the cards from getHud().prologue.
+   */
+  const PROLOGUE = {
+    world: 'olympus', stage: 5, landWorld: 'mortal_road', runner: 'alkaios', boss: 'zeus',
+    gear: {
+      train: { atk: 10, spc: 10, ult: 10 },
+      variants: { attack: 'dodona_club', special: 'marathon_javelin' }, refine: 4, stars: 5,
+      tint: { attack: { main: '#FFC83D', glow: '#FFE9A0' } },   // his club is gold here (and plain brown after the fall): the loss must show
+      temple: { bronze_heart: 10, whetstone: 10, sun_axle: 5, sundial_of_delos: 8, forge_bellows: 5 },
+      weapons: ['nemean_club', 'hoplite_javelin'],            // set to maxLevel and evolved by core
+    },
+    foe: { id: 'cloud_guard', hp: 38, max: 6, refillSec: 0.8 },
+    idle: { hintSec: 6, skipSec: 20 }, passSec: 0.5,
+    bossFloor: 0.8,                                           // Zeus never falls below this share of his HP, so his phase never changes
+    events: ['prologue', 'jump', 'special', 'ult_seq', 'ultimate', 'tap_move', 'pause'],   // the only events that reach the UI
+    // dot: one of the seven dots under the card. lock: the buttons that do nothing yet. minSec: the shortest the beat takes.
+    beats: [
+      { id: 'intro', kind: 'timed', dot: false, card: 'intro', hint: null, lock: ['attack', 'special', 'ability'], foes: 0, minSec: 2.2, tapSec: 0.6 },
+      { id: 'move', kind: 'do', dot: true, card: 'move', hint: { kind: 'drag' }, lock: ['attack', 'special', 'ability'], foes: 0, near: 30, travel: 90 },
+      { id: 'attack', kind: 'do', dot: true, card: 'attack', hint: { kind: 'button', target: 'attack' }, lock: ['special', 'ability'], foes: 3 },
+      { id: 'special', kind: 'do', dot: true, card: 'special', hint: { kind: 'button', target: 'special' }, lock: ['ability'], foes: 3, afterSec: 0.8 },
+      { id: 'ult', kind: 'do', dot: true, card: 'ult', hint: { kind: 'button', target: 'ability' }, lock: [], foes: 6, afterSec: 0.6 },
+      { id: 'jump', kind: 'do', dot: true, card: 'jump', hint: { kind: 'swipe', dir: 'up' }, lock: [], foes: 0 },
+      { id: 'zeus', kind: 'timed', dot: false, card: 'zeus', hint: null, lock: [], foes: 0, minSec: 3.2 },
+      { id: 'red', kind: 'lesson', dot: true, card: 'red', hint: { kind: 'swipe' }, lock: [], foes: 0 },   // the side is chosen by core
+      { id: 'blue', kind: 'lesson', dot: true, card: 'blue', hint: { kind: 'swipe', dir: 'up' }, lock: [], foes: 0 },
+      { id: 'practice', kind: 'practice', dot: false, card: 'practice', hint: null, lock: [], foes: 0 },
+      { id: 'storm', kind: 'timed', dot: false, card: 'storm', hint: null, lock: [], foes: 0, maxSec: 9 },
+      { id: 'strike', kind: 'scene', dot: false, card: 'strike', hint: null, lock: ['attack', 'special', 'ability'], foes: 0 },
+      { id: 'fall', kind: 'scene', dot: false, card: null, hint: null, lock: ['attack', 'special', 'ability'], foes: 0 },
+      { id: 'land', kind: 'scene', dot: false, card: null, hint: null, lock: ['attack', 'special', 'ability'], foes: 0 },
+      { id: 'line', kind: 'scene', dot: false, card: 'line', hint: null, lock: ['attack', 'special', 'ability'], foes: 0 },
+    ],
+    // holdAt: the world stops when this much of the warning is left; slow: the speed of time until then
+    lesson: { slow: 0.5, afterSec: 1.4, red: { move: 'bolt_lance', holdAt: 0.20 }, blue: { move: 'ground_current', holdAt: 0.22 } },
+    // a new player's first swipes are slow: at the JUMP beat and in a hold this counts as a swipe too, once the finger lifts or waitMs is over (the game's own flick goes first), and the card says how to do it
+    slowSwipe: { px: 50, waitMs: 180, ms: 700, readSec: 1.8 },
+    asidePad: 4,                                              // red, walking: this far outside the stripe (plus the hero's radius) is safe
+    practice: {
+      first: 1.8, gap: 0.9, again: 1.4, read: 2.2,             // first: time to read the card before the first full-speed warning; read: again, for a card that says how
+      early: 0.12,                                             // a blow this long after take-off, or longer, means the jump was too early
+      holdAfter: 2, giveUp: 3,
+      moves: [
+        { id: 'bolt_lance', c: 'red', holdAt: 0.20 },
+        { id: 'sky_sweep', c: 'blue', holdAt: 0.22 },
+        { id: 'ground_current', c: 'blue', holdAt: 0.22 },     // blue twice: the colour is the answer, not the rhythm
+        { id: 'eagle_dive', c: 'red', holdAt: 0.20 },
+      ],
+    },
+    storm: { move: 'sky_wrath' },
+    scene: {
+      strike: { sec: 2.6, glowAt: 0.9, hitAt: 1.3 }, fall: { sec: 2.6, gearAt: [0.6, 1.1, 1.6] }, land: { sec: 1.6, dropAt: 0.3, upAt: 1.4 },
+      line: { minSec: 1.0, maxSec: 4.5 }, fadeSec: 0.25,
+    },
+    // line: shown to a touch player, keys: to a keyboard player (null = the same line)
+    text: {
+      intro: { title: 'THE GATES OF OLYMPUS', line: 'You are Alkaios, at full strength.', keys: null },
+      move: { title: 'MOVE', line: 'Drag or tap to move.', keys: 'Arrows, WASD or drag to move.' },
+      attack: { title: 'ATTACK', line: 'Hold ATTACK. Beat 3 guards.', keys: 'Hold J. Beat 3 guards.' },
+      special: { title: 'SPECIAL', line: 'Tap SPECIAL to throw.', keys: 'Press K to throw.' },
+      ult: { title: 'ULTIMATE', line: 'It is charged. Tap ULTIMATE.', keys: 'It is charged. Press Space.' },
+      jump: { title: 'JUMP', line: 'Swipe UP to jump.', keys: 'Press I to jump.' },
+      jump_slow: { title: 'JUMP', line: 'Good. Next time, a long, quick swipe.', keys: null },
+      zeus: { title: 'ZEUS', line: 'Watch the ground. Its colour tells you what to do.', keys: null },
+      red: { title: 'RED: MOVE ASIDE', line: 'Swipe sideways to dash.', keys: 'Shift to dash.' },
+      red_done: { title: 'RED: MOVE ASIDE', line: 'Red means move aside.', keys: null },
+      red_slow: { title: 'RED: MOVE ASIDE', line: 'Good. Next time, a long, quick swipe.', keys: null },
+      red_late: { title: 'ONCE MORE', line: 'That was RED. Swipe aside, long and quick.', keys: null },
+      red_edge: { title: 'ONCE MORE', line: 'No room there. Swipe the other way.', keys: 'No room there. Dash the other way.' },
+      red_wrong: { title: 'RED: MOVE ASIDE', line: 'Not this one. Red means MOVE ASIDE.', keys: null },
+      red_fail: { title: 'ONCE MORE', line: 'That was RED. Move aside.', keys: null },
+      blue: { title: 'BLUE: JUMP', line: 'Swipe UP to jump over it.', keys: 'Press I to jump over it.' },
+      blue_done: { title: 'BLUE: JUMP', line: 'Blue means jump, just before it hits.', keys: null },
+      blue_slow: { title: 'BLUE: JUMP', line: 'Good. Next time, a long, quick swipe.', keys: null },
+      blue_late: { title: 'ONCE MORE', line: 'That was BLUE. Swipe UP, long and quick.', keys: null },
+      blue_early: { title: 'TOO EARLY', line: 'Blue: jump just before it hits.', keys: null },
+      blue_behind: { title: 'TOO LATE', line: 'Blue: jump just before it hits.', keys: null },
+      blue_wrong: { title: 'BLUE: JUMP', line: 'Not this one. Blue means JUMP.', keys: null },
+      blue_fail: { title: 'ONCE MORE', line: 'That was BLUE. Jump.', keys: null },
+      practice: { title: 'NOW FASTER', line: 'Red: move aside. Blue: jump.', keys: null },
+      storm: { title: 'ZEUS', line: 'Enough.', keys: null },
+      strike: { title: 'NO ONE STANDS ABOVE ZEUS', line: '', keys: null },
+      line: { title: 'THE MORTAL ROAD', line: 'Start again. Get stronger. Climb back.', keys: null },
+    },
+    // plain labels for the UI
+    labels: { skip: 'Skip', pauseTitle: 'PAUSED', skipFromPause: 'Skip prologue', replay: 'Replay prologue' },
+  };
+  /** The prologue's RunConfig (TUTORIAL D.2). Pure: a fresh object every time, nothing in it comes from the save. from: 'ride' | 'settings'. */
+  function prologueConfig(from) {
+    const P = PROLOGUE, g = P.gear, rid = P.runner, variants = {};
+    for (const button in g.variants) {
+      const def = VARIANT_DEFS.find((v) => v.id === g.variants[button]);
+      if (def) variants[button] = Object.assign(JSON.parse(JSON.stringify(def)), { refine: g.refine }, g.tint && g.tint[button] ? { tint: Object.assign({}, g.tint[button]) } : null);
+    }
+    return {
+      prologue: { from: from === 'settings' ? 'settings' : 'ride' },
+      worldId: P.world, startRunner: rid,
+      stats: runConfigStats(g.temple),
+      runnerUpgrades: { [rid]: Object.assign({}, g.train) },
+      variants: { [rid]: variants }, stars: { [rid]: g.stars }, charm: null,
+      metRunners: [rid], autopilot: false, firstRunEver: false, runsPlayed: 1, seenBetrayal: {}, seenBossIntro: true, lastOpener: null, arrive: false,
+    };
+  }
+
   /* ------------------------------------------------------------------ */
   /* G.DATA                                                              */
   /* ------------------------------------------------------------------ */
@@ -4746,6 +4856,7 @@ window.G = window.G || {};
     STORY, OFFLINE, AUTOPILOT, CONTROLS,
     RUN_ANIM, ULT_ANIM, TUTORIALS, TUTORIAL_SCREENS, TUTORIAL_STYLE, UI_TEXT, PT1_SOUNDS,   // PLAYTEST1 §7.1
     REVEAL, BOSS_ESCALATION, PT2_SOUNDS, PT3_SOUNDS, W24_SOUNDS,   // PLAYTEST2 §11, PLAYTEST3 C6, WORLDS C.5
+    PROLOGUE, PRO_SOUNDS, prologueConfig,   // TUTORIAL D.2
     HERO_TRAINING, DISTANCE_PAY, ECON_SOUNDS,
     DUEL, STAREDOWN, GACHA, VARIANTS: GACHA.variants, CHARMS: GACHA.charms, VARIANT_ON_HIT_KINDS,
     AUDIO, MUSIC, SOUNDS,

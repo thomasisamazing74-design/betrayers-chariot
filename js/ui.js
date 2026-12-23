@@ -620,6 +620,7 @@ window.G = window.G || {};
     for (const k in st) if (!(k in out.stats) && typeof st[k] === 'number') out.stats[k] = st[k];
     out.settings = normSettings(src.settings, isFresh || !isObj(src.settings));
     out.story = { introSeen: !!(src.story && src.story.introSeen) };
+    out.prologueSeen = src.prologueSeen === true;      // TUTORIAL D.1
     out.lastSeen = Math.max(0, num(src.lastSeen, 0));
     out.savedAt = Math.max(0, num(src.savedAt, 0));
     out.runnerStats = {};
@@ -820,6 +821,7 @@ window.G = window.G || {};
     O.settings = clone(localSettings ? L.settings : R.settings);
     O.settingsAt = Math.max(L.settingsAt, R.settingsAt);
     O.story = Object.assign({}, R.story, L.story, { introSeen: !!(R.story.introSeen || L.story.introSeen) });
+    O.prologueSeen = !!(L.prologueSeen || R.prologueSeen);
     O.runnerStats = {};
     Object.keys(Object.assign({}, R.runnerStats, L.runnerStats)).forEach((rid) => {
       const r = R.runnerStats[rid] || {}, l = L.runnerStats[rid] || {}, b = B.runnerStats[rid] || {};
@@ -2144,7 +2146,7 @@ window.G = window.G || {};
   function rideNow() {
     // PLAYTEST1 §2.1: RUN always starts the run directly with the selected runner (the picker is CHARACTER)
     if (save && !save.story.introSeen) show('story', { then: 'run' });
-    else launchRun({});
+    else rideGo();
   }
   const rideWait = { on: false, poll: 0, node: null };
   /** 'Fetching your save...' with 'Play anyway' under RIDE, for up to 4 s; the title itself never waits. */
@@ -2330,6 +2332,16 @@ window.G = window.G || {};
   /** The panels of a world or of the ending: [{image, line}] by their UI_TEXT.worlds.panels keys. */
   const panelsOf = (keys, hero) => keys.map((k) => ({ image: k, line: (WT_().panels || {})[k] || '', hero }));
   /** Every run the player starts: a world's own story panel comes first, once (save.worlds[id].seen). opts: {worldId, arrive}. */
+  /* ---- TUTORIAL A.1: the prologue, once per save, offered by the title's RUN only. It is off under automation
+     (navigator.webdriver) unless a test asks for it with window.__PROLOGUE_AUTO = true or G.UI.debug.prologue.auto(true). */
+  const pro = { auto: null, keys: null, quietTill: 0, node: null, card: null, ic: null, title: null, line: null, dots: null, hand: null, rings: null, skip: null, key: '', dotKey: '', handKey: '' };
+  function prologueAutoOn() {
+    if (pro.auto !== null) return pro.auto;
+    try { if (window.__PROLOGUE_AUTO === true) return true; if (navigator.webdriver) return false; } catch (e) { /* ignore */ }
+    return true;
+  }
+  const prologueDue = () => !!(save && !save.prologueSeen && prologueAutoOn() && G.Game && typeof G.Game.startPrologue === 'function');
+  function rideGo() { if (prologueDue()) startPrologue({ from: 'ride' }); else launchRun({}); }
   function launchRun(opts) {
     opts = opts || {};
     const id = mayStart(opts.worldId) ? opts.worldId : save && save.world, w = save && typeof D().worldOf === 'function' ? D().worldOf(id) : null;
@@ -2480,7 +2492,7 @@ window.G = window.G || {};
     clearTimeout(story.timer);
     if (story.own) { const f = story.onDone; story.onDone = null; if (f) f(); else show('title'); return; }
     if (save && !save.story.introSeen) { save.story.introSeen = true; commit(false); }
-    if (story.then === 'run') launchRun({});
+    if (story.then === 'run') rideGo();
     else show(story.then || 'title', story.then === 'settings' ? {} : undefined);
   }
 
@@ -2645,6 +2657,11 @@ window.G = window.G || {};
       rt.setAttribute('data-action', 'replay-tips');
       acts.appendChild(rt);
       acts.appendChild(button('Replay intro', '', () => show('story', { then: 'settings' })));
+      if (G.Game && typeof G.Game.startPrologue === 'function') {
+        const rp = button(PRL().replay || 'Replay prologue', '', () => startPrologue({ from: 'settings' }));
+        rp.setAttribute('data-action', 'replay-prologue');
+        acts.appendChild(rp);
+      }
       const reset = el('button', 'btn danger', 'Reset save');
       reset.type = 'button';
       reset.setAttribute('data-action', 'reset');
@@ -3632,6 +3649,7 @@ window.G = window.G || {};
       hud.btn[name] = { node: b, cv, cdn, id: null, cd: -1, denyAt: 0 };
     });
     hudEl.appendChild(hud.btns);
+    buildPrologue();
 
     // the heart-shatter overlay (§4.5): created here, display:none whenever nothing plays
     if (!hfx.cv) {
@@ -3691,7 +3709,7 @@ window.G = window.G || {};
   /** The player aimed: the tip is done for good. */
   function aimUsed() {
     aimTip.hide();
-    if (!save) return;
+    if (!save || run.prologue) return;
     if (!isObj(save.tips)) save.tips = {};
     if (save.tips.aim !== true) { save.tips.aim = true; commit(false); }
   }
@@ -3700,7 +3718,7 @@ window.G = window.G || {};
     hide() { clearTimeout(this.timer); if (this.node && this.node.parentNode) this.node.parentNode.removeChild(this.node); this.node = null; },
     /** Polled by hudTick: 20 s into a run, at least 5 foes on screen, never aimed, shown at most twice in all (once a run). */
     check(h) {
-      if (!save || this.node || !run.active || curScreen !== 'run' || !h || h.paused) return;
+      if (!save || this.node || !run.active || run.prologue || curScreen !== 'run' || !h || h.paused) return;
       const tips = isObj(save.tips) ? save.tips : {};
       if (tips.aim === true || num(tips.aimShows, 0) >= 2 || this.shownRun === run.id) return;
       if (num(h.timeSec, 0) < 20) return;
@@ -3781,6 +3799,8 @@ window.G = window.G || {};
   function buttonPress(name) {
     if (!run.active || curScreen !== 'run' || hfx.playing) return;
     if (held[name]) return;
+    const lk = run.prologue && run.lastHud && run.lastHud.prologue && run.lastHud.prologue.locks;
+    if (lk && lk[name === 'ultimate' ? 'ability' : name]) { pollHud(); const l2 = ((run.lastHud || {}).prologue || {}).locks; if (l2 && l2[name === 'ultimate' ? 'ability' : name]) return; }   // not taught yet: a press does nothing
     held[name] = true;
     const B = hud.btn[name];
     if (B) B.node.classList.add('down');
@@ -3805,6 +3825,7 @@ window.G = window.G || {};
     hud.rid = null; hud.bossKey = null; hud.bossT0 = null; hud.nextKey = null; hud.chainKey = ''; hud.btnKeys = {}; hud.heartsKey = ''; hud.heartLock = null; hud.hpLast = -1; hud.hpMax = -1; hud.ultP = -1; hud.roadKey = '';
     clearTimeout(hud.shatT); shatterAllStop();
     hudEl.classList.remove('cine');
+    hidePrologue();
     hud.fateN = -1;
     if (hud.fate) { hud.fate.querySelectorAll('.fate-float').forEach((n) => n.remove()); renderFate({ fate: 0 }); }
     hga.queue = [];
@@ -4036,7 +4057,7 @@ window.G = window.G || {};
   }
   function renderHud(h) {
     if (!h) return;
-    if (run.pauseSoon && !h.death && !h.victory && curScreen === 'run' && !hfx.playing) { run.pauseSoon = false; pauseFromUi(); }
+    if (run.pauseSoon && !h.death && !h.victory && !(h.prologue && h.prologue.scene) && curScreen === 'run' && !hfx.playing) { run.pauseSoon = false; pauseFromUi(); }
     const rid = h.runner && h.runner.id;
     if (rid && hud.rid !== rid) {
       // a run core started with another start runner than the UI's config (the debug startRun(id) path): the chain
@@ -4054,9 +4075,9 @@ window.G = window.G || {};
     const hp = Math.max(0, num(h.hp, 0)), mx = Math.max(1, num(h.maxHp, 1));
     renderHp(hp, mx);
     // the scenes (a death, a takeover, the victory) play without the buttons
-    const cine = !!(h.death || h.victory || h.turning || h.inHandoff);
+    const cine = !!(h.death || h.victory || h.turning || h.inHandoff || (h.prologue && h.prologue.scene));
     if (hudEl.classList.contains('cine') !== cine) hudEl.classList.toggle('cine', cine);
-    if (h.jump && h.jump.on && save && !(save.tips && save.tips.jump)) { save.tips = isObj(save.tips) ? save.tips : {}; save.tips.jump = true; commit(false); }
+    if (h.jump && h.jump.on && save && !run.prologue && !(save.tips && save.tips.jump)) { save.tips = isObj(save.tips) ? save.tips : {}; save.tips.jump = true; commit(false); }
     const al = ((h.runner && h.runner.name) || runnerName(rid)) + ', ' + Math.ceil(hp) + ' of ' + Math.ceil(mx) + ' HP';
     if (hud.me._al !== al) { hud.me._al = al; hud.me.setAttribute('aria-label', al); }
     setText(hud.lvl, String(Math.max(1, Math.floor(num(h.level, 1)))));
@@ -4116,6 +4137,7 @@ window.G = window.G || {};
       setText(hud.chainBadge, 'Chain ' + fmtMult(cb));
       setText(hud.moBadge, 'Momentum +' + Math.round(mo * 100) + '%');
     }
+    renderPrologue(run.prologue ? h.prologue : null);
   }
 
   /* ---------------------------------------------------------------- ECONOMY §1.4 / §7.3: threads and training */
@@ -4772,7 +4794,7 @@ window.G = window.G || {};
   const run = {
     active: false, ended: false, cfg: null, chain: [], segs: [], turnings: 0, startMet: [], rerolls: 0,
     lastHud: null, queue: [], poll: 0, unpausedPolls: 0, cleared: [], beaten: [], won: false, firstClear: false,
-    inCard: false, skipTimer: 0, abandonTimer: 0, abandoning: false, lastResults: null, killsBySeg: [],
+    inCard: false, prologue: false, skipTimer: 0, abandonTimer: 0, abandoning: false, lastResults: null, killsBySeg: [],
   };
   function gameCall(name, ...args) {
     try { if (G.Game && typeof G.Game[name] === 'function') return G.Game[name](...args); } catch (e) { warn('G.Game.' + name, e); }
@@ -4794,7 +4816,7 @@ window.G = window.G || {};
     run.startMet = save.met.slice();
     run.rerolls = num(cfg && cfg.stats && cfg.stats.rerolls, 2);
     run.lastHud = null; run.cleared = []; run.beaten = []; run.won = false; run.firstClear = false; run.pauseSoon = false;
-    run.queue = []; run.unpausedPolls = 0; run.inCard = false; run.abandoning = false;
+    run.queue = []; run.unpausedPolls = 0; run.inCard = false; run.abandoning = false; run.prologue = false;
     resetHud();
   }
   function startHudPoll() {
@@ -4850,7 +4872,7 @@ window.G = window.G || {};
   }
   /** The very first run: how to steer, over the canvas for 3.5 s (it fades; under reduced motion it just goes). */
   function controlsHint() {
-    if (!hudEl) return;
+    if (!hudEl || run.prologue) return;
     hudEl.querySelectorAll('.ctl-hint').forEach((n) => n.remove());
     let coarse = false;
     try { coarse = window.matchMedia('(pointer: coarse)').matches; } catch (e) { coarse = false; }
@@ -4895,7 +4917,178 @@ window.G = window.G || {};
     renderHud(pollHud());
   }
 
+  /* ================================================================== */
+  /* The prologue (TUTORIAL.md): core plays it, this shows it            */
+  /* ================================================================== */
+  const PRL = () => (D().PROLOGUE && D().PROLOGUE.labels) || {};
+  // the same marks as the road's own warnings: stripes and sideways arrows, a wave and upward chevrons
+  const PRO_IC = {
+    red: '<svg viewBox="0 0 40 40" aria-hidden="true"><rect x="1.5" y="1.5" width="37" height="37" rx="9" fill="var(--pc)" stroke="#1A1020" stroke-width="3"/><path d="M4 26 26 4M4 38 38 4M16 38 38 16M28 38 38 28" stroke="#FFFFFF" stroke-opacity=".38" stroke-width="4.5"/><path d="M4 20 14 10v6h12v-6l10 10-10 10v-6H14v6z" fill="#FFFFFF" stroke="#1A1020" stroke-width="2.6" stroke-linejoin="round"/><rect x="1.5" y="1.5" width="37" height="37" rx="9" fill="none" stroke="#1A1020" stroke-width="3"/></svg>',
+    blue: '<svg viewBox="0 0 40 40" aria-hidden="true"><rect x="1.5" y="1.5" width="37" height="37" rx="9" fill="var(--pc)" stroke="#1A1020" stroke-width="3"/><path d="M10 14.5 20 5.5l10 9M10 24.5l10-9 10 9" fill="none" stroke="#1A1020" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 14.5 20 5.5l10 9M10 24.5l10-9 10 9" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 32q3.5-5 7 0t7 0 7 0 7 0" fill="none" stroke="#1A1020" stroke-width="3.4" stroke-linecap="round"/></svg>',
+  };
+  const PRO_TICK = '<svg viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="15" fill="#2FA84F" stroke="#1A1020" stroke-width="3"/><path d="M9.5 17.5l5.2 5.2L24.8 12" fill="none" stroke="#FFFFFF" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const PRO_ARROW = '<svg viewBox="0 0 48 32" aria-hidden="true"><path d="M3 11h24V3l18 13-18 13v-8H3z" fill="#FFC83D" stroke="#1A1020" stroke-width="3" stroke-linejoin="round"/></svg>';
+  const PRO_KEY = { attack: 'J', special: 'K', ability: 'Space', drag: '\u2190 \u2192', side: 'Shift', up: 'I' };
+  function buildPrologue() {
+    const n = pro.node = el('div', 'pro-top');
+    pro.card = el('div', 'pro-card');
+    pro.card.setAttribute('role', 'status');
+    pro.ic = el('span', 'pro-ic');
+    const tx = el('div', 'pro-tx');
+    pro.title = el('b', 'pro-title'); pro.line = el('span', 'pro-line');
+    tx.appendChild(pro.title); tx.appendChild(pro.line);
+    pro.tick = el('span', 'pro-tick'); pro.tick.innerHTML = PRO_TICK;
+    pro.card.appendChild(pro.ic); pro.card.appendChild(tx); pro.card.appendChild(pro.tick);
+    pro.dots = el('div', 'pro-dots'); pro.dots.setAttribute('aria-hidden', 'true');
+    n.appendChild(pro.card); n.appendChild(pro.dots);
+    hudEl.appendChild(n);
+    const h = pro.hand = el('div', 'pro-hand');
+    h.setAttribute('aria-hidden', 'true');
+    h.innerHTML = '<span class="pro-arrow">' + PRO_ARROW + '</span><span class="pro-mv"><span class="pro-rings"><i></i><i></i></span><span class="pro-glove">' + HAND_SVG + '</span><span class="pro-key"></span></span>';
+    pro.keyT = h.querySelector('.pro-key');
+    hudEl.appendChild(h);
+    pro.rings = el('div', 'pro-ring'); pro.rings.setAttribute('aria-hidden', 'true'); pro.rings.appendChild(el('i')); pro.rings.appendChild(el('i'));
+    hudEl.appendChild(pro.rings);
+    pro.skip = el('button', 'pro-skip hit', PRL().skip || 'Skip');
+    pro.skip.type = 'button';
+    pro.skip.setAttribute('data-action', 'skip-prologue');
+    pro.skip.setAttribute('aria-label', PRL().skipFromPause || 'Skip prologue');
+    pro.skip.addEventListener('click', () => { click(); skipPrologue(); });
+    hudEl.insertBefore(pro.skip, hudEl.firstChild ? hudEl.firstChild.nextSibling : null);   // after the pause button in tab order
+  }
+  /** Keys or touch: which words and pointers to show. A fine pointer without touch starts with keys; the last thing used decides. */
+  function proKeys() {
+    if (pro.keys === null) { try { pro.keys = window.matchMedia('(hover: hover) and (pointer: fine)').matches && !(navigator.maxTouchPoints > 0); } catch (e) { pro.keys = false; } }
+    return pro.keys;
+  }
+  window.addEventListener('keydown', (e) => { if (run.prologue && !/^(Tab|Enter|Escape)$/.test(e.key)) pro.keys = true; }, true);
+  window.addEventListener('pointerdown', (e) => { if (run.prologue && e.pointerType === 'touch') pro.keys = false; }, true);
+  function hidePrologue() {
+    if (!pro.node) return;
+    hudEl.classList.remove('pro', 'pro-scene');
+    pro.node.classList.remove('on'); pro.hand.className = 'pro-hand'; pro.rings.className = 'pro-ring'; pro.skip.classList.remove('pulse');
+    pro.key = pro.dotKey = pro.handKey = '';
+    BTN_DEF.forEach(([name]) => { const B = hud.btn && hud.btn[name]; if (B) { B.node.classList.remove('pro-dim', 'pro-lit'); B.node.removeAttribute('aria-disabled'); } });
+    hudEl.querySelectorAll('.ctl-hint, .hud-banner').forEach((n) => n.remove());
+  }
+  /** Restarts a one-shot CSS animation class. */
+  function proAnim(n, cls) { if (!n) return; n.classList.remove(cls); void n.offsetWidth; n.classList.add(cls); }
+  /** The card, the dots, the pointer and the locks, from getHud().prologue. Called on every poll and at each prologue event. */
+  function renderPrologue(p) {
+    if (!pro.node) return;
+    if (!p) { if (!run.prologue && hudEl.classList.contains('pro')) hidePrologue(); return; }
+    if (!hudEl.classList.contains('pro')) { hudEl.classList.add('pro'); dropBanners(); }
+    hudEl.classList.toggle('pro-scene', !!p.scene);
+    const c = p.card, keys = proKeys();
+    pro.node.classList.toggle('on', !!c);
+    if (c) {
+      const line = String((keys ? c.keys : c.line) || c.line || ''), k = c.key + '|' + line;
+      if (pro.key !== k) {
+        const fresh = pro.key.split('|')[0] !== c.key;
+        pro.key = k;
+        pro.card.className = 'pro-card ' + (c.kind || 'plain') + (c.small ? ' small' : '') + (line ? '' : ' solo');
+        const T = D().TELEGRAPH || {};
+        pro.card.style.setProperty('--pc', c.kind === 'blue' ? ((T.low && T.low.color) || '#2FD4FF') : (T.color || '#FF3B3B'));
+        pro.ic.innerHTML = PRO_IC[c.kind] || '';
+        setText(pro.title, c.title); setText(pro.line, line);
+        if (fresh) proAnim(pro.card, 'in');
+      }
+      pro.card.classList.toggle('done', !!c.tick);
+      const lesson = p.i >= 1 && p.dot <= p.dots && !p.scene && p.beat !== 'practice' && p.beat !== 'storm', dk = lesson ? p.dot + '/' + p.dots : '';
+      if (pro.dotKey !== dk) {
+        pro.dotKey = dk;
+        clear(pro.dots);
+        if (lesson) for (let i = 0; i < p.dots; i++) pro.dots.appendChild(el('i', i < p.dot ? 'on' : i === p.dot ? 'now' : ''));
+      }
+    } else pro.key = '';
+    // the buttons: a taught one is lit, the rest step back
+    const h = p.scene || (c && c.tick) ? null : p.hint, tgt = h && h.kind === 'button' ? h.target : null, lk = p.locks || {};
+    BTN_DEF.forEach(([name]) => {
+      const B = hud.btn[name], id = name === 'ultimate' ? 'ability' : name;
+      B.node.classList.toggle('pro-dim', !p.scene && (!!lk[id] || (!!tgt && tgt !== id)));
+      B.node.classList.toggle('pro-lit', tgt === id);
+      if (B.node.getAttribute('aria-disabled') !== String(!!lk[id])) B.node.setAttribute('aria-disabled', String(!!lk[id]));
+    });
+    proPointer(h, tgt, keys);
+  }
+  /** C.4: the hand (or a keycap) on the button being taught, or swiping where a thumb is free. */
+  function proPointer(h, tgt, keys) {
+    const box = tgt ? hud.btn[tgt === 'ability' ? 'ultimate' : tgt].node.getBoundingClientRect() : null, a = appBox();
+    const k = !h ? '' : [h.kind, h.target || '', h.dir || '', keys ? 'k' : 't', a.w, a.h, box ? Math.round(box.left) + ',' + Math.round(box.top) : ''].join('|');
+    if (pro.handKey === k) return;
+    pro.handKey = k;
+    const H = pro.hand;
+    if (!h) { H.className = 'pro-hand'; pro.rings.className = 'pro-ring'; return; }
+    const dir = h.dir || (h.kind === 'drag' ? 'right' : 'up');
+    H.className = 'pro-hand on ' + h.kind + ' ' + dir + (keys ? ' keys' : '');
+    pro.keyT.textContent = keys ? (tgt ? PRO_KEY[tgt] : h.kind === 'drag' ? PRO_KEY.drag : dir === 'up' ? PRO_KEY.up : PRO_KEY.side) : '';
+    if (tgt && box && box.width > 0) {
+      const o = hudEl.getBoundingClientRect(), cx = box.left - o.left + box.width / 2, cy = box.top - o.top + box.height / 2, q = box.width / 2 * 0.72;
+      H.style.left = (cx - q).toFixed(1) + 'px'; H.style.top = (cy - q).toFixed(1) + 'px';   // it reaches in from the upper left: the label stays readable
+      pro.rings.className = 'pro-ring on';
+      pro.rings.style.left = cx.toFixed(1) + 'px'; pro.rings.style.top = cy.toFixed(1) + 'px';
+      pro.rings.style.setProperty('--rs', box.width.toFixed(0) + 'px');
+    } else { H.style.left = ''; H.style.top = ''; pro.rings.className = 'pro-ring'; }
+  }
+  function prologueEvent(evt) {
+    if (evt.what === 'beat' && evt.beat === 'strike') markPrologueSeen();
+    renderHud(pollHud());
+    if (evt.what === 'wrong' || evt.what === 'fail') { if (!reducedMotion()) proAnim(pro.card, 'shake'); }
+    else if (evt.what === 'idle') {
+      if (!reducedMotion()) { proAnim(pro.card, 'pulse'); proAnim(pro.hand, 'pulse'); }
+      if (evt.skip) proAnim(pro.skip, 'pulse');
+    }
+  }
+  /** On a skip, when the strike begins, and at the end. */
+  function markPrologueSeen() {
+    if (!save || save.prologueSeen === true) return;
+    save.prologueSeen = true;
+    commit(false);
+  }
+  /** TUTORIAL D.6: {from: 'ride' | 'settings'}. Not a run: nothing is driven, banked or counted. */
+  function startPrologue(o) {
+    const from = o && o.from === 'settings' ? 'settings' : 'ride';
+    if (!save || run.active || !G.Game || typeof G.Game.startPrologue !== 'function') return false;
+    let cfg = null;
+    try { cfg = D().prologueConfig(from); } catch (e) { cfg = null; }
+    resetRun(cfg);
+    run.prologue = true;
+    pro.keys = null;
+    show('run');
+    let ok = false;
+    try { ok = G.Game.startPrologue({ from }) === true; } catch (e) { warn('startPrologue failed', e); }
+    if (!ok) {
+      run.active = false; run.prologue = false; resetHud();
+      if (from === 'ride') launchRun({}); else show('title');
+      return false;
+    }
+    applyGameSettings();
+    hud.occKey = '';
+    applyLayout();
+    renderHud(pollHud());
+    startHudPoll();
+    return true;
+  }
+  /** The second tap of a double tap on Skip must not press what stands there next (pause, or a title button). */
+  document.addEventListener('click', (e) => { if (e.detail > 0 && performance.now() < pro.quietTill) { e.stopPropagation(); e.preventDefault(); } }, true);
+  function skipPrologue() {
+    if (!run.prologue) return;
+    pro.quietTill = performance.now() + 600;
+    if (gameCall('endPrologue', 'skip') !== true && run.prologue) prologueOver({ how: 'skip', from: run.cfg && run.cfg.prologue && run.cfg.prologue.from });
+  }
+  /** A.5: a first RUN goes on into the real run, a replay goes back to the title. */
+  function prologueOver(info) {
+    if (!run.prologue) return;
+    markPrologueSeen();
+    stopHudPoll();
+    run.active = false; run.prologue = false; run.pauseSoon = false; run.queue = []; run.lastHud = null;
+    removeSkip(); resetHud();
+    if (info && info.from === 'settings') show('title');
+    else launchRun({});
+  }
+
   const hooks = {
+    onPrologueEnd(info) { try { prologueOver(info || {}); } catch (e) { warn('prologue end', e); } },
     onLevelUp(choices) { ensureRun(); enqueue(() => openLevelUp(choices)); },
     onEvent(evt) { try { handleEvent(evt || {}); } catch (e) { warn('event', e); } },
     onHandoff(info) { ensureRun(); enqueue(() => openHandoff(info || {})); },
@@ -4916,6 +5109,8 @@ window.G = window.G || {};
     return 'Burial urn opened';
   }
   function handleEvent(evt) {
+    if (evt.type === 'prologue') { if (run.prologue) prologueEvent(evt); return; }
+    if (run.prologue && !/^(special|ult_seq|ultimate|pause)$/.test(evt.type)) return;      // nothing else may write the save or put up a banner
     switch (evt.type) {
       case 'banner': {
         const t = String(evt.text || '');
@@ -5088,7 +5283,7 @@ window.G = window.G || {};
   function everBeaten() { return Object.keys(save.seenBetrayal).length > 0 || save.stats.mostTurnings > 0; }
   /** A one-time tip of the save (save.tips[key]); true when it was shown now. */
   function tipOnce(key, text, sec) {
-    if (!save || !text) return false;
+    if (!save || !text || run.prologue) return false;
     if (!isObj(save.tips)) save.tips = {};
     if (save.tips[key] === true) return false;
     save.tips[key] = true;
@@ -5911,8 +6106,21 @@ window.G = window.G || {};
   }
 
   /* ---------------------------------------------------------------- pause (§12.9) */
+  /** TUTORIAL A.8: nothing to list, nothing to lose: resume, settings, skip. */
+  function prologuePause(root) {
+    const w = wrapIn(root), card = panel('pz pro-pz');
+    card.appendChild(el('h2', '', PRL().pauseTitle || 'PAUSED'));
+    const acts = el('div', 'acts');
+    const add = (label, cls, id, fn) => { const b = button(label, cls, fn); b.setAttribute('data-action', id); acts.appendChild(b); };
+    add('Resume', 'primary', 'resume', () => resumeFromPause());
+    add('Settings', '', 'settings', () => show('settings', { inRun: true }));
+    add(PRL().skipFromPause || 'Skip prologue', 'ghost', 'skip-prologue', () => skipPrologue());
+    card.appendChild(acts);
+    w.appendChild(card);
+  }
   builders.pause = (root) => {
     clear(root);
+    if (run.prologue) { prologuePause(root); return; }
     const h = pollHud() || {};
     const w = wrapIn(root);
     const card = panel('pz');
@@ -6004,6 +6212,7 @@ window.G = window.G || {};
   };
   function abandonRun() {
     if (!run.active) return;
+    if (run.prologue) { skipPrologue(); return; }
     run.abandoning = true;
     clearTimeout(run.abandonTimer);
     gameCall('endRun', 'quit');
@@ -6016,6 +6225,7 @@ window.G = window.G || {};
 
   /* ---------------------------------------------------------------- run end and results (§12.10) */
   function finishRun(result) {
+    if (run.prologue) return;
     if (run.ended && !run.active) return;
     if (!run.active) ensureRun();
     clearTimeout(run.abandonTimer); removeSkip();
@@ -6483,13 +6693,14 @@ window.G = window.G || {};
         return;
       case 'pause':
         if (k === 'p' || k === 'P' || k === 'Escape') {
+          if (e.defaultPrevented || e.repeat) return;      // core paused with this very press, or the key is still held
           setTimeout(() => { if (curScreen === 'pause') { if (gameCall('isPaused') !== false) gameCall('resume'); show('run'); } }, 0);
         }
         return;
       case 'run':
         if (!run.active) return;
         if (k === 't' || k === 'T') {
-          if (e.repeat) return;
+          if (e.repeat || run.prologue) return;
           const before = !!gameCall('getAutopilot');
           setTimeout(() => { if (!!gameCall('getAutopilot') === before) gameCall('setAutopilot', !before); renderHud(pollHud()); }, 0);
         } else if (k === 'p' || k === 'P' || k === 'Escape') {
@@ -6884,7 +7095,7 @@ window.G = window.G || {};
   }
   /** While run.active, a hide or pagehide stores the run so far (CONTRACT pendingRun); finishRun clears it. */
   function storePendingRun() {
-    if (!run.active || run.ended || !save) return false;
+    if (!run.active || run.ended || !save || run.prologue) return false;
     pollHud();
     const r = resultFromHud();
     save.pendingRun = { id: run.id || (run.id = newId()), coins: Math.floor(r.coins), distance: r.distance, timeSec: r.timeSec, kills: r.kills, legs: r.legs, level: r.level, chain: r.chain, fate: r.fate, beaten: r.beaten, worldId: r.worldId, heartsLost: r.heartsLost, at: now(), startRunner: (run.cfg && run.cfg.startRunner) || r.chain[0] || FIRST() };
@@ -7057,6 +7268,14 @@ window.G = window.G || {};
       tutorialNext: () => { if (tut.open) tutAdvance(); return tut.open; },
       tutorialSkip: () => { if (tut.open) tutClose('skipped', true); return true; },
       autoTutorials: (on) => { tutAuto.on = on === undefined ? null : !!on; return tutAutoOn(); },
+      // TUTORIAL D.7
+      prologue: {
+        start: (from) => startPrologue({ from }),
+        seen: (on) => { if (save && on !== undefined) { save.prologueSeen = !!on; commit(false); } return !!(save && save.prologueSeen); },
+        due: () => prologueDue(),
+        state: () => { const h = run.prologue ? pollHud() : null; return { active: !!run.prologue, hud: clone((h && h.prologue) || null), keys: pro.keys }; },
+        auto: (on) => { pro.auto = on === undefined ? null : !!on; return prologueAutoOn(); },
+      },
       hub: () => ({ from: hubState.from, upgradeTab: hubState.upgradeTab, back: shownNode(chrome.back), info: shownNode(chrome.info), settings: shownNode(chrome.set) }),
       aimTip: () => ({ shown: !!aimTip.node, tips: clone(save && save.tips) || {} }),
       /** PLAYTEST2 §10: emulates an iPhone's glass: {sat, sab, sal, sar, standalone, ios, inner, screen: {width, height}}; null resets. */

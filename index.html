@@ -1398,6 +1398,105 @@
   .aim-tip::after { content: ''; position: absolute; left: var(--ax, 50%); bottom: -12px; margin-left: -10px; border: 10px solid transparent; border-bottom: 0; border-top-color: var(--cink); }
   @keyframes aimtipin { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
   @media (prefers-reduced-motion: reduce) { .aim-tip { animation: none; } }
+  /* ------------------------------------------------------------------ TUTORIAL C: the prologue */
+  .pro-top, .pro-skip, .pro-hand, .pro-ring { display: none; }
+  #app:not([data-screen="run"]) .pro-top, #app:not([data-screen="run"]) .pro-skip, #app:not([data-screen="run"]) .pro-hand, #app:not([data-screen="run"]) .pro-ring { visibility: hidden; }
+  #hud.pro .hud-tl > :not(.hud-btn), #hud.pro #hud-prog, #hud.pro #hud-hearts, #hud.pro #hud-me, #hud.pro .hud-banner, #hud.pro .ctl-hint, #hud.pro .aim-tip, #hud.pro .skip-pill { display: none !important; }
+  #hud.pro #hud-hp, #app.landscape #hud.pro #hud-hp { top: calc(24px + var(--sat-ui)); right: calc(14px + var(--sar)); width: min(150px, 38vw); }
+  #hud.pro.cine #hud-hp { visibility: hidden; }
+  #hud.pro .abtn.clash-cue { box-shadow: 0 5px 0 var(--cink); }
+  #hud.pro .abtn { transition: transform 0.07s ease-out, opacity 0.15s; }
+  #hud.pro .abtn.pro-dim { opacity: 0.35; }
+  #hud.pro .abtn.pro-dim .rdy { display: none; }
+  #hud.pro .abtn.pro-lit { box-shadow: 0 5px 0 var(--cink), 0 0 0 5px #FFC83D; }
+  #hud.pro .pro-skip { display: block; position: absolute; z-index: 5; top: calc(10px + var(--sat-ui)); left: calc(10px + var(--sal) + var(--btn-pause, 44px) + 8px); height: 44px; min-width: 72px; padding: 0 16px; border: 3px solid var(--cink); border-radius: 22px;
+    background: linear-gradient(180deg, #FFFFFF, #CFE2F7); box-shadow: 0 3px 0 var(--cink); color: var(--cink); font-family: var(--hud); font-size: 18px; line-height: 1; cursor: pointer; touch-action: manipulation; }
+  #hud.pro .pro-skip:active { transform: translateY(2px); box-shadow: 0 1px 0 var(--cink); }
+  #hud.pro .pro-skip:focus-visible { outline: 3px solid #FFC83D; outline-offset: 2px; }
+  #hud.pro.cine .pro-skip { left: calc(10px + var(--sal)); }
+  #hud.pro .pro-top.on { display: flex; flex-direction: column; align-items: center; gap: 7px; position: absolute; z-index: 4; pointer-events: none; left: calc(12px + var(--sal)); right: calc(12px + var(--sar)); top: calc(64px + var(--sat-ui)); }
+  /* landscape: beside the road, under Skip: at the bottom it would lie on the hero, on the warning being taught and on SPECIAL */
+  #app.landscape #hud.pro .pro-top.on { right: auto; width: min(278px, 34vw); }
+  #app.landscape #hud.pro.pro-scene .pro-top.on { top: auto; bottom: calc(12px + var(--sab)); left: 50%; width: 60vw; transform: translateX(-50%); }
+  .pro-card { box-sizing: border-box; position: relative; max-width: 100%; display: flex; align-items: center; gap: 10px; padding: 7px 16px 8px; background: #FFF7E6; color: var(--cink); border: 3px solid var(--cink); border-radius: 16px; box-shadow: 0 4px 0 var(--cink); font-family: var(--hud); text-align: center; }
+  .pro-card.in { animation: proin 0.15s ease-out; }
+  .pro-card.red, .pro-card.blue { padding-left: 18px; text-align: left; }
+  .pro-card.red::before, .pro-card.blue::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 8px; background: var(--pc); border-radius: 12px 0 0 12px; }
+  .pro-tx { flex: 0 1 auto; min-width: 0; }
+  .pro-title { display: block; font-weight: 400; font-size: 26px; line-height: 28px; letter-spacing: 0.02em; }
+  .pro-line { display: block; font-size: 18px; line-height: 21px; text-wrap: balance; }
+  .pro-card.solo .pro-line { display: none; }
+  .pro-card.solo { padding: 9px 12px 10px; }
+  .pro-card.solo .pro-title { font-size: 24px; letter-spacing: 0; white-space: nowrap; }
+  .pro-ic { flex: 0 0 40px; width: 40px; height: 40px; display: none; }
+  .pro-ic svg, .pro-tick svg { width: 100%; height: 100%; display: block; }
+  .pro-card.red .pro-ic, .pro-card.blue .pro-ic { display: block; }
+  .pro-tick { position: absolute; right: -13px; top: -14px; width: 36px; height: 36px; display: none; }
+  .pro-card.done .pro-tick { display: block; animation: protick 0.18s ease-out; }
+  .pro-card.small { padding: 5px 14px 6px; }
+  .pro-card.small .pro-title { font-size: 22px; line-height: 24px; }
+  .pro-card.small .pro-line { font-size: 17px; line-height: 20px; }
+  #app.landscape .pro-card { padding: 5px 13px 5px; }
+  #app.landscape .pro-card.red, #app.landscape .pro-card.blue { padding-left: 17px; }
+  #app.landscape .pro-title { font-size: 22px; line-height: 24px; }
+  #app.landscape .pro-line { font-size: 16px; line-height: 17px; }
+  .pro-dots { display: flex; gap: 6px; }
+  .pro-dots:empty { display: none; }
+  .pro-dots i { box-sizing: border-box; width: 12px; height: 12px; border-radius: 50%; border: 2.5px solid var(--cink); background: rgba(255, 247, 230, 0.75); }
+  .pro-dots i.on { background: #FFC83D; }
+  .pro-dots i.now { background: #FFFFFF; box-shadow: 0 0 0 2px #FFC83D; }
+  /* short portrait screens: Zeus's face is higher up, so the card is lower and the dots go beside it, under the HP bar */
+  @media (orientation: portrait) and (max-height: 740px) {
+    #hud.pro .pro-top.on { top: calc(66px + var(--sat-ui)); }
+    .pro-card, .pro-card.small { padding: 3px 13px 5px; }
+    .pro-card.red, .pro-card.blue { padding-left: 17px; }
+    .pro-title, .pro-card.small .pro-title { font-size: 22px; line-height: 23px; }
+    .pro-line, .pro-card.small .pro-line { font-size: 16px; line-height: 18px; }
+    .pro-ic { flex-basis: 36px; width: 36px; height: 36px; }
+    .pro-dots { position: absolute; right: 4px; top: -17px; }
+  }
+  /* the hand: its fingertip is the origin */
+  #hud.pro .pro-hand.on { display: block; position: absolute; z-index: 3; width: 0; height: 0; pointer-events: none; left: 35%; top: 72%; }
+  #app.landscape #hud.pro .pro-hand.on:not(.button) { left: 25%; top: 60%; }
+  .pro-mv { position: absolute; left: 0; top: 0; }
+  .pro-glove { position: absolute; left: -19px; top: -3.5px; width: 44px; height: 44px; filter: drop-shadow(0 2px 0 rgba(26, 16, 32, 0.5)); }
+  .pro-glove svg { width: 100%; height: 100%; display: block; }
+  .pro-hand:not(.button) .pro-glove { left: -26px; top: -5px; width: 60px; height: 60px; }
+  .pro-hand.button .pro-mv { transform: rotate(135deg); }
+  .pro-hand.button .pro-glove { animation: probob 0.45s ease-in-out infinite alternate; }
+  .pro-hand.button .pro-arrow, .pro-hand.button .pro-rings { display: none; }
+  .pro-hand.drag .pro-mv { animation: prodrag 1.8s ease-in-out infinite; }
+  .pro-hand.drag.left { --dx: -1; } .pro-hand.right { --dx: 1; } .pro-hand.left { --dx: -1; }
+  .pro-hand.swipe.left .pro-mv, .pro-hand.swipe.right .pro-mv { animation: proside 1.15s ease-out infinite; }
+  .pro-hand.swipe.up .pro-mv { animation: proup 1.15s ease-out infinite; }
+  .pro-arrow { position: absolute; width: 66px; height: 44px; left: -33px; top: -66px; }
+  .pro-arrow svg { width: 100%; height: 100%; display: block; }
+  .pro-hand.left .pro-arrow { transform: scaleX(-1); }
+  .pro-hand.up .pro-arrow { left: 28px; top: -44px; transform: rotate(-90deg); }
+  .pro-rings { position: absolute; left: 0; top: 0; }
+  .pro-rings i { position: absolute; left: -18px; top: -18px; width: 36px; height: 36px; box-sizing: border-box; border-radius: 50%; border: 3px solid #FFC83D; opacity: 0; animation: tutring 1.2s ease-out infinite; }
+  .pro-rings i + i, .pro-ring i + i { animation-delay: 0.6s; }
+  .pro-key { display: none; position: absolute; transform: translate(-50%, -50%); box-sizing: border-box; min-width: 48px; height: 46px; padding: 0 12px; border: 3px solid var(--cink); border-radius: 10px; background: linear-gradient(180deg, #FFFFFF 0 70%, #D6DEEC 70%); box-shadow: 0 4px 0 var(--cink); color: var(--cink); font-family: var(--hud); font-size: 22px; line-height: 34px; text-align: center; white-space: nowrap; }
+  .pro-hand.keys .pro-key { display: block; }
+  .pro-hand.keys .pro-glove, .pro-hand.keys .pro-rings { display: none; }
+  .pro-hand.keys .pro-mv { transform: none; animation: none !important; }
+  .pro-hand.keys.drag .pro-arrow { display: none; }
+  .pro-hand.keys.up .pro-arrow { left: 30px; top: -24px; }
+  .pro-hand.keys.button .pro-key { left: -14px; top: -10px; }
+  #hud.pro .pro-ring.on { display: block; position: absolute; z-index: 2; width: 0; height: 0; pointer-events: none; }
+  .pro-ring i { position: absolute; box-sizing: border-box; width: var(--rs, 96px); height: var(--rs, 96px); left: calc(var(--rs, 96px) / -2); top: calc(var(--rs, 96px) / -2); border-radius: 50%; border: 4px solid #FFC83D; opacity: 0; animation: proring 1.2s ease-out infinite; }
+  .pro-card.shake { animation: proshake 0.3s linear; }
+  .pro-card.pulse, .pro-hand.pulse .pro-glove, .pro-skip.pulse { animation: propulse 0.6s ease-in-out; }
+  @keyframes proin { from { opacity: 0; transform: translateY(-8px) scale(0.96); } to { opacity: 1; transform: none; } }
+  @keyframes protick { from { transform: scale(0.3); } 70% { transform: scale(1.2); } to { transform: none; } }
+  @keyframes probob { from { transform: translateY(7px); } to { transform: translateY(0); } }
+  @keyframes prodrag { 0%, 100% { transform: translateX(calc(var(--dx, 1) * -34px)); } 50% { transform: translateX(calc(var(--dx, 1) * 46px)); } }
+  @keyframes proside { 0% { transform: translateX(calc(var(--dx, 1) * -40px)); opacity: 0; } 15% { opacity: 1; } 60%, 80% { transform: translateX(calc(var(--dx, 1) * 56px)); opacity: 1; } 100% { transform: translateX(calc(var(--dx, 1) * 56px)); opacity: 0; } }
+  @keyframes proup { 0% { transform: translateY(40px); opacity: 0; } 15% { opacity: 1; } 60%, 80% { transform: translateY(-48px); opacity: 1; } 100% { transform: translateY(-48px); opacity: 0; } }
+  @keyframes proring { 0% { transform: scale(0.85); opacity: 0.95; } 100% { transform: scale(1.4); opacity: 0; } }
+  @keyframes proshake { 0%, 100% { transform: none; } 20%, 60% { transform: translateX(-7px); } 40%, 80% { transform: translateX(7px); } }
+  @keyframes propulse { 0%, 100% { transform: none; } 50% { transform: scale(1.09); } }
+  @media (prefers-reduced-motion: reduce) { .pro-card, .pro-card.done .pro-tick, .pro-mv, .pro-glove, .pro-rings i, .pro-ring i, .pro-skip { animation: none !important; } .pro-ring i:first-child { opacity: 0.9; transform: scale(1.12); } }
 </style>
 </head>
 <body>

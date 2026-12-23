@@ -6194,7 +6194,7 @@ window.G = window.G || {};
             tLine(c, (cc) => { cc.moveTo(-8, -44); cc.lineTo(-9, -30); cc.moveTo(8, -44); cc.lineTo(9, -30); cc.moveTo(0, -48); cc.lineTo(0, -24); }, '#8A4E22', 1.3);   // darker than MANE: its 1 px blend with the pelt must not read as the old chariot orange (DUEL D5 check 3)
             for (const sd of [-1, 1]) toon(c, (cc) => ell(cc, sd * 14 + sw * 0.4, -12.5, 3.4, 2.6, 0), TAW, { sh: 0.8, lw: 1.6 });
           }
-          if (P.slungClub && !front) drawToonClub(c, 9, -40, -1.15, 1);
+          if (P.slungClub && !front) drawToonClub(c, 9, -40, -1.15, 1, P.gear ? P.propTint : null);
         } else if (layer === 'over') {
           if (front) {
             toon(c, (cc) => {
@@ -6961,7 +6961,7 @@ window.G = window.G || {};
   function figKey(id, view, anim, k, b, mode, seated, o) {
     const onFoot = !!(o && o.onFoot), guardOn = !!(o && o.guard), tint = o && o.tint, decal = o && o.decal;
     return (onFoot ? 'toon:' : 'toon:runner:') + id + ':' + view + ':' + anim + ':' + k + ':' + b + ':' + mode +
-      (seated ? ':S' : '') + (onFoot ? ':F' : '') + (guardOn ? ':g' : '') + (tint || decal ? ':' + (tint || '') + '/' + (decal || '') : '');
+      (seated ? ':S' : '') + (onFoot ? ':F' : '') + (guardOn ? ':g' : '') + (o && o.gear ? ':G' : '') + (tint || decal ? ':' + (tint || '') + '/' + (decal || '') : '');
   }
   // PLAYTEST1 §4.1: a live run draw (core passes s.runPhase) never renders more than one sprite per display frame: a
   // missing frame within RB_GAP_MS of another render draws the nearest cached frame (k ± 1, then further) and is
@@ -6987,6 +6987,7 @@ window.G = window.G || {};
       if (seated) P.seated = true;
       if (tint) P.propTint = tint;
       if (decal) P.decal = decal;
+      if (o && o.gear) P.gear = true;   // the club on his back in its relic's colour too
       if (onFoot && (mode === 's' || mode === 'sf')) P.shade = true;   // a Shade's feet fade out in every pose
       return withToon(mode, TOL, () => renderToon(c, id, view, P));
     });
@@ -7067,11 +7068,12 @@ window.G = window.G || {};
     let fo = null;
     if (onFoot) {
       fo = { onFoot: true, guard: F.guard };
-      if (PROP_ANIMS[anim] && !ghost) {
-        const btn = anim === 'ability' ? 'special' : 'attack';
+      if ((PROP_ANIMS[anim] || s.gear) && !ghost) {   // s.gear: the prologue's hero shows his relic in every pose
+        const btn = anim === 'ability' && !s.gear ? 'special' : 'attack';
         const tn = s.tint && typeof s.tint[btn] === 'string' ? s.tint[btn] : null, dc = s.relic && typeof s.relic[btn] === 'string' ? s.relic[btn] : null;
         if (tn) fo.tint = tn;
         if (dc) fo.decal = dc;
+        if (s.gear) fo.gear = true;
       }
     }
     const mode = ghost ? (far ? 'sf' : 's') : (far ? 'f' : 'n');

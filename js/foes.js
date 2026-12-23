@@ -1999,8 +1999,9 @@ window.G = window.G || {};
     } else {
       if (!m.ready && !m.trans) setupPhase(b, world);
       const nPh = Math.max(1, phasesOf(b).length);
-      if (!m.trans && wantPhase(b) > b.phase && b.phase < nPh - 1) advancePhase(b, world);
-      if (!m.trans) {
+      // TUTORIAL D.4: a scripted boss (the prologue's Zeus) only plays the moves core asks for with forceMove
+      if (!b.scripted && !m.trans && wantPhase(b) > b.phase && b.phase < nPh - 1) advancePhase(b, world);
+      if (!m.trans && !b.scripted) {
         if (!m.duel) { tickTimers(b, world, dt); reactives(b, world); }
         else if (!m.stun && duelMayAttack(world)) { duelTick(b, world, dt); reactives(b, world); }
       }
@@ -2232,7 +2233,7 @@ window.G = window.G || {};
     turnTo(b, 1, dt);
     // a feint: a short half-crouch with no telegraph and no damage, never while a move is (nearly) due
     m.feintT = N(m.feintT, 5) - dt;
-    if (m.feintT <= 0 && !m.active.length && !m.trans) {
+    if (m.feintT <= 0 && !b.scripted && !m.active.length && !m.trans) {
       const fe = Array.isArray(I.feintEvery) ? I.feintEvery : [4, 6];
       m.feintT = rnd(world, N(fe[0], 4), N(fe[1], 6));
       let soon = false;

@@ -8053,10 +8053,100 @@ window.G = window.G || {};
   ART.drawTelegraph = drawTelegraph;
   ART.drawPickup = drawPickup;
   ART.pickupProbe = pickupProbe;
+  // ================================================================ TUTORIAL D.5: the prologue's pictures
+  // Zeus's last blow is white-gold: never the red or the blue of a warning, no stripes, waves or chevrons.
+  const PROG = { gold: '#FFC83D', pale: '#FFE9A0', white: '#FFFDF0', club: null, spear: null };
+  /** The whole road lit from below. a 0..1; s = {t, horizonY, road: [near left, near right, far right, far left], reduced}. CSS px. */
+  function drawPrologueGlow(ctx, W, H, a, s) {
+    if (!(a > 0)) return; s = s || EMPTY;
+    const q = s.road, ga = ctx.globalAlpha, hz = num(s.horizonY, H * 0.4), pu = s.reduced ? 1 : 0.92 + 0.08 * Math.sin(num(s.t, 0) * 21);
+    if (!q || q.length < 4) return;
+    ctx.save(); ctx.lineJoin = 'round';
+    // the light on the ground beside the road
+    ctx.globalAlpha = ga * a * 0.3; ctx.fillStyle = '#FFE28C'; ctx.fillRect(-40, hz, W + 80, H - hz + 40);   // one flat colour: a second full-width gradient costs a phone more than it shows
+    const g = ctx.createLinearGradient(0, hz, 0, H); g.addColorStop(0, PROG.white); g.addColorStop(0.45, '#FFF3C4'); g.addColorStop(1, '#FFD978');
+    ctx.globalAlpha = ga * a * 0.92 * pu; ctx.fillStyle = g;
+    ctx.beginPath(); for (let i = 0; i < 4; i++) ctx.lineTo(q[i][0], q[i][1]); ctx.closePath(); ctx.fill();
+    // both edges burn
+    for (const e of [[0, 3], [1, 2]]) {
+      const n = q[e[0]], f = q[e[1]]; ctx.globalAlpha = ga * a;
+      for (const z of [[PROG.gold, 13], [PROG.white, 5]]) { ctx.fillStyle = z[0]; ctx.beginPath(); ctx.moveTo(n[0] - z[1], n[1]); ctx.lineTo(n[0] + z[1], n[1]); ctx.lineTo(f[0] + z[1] * 0.1, f[1]); ctx.lineTo(f[0] - z[1] * 0.1, f[1]); ctx.closePath(); ctx.fill(); }
+    }
+    // motes of light lifting off it
+    for (let i = 0; i < 16; i++) {
+      const r = rnd(31, i), u = s.reduced ? 0.4 : fract(num(s.t, 0) * (0.7 + 0.5 * rnd(32, i)) + r), y0 = lerp(hz + 14, H - 20, rnd(33, i)), k = clamp01((y0 - hz) / Math.max(1, q[0][1] - q[3][1]));
+      const x = lerp(lerp(q[3][0], q[0][0], k), lerp(q[2][0], q[1][0], k), rnd(34, i));
+      ctx.globalAlpha = ga * a * Math.sin(u * PI); p3Spark(ctx, x, y0 - 70 * u * (0.3 + k), 3 + 6 * k, i & 1 ? PROG.white : PROG.gold);
+    }
+    ctx.restore();
+  }
+  /** The bolt itself: origin at the hero's feet, 1 unit = 1 world u there. s = {hit01, reduced}. */
+  function drawPrologueStrike(ctx, layer, x, y, t01, s) {
+    s = s || EMPTY; if (!inited) initFx();
+    const h = num(s.hit01, 0.5), red = !!s.reduced, ga = ctx.globalAlpha, back = layer === 'back';
+    ctx.save(); ctx.translate(x, y); ctx.lineCap = 'round';
+    if (t01 < h) {
+      // light is drawn in to where he stands
+      const p = clamp01((t01 / h - 0.5) / 0.5);
+      if (back && p > 0) {
+        ctx.globalAlpha = ga * p * 0.8; ctx.fillStyle = PROG.white; ctx.beginPath(); ctx.ellipse(0, 0, 26 + 30 * p, 8 + 9 * p, 0, 0, TAU); ctx.fill();
+        if (!red) for (let i = 0; i < 10; i++) { const u = fract(p * 2.2 + i / 10), a = i * 2.4, d = 120 * (1 - u); ctx.globalAlpha = ga * p * Math.sin(u * PI); p3Spark(ctx, Math.cos(a) * d, -40 + Math.sin(a) * d * 0.8, 6, i & 1 ? PROG.white : PROG.gold); }
+      }
+      ctx.restore(); return;
+    }
+    const u = clamp01((t01 - h) / Math.max(0.01, 1 - h)), step = red ? 0 : Math.floor(u * 22), al = red ? clamp01(u * 4) : clamp01(1 - Math.pow(u / 0.55, 3));
+    if (back && al > 0) {
+      const sd = 71 + (step % 3) * 13, x0 = 70 - (step % 3) * 55;
+      ctx.globalAlpha = ga * al * 0.5; const g = ctx.createLinearGradient(-110, 0, 110, 0); g.addColorStop(0, 'rgba(255,220,120,0)'); g.addColorStop(0.5, 'rgba(255,246,205,1)'); g.addColorStop(1, 'rgba(255,220,120,0)'); ctx.fillStyle = g; ctx.fillRect(-110, -1000, 220, 1006);
+      const k = red ? 1 : 1 - 0.35 * u, side = [];
+      const n = 9, P = [];
+      for (let i = 0; i <= n; i++) { const f = i / n; P.push(i === n ? 0 : x0 * (1 - f) + (i & 1 ? 1 : -1) * (24 + 34 * rnd(sd, i)), -1000 + 998 * f + (i && i < n ? (i & 1 ? 26 : -18) : 0)); }
+      for (const q of [[3, 1], [6, -1], [7, 1]]) side.push([P[q[0] * 2], P[q[0] * 2 + 1], q[1]]);
+      ctx.lineJoin = 'miter'; ctx.miterLimit = 3;
+      for (const z of [[INK, 48], [PROG.gold, 37], [PROG.pale, 24], ['#FFFFFF', 12]]) {
+        ctx.globalAlpha = ga * al; ctx.strokeStyle = z[0]; ctx.fillStyle = z[0];
+        ctx.lineWidth = z[1] * k; ctx.beginPath(); ctx.moveTo(P[0], P[1]); for (let i = 1; i <= n; i++) ctx.lineTo(P[i * 2], P[i * 2 + 1]); ctx.stroke();
+        ctx.lineWidth = Math.max(1, z[1] * k * 0.36); ctx.beginPath();
+        for (const q of side) { ctx.moveTo(q[0], q[1]); ctx.lineTo(q[0] + q[2] * 52, q[1] + 26); ctx.lineTo(q[0] + q[2] * 60, q[1] + 66); ctx.lineTo(q[0] + q[2] * 108, q[1] + 104); }
+        ctx.stroke();
+      }
+      // the star where it lands
+      const R = red ? 92 : lerp(60, 128, eOut3(clamp01(u * 3)));
+      for (const q of [[INK, 6], [PROG.gold, 0], ['#FFFFFF', -18]]) { ctx.beginPath(); for (let i = 0; i < 22; i++) { const a = i * PI / 11, r = (i & 1 ? R * 0.45 : R * (i % 4 ? 0.8 : 1)) + q[1]; ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r * 0.4); } ctx.closePath(); ctx.fillStyle = q[0]; ctx.fill(); }
+    } else if (!back) {
+      if (red) { ctx.restore(); return; }
+      const e = eOut3(u), a2 = clamp01(1.25 - u * 1.25);
+      for (let i = 0; i < 12; i++) { const a = -PI * (0.06 + 0.88 * rnd(41, i)), d = (70 + 150 * rnd(42, i)) * e; ctx.globalAlpha = ga * a2; p3Spark(ctx, Math.cos(a) * d, Math.sin(a) * d + 90 * u * u, (13 - 8 * u) * (0.6 + 0.6 * rnd(43, i)), i & 1 ? '#FFFFFF' : PROG.gold); }
+      ctx.globalAlpha = ga; for (let i = 0; i < 7; i++) { const d = (i - 3) * 30 * (0.5 + e); p3Puff(ctx, d, -4 - 12 * e * rnd(44, i), 20 + 12 * rnd(45, i), a2 * 0.95, i); }
+    }
+    ctx.restore();
+  }
+  /** One piece of gear coming loose: 0 the gold club, 1 the javelin, 2 the training star. Centred on x, y; size = its box, CSS px. s.worn: on the hero, a small glow and no sparks. */
+  function drawPrologueGear(ctx, i, x, y, size, t01, s) {
+    s = s || EMPTY; if (!inited) initFx();
+    const ga = ctx.globalAlpha, red = !!s.reduced, a = clamp01(t01 * 8) * clamp01((1 - t01) * 5), k = size / 46, spin = red ? 0 : [2.6, -1.7, 1.4][i] * t01, keep = inkMul;
+    if (!(a > 0)) return;
+    if (!PROG.club) { PROG.club = pal(['#FFC83D', '#B9791A', '#FFF1A8'], K.gold, null, { band: true }); PROG.spear = pal(['#DDE3EE', '#8C96AC', '#FFFFFF'], K.shaft); }
+    ctx.save(); ctx.globalAlpha = ga * a; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    if (!s.worn || i === 1) addGlow(ctx, PROG.gold, x, y, size * (s.worn ? 0.5 : 0.8), (s.worn ? 0.34 : 0.55) * a);
+    if (!red) for (let j = 0; j < 4; j++) { ctx.globalAlpha = ga * a * (1 - j / 4) * 0.9; p3Spark(ctx, x + Math.sin(j * 2.3 + i) * size * 0.22, y + size * (0.42 + 0.26 * j), size * (0.1 - 0.018 * j), j & 1 ? '#FFFFFF' : PROG.gold); }
+    ctx.globalAlpha = ga * a; ctx.translate(x, y); ctx.rotate((s.worn && i === 1 ? -0.8 : [-0.9, -1.15, 0][i]) + spin); ctx.scale(k, k);
+    inkMul = s.worn && i === 1 ? 0.75 : 1.6;
+    try {
+      if (i === 0) E_club(ctx, PROG.club);
+      else if (i === 1) { ctx.scale(0.92, 1.35); E_spear(ctx, PROG.spear, 50, 14, 5); }
+      else for (const q of [[INK, 2.6], ['#E09A1E', 0], [PROG.gold, -1.6], ['#FFF1A8', -9]]) { ctx.beginPath(); for (let j = 0; j < 10; j++) { const b = -PI / 2 + j * PI / 5, r = (j & 1 ? 9 : 20) + q[1] * (j & 1 ? 0.7 : 1); ctx.lineTo(Math.cos(b) * Math.max(1, r), Math.sin(b) * Math.max(1, r)); } ctx.closePath(); ctx.fillStyle = q[0]; ctx.fill(); }
+    } finally { inkMul = keep; }
+    ctx.restore();
+  }
+
   const guard3 = (n, fn) => function (ctx) { if (!ctx) return; const ga = ctx.globalAlpha; try { return fn.apply(null, arguments); } catch (e) { ctx.globalAlpha = ga; warnOnce(n, e); } };
   ART.drawResurrect = guard3('drawResurrect', drawResurrect);
   ART.drawBoom = guard3('drawBoom', drawBoom);
   ART.drawPortal = guard3('drawPortal', drawPortal);
+  ART.drawPrologueGlow = guard3('drawPrologueGlow', drawPrologueGlow);
+  ART.drawPrologueStrike = guard3('drawPrologueStrike', drawPrologueStrike);
+  ART.drawPrologueGear = guard3('drawPrologueGear', drawPrologueGear);
   ART.drawLordStrike = guard3('drawLordStrike', drawLordStrike);
   ART.drawLaneWave = guard3('drawLaneWave', drawLaneWave);
   ART.drawPickupIcon = drawPickupIcon;

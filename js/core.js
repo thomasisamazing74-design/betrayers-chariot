@@ -430,6 +430,7 @@ window.G = window.G || {};
       }
     } catch (err) { warn('setMusicState', err); }
   }
+  const EMPTY_LIST = [];
   function emit(evt) {
     // a short ring of recent event types for tests (__GAME_DEBUG.events)
     const L = S.evLog || (S.evLog = []);
@@ -437,13 +438,15 @@ window.G = window.G || {};
     if (evt && evt.phase != null) rec.phase = evt.phase;   // PLAYTEST1 §5.3a: ult_seq start / release / end
     if (evt && evt.duel != null) rec.duel = evt.duel;
     if (evt && evt.bossId != null) rec.bossId = evt.bossId;
+    if (evt && evt.what != null) { rec.what = evt.what; rec.beat = evt.beat; }
     L.push(rec);
     if (L.length > 64) L.shift();
+    if (R && R.prologue && (dget('PROLOGUE.events', EMPTY_LIST) || EMPTY_LIST).indexOf(evt && evt.type) < 0) return;   // TUTORIAL D.3
     const h = S.hooks && S.hooks.onEvent;
     if (typeof h === 'function') safe('hooks.onEvent', h, S.hooks, evt);
   }
   function banner(text, kind, life) {
-    if (!R || !text) return;
+    if (!R || !text || R.prologue) return;
     R.banners.push({ text: String(text), kind: kind || 'banner', t: 0, life: num(life, 2.6) });
     if (R.banners.length > 4) R.banners.shift();
     if (kind !== 'caption' && kind !== 'name') emit({ type: 'banner', text: String(text) });
@@ -771,7 +774,7 @@ window.G = window.G || {};
   }
   function abilityImpl(a) { const I = G.ABILITIES_IMPL; return a && I && typeof I === 'object' ? I[a.id] || null : null; }
   function useAbility() {
-    if (!R || R.ended || R.modal || busySeq() || R.runnerDead) return false;
+    if (!R || R.ended || R.modal || busySeq() || R.runnerDead || proLocked('ability')) return false;
     // PLAYTEST1 §5.1: a second press during the sequence skips the wind-up (no deny shake); it never casts twice
     if (R.ultSeq) { skipUltSeq(); return false; }
     const a = R.ability;
@@ -1046,6 +1049,7 @@ window.G = window.G || {};
   function startRun(cfg) {
     if (!G.DATA) { warn('startRun', 'G.DATA is missing; cannot start a run'); return false; }
     cfg = cfg || {};
+    if (!cfg.prologue) restoreProFlags();   // a run that starts over a prologue: its session flags go back first
     if (R && !R.ended) { cleanupLoops(); }
     // drop the art caches the last run built before this one builds its sprites (pairs with art's trimCaches)
     const DD = G.DATA;
@@ -1089,7 +1093,7 @@ window.G = window.G || {};
       modal: null, turning: null, nameCard: null,
       trauma: 0, killTrauma: 0, hitstop: 0, flash: 0, slow: 1, scroll: 0, scrollX: 0,
       runnerDead: false, killedBy: null, ended: false, result: null,
-      autopilot: !!cfg.autopilot || !!setting('autopilot', false), ap: { frame: 0, tx: null, ty: null, safeY: null, abilityT: 0, pickT: 0 }, manualT: 0,
+      autopilot: !cfg.prologue && (!!cfg.autopilot || !!setting('autopilot', false)), ap: { frame: 0, tx: null, ty: null, safeY: null, abilityT: 0, pickT: 0 }, manualT: 0,
       storm: 0, stormT: 0, bridge: 0, bridgeT: 0, amphoraT: 0, ambushT: 0, oasisRegenT: 0, sirens: null, giftBearer: false,
       mercyUsed: 0, mercyT: 0, cheatDeathUsed: false, mercyMinHp: firstRunEver, milestoneNext: num(dget('ROAD.milestoneEvery', 500), 500),
       coinsBy: { enemies: 0, bosses: 0, freeings: 0, milestones: 0, events: 0, chain: 0, other: 0 },
@@ -1111,6 +1115,8 @@ window.G = window.G || {};
       // ECONOMY §1: Fate Thread pickups. Their own random stream (the main R.rng() stream is untouched by thread code);
       fateRng: DD.makeRng ? DD.makeRng((seed ^ num(dget('GACHA.drops.rngSalt', 0x5F17), 0x5F17)) >>> 0) : Math.random,
       fate: 0, fateBy: { enemies: 0, bosses: 0 }, fateLeg: {}, fateDry: 0, fateSpawned: 0, fateFlushed: 0, fatePickT: [], trainHp: 1,
+      // TUTORIAL D.3: the prologue's own state (null in every normal run)
+      prologue: cfg.prologue ? newPrologue(cfg.prologue) : null,
     };
     R.worldId = worldId;
     W.difficulty = null;   // the last run's world has its own numbers
@@ -1137,6 +1143,7 @@ window.G = window.G || {};
     R.chain.push(startRunner);
     R.chainSpans.push({ id: startRunner, from: 0, to: null });
     if (met.indexOf(startRunner) < 0) met.push(startRunner);
+    if (R.prologue) { startPrologueRun(); return true; }
     setupLeg(1, false);
     planBoss();
     // Victor's Laurel: free level-ups at 0 m (DESIGN §11.3)
@@ -1634,6 +1641,7 @@ window.G = window.G || {};
       if (e.def && e.def.heartRunner && dmg > 0) dmg = foxDamage(e, dmg, !!dotKind);
       if (dmg > 0) {
         e.hp -= dmg;
+        if (R.prologue && e.isBoss) e.hp = Math.max(e.hp, num(e.maxHp, 1) * num(PRO('bossFloor', 0.8), 0.8));   // TUTORIAL D.3: he cannot be beaten
         e.flashT = num(dget(e.isBoss ? 'JUICE.bossFlashSec' : 'JUICE.hitFlashSec', 0.06), 0.06);
         e.lastHit = { source: src, dot: dotKind, t: R.t, crit, summon: info.summon || !!opts.ally, btn: isSpecial ? 'special' : null };
         if (e.isBoss) (e.hitLog || (e.hitLog = [])).push(R.t);
@@ -1853,6 +1861,7 @@ window.G = window.G || {};
     info = info || EMPTY;
     e.dead = true;
     e.hp = Math.min(e.hp, 0);
+    if (R.prologue && !e.prop) R.prologue.kills++;
     const def = e.def || {};
     if (!e.prop && !e.noCredit) {
       R.kills++;
@@ -2090,6 +2099,7 @@ window.G = window.G || {};
   /* ================================================================== pickups (DESIGN §10.1, §14.6) */
   function spawnPickup(kind, x, y, value, o) {
     if (!R) return null;
+    if (R.prologue) return { kind, x, y, value: 0, t: 0, dead: true };   // nothing to earn in the prologue (never on the road)
     const cap = num(dget('CAPS.pickups', 150), 150);
     const isXp = kind.indexOf('xp') === 0, isCoin = !isXp && kind.indexOf('coin') >= 0;
     // ECONOMY §1.3: thread pickups never merge and never count toward the cap (so the coin/XP merging is as without them)
@@ -2318,7 +2328,7 @@ window.G = window.G || {};
     } else if (p.kind === 'heal') { healRunner(R.runner.maxHp * num(p.value, 0.2)); }
   }
   function addCoins(v, bucket) {
-    if (!R || !(v > 0)) return;
+    if (!R || !(v > 0) || R.prologue) return;
     R.coins += v;
     const b = bucket && R.coinsBy[bucket] !== undefined ? bucket : 'other';
     R.coinsBy[b] += v;
@@ -2327,7 +2337,7 @@ window.G = window.G || {};
   /* ================================================================== XP and level-ups (DESIGN §10) */
   function xpToNext(L) { return G.DATA && G.DATA.xpToNext ? G.DATA.xpToNext(L) : Math.round(4 + 3.5 * L + 0.25 * L * L); }
   function addXp(v, raw) {
-    if (!R || !(v > 0)) return;
+    if (!R || !(v > 0) || R.prologue) return;
     R.xp += raw ? v : v * num(R.runner.stats.xpMult, 1);
     let guard = 0;
     while (R.xp >= xpToNext(R.level) && guard++ < 200) {
@@ -2337,7 +2347,7 @@ window.G = window.G || {};
     }
   }
   function queueOffer(o) {
-    if (!R) return;
+    if (!R || R.prologue) return;
     if (R.turning && o.type === 'urn') { R.urns.push(o); return; }
     R.offers.push(o);
   }
@@ -2349,7 +2359,7 @@ window.G = window.G || {};
     return I[e.behaviour] || I[e.id] || null;
   }
   /** PLAYTEST3: a win, a death or the victory is playing: no input, no damage either way, no spawns. */
-  function busySeq() { return !!R && !!(R.turning || R.death || R.victory || arriving()); }
+  function busySeq() { return !!R && !!(R.turning || R.death || R.victory || arriving() || (R.prologue && R.prologue.scene)); }
   /** PLAYTEST2 item 9: from the boss's arrival to the next stage's first step nothing but the boss may be on the road. */
   function bossOnly() { return !!R && (R.stage === 'boss' || busySeq() || !!(R.duel && R.duel.phase !== 'off')); }
   /** Creates an enemy of type id at (x, y) with spawn-time scaling (DESIGN §6, §15.2). */
@@ -2967,6 +2977,7 @@ window.G = window.G || {};
       if (!bossHit) ds.dmgFromMinions += dmg;
       else if (!dot) ds.hitsTaken++;
     }
+    if (R.prologue) { proHit(source, dot, bossHit); return dmg; }   // TUTORIAL B.1: knock, sound and flash, no health lost
     if (S.god) { damageNumber(r.x, r.y, dmg, 'taken', null, 70); return dmg; }
     // PLAYTEST2 I11.3: damage over time may kill, but not inside the protection after a big hit or a guarded one
     if (dot && dmg >= r.hp && R.t < num(R.safeT, -99)) dmg = Math.max(0, r.hp - 1);
@@ -3241,7 +3252,7 @@ window.G = window.G || {};
     b.age += dt;
     if (b.flashT > 0) b.flashT -= dt;
     b.fightT += dt;
-    if (!b.enraged && b.fightT >= num(dget('BOSS_RULES.enrageAt', 75), 75)) { b.enraged = true; b.cdMult = num(dget('BOSS_RULES.enrageCdMult', 0.67), 0.67); b.enrageFlashT = 1; }
+    if (!b.enraged && !R.prologue && b.fightT >= num(dget('BOSS_RULES.enrageAt', 75), 75)) { b.enraged = true; b.cdMult = num(dget('BOSS_RULES.enrageCdMult', 0.67), 0.67); b.enrageFlashT = 1; }
     if (b.enrageFlashT > 0) b.enrageFlashT -= dt;
     const n0 = { t: R.tgs.length, z: R.zones.length, r: R.rings.length, s: R.eshots.length };
     const prevPhase = b.phase;
@@ -3485,7 +3496,7 @@ window.G = window.G || {};
     d.openSeen = num(b.opening, 0);
     const win = num(DU('clash.window', 0.25), 0.25);
     const r = R.runner;
-    if (dm && dm.clashable && dm.state === 'windup' && dm.T - dm.t <= win && d.cueDm !== dm && d.phase === 'fight') {
+    if (dm && dm.clashable && !R.prologue && dm.state === 'windup' && dm.T - dm.t <= win && d.cueDm !== dm && d.phase === 'fight') {
       d.cueDm = dm;
       d.cueUntil = R.t + Math.max(0.05, dm.T - dm.t);
       if (dist(r.x, r.y, b.x, b.y) - b.radius <= num(DU('clash.range', 230), 230) + 60) {
@@ -3497,12 +3508,13 @@ window.G = window.G || {};
   }
   function clashCueOn() {
     const d = R && R.duel, b = R && R.boss;
-    if (!d || !d.on || !b || !b.duelMove) return false;
+    if (!d || !d.on || !b || !b.duelMove || R.prologue) return false;
     const dm = b.duelMove;
     return !!(dm.clashable && dm.state === 'windup' && dm.T - dm.t <= num(DU('clash.window', 0.25), 0.25));
   }
   /** A fresh ATTACK press inside the last window s of a clashable windup (or earlyBuffer before it opens) clashes. */
   function duelClashCheck(b) {
+    if (R.prologue) return;   // a clash would cancel the lesson's move
     const d = R.duel, dm = b.duelMove, r = R.runner, c = d.combo;
     if (d.phase !== 'fight' || !dm || !dm.clashable || dm.state !== 'windup' || b.broken > 0) return;
     const C = DU('clash', EMPTY) || EMPTY;
@@ -3547,7 +3559,7 @@ window.G = window.G || {};
   function armoredNow(b) { const dm = b && b.duelMove; return !!(dm && dm.armor && dm.state === 'active'); }
   /** Poise damage on the boss. raw: already the source's value; mods: opening × 1.5, armour × 0, airborne × airMult. */
   function poiseHit(b, raw, noMods) {
-    if (!b || !(raw > 0) || !(b.poiseMax > 0) || b.broken > 0 || !duelFight()) return 0;
+    if (!b || R.prologue || !(raw > 0) || !(b.poiseMax > 0) || b.broken > 0 || !duelFight()) return 0;
     const PH = DU('poiseHits', EMPTY) || EMPTY;
     let v = raw;
     if (!noMods) {
@@ -3584,7 +3596,7 @@ window.G = window.G || {};
   }
   function duelInterrupt(b) {
     const dm = b.duelMove;
-    if (!dm || !dm.interruptible || dm.state !== 'windup') return false;
+    if (!dm || R.prologue || !dm.interruptible || dm.state !== 'windup') return false;
     const impl = bossImpl(b);
     if (impl && impl.onInterrupt) safe('boss.onInterrupt:' + b.id, impl.onInterrupt, impl, b, W);
     for (let i = 0; i < R.tgs.length; i++) { const tg = R.tgs[i]; if (tg.isBoss && !tg.done) tg.done = true; }
@@ -3846,6 +3858,7 @@ window.G = window.G || {};
     if (!R || R.ended || R.modal || busySeq() || R.runnerDead) return false;
     const r = R.runner, j = R.jump;
     if (r.status.stun || r.status.root || r.status.bind || r.status.petrify || R.ultSeq) return false;
+    if (!proGate('jump')) return false;
     if (!jumpReady()) { j.buf = { kind: 'jump', t: R.t }; return false; }
     j.on = true; j.t0 = R.t; j.z = 0; j.u = 0; j.fallT = 0; j.cdUntil = R.t + JC('cd', 0.95); j.buf = null; j.n++; j.keys = null;
     if (S.gest || S.keys.KeyI || !R.autopilot) S.jumpLearnt = true;
@@ -3917,6 +3930,7 @@ window.G = window.G || {};
     if (!R || R.ended || R.modal || busySeq() || R.runnerDead) return false;
     const d = R.duel, r = R.runner, D = DU('dash', EMPTY) || EMPTY;
     if (wx > 0) wx = 0;   // PLAYTEST2 item 13: no dash ever carries the runner forward
+    if (!proGate('dash')) return false;
     // no dash in the air or within dashAfterLand of landing: the swipe is kept for bufferSec
     if (!dashGrounded()) { R.jump.buf = { kind: 'dash', wx, wy, t: R.t }; return false; }
     if (R.t < d.dash.cdUntil) return false;
@@ -3976,6 +3990,7 @@ window.G = window.G || {};
   }
   function tryPerfect(source, opts, jumped) {
     const d = R.duel, b = R.boss, r = R.runner;
+    if (R.prologue) return false;   // no slow motion or banner over the lesson
     if (!d || !d.on || d.phase !== 'fight' || !b || (!jumped && (R.t > d.dash.iUntil || d.dash.t < 0))) return false;
     if (!isBossHit(source, opts)) return false;
     const key = b.duelMove || (opts && opts.instance) || source;
@@ -4044,7 +4059,7 @@ window.G = window.G || {};
     } else {
       const rate = num((camCfg('duel', EMPTY) || EMPTY).blendRate, 3);
       const dk = R.death && (R.death.phase === 'kill' || R.death.phase === 'defeat');   // the kill keeps the duel's framing
-      const tgt = (d.on || dk) && b && !b.defeated ? 1 : 0;
+      const tgt = (d.on || dk || (R.prologue && R.prologue.scene === 'strike')) && b && !b.defeated ? 1 : 0;
       d.camBlend += (tgt - d.camBlend) * (1 - Math.exp(-rate * dt));
       if (Math.abs(d.camBlend - tgt) < 1e-3) d.camBlend = tgt;
     }
@@ -4068,6 +4083,7 @@ window.G = window.G || {};
     emit({ type: 'duel_tip_off', tip: was });
   }
   function duelTip(which) {
+    if (R.prologue) return;   // the prologue has its own cards
     const d = R.duel;
     const sv = getSave();
     if (which === 'jump' || which === 'jumpRoad') {
@@ -4096,7 +4112,7 @@ window.G = window.G || {};
     }
   }
   function duelBanner(key) {
-    if (!R) return;
+    if (!R || R.prologue) return;
     const B = DU('banners.' + key, null) || { text: key.toUpperCase() + '!', sec: 0.7, color: '#FFD23F' };
     R.banners.push({ text: String(B.text), kind: 'duel', t: 0, life: num(B.sec, 0.7), color: B.color || '#FFD23F' });
     if (R.banners.length > 5) R.banners.shift();
@@ -4450,7 +4466,7 @@ window.G = window.G || {};
   /* ================================================================== the final boss falls (PLAYTEST3 C3.7) */
   function VC(k, d) { return num(dget('VICTORY.' + k, d), d); }
   /** Where the war-camp gate stands (world x): it comes nearer over the last stretch, then stays put behind the boss. */
-  function gateX() { return V().w * 0.3 + 620 + (R.stage === 'road' ? Math.max(0, R.legLen - R.legRoad) * 10 : 0); }
+  function gateX() { if (R.prologue) return V().w * 0.3 + 620 + 6000 * (1 - R.prologue.gate01); return V().w * 0.3 + 620 + (R.stage === 'road' ? Math.max(0, R.legLen - R.legRoad) * 10 : 0); }
   function gateOf() { return R.gate || (R.gate = { open: 0, portal: 0, flicker: 0 }); }
   function startVictory(b) {
     if (R.victory) return;
@@ -5183,7 +5199,7 @@ window.G = window.G || {};
     const a = btnWeapon('attack'), sp = btnWeapon('special');
     for (let i = 0; i < R.weapons.length; i++) { const w = R.weapons[i]; w.manual = w === a ? 'attack' : w === sp ? 'special' : false; }
   }
-  function autoFireOn() { return !!(S.autoFire || (R && (R.autopilot || R.debugAuto))); }
+  function autoFireOn() { return !!(!(R && R.prologue) && (S.autoFire || (R && (R.autopilot || R.debugAuto)))); }
   function clearButtons() {
     if (!R || !R.btn) return;
     R.btn.attack.held = false; R.btn.attack.queued = -1; R.btn.special.queued = -1; R.btn.ultimate.queued = -1;
@@ -5262,6 +5278,7 @@ window.G = window.G || {};
   function buttonDown(name) {
     if (!R || R.ended) return false;
     name = name === 'ability' ? 'ultimate' : name;
+    if (R.prologue && proLocked(name)) return false;   // not taught yet, a hold or the scene: a press does nothing
     if (name === 'ultimate') {
       if (R.modal || busySeq() || R.runnerDead) return false;
       const ok = useAbility();
@@ -5299,7 +5316,7 @@ window.G = window.G || {};
     return r > 0 ? r : num(AIMC('rangeDefault', 520), 520);
   }
   function aimMove(dxPx, dyPx) {
-    if (!R || R.ended || R.modal || busySeq() || R.runnerDead) return false;
+    if (!R || R.ended || R.modal || busySeq() || R.runnerDead || proLocked('attack')) return false;
     const tgt = aimTarget(dxPx, dyPx);
     let a = R.aim;
     if (!a || !a.on) {
@@ -5749,6 +5766,7 @@ window.G = window.G || {};
     milestones();
   }
   function milestones() {
+    if (R.prologue) return;
     const every = num(dget('ROAD.milestoneEvery', 500), 500);
     let guard = 0;
     while (R.distance >= R.milestoneNext && guard++ < 50) {
@@ -6367,6 +6385,7 @@ window.G = window.G || {};
   }
   function endRun(reason) {
     if (!R || R.ended) return null;
+    if (R.prologue) { endPrologue('skip'); return null; }   // TUTORIAL D.3: a prologue never has a result
     R.ended = true;
     const dk = R.death ? R.death.kind : null;
     const end = reason === 'quit' || reason === 'world_clear' || reason === 'final_loss' ? reason : dk === 'boss' ? 'boss_out' : 'road_out';
@@ -6410,6 +6429,7 @@ window.G = window.G || {};
   }
   function checkDeath() {
     if (!R.runnerDead || R.ended || R.death) return;
+    if (R.prologue) { R.runnerDead = false; R.runner.hp = R.runner.maxHp; return; }
     if (R.turning) { R.runnerDead = false; if (R.runner.hp <= 0) R.runner.hp = 1; return; }
     if (!tryRevive()) startDeath();
   }
@@ -6433,6 +6453,7 @@ window.G = window.G || {};
   function onKeyDown(ev) {
     if (typingTarget(ev)) return;
     const code = ev.code || '';
+    if (R && R.prologue && !ev.repeat && !R.modal && !isKey('pause', code) && !(ev.target && ev.target.tagName === 'BUTTON')) proTap();
     const moveKey = isKey('up', code) || isKey('down', code) || isKey('left', code) || isKey('right', code);
     if (moveKey) {
       S.keys[code] = true;
@@ -6476,7 +6497,8 @@ window.G = window.G || {};
     }
     if (isKey('pause', code)) {
       if (m && m.type === 'pause') { if (!hasHook('onEvent')) resume(); return; }
-      if (!m && !R.turning && pause()) emit({ type: 'pause' });
+      // preventDefault tells the UI's own key listener that this press is used up: it must not resume at once
+      if (!m && !R.turning && pause()) { ev.preventDefault(); emit({ type: 'pause' }); }
       return;
     }
     if (isKey('autopilot', code)) { setAutopilot(!R.autopilot); return; }
@@ -6517,6 +6539,7 @@ window.G = window.G || {};
     const touch = ev.pointerType === 'touch' || ev.pointerType === 'pen';
     const m = R.modal;
     if (busySeq() && !m) { requestSkip(); return; }
+    if (R.prologue && !m) proTap();
     if (m) {
       if (m.type === 'handoff' && !hasHook('onHandoff') && m.t > 0.35) resume();
       else if (m.type === 'boss_intro' && !hasHook('onEvent')) resume();
@@ -6550,6 +6573,8 @@ window.G = window.G || {};
     const g0 = S.gest && S.gest.id === ev.pointerId ? S.gest : null;
     // PLAYTEST2 item 13: the rest of an upward flick does not also steer forward: the drag starts again from here
     if (g0 && g0.jumpAt != null && nowMs() - g0.jumpAt < 200) { d.cx = ev.clientX; d.cy = ev.clientY; d.rx = d.tx = R.runner.x; d.ry = d.ty = R.runner.y; markManual(); return; }
+    // TUTORIAL B.3: at the blue hold the hero stands still; the drag starts again from here
+    if (R.prologue && R.prologue.hold === 'blue') { d.cx = ev.clientX; d.cy = ev.clientY; d.rx = d.tx = R.runner.x; d.ry = d.ty = R.runner.y; return; }
     // PLAYTEST2 item 5: a real drag takes over from a tap move, from where the runner is now
     if (R.tapMove && g0 && g0.moved > num(dget('CONTROLS.tapMove.maxPx', 12), 12)) { R.tapMove = null; d.cx = ev.clientX; d.cy = ev.clientY; d.rx = R.runner.x; d.ry = R.runner.y; }
     // RESTYLE §3.3: horizontal finger movement -> world y (lanes), vertical -> world x (finger up = forward)
@@ -6570,7 +6595,7 @@ window.G = window.G || {};
   }
   /** DUEL §3.5 flick: from a new pointerdown, ≥ flickPx within flickMs, starting within flickFromDownMs of the down, and
    *  ≥ flickSpeedMult × the recent drag speed (a fresh touch passes). Returns true when it dashed. */
-  function gestureMove(ev) {
+  function gestureMove(ev, up) {
     const g = S.gest;
     if (!g || g.id !== ev.pointerId) return false;
     const C = dget('CONTROLS.dash', EMPTY) || EMPTY;
@@ -6578,9 +6603,10 @@ window.G = window.G || {};
     g.pts.push({ t: now, x: ev.clientX, y: ev.clientY });
     if (g.pts.length > 40) g.pts.shift();
     g.moved = Math.max(g.moved, Math.hypot(ev.clientX - g.x0, ev.clientY - g.y0));
-    if (g.fired || setting('swipeDash', true) === false || R.modal || R.turning) return false;
+    if (g.fired || (setting('swipeDash', true) === false && !R.prologue) || R.modal || R.turning) return false;
     const fromDown = num(C.flickFromDownMs, 150), win = num(C.flickMs, 120), px = num(C.flickPx, 90);
-    if (now - g.t0 > fromDown + win) return false;
+    const soft = R.prologue ? proSlowSwipe(g, ev, now, up) : null;
+    if (now - g.t0 > fromDown + win && !soft) return false;
     let start = null;
     for (let i = 0; i < g.pts.length - 1; i++) {
       const p = g.pts[i];
@@ -6588,12 +6614,15 @@ window.G = window.G || {};
       if (now - p.t > win) continue;
       if (Math.hypot(ev.clientX - p.x, ev.clientY - p.y) >= px) { start = p; break; }
     }
+    const slow = !start && !!soft;
+    if (slow) start = soft;
     if (!start) return false;
     const dx = ev.clientX - start.x, dy = ev.clientY - start.y, dl = Math.hypot(dx, dy);
     const speed = dl / Math.max(1, now - start.t);
     const prev = S.lastDragSpeed && now - S.lastDragSpeed.t <= 300 ? S.lastDragSpeed.v : 0;
-    if (prev > 0 && speed < num(C.flickSpeedMult, 3) * prev) return false;
+    if (!slow && prev > 0 && speed < num(C.flickSpeedMult, 3) * prev) return false;
     g.fired = true;
+    if (slow) R.prologue.slowT = R.prologue.t;
     // PLAYTEST2 item 13: a flick with an upward part keeps its real angle (screenDash: a jump, or a pure side dash); left,
     // right and every downward flick snap to 8 directions as before
     const a8 = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
@@ -6608,10 +6637,23 @@ window.G = window.G || {};
     if (d) { d.cx = ev.clientX; d.cy = ev.clientY; if (!ok) { d.rx = R.runner.x; d.ry = R.runner.y; } }
     return ok;
   }
+  /** A new player's swipe, too slow for the game's flick. At the JUMP beat (up only) and in a hold it counts: returns where
+   *  it began. In practice it does not, but the card then says why. */
+  function proSlowSwipe(g, ev, now, lifted) {
+    const P = R.prologue, C = PRO('slowSwipe', EMPTY) || EMPTY;
+    if (P.scene || now - g.t0 > num(C.ms, 700)) return null;
+    const dx = ev.clientX - g.x0, dy = ev.clientY - g.y0, up = -dy > Math.abs(dx);
+    if (Math.hypot(dx, dy) < num(C.px, 50)) return null;
+    if (P.mv && P.beat === 'practice' && !P.hold) { if (P.mv.st === 'play' && !(P.mv.hit && g.t0 > P.mv.hitMs) && up === (P.mv.c === 'blue')) P.mv.slow = true; return null; }
+    if (!lifted && now - g.t0 < num(C.waitMs, 180)) return null;   // the game's own flick goes first
+    if (P.hold || (P.beat === 'jump' && up && !(P.passT > 0) && R.jump.n === P.m.n0)) return { t: g.t0, x: g.x0, y: g.y0 };
+    return null;
+  }
   /** The end of a press: its average drag speed over its last 300 ms (for the next flick) and the double-tap rule. */
   function gestureUp(ev) {
     const g = S.gest;
     if (!g || g.id !== ev.pointerId) return;
+    if (R && !R.ended && R.prologue && !g.fired && ev.type !== 'pointercancel') gestureMove(ev, true);
     S.gest = null;
     const now = nowMs();
     const P = g.pts;
@@ -6638,7 +6680,7 @@ window.G = window.G || {};
   }
   /** Client px -> a ground target inside the runner's box. False when it cannot be used now or lies above the horizon. */
   function setTapMove(clientX, clientY) {
-    if (!R || R.ended || R.modal || busySeq() || R.runnerDead) return false;
+    if (!R || R.ended || R.modal || busySeq() || R.runnerDead || (R.prologue && R.prologue.hold === 'blue')) return false;
     const C = dget('CONTROLS.tapMove', EMPTY) || EMPTY;
     let ox = 0, oy = 0;
     try { const rc = S.canvas && S.canvas.getBoundingClientRect(); if (rc) { ox = rc.left; oy = rc.top; } } catch (err) { /* headless */ }
@@ -6669,6 +6711,7 @@ window.G = window.G || {};
   /** A tap, the ability key or the UI's skip(): the kill after 0.4 s, the takeover, the final defeat, a win and the victory after 1 s. */
   function requestSkip() {
     if (!R || R.ended || R.modal) return false;
+    if (R.prologue) return proTap();
     const d = R.death, tr = R.turning;
     if (d) {
       if (d.phase === 'kill' || d.phase === 'defeat') { if (d.t < num(d.K.skipAfter, 0.4)) return false; d.skipped = true; d.t = Math.max(d.t, d.K.dur); return true; }
@@ -7010,8 +7053,754 @@ window.G = window.G || {};
   }
   function setAutopilot(on) {
     if (!R) { S.autopilotPref = !!on; return; }
+    if (R.prologue) return;   // off for the whole prologue; the stored preference stays as it is
     R.autopilot = !!on;
     R.ap.tx = null;
+  }
+
+  /* ================================================================== the prologue (TUTORIAL.md): its own run mode, R.prologue */
+  function PRO(k, d) { return dget('PROLOGUE.' + k, d); }
+  function newPrologue(o) {
+    return {
+      from: o && o.from === 'settings' ? 'settings' : 'ride', i: -1, beat: null, def: EMPTY, t: 0, sec: 0, slow: 1, gate01: 0,
+      card: null, hint: null, passT: 0, idle: 0, idleN: 0, kills: 0, hits: 0,
+      hold: null, holdT: 0, wrongT: 0, wrongs: 0, mv: null, k: 0, fails: 0, lost: 0, doneAt: -9,
+      scene: null, fired: {}, run01: 0, endT: -1, switched: false, look: null, ring: null, m: {},
+    };
+  }
+  /* ---- session flags: a new player's first real fight must still show its usual tips */
+  const PRO_FLAGS = ['jumpTips', 'jumpLearnt', 'duelTipsDone', 'silentBoss', 'nextSeed', 'foxTipShown', 'lastDragSpeed'];
+  function restoreProFlags() {
+    const f = S.proFlags;
+    if (!f) return;
+    S.proFlags = null;
+    for (let i = 0; i < PRO_FLAGS.length; i++) S[PRO_FLAGS[i]] = f[PRO_FLAGS[i]];
+    S.lastTap = null; S.keyTaps = {};
+  }
+  /** G.Game.startPrologue({from: 'ride'|'settings', beat?, seed?}) -> boolean. Nothing is read from or written to the save. */
+  function startPrologue(o) {
+    o = o || EMPTY;
+    const D = G.DATA;
+    if (!D || !D.PROLOGUE || typeof D.prologueConfig !== 'function' || !Array.isArray(PRO('beats', null))) { warn('startPrologue', 'G.DATA.PROLOGUE is missing'); return false; }
+    if (!runnerDef(PRO('runner', '')) || !bossDef(PRO('boss', '')) || worldRow(PRO('world', '')).id !== PRO('world', '') || worldRow(PRO('landWorld', '')).id !== PRO('landWorld', '')) { warn('startPrologue', 'its runner, boss or world is missing'); return false; }
+    // a prologue over a prologue keeps the first one's flags
+    if (!S.proFlags) { S.proFlags = {}; for (let i = 0; i < PRO_FLAGS.length; i++) S.proFlags[PRO_FLAGS[i]] = S[PRO_FLAGS[i]]; }
+    const cfg = D.prologueConfig(o.from);
+    cfg.seed = o.seed != null ? o.seed : (Math.floor(Math.random() * 0x7fffffff) + 1);   // never the seed a debug call kept for the next run
+    let ok = false;
+    try { ok = startRun(cfg) !== false; } catch (err) { warn('startPrologue', err); ok = false; }
+    if (!ok || !R || !R.prologue) {
+      if (R && R.prologue) { R.prologue = null; R.ended = true; }
+      restoreProFlags();
+      return false;
+    }
+    W.cfg = W.runConfig = W.config = cfg;
+    syncWorld(0);
+    S.acc = 0; S.lastNow = 0;
+    if (!S.raf) loop();
+    if (o.beat != null) prologueJump(o.beat);
+    return true;
+  }
+  /** startRun's second half for a prologue: the last stage of Olympus, no plan, no events, no fox, the weapons at full level. */
+  function startPrologueRun() {
+    setupLeg(num(PRO('stage', 5), 5), false);
+    proQuietRoad();
+    const ws = PRO('gear.weapons', EMPTY_LIST) || EMPTY_LIST;
+    for (let i = 0; i < ws.length; i++) { const w = weaponDef(ws[i]); if (w) setWeaponLevel(ws[i], num(w.maxLevel, 5), true); }
+    markButtons();
+    R.runner.hp = R.runner.maxHp;
+    try { CAM().snap(R); } catch (err) { warn('CAM.snap', err); }
+    if (G.SFX && typeof G.SFX.setWorld === 'function') safe('SFX.setWorld', G.SFX.setWorld, G.SFX, R.worldId);
+    music('run');
+    musicState();
+    // only what the prologue shows, one piece per frame while the road is empty
+    const A = G.ART, q = [];
+    if (HAS_DOM && A) {
+      if (typeof A.warmBiome === 'function' && R.biome) { const id = R.biome.id; q.push(() => safe('ART.warmBiome', A.warmBiome, A, id)); }
+      q.push(() => warmEnemyType(PRO('foe.id', 'cloud_guard')));
+      if (typeof A.warmBoss === 'function') q.push(() => safe('ART.warmBoss', A.warmBoss, A, PRO('boss', 'zeus')));
+      if (typeof A.prepareBoss === 'function') q.push(() => safe('ART.prepareBoss', A.prepareBoss, A, PRO('boss', 'zeus')));
+      if (typeof A.warmRunner === 'function') q.push(() => safe('ART.warmRunner', A.warmRunner, A, PRO('runner', 'alkaios'), 'duel'));
+    }
+    S.warmQ = q.length ? q : null;
+    S.acc = 0;
+    enterBeat(0);
+  }
+  function proQuietRoad() { R.events = []; R.foxPending = false; R.foxAt = null; R.foxEnd = null; R.foxCarry = false; R.incoming.length = 0; }
+  /** G.Game.endPrologue('done' | 'skip'): no result, nothing banked, onPrologueEnd once (never onRunEnd). */
+  function endPrologue(how) {
+    if (!R || R.ended || !R.prologue) return false;
+    const from = R.prologue.from;
+    R.ended = true;
+    R.modal = null;
+    R.turning = null; R.death = null; R.victory = null; R.boom = null; R.rise = null; R.flung.length = 0;
+    resetDuel();
+    R.duel.camBlend = 0; R.duelCam = null;
+    R.jump = newJump(); R.tapMove = null; R.aim = null; W.aim = null; R.ultSeq = null; S.drag = null; S.gest = null; clearButtons();
+    cleanupLoops();
+    sfxStop('pro_fall');
+    R.prologue = null;
+    R.result = null;
+    S.warmQ = null;
+    restoreProFlags();
+    if (G.ART && typeof G.ART.trimCaches === 'function') safe('ART.trimCaches', G.ART.trimCaches, G.ART, { world: R.worldId });
+    const h = S.hooks && S.hooks.onPrologueEnd;
+    if (typeof h === 'function') safe('hooks.onPrologueEnd', h, S.hooks, { how: how === 'done' ? 'done' : 'skip', from });
+    return true;
+  }
+
+  /* ---- cards, passes, hints */
+  function proEmit(what, more) { const P = R.prologue; emit(Object.assign({ type: 'prologue', what, beat: P ? P.beat : null }, more || EMPTY)); }
+  function proCard(key, more) {
+    const P = R.prologue, T = key ? PRO('text.' + key, null) : null;
+    if (!T) { P.card = null; return; }
+    P.card = Object.assign({ key, kind: /^red/.test(key) ? 'red' : /^blue/.test(key) ? 'blue' : 'plain', title: T.title || '', line: T.line || '', keys: T.keys || T.line || '' }, more || EMPTY);
+    proEmit('card', { key });
+  }
+  function proDots() {
+    const P = R.prologue, L = PRO('beats', EMPTY_LIST);
+    let n = 0, d = 0;
+    for (let i = 0; i < L.length; i++) if (L[i].dot) { n++; if (i < P.i || (i === P.i && P.passT > 0)) d++; }
+    return { n, d };
+  }
+  function proUseful() { const P = R.prologue; P.idle = 0; P.idleN = 0; }
+  /** Seconds without a pass; every hintSec the card pulses (the UI), after skipSec the Skip pill too. Nothing ever times out. */
+  function proIdle(dt) {
+    const P = R.prologue;
+    P.idle += dt;
+    const every = Math.max(1, num(PRO('idle.hintSec', 6), 6)), n = Math.floor(P.idle / every + 1e-6);
+    if (n <= P.idleN) return;
+    P.idleN = n;
+    sfx('tut_step', { vol: 0.5 });
+    proEmit('idle', { n, idle: P.idle, skip: P.idle >= num(PRO('idle.skipSec', 20), 20) - 1e-6 });
+  }
+  function proPass(sec) {
+    const P = R.prologue;
+    if (P.passT > 0) return;
+    P.passT = Math.max(num(PRO('passSec', 0.5), 0.5), num(sec, 0));
+    P.hint = null; P.ring = null;
+    proUseful();
+    sfx('pro_ok');
+    proEmit('pass');
+  }
+  function proNext() {
+    const P = R.prologue, L = PRO('beats', EMPTY_LIST);
+    if (P.i + 1 >= L.length) endPrologue('done'); else enterBeat(P.i + 1);
+  }
+  function proLocked(name) {
+    const P = R && R.prologue;
+    if (!P) return false;
+    if (P.scene || P.hold) return true;
+    const L = P.def.lock;
+    return !!L && L.indexOf(name === 'ultimate' ? 'ability' : name) >= 0;
+  }
+  /** A tap or a key: ends the title after a moment, and the last line. */
+  function proTap() {
+    const P = R && R.prologue;
+    if (!P || R.modal) return false;
+    if (P.beat === 'intro') { if (P.t < num(P.def.tapSec, 0.6)) return false; proNext(); return true; }
+    if (P.scene === 'line' && P.endT < 0 && P.t >= num(PRO('scene.line.minSec', 1), 1)) { P.endT = 0; return true; }
+    return false;
+  }
+
+  /* ---- the beats */
+  function enterBeat(i) {
+    const P = R.prologue, d = PRO('beats', EMPTY_LIST)[i];
+    if (!P || !d) return;
+    P.i = i; P.beat = d.id; P.def = d; P.t = 0; P.sec = num(d.minSec, 0); P.passT = 0; P.slow = 1;
+    P.hold = null; P.wrongT = 0; P.mv = null; P.k = 0; P.fails = 0; P.lost = 0; P.doneAt = -9; P.ring = null; P.m = {}; P.slowT = -1;
+    P.scene = null;
+    P.hint = d.hint ? Object.assign({}, d.hint) : null;
+    proUseful();
+    const r = R.runner, m = P.m;
+    if (d.kind === 'scene') { proEnterScene(d.id); return; }
+    proEmit('beat', { i, kind: d.kind });
+    if (d.kind === 'lesson') { P.card = null; P.hint = null; }   // the lesson's card comes with the hold
+    else proCard(d.card);
+    if (d.id === 'move') {
+      const L = V().lanes || [335, 405, 475];
+      let y = L[0];
+      for (let k = 1; k < L.length; k++) if (Math.abs(L[k] - r.y) > Math.abs(y - r.y)) y = L[k];
+      P.ring = { x: r.x, y }; P.hint.dir = y < r.y ? 'left' : 'right';
+      m.travel = 0; m.y = r.y;
+    } else if (d.id === 'attack') m.n0 = P.kills;
+    else if (d.id === 'special') { const w = btnWeapon('special'); if (w) w.timer = 0; m.n0 = R.btn.special.fired; }
+    else if (d.id === 'ult') { if (R.ability) R.ability.charge = 1; m.n0 = R.abilityUses; }
+    else if (d.id === 'jump') { hordeFlee(null, true); m.n0 = R.jump.n; m.land0 = R.jump.lands; }
+    else if (d.id === 'zeus') {
+      hordeFlee(null, true);
+      const was = S.silentBoss;
+      S.silentBoss = true;
+      let b = null;
+      try { b = spawnBoss(PRO('boss', 'zeus')); } finally { S.silentBoss = was; }
+      if (b) { b.scripted = true; b.noContact = true; }
+    } else if (d.kind === 'lesson') { const q = PRO('lesson.' + d.id, EMPTY); P.mvs = [{ id: q.move, c: d.id, holdAt: q.holdAt }]; proMove(0.3, true); }
+    else if (d.kind === 'practice') { P.mvs = PRO('practice.moves', EMPTY_LIST); proMove(num(PRO('practice.first', 1.8), 1.8), false); }
+    if (d.foes > 0) proGuards(d.foes);
+  }
+  function proAhead() {
+    let n = 0;
+    for (let i = 0; i < R.enemies.length; i++) { const e = R.enemies[i]; if (!e.dead && !e.prop && !e.isBoss && !e.fleeing && !e.passed) n++; }
+    return n;
+  }
+  function proGuards(n) {
+    const F = PRO('foe', EMPTY) || EMPTY, L = V().lanes || [335, 405, 475], r = R.runner;
+    n = Math.min(n, num(F.max, 6) - countEnemies());
+    for (let k = 0; k < n; k++) {
+      const e = spawnEnemyAt(F.id, r.x + 540 + (k % 3) * 45 + Math.floor(k / 3) * 150, L[k % L.length], { force: true, noBudget: true, side: 'ahead' });
+      if (!e) continue;
+      e.hp = e.maxHp = num(F.hp, 38);
+      e.coins = 0; e.xp = 0; e.coinChance = 0; e.noDrops = true;
+      e.risen = true;   // a slain guard stays down (three fallen means three)
+      e.fadeSec = num(AP('fadeInSec', 0.6), 0.6);
+    }
+  }
+  /** Every step of the normal list (the hold and the scene have their own). dt is real time. */
+  function updatePrologue(dt) {
+    const P = R.prologue;
+    if (!P || P.scene) return;
+    P.t += dt;
+    const D = P.def, r = R.runner, m = P.m;
+    const zi = Math.max(1, PRO('beats', EMPTY_LIST).findIndex((q) => q.id === 'zeus'));
+    P.gate01 = approach(P.gate01, clamp01(P.i / zi), dt * 0.22);   // the gate comes nearer with every beat
+    if (P.passT > 0) { P.passT -= dt; if (P.passT <= 0) { P.passT = 0; proNext(); } return; }
+    if (D.kind === 'do') {
+      proIdle(dt);
+      if (D.foes > 0) {
+        if (proAhead()) P.m.refill = 0;
+        else { m.refill = num(m.refill, 0) + dt; if (m.refill >= num(PRO('foe.refillSec', 0.8), 0.8)) { m.refill = 0; proGuards(D.foes); } }
+      }
+    }
+    switch (D.id) {
+      case 'intro': if (P.t >= num(D.minSec, 2.2)) proNext(); break;
+      case 'move': {
+        const dy = Math.abs(r.y - m.y);
+        m.y = r.y;
+        if (!(Math.abs(r.pushY) > 0)) m.travel += dy;
+        if (dy > 0.3) proUseful();
+        if (P.ring) P.ring.x = r.x;
+        if ((P.ring && Math.abs(r.y - P.ring.y) <= num(D.near, 30)) || m.travel >= num(D.travel, 90)) proPass();
+        break;
+      }
+      case 'attack':
+        if (R.btn.attack.held) proUseful();
+        if (P.kills - m.n0 >= num(D.foes, 3)) proPass();
+        break;
+      case 'special':
+        if (R.btn.special.fired > m.n0) { m.after = num(m.after, 0) + dt; proUseful(); if (m.after >= num(D.afterSec, 0.8)) proPass(); }
+        break;
+      case 'ult':
+        if (R.abilityUses > m.n0) { proUseful(); if (!R.ultSeq) { m.after = num(m.after, 0) + dt; if (m.after >= num(D.afterSec, 0.6)) proPass(); } }
+        else if (R.ability && !R.ultSeq) R.ability.charge = 1;
+        break;
+      case 'jump':
+        if (R.jump.n > m.n0) {
+          proUseful();
+          if (P.slowT >= 0 && P.card && P.card.key !== 'jump_slow') proCard('jump_slow');
+          if (!R.jump.on) proPass(P.slowT >= 0 ? num(PRO('slowSwipe.readSec', 1.6), 1.6) : 0);
+        }
+        break;
+      case 'zeus': if (duelFight() && P.t >= num(D.minSec, 2.4)) proNext(); break;
+      case 'red': case 'blue': case 'practice': proLesson(dt); break;
+      case 'storm': {
+        const b = R.boss, busy = !!(b && b.duelMove) || R.rings.length > 0;
+        if (!m.on) { if (P.t >= 0.6) { m.on = true; m.tries = num(m.tries, 0) + 1; if (!proForce(PRO('storm.move', 'sky_wrath')) && m.tries < 30) m.on = false; m.t = 0; } break; }
+        m.t += dt;
+        if ((m.t > 0.5 && !busy) || P.t >= num(D.maxSec, 9)) proNext();
+        break;
+      }
+      default: break;
+    }
+  }
+
+  /* ---- Zeus's moves: one at a time, asked for by name */
+  function proForce(id) {
+    const b = R.boss, impl = b && bossImpl(b);
+    if (!b || !impl || typeof impl.forceMove !== 'function') return false;
+    return safe('boss.forceMove:' + b.id, impl.forceMove, impl, b, W, id) !== false;
+  }
+  function proMove(wait, hold) {
+    const P = R.prologue, q = P.mvs[P.k];
+    P.mv = { id: q.id, c: q.c, holdAt: num(q.holdAt, 0.2), wantHold: !!hold, st: 'wait', wait, t: 0, tries: 0, seen: false, held: false, hit: false, n0: 0, d0: 0, slow: false, early: false };
+  }
+  /** null while it runs, then 'ok' (answered), 'fail' or 'lost' (it never came: play it again). */
+  function proMoveTick(dt) {
+    const P = R.prologue, m = P.mv, b = R.boss, dm = b && b.duelMove;
+    if (m.st === 'wait') {
+      m.wait -= dt;
+      if (m.wait > 0) return null;
+      if (!duelFight() || !proForce(m.id)) { m.wait = 0.1; return ++m.tries > 50 ? 'ok' : null; }   // never a dead end
+      m.st = 'play'; m.t = 0; m.hit = false; m.n0 = R.jump.n; m.d0 = R.duel.stats.dashes;
+      P.slow = m.wantHold ? num(PRO('lesson.slow', 0.5), 0.5) : 1;
+      if (P.beat === 'practice' && P.card && P.card.key !== 'practice') proCard('practice', { small: true });
+      return null;
+    }
+    m.t += dt;
+    if (dm && dm.id === m.id) m.seen = true;
+    if (m.wantHold && !m.held && dm && dm.id === m.id && dm.state === 'windup' && dm.T - dm.t <= m.holdAt + 1e-6) { proHold(m.c); return null; }
+    if (m.t > 5) return m.seen ? (m.hit || (m.c === 'blue' && R.jump.n <= m.n0) ? 'fail' : 'ok') : 'lost';
+    if (!m.seen) return m.t > 1 ? 'lost' : null;
+    if (dm && dm.id === m.id && dm.state !== 'recover') return null;
+    if (R.rings.length) return null;
+    P.slow = 1;
+    if (m.wantHold && !m.held) return 'lost';
+    if (m.hit) return 'fail';
+    return m.c === 'blue' && R.jump.n <= m.n0 ? 'fail' : 'ok';
+  }
+  function proLesson(dt) {
+    const P = R.prologue, q = PRO('practice', EMPTY) || EMPTY, prac = P.beat === 'practice';
+    if (prac) proIdle(dt);
+    const m = P.mv, res = m ? proMoveTick(dt) : null;
+    if (!res) return;
+    const c = m.c, held = m.held;
+    if (res === 'lost' && ++P.lost < 4) { proMove(0.3, m.wantHold); return; }
+    if (res === 'fail') {
+      P.fails++;
+      sfx('pro_retry');
+      proEmit('fail', { move: m.id, c, n: P.fails });
+      // a third failure (a hold was answered and it still failed) counts as done
+      if (P.fails < num(q.giveUp, 3) && !(!prac && P.fails > 1)) {
+        const key = proFailCard(m);
+        proCard(key);
+        proMove(key === c + '_fail' ? num(q.again, 1.4) : num(q.read, 2.2), !prac || P.fails >= num(q.holdAfter, 2));
+        return;
+      }
+    }
+    if (!prac) { proPass(num(PRO('lesson.afterSec', 1.4), 1.4) - (P.t - P.doneAt)); return; }
+    proUseful();
+    P.fails = 0; P.lost = 0;
+    if (P.k + 1 >= P.mvs.length) { P.mv = null; proCard('practice', { small: true }); proPass(); return; }
+    sfx('pro_ok');
+    proEmit('pass', { move: m.id, c, k: P.k, held });
+    P.k++;
+    proMove(num(q.gap, 0.9), false);
+  }
+  /** Which mistake it was: the right answer at the wrong moment, a swipe too slow to count, or the wrong answer (or none). */
+  function proFailCard(m) {
+    if (m.c === 'blue' && R.jump.n > m.n0) return m.early ? 'blue_early' : 'blue_behind';
+    if (m.c === 'red' && R.duel.stats.dashes > m.d0) return 'red_edge';   // he dashed and was still hit: only a dash into the road's edge does that
+    // a swipe still on its way when the blow fell
+    const g = S.gest, q = g && !g.fired && g.t0 < num(m.hitMs, 0) && g.pts[g.pts.length - 1];
+    if (q && Math.hypot(q.x - g.x0, q.y - g.y0) >= num(dget('CONTROLS.dash.doubleTapPx', 24), 24) && (g.y0 - q.y > Math.abs(q.x - g.x0)) === (m.c === 'blue')) m.slow = true;
+    return m.slow ? m.c + '_late' : m.c + '_fail';
+  }
+  /** hurtRunner's last word in a prologue: only the current move's own hits count as a wrong answer. */
+  function proHit(source, dot, bossHit) {
+    const P = R.prologue;
+    P.hits++;
+    if (!dot && bossHit && P.mv && P.mv.st === 'play' && !P.mv.hit) {
+      P.mv.hit = true; P.mv.hitMs = nowMs();
+      P.mv.early = R.jump.n > P.mv.n0 && R.t - R.jump.t0 >= num(PRO('practice.early', 0.12), 0.12);
+    }
+  }
+
+  /* ---- the hold: the world stands still at the last moment and waits */
+  function proHold(c) {
+    const P = R.prologue, r = R.runner, d = R.duel, j = R.jump;
+    P.hold = c; P.holdT = 0; P.slow = 1; P.wrongT = 0; P.mv.held = true;
+    proUseful();
+    // whatever was going on ends here: both answers are ready, nothing carries over into the frozen moment
+    if (R.ultSeq) { if (!R.ultSeq.fired && R.ability) R.ability.charge = 1; R.ultSeq = null; }
+    d.dash.cdUntil = 0; d.dash.t = -9; d.dash.until = 0; d.dash.iUntil = 0; d.dash.from = null;
+    d.lunge = null; d.combo.pending = null; d.bossKnock = null; d.knockLockUntil = 0;
+    j.on = false; j.z = 0; j.u = 0; j.fallT = 0; j.cdUntil = 0; j.landT = -9; j.buf = null;
+    r.status = {}; r.pushX = r.pushY = 0; r.vx = r.vy = 0; r.invuln = 0; r.zoneSlow = 0;
+    if (r.anim !== 'run') { r.anim = 'run'; r.animT = 0; r.animHold = null; }
+    R.tapMove = null; R.hitstop = 0; R.slowT = 0; R.slowMult = 1;
+    if (S.drag) { S.drag.rx = S.drag.tx = r.x; S.drag.ry = S.drag.ty = r.y; }
+    proFreeze();
+    P.hint = { kind: 'swipe', dir: c === 'blue' ? 'up' : r.y > 405 ? 'left' : 'right' };
+    proCard(c);
+    proEmit('hold', { c, move: P.mv.id });
+  }
+  /** Everything drawn where it is: no interpolation, no scroll. */
+  function proFreeze() {
+    [R.enemies, R.eshots, R.pshots, R.allies].forEach((L) => { for (let i = 0; i < L.length; i++) { L[i].px = L[i].x; L[i].py = L[i].y; } });
+    R.scrollXPrev = R.scrollX; R.tPrev = R.t; R.runner.px = R.runner.x; R.runner.py = R.runner.y; R.runner.phasePrev = num(R.runner.runPhase, 0);
+  }
+  /** Asked by every jump and dash. Outside a hold: always yes. In a hold only its own answer passes, and it ends the hold. */
+  function proGate(kind) {
+    const P = R && R.prologue;
+    if (!P || !P.hold) return true;
+    if ((P.hold === 'red') === (kind === 'dash')) { proRelease(kind); return true; }
+    P.wrongs++; P.wrongT = 1.8; P.slowT = -1;
+    proUseful();
+    sfx('pro_retry');
+    proCard(P.hold + '_wrong');
+    proEmit('wrong', { c: P.hold, kind, n: P.wrongs });
+    return false;
+  }
+  function proRelease(how) {
+    const P = R.prologue, c = P.hold;
+    P.hold = null; P.hint = null; P.wrongT = 0; P.doneAt = P.t;
+    proUseful();
+    if (S.drag && c === 'blue') { S.drag.rx = S.drag.tx = R.runner.x; S.drag.ry = S.drag.ty = R.runner.y; }
+    proCard(c + (P.slowT >= 0 ? '_slow' : '_done'));
+    P.slowT = -1;
+    proEmit('release', { c, how });
+  }
+  function stepHold(dt) {
+    const P = R.prologue, r = R.runner;
+    P.t += dt; P.holdT += dt; R.timeSec += dt;
+    R.scroll = 0;
+    if (P.hold === 'red') {
+      const x0 = r.x, y0 = r.y;
+      sub('runner', updateRunner, dt);
+      const v = Math.hypot(r.x - x0, r.y - y0);
+      if (v > 0.3) { proUseful(); r.runPhase = (num(r.runPhase, 0) + 2.4 * dt) % 1; }
+    } else { r.px = r.x; r.py = r.y; r.vx = r.vy = 0; }
+    sub('effects', updateEffects, dt);
+    sub('numbers', updateNumbers, dt);
+    if (!R || R.ended || !R.prologue || !P.hold) return;
+    if (P.wrongT > 0) { P.wrongT -= dt; if (P.wrongT <= 0) proCard(P.hold); }
+    // red, walking: clear of the stripe by the hero's own width and a little more
+    if (P.hold === 'red' && !bossTgsAt(r.x, r.y, num(r.radius, 16) + num(PRO('asidePad', 4), 4), true)) {
+      // a swipe too slow to dash that walked him out all the same: the card says so
+      const g = S.gest, C = PRO('slowSwipe', EMPTY) || EMPTY;
+      if (g && !g.fired && g.moved >= num(C.px, 50) && nowMs() - g.t0 <= num(C.ms, 700)) P.slowT = P.t;
+      proRelease('aside'); return;
+    }
+    proIdle(dt);
+  }
+
+  /* ---- the scene: the strike, the fall, the landing, the last line (input off) */
+  function proEnterScene(id) {
+    const P = R.prologue, r = R.runner, C = PRO('scene.' + id, EMPTY) || EMPTY;
+    P.scene = id; P.sec = num(C.sec, num(C.maxSec, 0)); P.endT = -1; P.fired = {};
+    if (id === 'strike' || !P.still) {
+      P.still = true;
+      clearButtons();
+      S.drag = null; S.gest = null;
+      R.jump = newJump(); R.tapMove = null; R.aim = null; W.aim = null; R.ultSeq = null; R.hitstop = 0; R.slowT = 0; R.slowMult = 1; R.hurtEdge = 0;
+      r.vx = r.vy = 0; r.pushX = r.pushY = 0; r.status = {}; r.vulns = {}; r.shield = 0; r.invuln = 0; r.flashT = 0;
+      r.anim = 'run'; r.animT = 0; r.animHold = null;
+      proFreeze();
+      // the lost gear's colours, for the picture of the fall
+      const va = btnWeapon('attack'), vs = btnWeapon('special'), T = (w) => (w && w.variant ? w.variantDef || dget('VARIANTS.' + w.variant, null) : null);
+      const a = T(va), s = T(vs);
+      P.look = { ta: a && a.tint ? a.tint.main : null, ts: s && s.tint ? s.tint.main : null, ra: a ? a.decal || null : null, rs: s ? s.decal || null : null };
+    }
+    const b = R.boss;
+    if (id === 'strike' && b) { stageBoss(b); b.duelMove = null; P.bx = b.x; P.by = b.y; P.bg = b.groundY; }
+    if (id === 'fall') sfx('pro_fall');
+    if (id === 'land') { proToRoad(); r.hp = r.maxHp; music('run'); musicState(); }
+    if (id === 'line') { proToRoad(); r.hp = r.maxHp; }
+    proEmit('beat', { i: P.i, kind: 'scene' });
+    proEmit('scene', { scene: id, sec: P.sec });
+    if (P.def.card) proCard(P.def.card); else P.card = null;
+  }
+  /** While the fall's picture covers the screen: the run becomes the first metre of the Mortal Road with the starter gear. */
+  function proToRoad() {
+    const P = R.prologue, D = G.DATA;
+    if (P.switched) return;
+    P.switched = true;
+    clearStage();
+    R.enemies.length = 0; R.incoming.length = 0; R.pickups.length = 0; R.fx.length = 0; R.nums.length = 0; R.delayed.length = 0;
+    R.gate = null; R.warned = false; R.bossIntroT = 99; R.bossIntroB = null; R.zoomHold = null; R.instances = {};
+    R.worldId = PRO('landWorld', R.worldId);
+    R.cfg = Object.assign({}, R.cfg, { worldId: R.worldId, stats: safe('runConfigStats', D.runConfigStats, D, {}) || {}, runnerUpgrades: {}, variants: {}, stars: {} });
+    R.cfgStats = Object.assign({}, R.cfg.stats); R.runnerUpgrades = {};
+    W.cfg = W.runConfig = W.config = R.cfg; W.difficulty = null;
+    S.lastWorld = R.worldId; S.warmedEnemies = {};
+    if (G.ART && typeof G.ART.trimCaches === 'function') safe('ART.trimCaches', G.ART.trimCaches, G.ART, { world: R.worldId });
+    R.scrollX = 0;
+    setupLeg(1, false);
+    proQuietRoad();
+    takeReins(R.startRunner, null);
+    R.runner.hp = R.runner.maxHp;
+    if (G.SFX && typeof G.SFX.setWorld === 'function') safe('SFX.setWorld', G.SFX.setWorld, G.SFX, R.worldId);
+    R.duel.camBlend = 0; R.duelCam = null;
+    proFreeze();
+    try { CAM().snap(R); } catch (err) { warn('CAM.snap', err); }
+    const A = G.ART, id = R.biome && R.biome.id;
+    if (HAS_DOM && A && id && typeof A.warmBiome === 'function') S.warmQ = [() => safe('ART.warmBiome', A.warmBiome, A, id)];
+    syncWorld(0);
+  }
+  function stepScene(dt) {
+    const P = R.prologue, id = P.scene, r = R.runner, b = R.boss, C = PRO('scene.' + id, EMPTY) || EMPTY, f = P.fired;
+    P.t += dt; R.t += dt; R.timeSec += dt;
+    const t = P.t, at = (k, sec, fn) => { if (!f[k] && t >= sec) { f[k] = true; fn(); } };
+    if ((id === 'land' && t >= num(C.upAt, 1.4)) || id === 'line') P.run01 = Math.min(1, P.run01 + dt / 0.5);
+    R.scroll = scrollSpeedNow() * (id === 'strike' ? clamp01(1 - t / 0.6) : id === 'fall' ? 0 : P.run01);
+    R.scrollX += R.scroll * dt;
+    if (R.scroll > 0) r.runPhase = (num(r.runPhase, 0) + 2.4 * dt) % 1;
+    r.px = r.x; r.py = r.y;
+    syncWorld(dt);
+    sub('duelCam', updateDuelCam, dt);
+    if (id === 'strike') {
+      const hit = num(C.hitAt, 1.3);
+      sub('playerprojectiles', updatePlayerProjectiles, dt);
+      sub('allies', updateAllies, dt);
+      if (b) sub('pose', proPoseZeus, hit);
+      at('rise', 0, () => { const B = bossDef(PRO('boss', 'zeus')); if (B && B.mountVoice) sfx(B.mountVoice); });
+      at('hit', hit, () => {
+        music(null);
+        sfx('pro_strike');
+        if (!S.reducedMotion) addTrauma(0.9);
+        flashSet(1, 0.45, '#FFFFFF');
+        addEffect('impact', r.x, r.y, { life: 0.4, r: 90, h: 40 });
+      });
+      if (t >= hit) r.hp = r.maxHp * clamp01(1 - (t - hit) / 0.3);
+      r.runnerDead = false;
+    } else if (id === 'fall') {
+      if (t >= 0.5) proToRoad();
+      const L = C.gearAt || EMPTY_LIST;
+      for (let i = 0; i < L.length; i++) at('gear' + i, num(L[i], 0.6), () => sfx('pro_gear', { pitch: 1 + 0.08 * i }));
+    } else if (id === 'land') {
+      at('drop', num(C.dropAt, 0.3), () => {
+        sfx('pro_land');
+        if (!S.reducedMotion) addTrauma(0.35);
+        addEffect('land_dust', r.x, r.y, { life: 0.5, r: 60, ground: true });
+        addEffect('dust', r.x, r.y, { life: 0.6, r: 46 });
+      });
+    }
+    sub('effects', updateEffects, dt);
+    sub('numbers', updateNumbers, dt);
+    if (id === 'line') {
+      if (P.endT < 0 && t >= num(C.maxSec, 4.5)) P.endT = 0;
+      if (P.endT >= 0) { P.endT += dt; if (P.endT >= num(PRO('scene.fadeSec', 0.25), 0.25)) proNext(); }   // may start the real run: nothing after this
+      return;
+    }
+    if (t >= num(C.sec, 1)) proNext();
+  }
+  /** He steps in, lifts the bolt until the blow, strikes and stands (the pose of a boss's kill). */
+  function proPoseZeus(hit) {
+    const P = R.prologue;
+    // his lifted bolt, not his throw: the throw's own art would put a second bolt on the road
+    poseKiller(R.boss, { t: P.t, K: { hitAt: hit }, bx: P.bx, by: P.by, bg: P.bg, final: true, killId: 'defeat_zeus' });
+  }
+
+  /* ---- its drawing: core places things, art_fx and art_world draw them; a plain picture stands in for what is missing */
+  function proCovered() { const P = R.prologue; return P.scene === 'fall' && P.t >= 0.3; }
+  function proShadow() {
+    const P = R.prologue;
+    if (P.scene === 'strike') return P.t < num(PRO('scene.strike.hitAt', 1.3), 1.3) || S.reducedMotion ? 1 : 0;
+    return P.scene === 'fall' || (P.scene === 'land' && P.t < num(PRO('scene.land.dropAt', 0.3), 0.3)) ? 0 : 1;
+  }
+  const PRO_S = {};
+  /** On the road, under the figures: the lane ring of MOVE; the dark sky and the white-gold road of the strike. */
+  function proDrawGround(ctx) {
+    const P = R.prologue, c = CAM();
+    if (P.ring) {
+      const r = R.runner, pu = S.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(P.t * TAU * 1.1);
+      ctx.save();
+      for (let q = 0; q < 2; q++) {
+        const ge = c.groundEllipse(r.x, P.ring.y, 26 + 9 * pu + q * 12, GE);
+        ctx.globalAlpha = (q ? 0.45 : 0.95) - 0.25 * pu;
+        for (let pass = 0; pass < 2; pass++) {
+          ctx.strokeStyle = pass ? '#FFC83D' : INK; ctx.lineWidth = pass ? 5 : 9;
+          ctx.beginPath(); ctx.ellipse(ge.cx, ge.cy, Math.max(0.1, ge.rx), Math.max(0.1, ge.ry), 0, 0, TAU); ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+    if (P.scene !== 'strike') return;
+    const C = PRO('scene.strike', EMPTY) || EMPTY, W0 = S.cssW || 960, H0 = S.cssH || 540, os = 2 * num(ccfg('overscan', 16), 16);
+    const glow0 = num(C.glowAt, 0.9), hit = num(C.hitAt, 1.3), fr = c.frame(), hz = num(fr.horizonY, H0 * 0.4);
+    ctx.save();
+    ctx.globalAlpha = 0.5 * smooth(clamp01(P.t / 0.6));
+    ctx.fillStyle = '#0E0B26'; ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os);
+    ctx.restore();
+    const a = smooth(clamp01((P.t - glow0) / Math.max(0.05, hit - glow0))) * clamp01(1 - (P.t - hit - 0.5) / 0.6);
+    if (!(a > 0)) return;
+    const s = PRO_S;
+    s.t = R.tDraw; s.horizonY = hz; s.reduced = !!S.reducedMotion; s.px = S.dpr * XF.Z;
+    // the road's outline on the screen (near left, near right, far right, far left)
+    const ax = num(fr.anchorX, 288), x0 = ax - 200, x1 = ax + 2400, rt = num(V().roadTop, 300), rb = num(V().roadBottom, 510);
+    s.road = [[x0, rt], [x0, rb], [x1, rb], [x1, rt]].map((q) => { const p = c.project(q[0], q[1], 0, {}); return [p.sx, p.sy]; });
+    // the near edge is carried on along the road's sides, past the bottom of the screen
+    [[0, 3], [1, 2]].forEach((e) => {
+      const n = s.road[e[0]], q = s.road[e[1]], y = H0 + os;
+      if (n[1] < y && n[1] - q[1] > 1) { n[0] += (n[0] - q[0]) * (y - n[1]) / (n[1] - q[1]); n[1] = y; }
+    });
+    ctx.save();
+    if (!drawCall('drawPrologueGlow', ctx, W0, H0, a, s)) {
+      const g = ctx.createLinearGradient(0, hz, 0, H0);
+      g.addColorStop(0, '#FFFDF0'); g.addColorStop(1, '#FFD978');
+      ctx.globalAlpha = 0.85 * a; ctx.fillStyle = g;
+      ctx.beginPath(); s.road.forEach((q, i) => (i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]))); ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+  }
+  /** The hero in the strike and on landing; called with the origin at his feet, scaled to the road. */
+  function proDrawHero(ctx, rs, px) {
+    const P = R.prologue, t = P.t, red = !!S.reducedMotion, s = P.ss || (P.ss = {});
+    rs.flash = 0; rs.lean = 0; rs.anim = 'run'; rs.animT = 0;
+    const hero = () => { if (!drawCall('drawRunner', ctx, R.runnerId, 0, 0, rs)) { ctx.fillStyle = '#E0A040'; ctx.strokeStyle = INK; ctx.lineWidth = 2.6; ctx.fillRect(-6, -62, 12, 30); ctx.strokeRect(-6, -62, 12, 30); } };
+    if (P.scene === 'strike') {
+      const C = PRO('scene.strike', EMPTY) || EMPTY, hit = num(C.hitAt, 1.3), sec = num(C.sec, 2.6), u = clamp01((t - hit) / Math.max(0.1, sec - hit)), t01 = clamp01(t / sec);
+      proTint(rs, true, true);
+      s.px = px; s.t = R.tDraw; s.hit01 = hit / sec; s.reduced = red;
+      const st = (layer) => {
+        ctx.save();
+        if (!drawCall('drawPrologueStrike', ctx, layer, 0, 0, t01, s) && layer === 'back' && t >= hit && t < hit + 0.6) {
+          const g = ctx.createLinearGradient(-46, 0, 46, 0);
+          g.addColorStop(0, 'rgba(255,214,102,0)'); g.addColorStop(0.5, '#FFFBE6'); g.addColorStop(1, 'rgba(255,214,102,0)');
+          ctx.globalAlpha *= clamp01(1 - (t - hit) / 0.6); ctx.fillStyle = g; ctx.fillRect(-46, -900, 92, 906);
+        }
+        ctx.restore();
+      };
+      st('back');
+      ctx.save();
+      if (t < hit) { if (t > 0.35) { rs.anim = 'guard'; rs.animT = 0.5; rs.guard = true; } }
+      else if (red) { rs.anim = 'killed'; rs.animT = 0.3; }
+      else {
+        // thrown back toward the camera and up, turning, off the left edge
+        const e = 1 - (1 - u) * (1 - u), k = 1 + 1.3 * u;
+        rs.anim = 'killed'; rs.animT = 0.3; rs.flash = clamp01(1 - (t - hit) / 0.25);
+        ctx.translate(-330 * e, -235 * Math.sin(Math.min(1, u * 1.15) * Math.PI * 0.62) - 60 * u);
+        ctx.scale(k, k);
+        ctx.translate(0, -31); ctx.rotate(-7.5 * u); ctx.translate(0, 31);
+      }
+      proGear(ctx, 'back', rs, px, true, true, true);
+      hero();
+      proGear(ctx, 'front', rs, px, true, true, true);
+      ctx.restore();
+      st('front');
+      return;
+    }
+    if (P.scene === 'land') {
+      const C = PRO('scene.land', EMPTY) || EMPTY, drop = num(C.dropAt, 0.3), up = num(C.upAt, 1.4);
+      ctx.save();
+      if (t < drop && !red) { const u = t / drop; rs.anim = 'killed'; rs.animT = 0.3; ctx.translate(0, -420 * (1 - u * u)); }
+      else if (t < up - 0.42) { rs.anim = 'killed'; rs.animT = 0.72; }
+      else if (t < up) { rs.anim = 'land'; rs.animT = red ? 0.5 : clamp01((t - up + 0.42) / 0.42); }
+      hero();
+      ctx.restore();
+      return;
+    }
+    if (P.scene === 'line') hero();
+  }
+  /** The gear he will lose, on him while he runs, jumps and falls: the javelin across his back, then (over) the star on his cape. */
+  function proGear(ctx, layer, rs, px, jav, star, club) {
+    if (layer === 'back' ? !jav : !star && !club) return;
+    if (layer === 'front' && rs.anim !== 'run' && rs.anim !== 'jump' && rs.anim !== 'land' && rs.anim !== 'guard' && rs.anim !== 'killed' && rs.anim !== 'knock' && rs.anim !== 'hurt') return;   // the other poses turn his back away
+    const s = PRO_G; s.t = R.tDraw; s.px = px; s.reduced = true; s.worn = true;
+    ctx.save();
+    if (layer === 'back') { ctx.scale(-1, 1); drawCall('drawPrologueGear', ctx, 1, 0, -44, 94, 0.5, s); }
+    else {
+      if (club && rs.anim === 'killed') drawCall('drawPrologueGear', ctx, 0, 13, -46, 38, 0.5, s);   // that pose has no club of its own
+      if (star) drawCall('drawPrologueGear', ctx, 2, 0, -37, 15, 0.5, s);
+    }
+    ctx.restore();
+  }
+  const PRO_G = {};
+  function proTint(rs, a, s) {
+    const L = R.prologue.look;
+    rs.tint = null; rs.relic = null; rs.gear = !!a;
+    if (L && (a || s)) { rs.tint = { attack: a ? L.ta : null, special: s ? L.ts : null }; rs.relic = { attack: a ? L.ra : null, special: s ? L.rs : null }; }
+  }
+  /** The picture of the fall, over the whole screen (CSS px). alpha < 1: a crossfade with the road under it. */
+  function proDrawFall(ctx, alpha) {
+    const P = R.prologue, W0 = S.cssW || 960, H0 = S.cssH || 540, C = PRO('scene.fall', EMPTY) || EMPTY, sec = num(C.sec, 2.6), red = !!S.reducedMotion;
+    const t = P.scene === 'fall' ? P.t : sec, t01 = clamp01(t / sec), s = P.sf || (P.sf = {}), mn = Math.min(W0, H0);
+    s.t = t; s.reduced = red; s.px = S.dpr; s.alpha = alpha;
+    if (!(alpha > 0)) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    if (!drawCall('drawPrologueFall', ctx, 'back', W0, H0, t01, s)) {
+      const g = ctx.createLinearGradient(0, 0, 0, H0);
+      g.addColorStop(0, '#2E6FC4'); g.addColorStop(1, '#BFE6FF');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W0, H0);
+      ctx.fillStyle = '#FFFFFF';
+      for (let i = 0; i < 16; i++) {
+        const x = ((i * 0.618) % 1) * W0, L = H0 * (0.12 + 0.02 * (i % 5)), y = H0 - (((i * 0.37) + (red ? 0 : t * (0.9 + 0.1 * (i % 4)))) % 1) * (H0 + L);
+        ctx.globalAlpha = alpha * 0.55; ctx.fillRect(x, y, 5 + (i % 3) * 3, L);
+      }
+    }
+    ctx.restore();
+    // the hero, tumbling about his middle
+    const at = C.gearAt || [0.6, 1.1, 1.6], k = mn * 0.0052, rs = P.rf || (P.rf = {}), cx = W0 / 2, cy = H0 * 0.52;
+    Object.assign(rs, { t: R.tDraw, flash: 0, facing: 1, onFoot: true, speed: 180, guard: false, step: 1, dashDir: 0, view: 'back', lean: 0, depth: 1, alt: 0, px: k * S.dpr, alpha: 1, rim: 0, runPhase: 0, anim: 'killed', animT: 0.3 });
+    proTint(rs, t < num(at[0], 0.6), t < num(at[1], 1.1));
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(cx + (red ? 0 : Math.sin(t * 2.1) * mn * 0.05), cy); ctx.scale(k, k);
+    if (!red) ctx.rotate(-0.6 + t * 4.2);
+    ctx.translate(0, 31);
+    const jav = t < num(at[1], 1.1), star = t < num(at[2], 1.6);
+    proGear(ctx, 'back', rs, k * S.dpr, jav, star);
+    if (!drawCall('drawRunner', ctx, R.runnerId, 0, 0, rs)) { ctx.fillStyle = '#E0A040'; ctx.fillRect(-6, -62, 12, 56); }
+    proGear(ctx, 'front', rs, k * S.dpr, jav, star, t < num(at[0], 0.6));
+    ctx.restore();
+    // three pieces of gear come loose and drift up out of the picture
+    for (let i = 0; i < at.length; i++) {
+      const u = (t - num(at[i], 0.6)) / 1.0;
+      if (!(u > 0) || u >= 1) continue;
+      const side = [-0.26, 0.26, 0.02][i] || 0, x = cx + side * mn * (0.4 + 0.9 * u), y = cy - (red ? 0.28 * H0 : (0.06 + 0.72 * u * u + 0.1 * u) * H0), size = mn * 0.2;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      const gs = P.sg || (P.sg = {});
+      gs.t = R.tDraw; gs.px = S.dpr; gs.reduced = red;
+      if (!drawCall('drawPrologueGear', ctx, i, x, y, size, u, gs)) {
+        ctx.fillStyle = '#FFC83D'; ctx.strokeStyle = INK; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(x, y, size * 0.22, 0, TAU); ctx.fill(); ctx.stroke();
+      }
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    drawCall('drawPrologueFall', ctx, 'front', W0, H0, t01, s);
+    ctx.restore();
+  }
+  /** Over everything on the canvas: the crossfades into and out of the fall, and the last fade. */
+  function proDrawOver(ctx) {
+    const P = R.prologue, X = 0.3, os = num(ccfg('overscan', 16), 16);
+    if (P.scene === 'fall') proDrawFall(ctx, clamp01(P.t / X));
+    else if (P.scene === 'land' && P.t < X) proDrawFall(ctx, 1 - P.t / X);
+    else if (P.scene === 'line' && P.endT >= 0) {
+      ctx.save(); ctx.globalAlpha = clamp01(P.endT / Math.max(0.05, num(PRO('scene.fadeSec', 0.25), 0.25))); ctx.fillStyle = '#FFF7E6';
+      ctx.fillRect(-os, -os, (S.cssW || 960) + 2 * os, (S.cssH || 540) + 2 * os); ctx.restore();
+    }
+  }
+
+  /* ---- what the UI and the tests read */
+  /** HudState.prologue and getState().prologue: null when no prologue runs. */
+  function prologueHud() {
+    const P = R && !R.ended ? R.prologue : null;
+    if (!P) return null;
+    const d = proDots(), m = P.mv;
+    return {
+      from: P.from, beat: P.beat, i: P.i, dots: d.n, dot: d.d,
+      card: P.card ? Object.assign({}, P.card, { tick: P.passT > 0 }) : null,
+      hint: P.hint ? Object.assign({}, P.hint) : null,
+      locks: { attack: proLocked('attack'), special: proLocked('special'), ability: proLocked('ability') },
+      hold: P.hold, move: m ? { id: m.id, c: m.c, n: P.k } : null, fails: P.fails, idle: P.idle,
+      scene: P.scene, t: P.t, sec: P.sec,
+    };
+  }
+  /** __GAME_DEBUG.prologue(beat?): a jump back starts again from the first beat. */
+  function prologueJump(beat) {
+    const L = PRO('beats', EMPTY_LIST) || EMPTY_LIST, i = beat == null ? -1 : L.findIndex((q) => q.id === beat);
+    if (beat != null && i < 0) { dbgWarn('prologue: unknown beat ' + beat); return prologueHud(); }
+    if (!R || R.ended || !R.prologue) { if (!startPrologue({ from: 'settings' })) return null; }
+    if (beat == null) return prologueHud();
+    if (R.modal) dbgClearModal();
+    if (i <= R.prologue.i && !(i === 0 && R.prologue.t === 0)) { if (!startPrologue({ from: R.prologue.from, seed: R.seed })) return null; }
+    const zi = L.findIndex((q) => q.id === 'zeus');
+    if (i > zi && !R.boss && !R.prologue.switched) {
+      enterBeat(zi);
+      for (let n = 0; n < 900 && R && R.prologue && !duelFight(); n++) step(STEP);
+    }
+    if (i !== R.prologue.i) enterBeat(i);
+    syncWorld(0);
+    return prologueHud();
+  }
+  function prologueAnswer(kind) {
+    if (!R || R.ended || !R.prologue) return false;
+    const r = R.runner, side = r.y > 405 ? -1 : 1;   // away from the nearer edge
+    if (kind === 'dash') return !!screenDash(side, 0);
+    if (kind === 'jump') return !!jump();
+    if (kind === 'attack') { const ok = buttonDown('attack'); buttonUp('attack'); return !!ok; }
+    if (kind === 'aside') {
+      const n = bossTgsAt(r.x, r.y, num(r.radius, 16) + 8, true), y = n && n.tg.width ? n.tg.y + side * (n.tg.width / 2 + num(r.radius, 16) + 16) : r.y + side * 70;
+      const p = CAM().project(r.x, y, 0, {});
+      let ox = 0, oy = 0;
+      try { const rc = S.canvas && S.canvas.getBoundingClientRect(); if (rc) { ox = rc.left; oy = rc.top; } } catch (err) { /* headless */ }
+      return !!setTapMove(p.sx + ox, p.sy + oy);
+    }
+    dbgWarn('prologueAnswer: dash, jump, aside or attack');
+    return false;
   }
 
   /* ================================================================== the simulation step */
@@ -7054,6 +7843,11 @@ window.G = window.G || {};
       return;
     }
     if (R.hitstop > 0) { R.hitstop -= dt; sub('effects', updateEffects, dt); return; }
+    // TUTORIAL D.3: a hold (the world stands still and waits for the answer) and the scene (strike, fall, landing)
+    if (R.prologue) {
+      if (R.prologue.hold) { stepHold(dt); return; }
+      if (R.prologue.scene) { stepScene(dt); return; }
+    }
     // PLAYTEST1 §5.1: the ultimate sequence runs on unslowed step time (deterministic at any setSpeed)
     if (R.ultSeq) sub('ultSeq', updateUltSeq, dt);
     const tr = R.turning, dth = R.death;
@@ -7062,6 +7856,7 @@ window.G = window.G || {};
     else if (R.levelEase >= 0) slow = 0.3;
     if (R.slowT > 0) slow *= clamp(num(R.slowMult, 1), 0.05, 1);   // RESTYLE §5 slow-mo rows (ULT cast, death, finisher)
     if (R.ultSeq) slow *= ultSlowMult();
+    if (R.prologue) slow *= R.prologue.slow;
     const sdt = dt * slow;
     R.t += sdt;
     R.timeSec += dt;
@@ -7114,11 +7909,13 @@ window.G = window.G || {};
     sub('jump', updateJump, sdt);
     sub('runner', updateRunner, sdt);
     sub('aim', updateAim, sdt);
-    sub('leg', updateLeg, sdt);
-    sub('heartRunner', updateHeartRunner, sdt);
-    if (R.stage === 'road' || R.stage === 'boss') sub('director', updateDirector, sdt);
+    if (!R.prologue) {
+      sub('leg', updateLeg, sdt);
+      sub('heartRunner', updateHeartRunner, sdt);
+      if (R.stage === 'road' || R.stage === 'boss') sub('director', updateDirector, sdt);
+    }
     sub('incoming', updateIncoming, sdt);
-    sub('events', updateEvents, sdt);
+    if (!R.prologue) sub('events', updateEvents, sdt);
     sub('weapons', updateWeapons, sdt);
     sub('shades', updateShades, sdt);
     sub('ability', updateAbility, sdt);
@@ -7149,6 +7946,7 @@ window.G = window.G || {};
     if (R.stepId % 60 === 0) musicState();
     sub('healthLog', updateHealthLog, sdt);
     sub('checkDeath', checkDeath);
+    if (R && R.prologue && !R.ended) { sub('prologue', updatePrologue, dt); return; }
     if (R && !R.ended) sub('offers', updateOffers, dt);
   }
   /** How fast the road runs under a death: it stops with the fall and starts again with the boom or the new runner. */
@@ -7189,7 +7987,7 @@ window.G = window.G || {};
       hearts: R.hearts, heartsMax: R.heartsMax, heartsLost: R.heartsLost, worldId: R.worldId, worldName: worldRow().name || '', stages: stagesN(), plan: planHud(), finalBoss: R.plan ? R.plan[R.plan.length - 1] || null : null,
       death: R.death ? { kind: R.death.kind, phase: R.death.phase, t01: clamp01(R.death.t / deathSec(R.death)) } : null, victory: R.victory ? { t01: clamp01(R.victory.t / VC('sec', 5.2)) } : null,
       plannedBoss: R.plannedBoss, plannedBossName: pb ? pb.name : null, warned: !!R.warned, stage: R.stage, inHandoff: busySeq() || !!(R.modal && R.modal.type === 'handoff'),
-      shades: R.shades.map(s2 => s2.runnerId), lowHp: r.hp < r.maxHp * num(dget('HEALTH.lowFrac', 0.3), 0.3), surge: R.dir.surgeLeft > 0, ended: !!R.ended,
+      shades: R.shades.map(s2 => s2.runnerId), lowHp: !R.prologue && r.hp < r.maxHp * num(dget('HEALTH.lowFrac', 0.3), 0.3), surge: R.dir.surgeLeft > 0, ended: !!R.ended,
       // RESTYLE §6.6
       buttons: buttonsHud(), runLabel: 'STAGE ' + R.leg, autoFire: !!S.autoFire,
       // PLAYTEST2: the health bar's timers (1 to 0 in 0.6 s), the jump, the tap target
@@ -7200,6 +7998,8 @@ window.G = window.G || {};
       fate: Math.max(0, Math.floor(num(R.fate, 0))), train: Object.assign({}, trainOf(R.runnerId)),
       // PLAYTEST1 §7.2
       ultSeq: R.ultSeq ? { t01: clamp01(R.ultSeq.t / R.ultSeq.T), k: R.ultSeq.k } : null, aiming: !!(R.aim && R.aim.on),
+      // TUTORIAL D.3 (null in a normal run)
+      prologue: prologueHud(),
     };
   }
   /** HudState.buttons (RESTYLE §6.6): cd01 0 = ready, 1 = just fired. */
@@ -7347,7 +8147,7 @@ window.G = window.G || {};
     XF.Z = Z; XF.fx = ZN.fx; XF.fy = ZN.fy;
     XF.a = dpr * Z; XF.e = dpr * (ZN.fx - ZN.fx * Z); XF.f = dpr * (ZN.fy - ZN.fy * Z);
     XF.shx = 0; XF.shy = 0;
-    if (running && R.trauma > 0) {
+    if (running && R.trauma > 0 && !(R.prologue && S.reducedMotion)) {
       const tr2 = R.trauma * R.trauma * num(dget('JUICE.shake.perTrauma', num(dget('JUICE.perTrauma', 14), 14)), 14) * shakeFactor();
       if (tr2 > 0.05) { const an = Math.random() * TAU; XF.shx = Math.cos(an) * tr2; XF.shy = Math.sin(an) * tr2; }
     }
@@ -7563,7 +8363,7 @@ window.G = window.G || {};
       projW(ip(r, a, 'x'), ip(r, a, 'y'), 0, it);
       it.r = 26;
       it.sqx = 1 + num(r.sqv, 0); it.sqy = 1 - num(r.sqv, 0);
-      it.shadow = 1;
+      it.shadow = R.prologue ? proShadow() : 1;
       CHAR_IT = it;
       DRAW.push(it);
     }
@@ -7894,6 +8694,8 @@ window.G = window.G || {};
   function drawRun(ctx, a) {
     const c = CAM();
     interpState(a);
+    // TUTORIAL B.5: the fall's picture covers the whole screen, so the road below it is not drawn
+    if (R.prologue && proCovered()) { S.bgOk = true; setScreenXf(ctx); proDrawFall(ctx, 1); return; }
     const biomeId = R.biome ? R.biome.id : 'argos';
     const wx = weatherFor(biomeId);
     const fr = c.frame();
@@ -7907,6 +8709,7 @@ window.G = window.G || {};
     buildDraw(a);
     try { drawGate(ctx); drawDrain(ctx); } catch (err) { warn('draw.gate', err); }
     drawGround(ctx, a);
+    if (R.prologue) { try { proDrawGround(ctx); } catch (err) { warn('draw.prologue', err); } }
     if (R.boom) { try { drawBoomRing(ctx); } catch (err) { warn('draw.boom', err); } }
     drawAimLine(ctx, a);
     for (let i = 0; i < DRAW.length; i++) {
@@ -7927,7 +8730,7 @@ window.G = window.G || {};
     drawFoxWarning(ctx);
     drawUltCut(ctx);
     if (R.modal && R.modal.type === 'handoff') drawCardShade(ctx);
-    drawVignette(ctx);
+    if (!R.prologue) drawVignette(ctx);
     drawBannersAndCaptions(ctx);
     const os = num(fr.overscan, 16), W0 = S.cssW || 960, H0 = S.cssH || 540;
     if (R.hurtEdge > 0 && flashesOn()) {
@@ -7937,6 +8740,7 @@ window.G = window.G || {};
     if (R.flash > 0 && flashesOn()) { ctx.globalAlpha = clamp01(R.flash * 0.55); ctx.fillStyle = R.flashCol || '#FFFFFF'; ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
     if (R.victory && num(R.victory.flash01, 0) > 0) { ctx.globalAlpha = smooth(R.victory.flash01); ctx.fillStyle = paleOf((worldRow().portal || EMPTY).color, 0.85); ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
     if (R.arrive && R.arrive.t < AR('flash', 0.5)) { ctx.globalAlpha = 1 - smooth(R.arrive.t / Math.max(0.05, AR('flash', 0.5))); ctx.fillStyle = paleOf(R.arrive.portal.color, 0.35); ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
+    if (R.prologue) { try { proDrawOver(ctx); } catch (err) { warn('draw.prologue', err); } }
     if (R.boss && R.boss.enrageFlashT > 0) { ctx.fillStyle = 'rgba(226,59,59,' + (R.boss.enrageFlashT * 0.25).toFixed(3) + ')'; ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); }
   }
   /** PLAYTEST1 §6.3: the aim ray projected on the ground (N points runner -> range or the lock) and its end ring. */
@@ -8189,11 +8993,13 @@ window.G = window.G || {};
     const rs = R._rs || (R._rs = {});
     rs.t = R.tDraw; rs.flash = hitFl; rs.facing = 1; rs.onFoot = true; rs.speed = speed; rs.guard = false; rs.step = 1; rs.dashDir = 0;
     rs.view = 'back'; rs.lean = lean; rs.depth = 1; rs.alt = 0; rs.px = px; rs.alpha = 1; rs.rim = rim;
-    rs.tint = null; rs.relic = null;
+    rs.tint = null; rs.relic = null; rs.gear = false;
     // PLAYTEST1 §4.1: the interpolated run phase (16 frames + continuous body offsets in art)
     const ph = num(R.phaseDraw, 0);
     rs.runPhase = ph; rs.ultK = undefined; rs.ultU = undefined;
-    if (R.death && R.death.phase !== 'card') {
+    if (R.prologue && R.prologue.scene) {
+      if (!xray) proDrawHero(ctx, rs, px);
+    } else if (R.death && R.death.phase !== 'card') {
       drawDeathRunner(ctx, it, rs, px, xray);
     } else if (R.modal && R.modal.type === 'handoff' && R.modal.data) {
       rs.anim = 'run'; rs.animT = 0;
@@ -8207,7 +9013,7 @@ window.G = window.G || {};
         const tn = R._tn || (R._tn = {}), rl = R._rl || (R._rl = {});
         tn.attack = va && va.tint ? va.tint.main : null; tn.special = vsp && vsp.tint ? vsp.tint.main : null;
         rl.attack = va ? va.decal || null : null; rl.special = vsp ? vsp.decal || null : null;
-        rs.tint = tn; rs.relic = rl;
+        rs.tint = tn; rs.relic = rl; rs.gear = !!R.prologue;
       }
       const anim = r.anim === 'ride' || r.anim === 'attack' ? 'run' : (r.anim || 'run');
       rs.anim = anim; rs.animT = clamp01(r.animT / Math.max(0.05, animHold(r)));
@@ -8242,7 +9048,10 @@ window.G = window.G || {};
       ctx.save();
       if (lift) ctx.translate(0, -lift);
       if (mirror) ctx.scale(-1, 1);
+      const worn = !!R.prologue && !xray;
+      if (worn) proGear(ctx, 'back', rs, px, true, true);
       if (!drawCall('drawRunner', ctx, R.runnerId, 0, 0, rs)) { ctx.fillStyle = '#E0A040'; ctx.strokeStyle = INK; ctx.lineWidth = 2.6; ctx.fillRect(-6, -62, 12, 30); ctx.strokeRect(-6, -62, 12, 30); }
+      if (worn) proGear(ctx, 'front', rs, px, true, true);
       ctx.restore();
       if (R.rise && !xray) drawRiseLight(ctx, px);
     }
@@ -8646,7 +9455,7 @@ window.G = window.G || {};
       }
       S.lastSteps = n;
       if (S.warmQ) warmTick();
-      if (R && R.modal) alpha = 1;
+      if (R && (R.modal || (R.prologue && R.prologue.hold))) alpha = 1;
       if (R && R.modal) dprStepAtModal();
     } else {
       S.idleT += realDt;
@@ -8908,6 +9717,7 @@ window.G = window.G || {};
     st.aim = R && R.aim ? { on: !!R.aim.on, ang: R.aim.ang, lock: R.aim.lock ? R.aim.lock.uid : null, range: R.aim.range } : { on: false };
     st.ultSeq = R && R.ultSeq ? { t: R.ultSeq.t, k: R.ultSeq.k, fired: !!R.ultSeq.fired } : null;
     st.dprChanges = S.dprChanges;
+    st.prologue = prologueHud();
     if (st.juice && R && R.ultSeq) { st.juice.slow = Math.min(st.juice.slow, ultSlowMult()); }
     return st;
   }
@@ -8974,10 +9784,14 @@ window.G = window.G || {};
       if (id == null) return W;
       // WORLDS E.6: the current run's config again in that world, unlocked or not, at that stage
       if (!R || !dget('WORLDS', []).some((w) => w.id === id)) { dbgWarn('world: no run, or unknown world ' + id); return getState(); }
-      startRun(Object.assign({}, R.cfg, { worldId: id, arrive: false }));
+      startRun(Object.assign({}, R.cfg, { worldId: id, arrive: false, prologue: null }));
       if (num(stage, 1) > 1) DEBUG.gotoStage(stage);
       return getState();
     },
+    /** TUTORIAL D.7: starts a prologue if none runs and goes to that beat, set up (Zeus is there from 'red' on). */
+    prologue(beat) { return prologueJump(beat); },
+    /** 'dash' | 'jump' | 'aside' | 'attack' through the real input functions. Returns whether it was taken. */
+    prologueAnswer(kind) { return prologueAnswer(kind); },
     /** The same, then straight to that world's final boss. */
     finalOf(id) { if (!dget('WORLDS', []).some((w) => w.id === id)) { dbgWarn('finalOf: unknown world ' + id); return getState(); } DEBUG.world(id, 1); return DEBUG.final(); },
     /** Plays the arrival out of a portal now. */
@@ -9427,6 +10241,9 @@ window.G = window.G || {};
       }
       return ok;
     },
+    // TUTORIAL D.3
+    startPrologue(o) { return startPrologue(o); },
+    endPrologue(how) { return endPrologue(how); },
     pause() { return pause(); },
     resume() { resume(); },
     isPaused() { return !!(R && !R.ended && R.modal); },
