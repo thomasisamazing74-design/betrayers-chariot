@@ -4462,7 +4462,7 @@ window.G = window.G || {};
     // sprites re-rendered in a duel instead of 0. Crisp pickups come from their own size buckets (art_fx).
     // Fixer (verify6): in a run a slow phone steps down at once (two slow windows, or one > 2x phoneFrameMs), up to
     // maxRunStepDowns notches of phoneDprSteps.
-    phoneDprFixed: true, duelPhoneDprCap: 1.5, dprProbeSec: 2.5, dprProbeMs: [9, 14], dprProbeSteps: [1.5, 1.5, 1], maxRunStepDowns: 2,
+    phoneDprFixed: true, duelPhoneDprCap: 1.5, dprProbeSec: 2.5, dprProbeMs: [9, 14], dprProbeSteps: [1.5, 1.5, 1], dprProbeRev: 2, dispCostShare: 0.3, maxRunStepDowns: 2,
     frameCostRing: 1200,
     dprCap: 2, phoneDpr: 1.5, phoneFrameMs: 18, phoneFrameWindowSec: 2,
     phoneDprSteps: [1.5, 1, 0.75],   // a slow phone steps down this ladder in a run (core perfTrack); [0] = phoneDpr

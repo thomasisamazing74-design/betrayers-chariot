@@ -294,8 +294,10 @@ window.G = window.G || {};
   /* ---- PLAYTEST1 §4.3: one phone DPR per session, from a probe on the title idle scene (no mid-road changes) */
   function phoneDprFixed() { return dget('PERF.phoneDprFixed', false) === true; }
   const PERF_KEY = 'myth_chase_perf_v1';
+  /** The key a saved phone DPR is valid for: the data VERSION plus PERF.dprProbeRev (a new rev makes every phone probe again). */
+  function perfVer() { return num(dget('VERSION', 1), 1) * 1000 + num(dget('PERF.dprProbeRev', 0), 0); }
   function savedPhoneDpr() {
-    const ver = num(dget('VERSION', 1), 1);
+    const ver = perfVer();
     try {
       const sv = getSave(), p = sv && sv.settings && sv.settings.perf;
       if (p && num(p.v, -1) === ver && num(p.dpr, 0) > 0) return num(p.dpr, 0);
@@ -306,7 +308,7 @@ window.G = window.G || {};
     return 0;
   }
   function storePhoneDpr(d) {
-    const ver = num(dget('VERSION', 1), 1);
+    const ver = perfVer();
     try { const sv = getSave(); if (sv && sv.settings) sv.settings.perf = { dpr: d, v: ver }; } catch (err) { /* ignore */ }
     try { if (HAS_DOM && window.localStorage) window.localStorage.setItem(PERF_KEY, JSON.stringify({ dpr: d, v: ver })); } catch (err) { /* ignore */ }
   }
@@ -8601,6 +8603,7 @@ window.G = window.G || {};
     const F = S.frameCostMs || (S.frameCostMs = new Float32Array(n));
     F[S.frameCostI % F.length] = ms;
     S.frameCostI = num(S.frameCostI, 0) + 1;
+    if (ms >= 0 && ms < 1000) { S.perf.costSum = num(S.perf.costSum, 0) + ms; S.perf.costN = num(S.perf.costN, 0) + 1; }
     if (S.dprProbe) dprProbeTick(ms);
   }
   function frameBody(ts) {
@@ -8679,9 +8682,20 @@ window.G = window.G || {};
     const C = dget('CAPS.enemies', EMPTY);
     const win = num(C.downWindowSec, 2);
     if (P.t >= win && P.n > 0) {
-      const avg = P.sum / P.n;
+      const gap = P.sum / P.n;
+      // A display that refreshes slowly (iOS Low Power Mode holds pages at 30 fps; so do some battery savers) gives long
+      // gaps between frames on a phone that is not slow at all. Without this such a display stepped the picture down to
+      // 0.75 and cut the enemy cap in every run. The display's own pace (S.dispMs) is read off the menus, where the
+      // frame's work is a small share (PERF.dispCostShare) of the gap, so the gap there is the display's; in a run the
+      // gap is then judged against that pace (a run that keeps up with a 30 fps display counts as 16.7 ms).
+      const cost = num(P.costN, 0) > 0 ? num(P.costSum, 0) / P.costN : -1;
+      P.costSum = 0; P.costN = 0;
+      const hid = HAS_DOM && document.hidden;
+      if (!hid && (!R || R.ended) && cost >= 0 && gap > 6 && gap < 70 && cost < num(dget('PERF.dispCostShare', 0.3), 0.3) * gap) S.dispMs = gap;
+      const disp = num(S.dispMs, 0);
+      const avg = disp > 20 ? gap * 16.7 / disp : gap;
       P.sum = 0; P.n = 0; P.t = 0;
-      S.lastAvgMs = avg;
+      S.lastAvgMs = avg; S.lastGapMs = gap; S.lastCostMs = cost;
       const hidden = HAS_DOM && document.hidden;
       P.sinceDprDown += win;
       if (!hidden && R && !R.ended && !R.modal) {
