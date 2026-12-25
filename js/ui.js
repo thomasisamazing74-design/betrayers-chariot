@@ -4135,7 +4135,7 @@ window.G = window.G || {};
       const n = el('div', 'aim-tip flyer');
       n.setAttribute('role', 'status');
       n.setAttribute('data-tip', 'flyer');
-      // the picture: ATTACK with the SKY badge and a thumb (or the U key) going up
+      // the picture: ATTACK with the wings on it and a thumb (or the U key) going up
       const pic = el('div', 'pic');
       pic.setAttribute('aria-hidden', 'true');
       const ab = el('span', 'abtn attack');
@@ -4143,7 +4143,7 @@ window.G = window.G || {};
       ab.appendChild(cv);
       if (B.id) paintIcon(cv, 'weapon', B.id, 40);
       const lay = el('span', 'lay');
-      setLayer(lay, 'air', true, false);
+      setLayer(lay, 'air', true, false, ab);
       ab.appendChild(lay);
       pic.appendChild(ab);
       if (touch) { const hd = el('span', 'hand'); hd.innerHTML = HAND_SVG; pic.appendChild(hd); } else pic.appendChild(el('span', 'key', 'U'));
@@ -4159,17 +4159,23 @@ window.G = window.G || {};
       this.timer = setTimeout(() => this.hide(), 1000 * num(C.showSec, 6));
     },
   };
-  /* BOSSES2 PC, B7.6: the ROAD and SKY tag. An arrow lying along the road, or an arrow straight up. */
+  /* BOSSES2 PC, B7.6: where the next throw goes, as a sign and a colour, no words (Thomas, 25 Dec): a road on gold, a pair of wings on sky blue. */
   const LAY_SVG = {
-    ground: '<svg viewBox="0 0 11 12"><path d="M3.4 1h4.2L11 11H0z" fill="currentColor"/><path d="M5.5 2.6 8 6.2H6.4l.5 3.4H4.1l.5-3.4H3z" fill="var(--lh)"/></svg>',
-    air: '<svg viewBox="0 0 11 12"><path d="M5.5 0.4 10.6 6H7.4v5.6H3.6V6H0.4z" fill="currentColor"/></svg>',
+    ground: '<svg viewBox="0 0 24 24"><path d="M9.2 3.5h5.6L20.5 20.5H3.5z" fill="#1B1426"/><path d="M12 5.2v2.4M12 10v3.2M12 15.8v4" stroke="#FFF3D0" stroke-width="2" fill="none"/></svg>',
+    air: '<svg viewBox="0 0 24 24"><path d="M12 9.5C10 5.5 6 4 1.8 5c.2 2 1 3.3 2.2 4-.2 1.7.7 3 2 3.6 0 1.7 1.2 2.9 2.7 3 .7 1.5 2 2.2 3.3 2.2s2.6-.7 3.3-2.2c1.5-.1 2.7-1.3 2.7-3 1.3-.6 2.2-1.9 2-3.6 1.2-.7 2-2 2.2-4C18 4 14 5.5 12 9.5z" fill="#FFFFFF" stroke="#1B1426" stroke-width="2" stroke-linejoin="round"/></svg>',
   };
-  function setLayer(node, layer, chosen, empty) {
+  /** btn: the button it sits on; it wears a sky blue ring while its throws go to the sky. */
+  function setLayer(node, layer, chosen, empty, btn) {
     node.className = 'lay' + (layer ? ' on ' + layer + (chosen ? ' chosen' : '') + (empty ? ' empty' : '') : '');
-    if (!layer) return;
-    const T = UIT().layers || {};
-    node.innerHTML = LAY_SVG[layer];
-    node.appendChild(el('span', '', layer === 'air' ? T.air || 'SKY' : T.ground || 'ROAD'));
+    if (btn) btn.classList.toggle('sky', layer === 'air');
+    node.innerHTML = layer ? LAY_SVG[layer] : '';
+  }
+  /** The same signs beside a line of the pause panel ('ground', 'air' or both). */
+  function layerSigns(list) {
+    const s = el('i', 'lay-in');
+    s.setAttribute('aria-hidden', 'true');
+    list.forEach((k) => { const n = el('i', k); n.innerHTML = LAY_SVG[k]; s.appendChild(n); });
+    return s;
   }
   /** A SPECIAL that looks after both layers by itself: there is nothing to choose (Mirror Shield sends every shot back to whoever shot it). */
   const noSlide = (id) => ((D().AIM_RULES && D().AIM_RULES.slide && D().AIM_RULES.slide.noSlide) || []).indexOf(weaponBase(id)) >= 0;
@@ -4183,7 +4189,7 @@ window.G = window.G || {};
     const key = layer ? layer + (chosen ? 1 : 0) + (empty ? 1 : 0) : '';
     if (B.layKey === key) return;
     B.layKey = key;
-    setLayer(B.lay, layer, chosen, empty);
+    setLayer(B.lay, layer, chosen, empty, B.node);
   }
   /** SPECIAL hits the road only and its one target is in the sky: say so over the button. */
   function roadOnlyNote() {
@@ -6918,8 +6924,7 @@ window.G = window.G || {};
       out.level = lv; out.max = max; out.desc = b.desc || '';
       const cur = T[lv - 1] || '';
       out.now = out.desc + (cur ? ' ' + cur : '');
-      // a line with a figure in it counts everything so far; the others add up, so all of them are said (once each)
-      out.have = !cur ? [] : /\d+%|every/.test(cur) ? [cur] : T.slice(0, lv).filter((t, i, a) => t && a.indexOf(t) === i);
+      out.have = typeof D().levelLines === 'function' ? D().levelLines(id, 0, lv) : cur ? [cur] : [];   // a line that counts everything so far, or all the lines that add up
       out.next = lv < max ? T[lv] || null : null;
       out.use = U.blessing || 'Always on.';
       return out;
@@ -6954,7 +6959,7 @@ window.G = window.G || {};
       out.trained = trained('special', 'spc');
     } else out.use = U.passive || 'Works by itself.';
     if (L[base] === 'aim') out.hits = (HT.aim || '') + (grp === 'attack' && HT.aimAttack ? '\n' + HT.aimAttack : grp === 'special' && HT.aimSpecial && !noSlide(base) ? '\n' + HT.aimSpecial : '');
-    else if (L[base] === 'ground') out.hits = HT.ground || null;
+    else if (L[base] === 'ground') { out.hits = HT.ground || null; out.hitsRoad = true; }
     else if (L[base] === 'both') out.hits = HT.both || null;
     return out;
   }
@@ -6994,7 +6999,7 @@ window.G = window.G || {};
     }
     if (I.level && !I.evolved) right.appendChild(el('p', 'pi-next', [I.next ? fmtD(P.nextLevel || 'Next level: {text}', { text: I.next }) : P.topLevel || 'Top level.', I.evo].filter(Boolean).join(' ')));
     if (I.use) right.appendChild(el('p', 'pi-use', I.use));
-    if (I.hits) { const p = el('p', 'pi-hits'); I.hits.split('\n').forEach((t) => p.appendChild(el('span', '', t))); right.appendChild(p); }
+    if (I.hits) { const p = el('p', 'pi-hits'); I.hits.split('\n').forEach((t, i) => { const q = el('span', '', t); q.insertBefore(layerSigns(i ? ['air'] : I.hitsRoad ? ['ground'] : ['ground', 'air']), q.firstChild); p.appendChild(q); }); right.appendChild(p); }
     if (I.trained) right.appendChild(el('p', 'pi-tr', I.trained));
     body.appendChild(left); body.appendChild(right);
     box.appendChild(body);

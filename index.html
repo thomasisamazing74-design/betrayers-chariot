@@ -1643,20 +1643,23 @@
   #pz-info .pi-b > div { margin: 0; }
   #pz-info .pi-b .pi-k + p, #pz-info .pi-b .pi-k + ul, #app.landscape #pz-info .pi-b .pi-k + p, #app.landscape #pz-info .pi-b .pi-k + ul { margin-top: 2px; }
   #pz-info .pi-b .pi-hits, #pz-info .pi-b .pi-next { margin-top: 8px; }
-  /* B7.6: which enemies the next throw goes to, on ATTACK and SPECIAL. The words and the shapes carry it: ROAD stands on a
-     bar and its arrow lies along the road, SKY has a pointed top and an arrow up. Dark tag = chosen by the game, light = by the thumb */
-  .abtn .lay { position: absolute; left: -10px; top: -7px; z-index: 3; box-sizing: border-box; width: 46px; height: 20px; padding: 0 3px 0 2px; display: none; align-items: center; justify-content: center; gap: 2px; pointer-events: none;
-    border: 2px solid var(--cink); border-radius: 5px; background: var(--cink); color: var(--lc); font-family: var(--hud); font-size: 12px; line-height: 15px; letter-spacing: 0; white-space: nowrap; }
-  .abtn .lay.on { display: flex; }
-  .abtn .lay svg { width: 11px; height: 12px; flex: 0 0 11px; display: block; }
-  .abtn .lay.ground { --lc: #FFC83D; border-radius: 5px 5px 0 0; border-bottom: 4px solid var(--lc); line-height: 13px; box-shadow: 0 1.5px 0 var(--cink); }
-  .abtn .lay.air { --lc: #9FE3FF; }
-  .abtn .lay.air::before { content: ''; position: absolute; left: 50%; top: -9px; margin-left: -9px; border: 9px solid transparent; border-top: 0; border-bottom: 8px solid var(--cink); }
-  .abtn .lay.chosen { background: var(--lc); color: var(--cink); box-shadow: 0 0 0 1.5px #FFFFFF, 0 0 0 3.5px var(--cink); }
-  .abtn .lay.ground.chosen { border-bottom-color: var(--cink); }
-  .abtn .lay.air.chosen::before { border-bottom-color: var(--cink); top: -12px; }
-  .abtn .lay.empty span { outline: 1.5px dashed currentColor; outline-offset: 0; border-radius: 2px; padding: 0 1px; line-height: 12px; }
-  .abtn.special .lay { left: -14px; top: -9px; }
+  /* B7.6: which enemies the next throw goes to, on ATTACK and SPECIAL: a sign and a colour, no words. Gold with a road, or sky blue
+     with wings and a blue ring round the button. A white rim = chosen by the thumb; a pale sign = nobody there */
+  .abtn .lay { position: absolute; left: -9px; top: -9px; z-index: 3; box-sizing: border-box; width: 30px; height: 30px; display: none; place-items: center; pointer-events: none;
+    border: 2.5px solid var(--cink); border-radius: 50%; background: var(--lc); }
+  .abtn .lay.on { display: grid; }
+  .abtn .lay svg { width: 21px; height: 21px; display: block; }
+  .lay.ground, .lay-in .ground { --lc: #FFC83D; }
+  .lay.air, .lay-in .air { --lc: #6FD0FF; }
+  .abtn .lay.chosen { box-shadow: 0 0 0 2.5px #FFFFFF, 0 0 0 4.5px var(--cink); }
+  .abtn .lay.empty svg { opacity: 0.35; }
+  .abtn.special .lay { left: -11px; top: -10px; }
+  .abtn.sky, .abtn.attack.aiming.sky { box-shadow: 0 0 0 3.5px #6FD0FF, 0 0 0 6px var(--cink); }
+  #pz-info .pi-hits span { display: flex; align-items: center; gap: 7px; }
+  #pz-info .pi-hits span + span { margin-top: 4px; }
+  .lay-in { display: inline-flex; flex: 0 0 auto; gap: 3px; }
+  .lay-in i { display: grid; place-items: center; box-sizing: border-box; width: 21px; height: 21px; border: 2px solid var(--cink); border-radius: 50%; background: var(--lc); }
+  .lay-in svg { width: 15px; height: 15px; display: block; }
   .road-only { position: absolute; z-index: 7; padding: 5px 10px; border-radius: 10px; border: 3px solid var(--cink); background: #FFC83D; color: var(--cink); box-shadow: 0 3px 0 var(--cink); font-family: var(--hud); font-size: 15px; line-height: 18px; white-space: nowrap; pointer-events: none; }
   /* B7.7: the first enemy in the sky, in the aim tip's look and place */
   .aim-tip.flyer { max-width: min(262px, calc(100% - 20px)); padding: 7px 11px 8px; font-size: 14px; line-height: 16px; }
@@ -1666,7 +1669,7 @@
   /* the picture hangs under the bubble, on the empty road, so the bubble itself stays low and clear of the runner */
   .aim-tip.flyer .pic { position: absolute; left: 8px; top: calc(100% - 4px); width: 62px; height: 84px; }
   .aim-tip.flyer .pic .abtn { position: absolute; left: 6px; top: 22px; right: auto; bottom: auto; width: 54px; height: 54px; border-width: 4px; box-shadow: 0 3px 0 var(--cink); animation: none; }
-  .aim-tip.flyer .pic .lay { left: 0; top: -14px; }
+  .aim-tip.flyer .pic .lay { left: -8px; top: -12px; }
   .aim-tip.flyer .pic .hand { position: absolute; left: 24px; top: 46px; width: 38px; height: 38px; animation: flyslide 1.2s ease-in-out infinite; }
   .aim-tip.flyer .pic .hand svg { width: 100%; height: 100%; display: block; }
   .aim-tip.flyer .pic .key { position: absolute; left: 34px; top: 54px; min-width: 24px; height: 24px; box-sizing: border-box; border: 2.5px solid var(--cink); border-radius: 6px; background: #FFFFFF; text-align: center; font-size: 14px; line-height: 19px; box-shadow: 0 2px 0 var(--cink); }

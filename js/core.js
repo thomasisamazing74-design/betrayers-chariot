@@ -2668,12 +2668,12 @@ window.G = window.G || {};
           }
         }
       }
-      // charmed enemies fight the horde: contact ×2 (DESIGN §4.0 statuses)
+      // charmed enemies fight the horde: contact ×2 (DESIGN §4.0 statuses), ×4 from the Kykeon Goblet at level 5 (kinMult)
       if (e.charmed) {
         e.charmHitT = num(e.charmHitT, 0) - dt;
         if (e.charmHitT <= 0) {
           const o = nearest(e.x, e.y, e.radius + 30, q => q !== e && !q.charmed && !q.isBoss && !q.prop, { layer: layerOf(e) });
-          if (o && dist(o.x, o.y, e.x, e.y) <= e.radius + o.radius + 4) { e.charmHitT = 0.5; dealDamage(o, num(e.damage, 5) * 2, { source: 'charm', crit: false, noNumber: false, layer: layerOf(e) }, R.runner.stats, W); }
+          if (o && dist(o.x, o.y, e.x, e.y) <= e.radius + o.radius + 4) { e.charmHitT = 0.5; dealDamage(o, num(e.damage, 5) * num(st.charm && st.charm.kinMult, 2), { source: 'charm', crit: false, noNumber: false, layer: layerOf(e) }, R.runner.stats, W); }
         }
       }
     }
@@ -7035,6 +7035,8 @@ window.G = window.G || {};
     if (lvl > 1 && Array.isArray(lt) && lt[lvl - 1]) return String(lt[lvl - 1]);
     return d.desc || '';
   }
+  /** BOSSES2 C1 rule 7: a card says what every level it gives does, also when it gives two or a new weapon starts above level 1. */
+  function levelWords(id, from, to) { return typeof G.DATA.levelLines === 'function' ? G.DATA.levelLines(id, from, to).join(' ') : ''; }
   /** Builds one offer of cards. offer: {type:'level'|'urn'|'due'|'oracle', floor, n}. */
   function genChoices(offer) {
     const L = dget('LEVELUP', EMPTY);
@@ -7118,7 +7120,7 @@ window.G = window.G || {};
       if (p.kind === 'weapon_new' || p.kind === 'weapon_up') {
         c.level = Math.min(p.max, p.cur + num(rd.levels, 1));
         c.title = weaponTitle(p.id);
-        c.desc = weaponDesc(p.id, p.kind === 'weapon_new' ? 1 : c.level);   // BOSSES2 PC: a new weapon says what it does, whatever its level
+        c.desc = levelWords(p.id, p.cur, c.level) || weaponDesc(p.id, c.level);
         c.slot = p.slot;
       } else if (p.kind === 'blessing_new' || p.kind === 'blessing_up') {
         c.kind = 'blessing';
@@ -7126,8 +7128,7 @@ window.G = window.G || {};
         c.level = Math.min(p.max, p.cur + num(rd.levels, 1));
         const bd = blessingDef(p.id) || {};
         c.title = bd.name || p.id;
-        // BOSSES2 PC: the words of the level it lands on; a new one above level 1 says what it is
-        c.desc = (!(c.isNew && c.level > 1) && Array.isArray(bd.levelText) && bd.levelText[c.level - 1]) || bd.desc || '';
+        c.desc = levelWords(p.id, p.cur, c.level) || bd.desc || '';
         if (p.offering) c.offering = true;
       } else if (p.kind === 'evolve') {
         const wd = weaponDef(p.base) || {};

@@ -261,27 +261,38 @@ window.G = window.G || {};
   /** The level a player sees: 1 for the first copy, then 1 more for each refine. */
   const relicLevel = (save, vid) => 1 + refine(save, vid);
   /** What a relic does, in plain words, worked out from the numbers the run uses (core applyVariant). A change nobody could
-   *  feel is left out: a shorter wait under a SPECIAL's shortest one, or more enemies for a throw that goes through them all. */
+   *  feel is left out: a shorter wait under a SPECIAL's shortest one, more enemies for a throw that goes through them all, and what the
+   *  game does not do (test/b2_numbers.js plays every relic): SWING weapons measure their reach by `range`, which a relic leaves alone;
+   *  NO_LUCK weapons never read critAdd; a hit of a cloud or puddle (its stats have dps) starts no extra fire, poison or slow. */
+  const RELIC_SWING = { bident_strike: 1, ares_sword: 1 }, RELIC_NO_LUCK = { silver_arrows: 1 };
   function relicText(vid, rf) {
     const gd = GD(), v = gd && gd.variants[vid], W = G.DATA;
     if (!v || typeof W.weaponStats !== 'function') return '';
     const m = v.mods || {}, st = W.weaponStats(v.weapon, 1) || {}, oh = v.onHit || {}, T = TEXT.relic, out = [];
-    const pc = (x) => Math.round((x - 1) * 100), add = (k, n) => out.push(fmt(T[k], { n }));
+    const pc = (x) => Math.round((x - 1) * 100), secs = (x) => fmt(num(x, 1) === 1 ? T.sec : T.secs, { n: num(x, 1) }), add = (k, n, t, l) => out.push(fmt(T[k], { n, t, l }));
     const hit = num(m.damageMult, 1) * (1 + num(gd.dupes.refineDmg, 0) * int0(rf));
     if (pc(hit) > 0 && (num(st.damage, 0) > 0 || num(st.dps, 0) > 0)) add('damage', pc(hit));
-    if (num(m.countAdd, 0) > 0) add('count', m.countAdd);
+    if (num(m.countAdd, 0) > 0) add('count', m.countAdd, (T.things[v.weapon] || T.things.other) + (m.countAdd > 1 ? 's' : ''));
     const least = v.button === 'special' ? num(W.CONTROLS && W.CONTROLS.actions && W.CONTROLS.actions.specialMinCd, 3.5) : 0, cd = num(st.cooldown, 0);
     const sooner = cd > 0 ? Math.round((1 - Math.max(least, cd * num(m.cooldownMult, 1)) / Math.max(least, cd)) * 100) : 0;
     if (sooner > 0) add('cooldown', sooner);
     if (pc(num(m.speedMult, 1)) > 0 && num(st.speed, 0) > 0) add('speed', pc(m.speedMult));
-    if (pc(num(m.areaMult, 1)) > 0) add(/^(lob|special)$/.test((W.WEAPONS[v.weapon] || {}).archetype) ? 'area' : 'reach', pc(m.areaMult));
+    if (pc(num(m.areaMult, 1)) > 0 && !RELIC_SWING[v.weapon]) add(/^(lob|special)$/.test((W.WEAPONS[v.weapon] || {}).archetype) ? 'area' : 'reach', pc(m.areaMult));
     if (num(m.pierceAdd, 0) > 0 && num(st.pierce, 0) < num(W.PIERCE_ALL, 999)) add(m.pierceAdd === 1 ? 'pierce1' : 'pierce', m.pierceAdd);
-    if (num(m.critAdd, 0) > 0) add('crit');
-    if (oh.burn) add('burn');
-    if (oh.poison) add('poison');
-    if (oh.slow) add('slow');
-    if (oh.petrify) add('petrify', Math.max(1, Math.round(1 / num(oh.petrify.chance, 1))));
-    if (num(v.poiseMult, 1) > 1) add('poise');
+    if (num(m.critAdd, 0) > 0 && !RELIC_NO_LUCK[v.weapon]) add('crit', Math.round(m.critAdd * 100));
+    if (!(num(st.dps, 0) > 0)) {
+      // fire and poison do not add up on an enemy: the stronger one counts, so a weapon that burns as hard by itself gains nothing
+      if (oh.burn && num(oh.burn.dps, 0) > num(st.burnDps, 0)) add('burn', 0, secs(oh.burn.sec));
+      if (oh.poison && !(num(st.poisonDps, 0) > 0)) add('poison', 0, secs(oh.poison.sec));
+      else if (oh.poison && num(oh.poison.dps, 0) > st.poisonDps) {
+        let l = 2; while (l <= 5 && num((W.weaponStats(v.weapon, l) || {}).poisonDps, 0) < oh.poison.dps) l++;
+        add('poisonMore', pc(oh.poison.dps / st.poisonDps), '', l);
+      }
+      // core applyStatus: `mult` without `frac` is the speed that is left, so 0.2 slows by 80%
+      if (oh.slow) add('slow', Math.round((oh.slow.frac != null ? num(oh.slow.frac, 0) : 1 - num(oh.slow.mult, 0.7)) * 100), secs(oh.slow.sec));
+      if (oh.petrify) add('petrify', Math.max(1, Math.round(1 / num(oh.petrify.chance, 1))), secs(oh.petrify.sec));
+    }
+    if (pc(num(v.poiseMult, 1)) > 0) add('poise', pc(v.poiseMult));
     const steps = (((W.RUNNERS[v.runner] || {}).duel || {}).steps || []).length;
     if (v.finisherExtra && steps) add('finisher', steps);
     return out.join(' ');
@@ -1004,8 +1015,9 @@ window.G = window.G || {};
     fleeceTag: '+{n} Fleece', bankTag: '+{n} drachmae', chargeTag: 'You have {n}',
     starTag: '\u2605 {n}', refineTag: 'Level {n}',
     // what a relic does (relicText), one short sentence for each thing it changes
-    relic: { damage: 'Hits {n}% harder.', cooldown: 'Ready {n}% sooner.', speed: 'Flies {n}% faster.', area: '{n}% bigger.', reach: 'Reaches {n}% further.', count: '{n} more each time.', pierce: 'Goes through {n} more enemies.', pierce1: 'Goes through 1 more enemy.',
-      crit: 'More lucky double hits.', burn: 'Burns enemies.', poison: 'Poisons enemies.', slow: 'Slows enemies.', petrify: 'Turns 1 enemy in {n} to stone.', poise: 'Breaks a boss\u2019s guard sooner.', finisher: 'Every {n}th hit on a boss bursts.' },
+    relic: { damage: 'Hits {n}% harder.', cooldown: 'Ready {n}% sooner.', speed: 'Flies {n}% faster.', area: '{n}% wider.', reach: 'Reaches {n}% farther.', count: '{n} more {t} each time.', things: { calydonian_bow: 'arrow', sun_arrows: 'arrow', amazon_riders: 'rider', jar_of_ills: 'spirit', other: 'shot' }, pierce: 'Goes through {n} more enemies.', pierce1: 'Goes through 1 more enemy.',
+      crit: '{n} more hits in 100 are lucky double hits.', burn: 'Burns enemies for {t}.', poison: 'Poisons enemies for {t}.', poisonMore: 'Its poison is {n}% stronger until level {l}.',
+      slow: 'Slows enemies by {n}% for {t}.', petrify: 'Turns 1 small enemy in {n} to stone for {t}.', poise: 'Hits a boss\u2019s guard {n}% harder.', finisher: 'Every {n}th hit on a boss bursts.', sec: '1 second', secs: '{n} seconds' },
     relicStandard: 'No relic.',
     unknown: '???',
     lockedShort: 'Locked', use: 'Use',
@@ -1958,19 +1970,13 @@ window.G = window.G || {};
   function startModels() { if (!loom.modelRaf && loom.models.length) loom.modelRaf = requestAnimationFrame(modelLoop); }
   if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', () => { if (!document.hidden) startModels(); });
 
-  /** One effect line for a relic, an offering or a gift. */
-  function itemLine(id) {
+  /** One effect line for a relic (rf: its refines), an offering or a gift. */
+  function itemLine(id, rf) {
     const it = itemDef(id) || {}, gd = GD();
     if (it.kind === 'charm') return (gd.charms[it.ref] || {}).desc || '';
     if (it.kind !== 'variant') return '';
-    const v = gd.variants[it.ref] || {}, m = v.mods || {}, out = [];
-    const pc = (x) => Math.round(Math.abs(x) * 100) + '%';
-    if (m.damageMult && Math.abs(m.damageMult - 1) > 0.004) out.push('hits ' + pc(m.damageMult - 1) + (m.damageMult > 1 ? ' harder' : ' softer'));   // BOSSES2 PC: plain words (C1)
-    if (m.cooldownMult && m.cooldownMult < 0.996) out.push('ready ' + pc(1 - m.cooldownMult) + ' sooner');
-    if (m.areaMult && m.areaMult > 1.004) out.push(pc(m.areaMult - 1) + ' bigger');
-    if (m.countAdd) out.push(m.countAdd + ' more ' + (m.countAdd > 1 ? 'shots' : 'shot'));
-    if (v.poiseMult && v.poiseMult > 1.004) out.push('wears bosses down ' + pc(v.poiseMult - 1) + ' faster');
-    return runnerName(v.runner) + ' \u00b7 ' + (v.button === 'attack' ? TEXT.attack : TEXT.special) + (out.length ? ': ' + out.slice(0, 2).join(', ') : '');
+    const v = gd.variants[it.ref] || {};
+    return runnerName(v.runner) + ' \u00b7 ' + (v.button === 'attack' ? TEXT.attack : TEXT.special) + ': ' + relicText(it.ref, rf);   // the same words as in the collection
   }
   /** Shows the texts whose time has come (rv.t0 moves back when a tap jumps to the finished state). */
   function revealTexts(rv) {
@@ -2009,7 +2015,7 @@ window.G = window.G || {};
     if (ro) {
       const q = ro.lines && ro.lines.opening;
       if (q) add(S.quote, el('div', 'g-rv-quote', '\u201C' + q + '\u201D'));
-    } else { const d = itemLine(r.item); if (d) add(S.quote, el('div', 'g-rv-line', d)); }
+    } else { const d = itemLine(r.item, r.refine); if (d) add(S.quote, el('div', 'g-rv-line', d)); }
     add(S.hint, el('div', 'g-tap', ((D().UI_TEXT || {}).revealTap) || tx('tapToContinue')));
     n.appendChild(tx0);
     if (o.skipAll) {
@@ -2799,7 +2805,7 @@ window.G = window.G || {};
     odds, roll, pull, canPull, weaveCost, exchange, pick, pickable, useCharm,
     fateOf, resolveEcon, econKind, econBackupKey, oddsPricesText, oddsSourcesText, paceTable,
     earnFromRun, backup, restoreFromBackup, firstHourTable, exactLegendaryChance, exactFirstHour,
-    owned, stars, refine, relicText, charges, runConfig, pickerNeeded, titleDot,
+    owned, stars, refine, relicText, itemLine, charges, runConfig, pickerNeeded, titleDot,
     normalize, merge, floor,
     rarityProbs, makeRng, grant, strings, TEXT,
     anim: () => ({ playing: ANIM.playing, kind: ANIM.playing ? ANIM.kind : null, ms: Math.round(ANIM.ms), skipped: ANIM.skipped }),
