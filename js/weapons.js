@@ -275,12 +275,13 @@ window.G = window.G || {};
       const keep = [];
       for (const d of s.deferred) (d.at <= t ? due : keep).push(d);
       s.deferred = keep;
-      for (const d of due) guard('deferred', () => d.fn(d.W || world));
+      for (const d of due) guard('deferred', () => withLay(d.lay.layer, d.lay.follow, d.lay.own, () => d.fn(d.W || world)));
     }
     if (s.watch.length) {
       const keep = [];
       for (const k of s.watch) {
-        if (isDead(k.e)) guard('watch', () => k.fn(k.e, k.W || world));
+        // what a beaten enemy leaves belongs to the layer it was beaten in
+        if (isDead(k.e)) guard('watch', () => withLay(k.lay.layer && k.lay.layer !== 'both' ? k.lay.layer : layerOf(k.e), null, k.lay.own, () => k.fn(k.e, k.W || world)));
         else if (t <= k.until) keep.push(k);
       }
       s.watch = keep;
@@ -296,8 +297,32 @@ window.G = window.G || {};
       s.invulnReset = null;
     }
   }
-  function defer(world, delay, fn) { S(world).deferred.push({ at: nowT(world) + Math.max(0, delay), fn, W: world }); }
-  function watchKill(world, e, sec, fn) { if (e) S(world).watch.push({ e, until: nowT(world) + sec, fn, W: world }); }
+  function defer(world, delay, fn) { S(world).deferred.push({ at: nowT(world) + Math.max(0, delay), fn, W: world, lay: layNow() }); }
+  function watchKill(world, e, sec, fn) { if (e) S(world).watch.push({ e, until: nowT(world) + sec, fn, W: world, lay: layNow() }); }
+  /* BOSSES2 PB, section B7.1: ground and air are separate targets. Everything an attack does (its search, its hits, whatever it leaves or
+   * splits into) runs inside withLay(layer, follow, own, fn): layer 'ground' | 'air' | 'both'; follow = the uid of the flyer a sky throw is
+   * flying to; own = the runner or Shade who owns the attack (nothing behind him is aimed at, B2 rule 1). A hit outside any of these names no
+   * layer, and core's layerLog() counts it. The rules themselves (layerOf, canHit, isAhead, AIM_RULES) are data.js's. */
+  const LAY = { layer: null, follow: null, own: null };
+  function withLay(layer, follow, own, fn) {
+    const a = LAY.layer, b = LAY.follow, c = LAY.own;
+    LAY.layer = layer || null; LAY.follow = follow == null ? null : follow; LAY.own = own || null;
+    try { return fn(); } finally { LAY.layer = a; LAY.follow = b; LAY.own = c; }
+  }
+  /** What a later part of the same attack (a queued shot, a delayed bite) must run with. */
+  function layNow() { return { layer: LAY.layer, follow: LAY.follow, own: LAY.own }; }
+  function layerOf(e) { const D = DATA(); return D.layerOf ? D.layerOf(e) : 'ground'; }
+  function canHit(layer, e, follow) { const D = DATA(); return D.canHit ? D.canHit(layer, e, follow) : true; }
+  function aheadOk(e) { const D = DATA(); return !LAY.own || !D.isAhead || D.isAhead(LAY.own, e); }
+  /** The hit, status, push and pig options every gate in core.js reads. */
+  function layOpts(o) { if (o.layer === undefined && LAY.layer) o.layer = LAY.layer; if (o.follow === undefined && LAY.follow != null) o.follow = LAY.follow; return o; }
+  const AR0 = { launchDeg: 55, steerDeg: 60, skyReach: 420, scoreAir: 1.25, scoreWarn: 0.6, stick: 0.85, splashAir: 50, skyLockDeg: 20, robeSky: 0.6, lyreSky: 1.6 };
+  const HAND0 = { x: 14, side: 10, alt: 46 }, LYRE0 = { x: 12, side: -8, alt: 42 }, FLY0 = { lob: { peak: 70, minSec: 0.35, maxSec: 0.75, spin: 12 }, rise: { peak: 12, minSec: 0.2, maxSec: 0.6 } }, SKY0 = { ahead: 300, alt: 110 };
+  function AR(k) { const A = DATA().AIM_RULES; return A && A[k] !== undefined ? A[k] : AR0[k]; }
+  /** The reach of a weapon that aims at the nearest foe (data TARGETING.nearest.range). */
+  function NR() { const T = DATA().TARGETING; return num(T && T.nearest && T.nearest.range, 560); }
+  const ROAD_Y0 = 306, ROAD_Y1 = 504;
+  function roadY(y) { return clamp(y, ROAD_Y0, ROAD_Y1); }
   function trackPoison(world, e, sec) {
     if (!e) return;
     const m = S(world).poisoned;
@@ -325,8 +350,10 @@ window.G = window.G || {};
   }
   function charmed(e) { return !!(e.charmed || hasStatus(e, 'charm')); }
   function hittable(e) {
-    return alive(e) && !e.untargetable && !e.pig && !e.isPig && !e.fleeing && !e.friendly && !e.ally && !charmed(e);
+    return alive(e) && !e.untargetable && !e.pig && !e.isPig && !e.fleeing && !e.friendly && !e.ally && !charmed(e) && (!LAY.layer || canHit(LAY.layer, e, LAY.follow));
   }
+  /** An enemy the running attack may be aimed at: one it can hit, ahead of the runner who owns it. */
+  function aimable(e) { return hittable(e) && aheadOk(e); }
   function isElite(e) { return !!(e && (e.elite || e.isElite || e.kind === 'elite' || e.touched)); }
   function isRegular(e) { return !!e && !e.isBoss && !isElite(e); }
   /** GODS §4.5: the heart runner (the Teumessian Fox) is never charmed, pigged, petrified, stunned, rooted, pulled or executed. */
@@ -378,7 +405,7 @@ window.G = window.G || {};
     const L = enemiesOf(world);
     for (let i = 0; i < L.length; i++) {
       const e = L[i];
-      if (!hittable(e)) continue;
+      if (!aimable(e)) continue;
       const dx = e.x - x, dy = e.y - y;
       const d = Math.hypot(dx, dy);
       const r = eR(e);
@@ -395,7 +422,7 @@ window.G = window.G || {};
     const r2 = range * range;
     for (let i = 0; i < L.length; i++) {
       const e = L[i];
-      if (!hittable(e) || (skip && skip.has(e))) continue;
+      if (!aimable(e) || (skip && skip.has(e))) continue;
       const dx = e.x - x, dy = e.y - y, d2 = dx * dx + dy * dy;
       if (d2 <= r2) arr.push({ e, d2 });
     }
@@ -407,13 +434,14 @@ window.G = window.G || {};
   // FIX round: 'nearest' aims count the heart runner (in reach) as FOX_AIM_BIAS of its squared distance, so a runner's auto-aimed
   // shots go for the fox over a nearer crowd (single-target kits such as Medusa's and Athena's could not reach it before)
   const FOX_AIM_BIAS = 0.3;
+  const MARK_AIM = { calydonian_bow: 1, boar_tusk_spear: 1 };   // Atalanta's own weapons go for her hunter's mark first
   function nearest(world, x, y, range, skip) {
     const L = enemiesOf(world);
     const r2 = range * range;
     let best = null, bd = r2;
     for (let i = 0; i < L.length; i++) {
       const e = L[i];
-      if (!hittable(e) || (skip && skip.has(e))) continue;
+      if (!aimable(e) || (skip && skip.has(e))) continue;
       const dx = e.x - x, dy = e.y - y;
       let d2 = dx * dx + dy * dy;
       if (d2 > r2) continue;
@@ -436,7 +464,7 @@ window.G = window.G || {};
     let best = null, bd = range * range;
     for (let i = 0; i < L.length; i++) {
       const e = L[i];
-      if (!hittable(e) || (skip && (skip === e || (skip instanceof Set && skip.has(e))))) continue;
+      if (!aimable(e) || (skip && (skip === e || (skip instanceof Set && skip.has(e))))) continue;
       if (dir > 0 ? !(e.x > x) : !(e.x < x)) continue;
       const dx = e.x - x, dy = e.y - y, d2 = dx * dx + dy * dy;
       if (d2 <= bd) { bd = d2; best = e; }
@@ -447,8 +475,8 @@ window.G = window.G || {};
    *  pursuers). Now it goes forward: at the second-nearest foe ahead (skipping the first throw's target), or 25 deg
    *  off the first throw's angle when there is none. */
   function secondThrowAngle(world, o, first, firstAng, my, sp) {
-    const t2 = sideNearest(world, o.x, o.y, 560, 1, first);
-    return t2 ? { t: t2, ang: aimAt(o, t2, my, sp) } : { t: null, ang: firstAng + 25 * DEG };
+    const t2 = sideNearest(world, o.x, o.y, NR(), 1, first);
+    return t2 ? { t: t2, ang: aimAt(o, t2, my, sp) } : { t: null, ang: firstAng + (firstAng > 25 * DEG ? -25 : 25) * DEG };
   }
   function randomIn(world, x, y, range, skip) {
     const L = enemiesOf(world);
@@ -456,7 +484,7 @@ window.G = window.G || {};
     const r2 = range * range;
     for (let i = 0; i < L.length; i++) {
       const e = L[i];
-      if (!hittable(e) || (skip && skip.has(e))) continue;
+      if (!aimable(e) || (skip && skip.has(e))) continue;
       const dx = e.x - x, dy = e.y - y;
       if (dx * dx + dy * dy <= r2) arr.push(e);
     }
@@ -469,7 +497,7 @@ window.G = window.G || {};
     const w = viewW(world);
     for (let i = 0; i < L.length; i++) {
       const e = L[i];
-      if (!hittable(e)) continue;
+      if (!aimable(e)) continue;
       if (range <= 0 && (e.x < -20 || e.x > w + 20)) continue;
       const dx = e.x - x, dy = e.y - y;
       if (dx * dx + dy * dy <= r2) arr.push(e);
@@ -486,7 +514,7 @@ window.G = window.G || {};
     const C = num(DATA().TARGETING && DATA().TARGETING.densest && DATA().TARGETING.densest.cell, 160);
     for (let i = 0; i < L.length; i++) {
       const e = L[i];
-      if (!hittable(e) || (pred && !pred(e))) continue;
+      if (!aimable(e) || (pred && !pred(e))) continue;
       const dx = e.x - x, dy = e.y - y;
       if (dx * dx + dy * dy > r2) continue;
       const key = Math.floor(e.x / C) + ',' + Math.floor(e.y / C);
@@ -580,6 +608,23 @@ window.G = window.G || {};
   function fxAdd(world, kind, x, y, s) {
     if (world && typeof world.addEffect === 'function') guard('addEffect', () => world.addEffect(kind, x, y, s || {}));
   }
+  /* BOSSES2 PB: places. airOf(world, e) = where e's body is: {x, lat (its place across the road), alt (its height)}. */
+  function airOf(world, e) {
+    const q = world && typeof world.airOf === 'function' ? world.airOf(e) : null;
+    return q ? { x: e.x, lat: roadY(q.lat), alt: num(q.alt, 0) } : { x: e.x, lat: roadY(num(e.groundY, e.y)), alt: num(e.alt, 0) + eR(e) * 0.8 };
+  }
+  /** An effect on an enemy's body, wherever it is; up = how far over its feet when it stands on the road. */
+  function fxOn(world, kind, e, up, s) {
+    if (layerOf(e) !== 'air') { fxAdd(world, kind, e.x, e.y - num(up, 0), s); return; }
+    const q = airOf(world, e);
+    fxAdd(world, kind, q.x, q.lat, Object.assign({ h: q.alt }, s || {}));
+  }
+  /** A bolt or a thread between two points: a, b = an enemy or {x, y, alt}. Core turns the points into the art's own units (rule 11). */
+  function boltFx(world, a, b, s) {
+    const pt = (q) => { if (q.alt !== undefined && q.hp === undefined) return [q.x, roadY(q.y), q.alt]; const w = airOf(world, q); return [w.x, w.lat, w.alt]; };
+    const p = pt(a), q = pt(b);
+    fxAdd(world, 'lightning', p[0], p[1], Object.assign({ h: p[2], x2: q[0], y2: q[1], wpts: [p, q], life: 0.18 }, s || {}));
+  }
   function sfx(world, name, opts) {
     if (world && typeof world.sfx === 'function') guard('sfx', () => world.sfx(name, opts || {}));
   }
@@ -611,13 +656,13 @@ window.G = window.G || {};
     if (!W || !alive(e)) return;
     st = safeStatus(e, st);
     if (!st) return;
-    if (typeof W.applyStatus === 'function') { W.applyStatus(e, st, { source }); return; }
-    if (typeof W.damage === 'function') W.damage(e, 0, { status: st, source, noNumber: true, crit: false, statusOnly: true });
+    if (typeof W.applyStatus === 'function') { W.applyStatus(e, st, layOpts({ source })); return; }
+    if (typeof W.damage === 'function') W.damage(e, 0, layOpts({ status: st, source, noNumber: true, crit: false, statusOnly: true }));
   }
   function pushEnemy(W, e, kx, ky, source) {
     if (!W || !alive(e)) return;
-    if (typeof W.push === 'function') { W.push(e, kx, ky); return; }
-    if (typeof W.damage === 'function') W.damage(e, 0, { knock: { x: kx, y: ky }, source, noNumber: true, crit: false, statusOnly: true });
+    if (typeof W.push === 'function') { W.push(e, kx, ky, layOpts({ source })); return; }
+    if (typeof W.damage === 'function') W.damage(e, 0, layOpts({ knock: { x: kx, y: ky }, source, noNumber: true, crit: false, statusOnly: true }));
   }
   function dropCoins(world, x, y, n) {
     if (!world || !(n > 0)) return;
@@ -631,24 +676,24 @@ window.G = window.G || {};
   }
   function pigEnemy(W, e, source, opts) {
     if (!W || !hittable(e) || !isRegular(e) || e.prop || e.isProp || isHeartRunner(e)) return false;
-    const o = Object.assign({ source }, opts || {});
+    const o = layOpts(Object.assign({ source }, opts || {}));
     if (traitOn(W, 'enchantress')) o.coinBonus = num(DATA().TRAITS && DATA().TRAITS.enchantress && DATA().TRAITS.enchantress.coinBonus, 0.25);
-    fxAdd(W, 'pig_pop', e.x, e.y - 10, { life: 0.5, r: 40 });
+    fxOn(W, 'pig_pop', e, 10, { life: 0.5, r: 40 });
     sfx(W, 'pig_pop');
     if (typeof W.pig === 'function') { W.pig(e, o); return true; }
     if (typeof W.transform === 'function') { W.transform(e, 'pig', o); return true; }
     if (typeof W.damage === 'function') {
       // core.js turns an enemy into a pig through the `pig` status (kill credit, 100% coin drop, Enchantress bonus)
-      W.damage(e, 0, { source, crit: false, noNumber: true, status: { pig: true } });
+      W.damage(e, 0, layOpts({ source, crit: false, noNumber: true, status: { pig: true } }));
       if (e.pig || e.pigged || isDead(e)) return true;
       // Fallback for a core without it: a pig counts as a kill (DESIGN §4.5), so retire the enemy with kill credit.
-      W.damage(e, Math.max(1, e.hp) * 4 + 50, { source, crit: false, noNumber: true, pig: true, coinChance: 1, coinBonus: o.coinBonus });
+      W.damage(e, Math.max(1, e.hp) * 4 + 50, layOpts({ source, crit: false, noNumber: true, pig: true, coinChance: 1, coinBonus: o.coinBonus }));
       return true;
     }
     return false;
   }
-  function healRunner(world, amt) {
-    if (world && typeof world.heal === 'function' && amt > 0) guard('heal', () => world.heal(amt));
+  function healRunner(world, amt, src) {
+    if (world && typeof world.heal === 'function' && amt > 0) guard('heal', () => world.heal(amt, src || 'weapon'));
   }
   function setInvuln(world, sec) {
     if (!world) return;
@@ -732,7 +777,67 @@ window.G = window.G || {};
       src: base,
       hs: null,
       aim: aimFor(w, world, shade),
+      layer: ruleOf(base) === 'ground' ? 'ground' : (w.mem.layer || 'ground'), tgt: null, chosen: false, sky: null, skyN: 0, hand: null,
     };
+  }
+  /** BOSSES2 PB, B7.3: 'aim' (picks a target, road or sky) or 'ground' (the road only). */
+  function ruleOf(base) { const T = DATA().WEAPON_LAYERS; return (T && T[base]) || 'aim'; }
+  /** Where a throw or a shot leaves from (B2 rule 8): the hand, Orpheus's lyre, raised by a jump. */
+  function handOf(c) {
+    const A = DATA().AIM_RULES || {}, ly = c.base === 'lyre_pulse' || c.base === 'skipping_song', H = (ly ? A.lyre : A.hand) || (ly ? LYRE0 : HAND0), o = c.o;
+    const jz = !c.shade && c.world && typeof c.world.jumpZ === 'function' ? num(c.world.jumpZ(), 0) : 0;
+    return (c.hand = { x: o.x + num(H.x, 14), y: roadY(o.y + num(H.side, 10)), alt: num(H.alt, 46) + jz });
+  }
+  /** How far a weapon looks for its target: SPEC[id].reach(c) (default the nearest-foe range); in the sky at least skyReach. */
+  function reachOf(c, lay) {
+    const sp = SPEC[c.base], own = sp && sp.reach ? sp.reach(c) : NR();
+    return lay === 'air' ? (sp && sp.skyReach ? sp.skyReach(c) : Math.max(own, AR('skyReach'))) : own;
+  }
+  /** BOSSES2 PB, B7.4: the next target of a weapon and its layer, {e, layer}, or null. o: {layer: only this one, keep: uid of the target shown
+   *  now, from: {x, y} (default the runner or Shade who owns it)}. The lowest score wins; the Sirens' rock only when no real enemy is there. */
+  function pickIn(c, o) {
+    const rule = ruleOf(c.base), only = rule === 'ground' ? 'ground' : (o && o.layer) || null, from = (o && o.from) || c.o, world = c.world;
+    return withLay(null, null, c.o, () => {
+      const L = enemiesOf(world), rr = reachOf(c, 'ground'), ra = reachOf(c, 'air'), mk = MARK_AIM[c.base] && atalantaHome(c) ? markTarget(world) : null;
+      let best = null, bs = BIG;
+      for (let i = 0; i < L.length; i++) {
+        const e = L[i], lay = e ? layerOf(e) : null;
+        if (!e || (only && lay !== only) || !aimable(e)) continue;
+        const air = lay === 'air', d = Math.hypot(e.x - from.x, e.y - from.y);
+        if (d > (air ? ra : rr)) continue;
+        let s = d * (air ? (num(e.telegraph, 0) > 0 && !e.isBoss ? AR('scoreWarn') : AR('scoreAir')) : 1);
+        if (e.heartRunner) s *= Math.sqrt(FOX_AIM_BIAS);
+        if (mk === e) s *= 0.1;   // Atalanta's marked prey first, as her arrows always did
+        if (o && o.keep != null && o.keep === e.uid) s *= AR('stick');
+        if (air && e.prop) s += 1e5;
+        if (s <= bs) { bs = s; best = e; }
+      }
+      return best ? { e: best, layer: layerOf(best) } : null;
+    });
+  }
+  /** Sets c.layer, c.tgt and c.chosen for one throw. The runner's own two buttons take the pick that core shows (world.aimNext / aimNextSp). */
+  function aimLayer(c) {
+    const w = c.w, world = c.world;
+    c.tgt = null; c.sky = null; c.skyN = 0; c.chosen = false;
+    if (ruleOf(c.base) === 'ground') { c.layer = 'ground'; return c; }
+    const n = c.shade || c.borrowed ? null : w.manual === 'attack' ? world.aimNext : w.manual === 'special' ? world.aimNextSp : null;
+    let q = null;
+    if (n && n.layer) {
+      c.layer = n.layer; c.chosen = !!n.chosen;
+      const e = n.e;
+      if (e && withLay(n.layer, null, c.o, () => aimable(e)) && Math.hypot(e.x - c.o.x, e.y - c.o.y) <= reachOf(c, n.layer) + 1) q = { e, layer: n.layer };
+      else q = pickIn(c, n.chosen ? { layer: n.layer } : null);
+    } else { c.layer = 'ground'; q = pickIn(c, null); }
+    if (q) { c.tgt = q.e; c.layer = q.layer; }
+    w.mem.layer = c.layer;
+    return c;
+  }
+  /** The first target of a volley and its nearest companions in the same layer, n in all. */
+  function volley(c, range, n) {
+    if (!c.tgt) return [];
+    const out = [c.tgt];
+    if (n > 1) for (const e of nearestN(c.world, c.o.x, c.o.y, range, n, new Set(out))) if (out.length < n) out.push(e);
+    return out;
   }
   /** PLAYTEST1 §6.2: core's world.aim, for the runner's own ATTACK button weapon only (not a Shade's, not a borrowed one). */
   function aimFor(w, world, shade) {
@@ -781,7 +886,7 @@ window.G = window.G || {};
     if (hs.bonusXp && opts.bonusXp === undefined) opts.bonusXp = hs.bonusXp;
     // a summon's hit: core.js credits the kill to a summon (Witch's Bargain's shard comes from runner.traitFx)
     if (hs.ally && opts.ally === undefined) opts.ally = true;
-    W.damage(e, amount, opts);
+    W.damage(e, amount, layOpts(opts));
     if (opts.type === 'poison') trackPoison(W, e, 0.8);
     if (opts.status && opts.status.poison) trackPoison(W, e, num(opts.status.poison.sec, 3));
     return true;
@@ -794,13 +899,14 @@ window.G = window.G || {};
   /* Projectile and ally factories                                       */
   /* ------------------------------------------------------------------ */
   function wrapHooks(p) {
+    // BOSSES2 PB: its own hooks search and hit in the layer it was thrown in, for the runner who threw it
     const u = p.update, h = p.onHit, x = p.onExpire;
     p.update = function (pp, dt, world) {
       pp.seenT = nowT(world);
-      if (u) guard('proj.update:' + pp.kind, () => u(pp, num(dt, 1 / 60), world));
+      if (u) guard('proj.update:' + pp.kind, () => withLay(pp.layer, pp.follow, pp.own, () => u(pp, num(dt, 1 / 60), world)));
     };
-    if (h) p.onHit = function (pp, e, world) { guard('proj.onHit:' + pp.kind, () => h(pp, e, world)); };
-    if (x) p.onExpire = function (pp, world) { guard('proj.onExpire:' + pp.kind, () => x(pp, world)); };
+    if (h) p.onHit = function (pp, e, world) { guard('proj.onHit:' + pp.kind, () => withLay(pp.layer, pp.follow, pp.own, () => h(pp, e, world))); };
+    if (x) p.onExpire = function (pp, world) { guard('proj.onExpire:' + pp.kind, () => withLay(pp.layer, pp.follow, pp.own, () => x(pp, world))); };
     return p;
   }
   function addP(world, p) {
@@ -815,6 +921,7 @@ window.G = window.G || {};
       radius: 6, damage: 0, pierce: 0, life: 1, hostile: false, homing: 0, returns: false, bounce: 0,
       hitCooldown: BIG, status: null, knock: 0, level: c.level, evolved: c.ev, scale: 1, angle: 0, spin: 0,
       source: c.src, weapon: c.base, owner: 'player', shade: c.shade, borrowed: c.borrowed, seenT: nowT(c.world),
+      layer: LAY.layer || undefined, own: LAY.own || c.o,
     };
     for (const k in o) p[k] = o[k];
     wrapHooks(p);
@@ -827,9 +934,11 @@ window.G = window.G || {};
   function addAllyObj(world, a) {
     if (!world || typeof world.addAlly !== 'function') return null;
     const u = a.update;
+    if (a.layer === undefined && LAY.layer) a.layer = LAY.layer;
+    a.own = a.own || LAY.own;
     a.update = function (aa, dt, w2) {
       aa.seenT = nowT(w2);
-      if (u) guard('ally.update:' + aa.kind, () => u(aa, num(dt, 1 / 60), w2));
+      if (u) guard('ally.update:' + aa.kind, () => withLay(aa.layer, null, aa.own, () => u(aa, num(dt, 1 / 60), w2)));
     };
     a.seenT = nowT(world);
     const r = world.addAlly(a);
@@ -849,7 +958,7 @@ window.G = window.G || {};
     const t = nowT(world);
     for (let i = 0; i < s.marks.length; i++) {
       const m = s.marks[i];
-      if (m.until > t && hittable(m.e)) return m.e;
+      if (m.until > t && aimable(m.e)) return m.e;
     }
     return null;
   }
@@ -858,10 +967,14 @@ window.G = window.G || {};
     const cur = Math.atan2(p.vy, p.vx);
     const want = Math.atan2(ty - p.y, tx - p.x);
     const d = angDiff(want, cur);
-    const step = turn * dt;
-    const a = cur + clamp(d, -step, step);
+    const step = turn * dt, mx = AR('steerDeg') * DEG;
+    const a = clamp(cur + clamp(d, -step, step), -mx, mx);   // BOSSES2 PB, B2 rule 3: never past steerDeg
     p.vx = Math.cos(a) * sp; p.vy = Math.sin(a) * sp;
   }
+  /** B2 rule 3: no shot leaves at more than launchDeg off straight ahead. */
+  function launch(a) { const m = AR('launchDeg') * DEG; a = angDiff(num(a, 0), 0); return clamp(a, -m, m); }
+  /** Still in front of the shot, inside the cone it may turn in? */
+  function stillAhead(p, e) { const dx = e.x - p.x; return dx > 2 && Math.abs(e.y - p.y) <= dx * Math.tan(AR('steerDeg') * DEG) + eR(e); }
   /** Angle from a muzzle (o.x, o.y - my) to where target t will be when a shot of speed sp gets there (two-step
    *  intercept on the enemy's vx/vy); sp 0 aims at where it is now. */
   function aimAt(o, t, my, sp) {
@@ -896,8 +1009,8 @@ window.G = window.G || {};
    *   placed    robe_of_nessus (the first robe lands at (x, y), clamped to the road; the rest on the densest packs
    *             as before), jar_of_ills (the wisps leave in a tight fan along ang and home on the pick only),
    *             red_thread (the tether starts at the pick, else the foe nearest (x, y) within the hop; none: holds)
-   *   radial    lyre_pulse: centred on the runner, so the aim changes nothing in play; its rings carry p.aimAng
-   *             for a cone highlight
+   *   radial    lyre_pulse: since BOSSES2 B6 a wave up the road from the lyre, 100 deg wide, turned at most 20 deg to
+   *             the aim (the name of the class stayed); it carries p.aimAng
    * (There is no lunge in weapons.js: duel lunges are core's, PLAYTEST1 §6.2 "Duels".)
    */
   const AIM_CLASS = {
@@ -915,16 +1028,19 @@ window.G = window.G || {};
   function aimPick(c, range, my, sp) {
     const a = c && c.aim;
     if (!a) return null;
-    const { o, world } = c;
-    const ang0 = aimAngOf(a);
-    const half = num(aimCfg().lockDeg, 14) * DEG;
-    let t = a.lock && hittable(a.lock) ? a.lock : null;
-    if (!t) {
+    // BOSSES2 PB, B7.5: sideways sets the angle; with none, the pick of the chosen layer (c.tgt). Up chose the sky: everything here runs in c.layer.
+    const { o, world } = c, sky = LAY.layer === 'air', h = handOf(c);
+    const ang0 = launch(aimAngOf(a));
+    const half = num(sky ? AR('skyLockDeg') : aimCfg().lockDeg, 14) * DEG;
+    if (sky) range = Math.max(range, AR('skyReach'));
+    let t = a.lock && aimable(a.lock) ? a.lock : null;
+    if (a.side === false) { if (!t) t = c.tgt; }
+    else if (!t) {
       const L = enemiesOf(world);
       let bd = BIG;
       for (let i = 0; i < L.length; i++) {
         const e = L[i];
-        if (!hittable(e)) continue;
+        if (!aimable(e)) continue;
         const dx = e.x - o.x, dy = e.y - o.y, d = Math.hypot(dx, dy);
         if (d - eR(e) > range || d >= bd) continue;
         if (d > 1 && Math.abs(angDiff(Math.atan2(dy, dx), ang0)) > half) continue;
@@ -935,7 +1051,8 @@ window.G = window.G || {};
       const b = world && world.boss;
       if (b && hittable(b) && Math.abs(angDiff(Math.atan2(b.y - o.y, b.x - o.x), ang0)) <= DUEL_BOSS_DEG * DEG) t = b;
     }
-    const ang = t ? aimAt(o, t, my || 0, sp || 0) : ang0;
+    const ang = t ? launch(aimAt(h, t, 0, sp || 0)) : ang0;
+    c.tgt = t; c.sky = null;
     // the aim point: along the line, at most range (and core's reticle range) out, and kept on the road band
     let dist = Math.max(0, Math.min(range, num(a.range, range)));
     const sy = Math.sin(ang0);
@@ -962,18 +1079,53 @@ window.G = window.G || {};
   /** A boomerang fan's gap while aimed: the spread is kept, except that an even count (no throw on the line) keeps its
    *  inner pair within +-AIM_FAN_HALF of the line. */
   function aimBoomGap(ap, gap, n) { return ap && n > 1 && n % 2 === 0 ? Math.min(gap, 2 * AIM_FAN_HALF) : gap; }
+  /** BOSSES2 PB: a fan of 2 or 4 has no shot in its middle, so far away both fly past a lone target. This turns it half a gap, towards the wider side of
+   *  the road, so that one shot (r wide) goes to the marked target. Never when both hit it as they are: the turn would cost it one of the two hits. Bosses
+   *  are wide enough as they are; at the sky every shot already has its own flyer. */
+  function onMark(c, t, n, gap, r) {
+    if (!t || t.isBoss || !(n > 1) || n % 2 !== 0 || LAY.layer === 'air') return 0;
+    const h = c.hand || handOf(c);
+    if (Math.hypot(t.x - h.x, t.y - h.y) * Math.sin(gap / 2) < (num(r, 5) + num(t.radius, 14)) * 0.92) return 0;
+    return (num(t.y, 405) > 405 ? -0.5 : 0.5) * gap;
+  }
   /** The road band for placed things. */
   function clampRoad(world, y, pad) { return clamp(y, roadTop(world) + (pad || 0), roadBottom(world) - (pad || 0)); }
 
+  /* A homing orb that goes through an enemy never turns back for it (rule 3). With nobody else in front of it, it sinks into the enemy it has just hit
+   * instead, rides along with it for sinkSec and bursts there for `again` x its damage: the second hit it used to come round for. */
+  const SINK_SEC = 0.3;
+  function sinkIn(p, e, world) {
+    if (p.sunk || p.air || !(p.again > 0) || !(num(p._pl, p.pierce) >= 1) || !alive(e) || quiet(world, p)) return;
+    for (const q of enemiesOf(world)) if (q !== e && !(p.hits && p.hits[q.uid] !== undefined) && aimable(q) && stillAhead(p, q) && Math.hypot(q.x - p.x, q.y - p.y) <= 600) return;
+    p.sunk = { e, t: 0, dx: p.x - e.x, dy: p.y - e.y };
+    p.noCollide = true; p.vx = p.vy = 0; p.angle = -Math.PI / 2; p.life = Math.max(num(p.life, 0), SINK_SEC + 0.2);
+  }
+  function sunkUpdate(p, dt, world) {
+    const q = p.sunk, e = q.e;
+    if (!alive(e)) { p.life = 0; return; }
+    q.t += dt;
+    const u = 1 - 0.7 * clamp(q.t / SINK_SEC, 0, 1);
+    p.x = e.x + q.dx * u; p.y = roadY(e.y + q.dy * u);
+    if (q.t < SINK_SEC) return;
+    p.life = 0;
+    if (quiet(world, p) || !hittable(e)) return;
+    const W = (p.hs && p.hs.W) || p._w || world;
+    W.damage(e, p.damage * p.again, layOpts({ crit: null, source: p.source, bonusXp: p.bonusXp, dirX: 1, hitX: p.x, hitY: p.y, proj: p }));
+    shotHitCommon(p, e, world);
+    fxOn(world, 'spark', e, 18, { r: 14, life: 0.22 });
+  }
   function shotUpdate(p, dt, world) {
+    if (p.sunk) { sunkUpdate(p, dt, world); return; }
     if (p.markHome) {
       const m = markTarget(world);
-      if (m) { steer(p, m.x, m.y, p.markTurn, dt); p.angle = Math.atan2(p.vy, p.vx); return; }
+      if (m && stillAhead(p, m)) { steer(p, m.x, m.y, p.markTurn, dt); p.angle = Math.atan2(p.vy, p.vx); return; }
     }
     if (p.turn > 0) {
       let t = p.target;
-      if (!hittable(t)) {
+      if (!hittable(t) || !stillAhead(p, t)) {
+        // gone or passed: another one further on, else straight on
         t = p.retarget ? p.retarget(p, world) : nearest(world, p.x, p.y, 600);
+        if (t && !stillAhead(p, t)) t = null;
         p.target = t;
       }
       if (t) steer(p, t.x, t.y, p.turn, dt);
@@ -984,8 +1136,8 @@ window.G = window.G || {};
     if (!alive(e)) return;
     const W = (p.hs && p.hs.W) || world;
     if (!W || typeof W.damage !== 'function') return;
-    if (asCrit) W.damage(e, p.damage * frac * 0.5, { source: p.source, crit: true, bonusXp: p.bonusXp });
-    else W.damage(e, p.damage * frac, { source: p.source, crit: null, noNumber: true, bonusXp: p.bonusXp });
+    if (asCrit) W.damage(e, p.damage * frac * 0.5, layOpts({ source: p.source, crit: true, bonusXp: p.bonusXp }));
+    else W.damage(e, p.damage * frac, layOpts({ source: p.source, crit: null, noNumber: true, bonusXp: p.bonusXp }));
   }
   function shotHitCommon(p, e, world) {
     if (p.status && p.status.poison) trackPoison(world, e, num(p.status.poison.sec, 3));
@@ -999,17 +1151,20 @@ window.G = window.G || {};
     }
   }
   function shot(c, o) {
+    if (skyShot(o)) return airShot(c, o, false);
     const sp = o.speed;
+    const lim = o.wide > 0 ? o.wide * DEG : 0, ang = lim ? clamp(angDiff(o.ang, 0), -lim, lim) : launch(o.ang);
     const p = proj(c, {
-      kind: o.kind || c.kind, x: o.x, y: o.y, vx: Math.cos(o.ang) * sp, vy: Math.sin(o.ang) * sp, angle: o.ang,
+      kind: o.kind || c.kind, x: o.x, y: roadY(o.y), vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, angle: ang, alt0: o.alt0 !== undefined ? o.alt0 : c.hand ? c.hand.alt : 0,
       radius: o.radius, damage: o.damage, pierce: o.pierce, life: o.life, hitCooldown: o.hitCooldown || BIG,
       status: o.status || null, knock: o.knock || 0, selfSteer: !!(o.turn || o.markHome), scale: o.scale || 1,
       bonusXp: o.bonusXp || 0, homing: 0,
       update: o.update || shotUpdate,
-      onHit: o.onHit ? function (pp, e, w2) { shotHitCommon(pp, e, w2); o.onHit(pp, e, w2); } : shotHitCommon,
+      onHit: o.onHit || o.again ? function (pp, e, w2) { shotHitCommon(pp, e, w2); if (o.onHit) o.onHit(pp, e, w2); if (pp.again > 0) sinkIn(pp, e, w2); } : shotHitCommon,
       onExpire: o.onExpire,
     });
     if (p) {
+      p.again = o.again || 0;
       p.turn = o.turn || 0; p.target = o.target || null; p.spd = sp;
       p.markHome = !!o.markHome; p.markTurn = o.markTurn || 6;
       p.hs = hsrc(c); p.wCritAdd = o.critAdd || 0; p.retarget = o.retarget || null;
@@ -1018,11 +1173,141 @@ window.G = window.G || {};
     return p;
   }
 
+  /* --- BOSSES2 PB, B2 rule 5: throws and shots at a flyer ------------------------------------------------------------
+   * airFlight(world, p, e, how): 'lob' (thrown weapons, a high arc) or 'rise' (arrows, bolts, orbs, a flat one). From the hand to the flyer's
+   * place at every moment, over the heads of whoever is on the road: p.air, p.noCollide, p.layer 'air', p.follow the flyer's uid. It hits when
+   * it arrives (the flyer and up to `pierce` others within splashAir); a thrown weapon that comes back hits once more 0.15 s later, then comes
+   * home through the sky and touches nothing. Flyer gone: it ends at its last place. No flyer at all: emptySky. */
+  /** Does this shot go up? Every shot of a sky throw, and a shot of an ultimate ('both') whose target is a flyer. */
+  function skyShot(o) { return LAY.layer === 'air' || (LAY.layer === 'both' && !!o.target && !o.target.isBoss && layerOf(o.target) === 'air'); }
+  function emptySky(world, o, ang) {
+    const E = AR('emptySky') || SKY0, d = num(E.ahead, 300);
+    return { x: o.x + d * Math.cos(ang), lat: roadY(o.y + d * Math.sin(ang)), alt: num(E.alt, 110) };
+  }
+  /** The flyers of one throw: its target first, then the ones nearest to it. Shot k goes to the k-th, and round again. */
+  function skyTarget(c) {
+    if (!c.sky) {
+      c.sky = [];
+      const t = c.tgt;
+      if (t && layerOf(t) === 'air') {
+        const L = [];
+        for (const e of enemiesOf(c.world)) if (e !== t && !e.prop && layerOf(e) === 'air' && aimable(e)) { const d = Math.hypot(e.x - t.x, e.y - t.y); if (d <= 200) L.push({ e, d }); }
+        L.sort((a, b) => a.d - b.d);
+        c.sky.push(t); for (const q of L) c.sky.push(q.e);
+      }
+    }
+    const S0 = c.sky;
+    for (let i = 0; i < S0.length; i++) { const e = S0[(c.skyN + i) % S0.length]; if (hittable(e)) { c.skyN += i + 1; return e; } }
+    return null;
+  }
+  const AIR_HOW = { nemean_club: 'lob', pelta_rush: 'lob', trident_throw: 'lob', harpe_slash: 'lob', owl_spear: 'lob', robe_of_nessus: 'lob', hoplite_javelin: 'lob', boar_tusk_spear: 'lob', olympic_discus: 'lob' };
+  /** One shot of a sky throw. o as shot() / boomerang(); o.skyT = its flyer (default the next of the throw), o.from = {x, lat, alt} when it does
+   *  not leave the hand, o.pierce other flyers may be hit too, o.airStrike(p, e, world) returns true when it has dealt with e itself. */
+  function airShot(c, o, back) {
+    const h = o.from ? { x: o.from.x, y: o.from.lat, alt: o.from.alt } : { x: o.x, y: roadY(o.y), alt: c.hand ? c.hand.alt : num((AR('hand') || HAND0).alt, 46) };
+    const e = o.skyT !== undefined ? (o.skyT && hittable(o.skyT) ? o.skyT : null) : LAY.layer === 'both' ? o.target : skyTarget(c), lay = o.keepLayer ? LAY.layer || 'both' : LAY.layer === 'both' ? 'both' : 'air';
+    const sp = o.speed, how = o.how || AIR_HOW[c.base] || 'rise';
+    const p = proj(c, {
+      kind: o.kind || c.kind, x: h.x, y: h.y, vx: Math.max(1, sp), vy: 0, angle: 0, radius: o.radius, damage: num(o.damage, 0), pierce: back ? Infinity : num(o.pierce, 0),
+      life: 9, hitCooldown: BIG, noCollide: true, selfSteer: true, status: o.status || null, knock: o.knock || 0, scale: o.scale || 1, bonusXp: o.bonusXp || 0,
+      spin: how === 'lob' && (o.spin || back) ? num((AR('lob') || FLY0.lob).spin, 12) : 0, update: airUpdate,
+      onHit: o.onHit ? function (pp, q, w2) { shotHitCommon(pp, q, w2); o.onHit(pp, q, w2); } : shotHitCommon, onExpire: o.onExpire,
+    });
+    if (!p) return null;
+    p.hs = hsrc(c); p.wCritAdd = num(o.critAdd, 0); p.spd = sp; p.alt = h.alt; p.airStrike = o.airStrike || null; p.onArrive = o.onArrive || null; p.onReturn = o.onReturn || null;
+    p.home = c.w && c.w.origin ? c.w.origin : null;
+    if (o.extra) Object.assign(p, o.extra);
+    const k = c.airN = num(c.airN, 0) + 1;
+    airFlight(c.world, p, e, how, { back: !!back, ang: launch(o.ang), layer: lay, bow: o.from ? 0 : (k % 2 ? 1 : -1) * Math.floor(k / 2) * 16, late: Math.min(0.12, 0.03 * (k - 1)), from: !!o.from, sky: o.sky });
+    if (!o.from && !c.shade && c.world.runner) c.world.runner.aimUp = 1;   // rule 9: the throw goes up
+    return p;
+  }
+  function airFlight(world, p, e, how, o) {
+    o = o || {};
+    const R0 = AR(how) || FLY0[how] || FLY0.rise, own = p.own || runnerOf(world);
+    const f = p.af = { x0: p.x, y0: num(p.groundY, roadY(p.y)), h0: num(p.alt, 46), t: 0, T: 0.3, peak: num(o.peak, num(R0.peak, 12)), e: e || null, ph: 0, back: !!o.back, bow: num(o.bow, 0), how, dx: 0, dy: 0, dh: 0 };
+    const q = e ? airOf(world, e) : o.sky || emptySky(world, own, num(o.ang, 0));
+    f.dx = q.x; f.dy = q.lat; f.dh = q.alt;
+    f.T = clamp(Math.hypot(q.x - f.x0, q.lat - f.y0, q.alt - f.h0) / Math.max(60, num(p.spd, Math.hypot(p.vx, p.vy))), num(R0.minSec, 0.2), num(R0.maxSec, 0.6)) + num(o.late, 0);
+    p.air = true; p.noCollide = true; p.ground = false; p.layer = o.layer || 'air'; p.follow = e ? e.uid : null;
+    p.y = p.groundY = f.y0; p.alt = f.h0; p._pgy = p.groundY; p._palt = p.alt; p.ay = 0; p.ax = 0; p.life = Math.max(num(p.life, 0), 9);
+    if (p.update !== airUpdate && !p.airWrapped) { p.airWrapped = true; p.update = airUpdate; if (!p.own) p.own = runnerOf(world); wrapHooks(p); }
+    return p;
+  }
+  function airMove(p, dt, nx, ny, nh) {
+    p._pgy = num(p.groundY, p.y); p._palt = num(p.alt, 0);
+    p.vx = (nx - p.x) / dt; p.vy = (ny - p.y) / dt; p.valt = (nh - p._palt) / dt;
+    p.groundY = ny; p.alt = nh;
+  }
+  function airHitOne(p, e, world) {
+    if (p.airStrike && p.airStrike(p, e, world)) return;
+    const W = (p.hs && p.hs.W) || p._w || world;
+    if (p.damage > 0 || p.status) W.damage(e, p.damage, layOpts({ crit: p.crit === undefined ? null : p.crit, knock: p.knock, status: safeStatus(e, p.status) || undefined, source: p.source, type: p.type, bonusXp: p.bonusXp, dirX: 1, hitX: e.x, hitY: e.y, proj: p }));
+    if (typeof p.onHit === 'function') p.onHit(p, e, world);
+  }
+  function airStrikeAll(p, world) {
+    const f = p.af, e = f.e;
+    if (quiet(world, p) || !e || !hittable(e)) return false;
+    const n = p.pierce === Infinity ? 99 : Math.max(0, Math.floor(num(p.pierce, 0))), more = [];
+    if (n > 0) for (const q of enemiesOf(world)) if (q !== e && layerOf(q) === 'air' && hittable(q)) { const d = Math.hypot(q.x - e.x, q.y - e.y); if (d <= AR('splashAir')) more.push({ q, d }); }
+    more.sort((a, b) => a.d - b.d);
+    airHitOne(p, e, world);
+    for (let i = 0; i < more.length && i < n; i++) airHitOne(p, more[i].q, world);
+    return true;
+  }
+  function airPuff(p, world) { fxAdd(world, 'spark', p.af.dx, p.af.dy, { h: p.af.dh, r: 10, life: 0.22 }); }
+  function airUpdate(p, dt, world) {
+    const f = p.af;
+    f.t += dt;
+    if (f.e && (alive(f.e) || f.t < f.T)) { const q = alive(f.e) ? airOf(world, f.e) : null; if (q) { f.dx = q.x; f.dy = q.lat; f.dh = q.alt; } }
+    if (f.ph === 0) {
+      let u = clamp(f.t / f.T, 0, 1);
+      const arc = 4 * u * (1 - u), nh = f.h0 + (f.dh - f.h0) * u + f.peak * arc;
+      // it only ever goes ahead: at least a fifth as far as it goes up, and never more than launchDeg to a side. A flyer that swoops towards the runner
+      // meets it on the way, and that is the hit
+      const ny = roadY(f.y0 + (f.dy - f.y0) * u + f.bow * arc), nx = Math.max(f.x0 + (f.dx - f.x0) * u, p.x + Math.max(0.5, (nh - num(p.alt, 0)) / 5, Math.abs(ny - num(p.groundY, p.y)) * 0.71));
+      if (f.dx <= p.x && f.dh <= num(p.alt, 0) + 60) u = 1;
+      else airMove(p, dt, nx, ny, nh);
+      if (u < 1) return;
+      p.hopTo = null;
+      const hit = airStrikeAll(p, world);
+      if (p.onArrive) p.onArrive(p, world, hit ? f.e : null);
+      if (p.hopTo && hittableAny(p.hopTo)) { const e = p.hopTo; p.x = Math.max(p.x, f.dx); p.y = p.groundY = f.dy; p.alt = f.dh; p.vx = p.vy = 0; p.hopTo = null; airFlight(world, p, e, f.how, { peak: 18, back: f.back }); return; }
+      if (f.back) { f.ph = 1; f.t = 0; return; }
+      if (!p.onArrive) airPuff(p, world);
+      p.life = 0;
+    } else if (f.ph === 1) {
+      // it turns at the flyer, and cuts it once more on the way out
+      const a = f.t / 0.15 * Math.PI;
+      airMove(p, dt, f.dx + Math.sin(a) * 14, roadY(f.dy + (1 - Math.cos(a)) * 8), f.dh + Math.sin(a) * 6);
+      if (f.t < 0.15) return;
+      airStrikeAll(p, world);
+      f.ph = 2; f.t = 0; f.x0 = p.x; f.y0 = p.groundY; f.h0 = p.alt; p.follow = null; p.airHome = true;
+    } else {
+      const h = p.home || runnerOf(world), H = AR('hand') || HAND0, tx = h.x + num(H.x, 14), ty = roadY(h.y + num(H.side, 10)), th = num(H.alt, 46);
+      if (!f.TB) f.TB = clamp(Math.hypot(tx - f.x0, ty - f.y0, th - f.h0) / Math.max(60, p.spd * 1.1), 0.25, 0.7);
+      const u = clamp(f.t / f.TB, 0, 1);
+      airMove(p, dt, f.x0 + (tx - f.x0) * u, roadY(f.y0 + (ty - f.y0) * u), f.h0 + (th - f.h0) * u + 24 * 4 * u * (1 - u));
+      if (u < 1) return;
+      p.life = 0;
+      if (p.onReturn && !quiet(world, p)) p.onReturn(p, world, { x: tx, y: ty });
+    }
+  }
+  /** Hittable by the attack of the flyer it is about to hop to (its follow is not set yet). */
+  function hittableAny(e) { return !!e && alive(e) && !charmed(e) && !e.pig && !e.fleeing; }
+  /** An arrow out of the sky onto one enemy (Moonfall, Moonlit Hunt): it falls to e wherever e is. */
+  function skyFall(c, e, o) {
+    const q = airOf(c.world, e);
+    return airShot(c, Object.assign({ ang: 0, how: 'rise', skyT: e, keepLayer: true, from: { x: q.x - num(o.back, 40), lat: q.lat, alt: q.alt + 260 } }, o), false);
+  }
+
   // --- boomerang -----------------------------------------------------
   function boomerang(c, o) {
+    if (skyShot(o)) return airShot(c, o, true);
     const sp = o.speed;
+    o.ang = launch(o.ang); o.y = roadY(o.y);
     const p = proj(c, {
-      kind: o.kind || c.kind, x: o.x, y: o.y, vx: Math.cos(o.ang) * sp, vy: Math.sin(o.ang) * sp, angle: o.ang,
+      kind: o.kind || c.kind, x: o.x, y: o.y, vx: Math.cos(o.ang) * sp, vy: Math.sin(o.ang) * sp, angle: o.ang, alt0: c.hand ? c.hand.alt : 0,
       radius: o.radius, damage: o.damage, pierce: Infinity, life: (2 * o.range) / sp + 1.6,
       returns: false, boomerang: true, selfSteer: true, hitCooldown: o.tick || 0.4, spin: o.spin || 14, status: o.status || null,
       knock: o.knock || 0, scale: o.scale || 1, update: boomerangUpdate, onHit: shotHitCommon,
@@ -1047,7 +1332,7 @@ window.G = window.G || {};
       }
     }
     if (p.bPhase === 1) {
-      const h = p.home || runnerOf(world);
+      const h0 = p.home || runnerOf(world), H = AR('hand') || HAND0, h = { x: h0.x + num(H.x, 14), y: roadY(h0.y + num(H.side, 10)) };
       const dx = h.x - p.x, dy = h.y - p.y;
       const d = Math.hypot(dx, dy);
       if (d < 22) {
@@ -1063,14 +1348,16 @@ window.G = window.G || {};
 
   // --- lob arcs --------------------------------------------------------
   function lobVel(x0, y0, x1, y1, T) { return { vx: (x1 - x0) / T, vy: (y1 - y0) / T - 0.5 * LOB_G * T }; }
+  /** BOSSES2 PB: where a lob for (tx, ty) comes down. Like every throw it never leaves steeper than launchDeg off straight ahead, so beside a close foe it
+   *  lands a little further up the road (the pool still reaches the foe). */
+  function lobX(c, tx, ty) { const h = handOf(c); return Math.max(tx, h.x + 4, h.x + Math.abs(ty - h.y) / Math.tan(AR('launchDeg') * DEG)); }
   function lob(c, o) {
     // o: tx, ty, flight, kind, onLand(p, world)
-    const x0 = c.o.x, y0 = c.o.y - 14;
+    const h = handOf(c), x0 = h.x, y0 = h.y;
     const T = Math.max(0.05, o.flight);
-    const v = lobVel(x0, y0, o.tx, o.ty, T);
     const p = carrier(c, {
-      kind: o.kind || c.kind, x: x0, y: y0, vx: v.vx, vy: v.vy, ay: LOB_G, radius: 10, life: T + 0.5,
-      angle: Math.atan2(v.vy, v.vx), spin: o.spin || 0, phase: 'flight', update: lobUpdate,
+      kind: o.kind || c.kind, x: x0, y: y0, vx: (o.tx - x0) / T, vy: (o.ty - y0) / T, arc: true, alt0: h.alt, fl: T, radius: 10, life: T + 0.5,
+      angle: Math.atan2(o.ty - y0, o.tx - x0), spin: o.spin || 0, phase: 'flight', update: lobUpdate,
     });
     if (p) { p.age = 0; p.fl = T; p.tx = o.tx; p.ty = o.ty; p.onLand = o.onLand; p.landed = false; p.hs = hsrc(c); }
     return p;
@@ -1091,16 +1378,17 @@ window.G = window.G || {};
   function zone(c, o) {
     // o: x, y, r, dps, tick, life, type, slow, follow, followE, expireBurst {r, damage}, kind, fx
     const p = carrier(c, {
-      kind: o.kind || c.kind, x: o.x, y: o.y, radius: o.r, r: o.r, life: o.life, maxLife: o.life, phase: 'zone',
+      kind: o.kind || c.kind, x: o.x, y: roadY(o.y), radius: o.r, r: o.r, life: o.life, maxLife: o.life, phase: 'zone',
       scale: o.scale || 1, update: zoneUpdate, onExpire: zoneEnd,
     });
     if (!p) return null;
+    if (LAY.layer === 'air') { p.air = true; p.groundY = p.y; p.alt = num(o.alt, 110); if (o.followE) p.follow = o.followE.uid; }
     p.zDone = false;
     p.zAge = 0; p.zLife = o.life; p.zTick = Math.max(0.05, o.tick); p.zTk = p.zTick;
     p.zDmg = o.dps * o.tick; p.zType = o.type || null; p.zSlow = o.slow || 0;
     p.zFollow = !!o.follow; p.fe = o.followE || null; p.zBurst = o.expireBurst || null;
     p.zStatus = o.status || null; p.hs = o.hs || hsrc(c); p.t01 = 0; p.mute = !!c.mute;
-    if (p.zFollow && !p.fe) p.fe = nearest(c.world, o.x, o.y, o.r);
+    if (p.zFollow && !p.fe && !p.air) p.fe = nearest(c.world, o.x, o.y, o.r);
     return p;
   }
   function zoneEnd(p, world) {
@@ -1110,7 +1398,7 @@ window.G = window.G || {};
     if (p.zBurst && !quiet(world, p)) {
       const b = p.zBurst;
       for (const e of inCircle(world, p.x, p.y, b.r)) hitE(p.hs, e, b.damage, { type: p.zType || undefined, knock: outward(p.x, p.y, e, 60) });
-      fxAdd(world, b.fx || (p.kind + '_burst'), p.x, p.y, { r: b.r, life: 0.45, color: b.color });
+      fxAdd(world, b.fx || (p.kind + '_burst'), p.x, p.y, { r: b.r, life: 0.45, color: b.color, h: p.air ? p.alt : undefined });
       if (!p.mute) sfx(world, 'fire_' + p.kind, { pitch: 0.7 });
     }
   }
@@ -1119,7 +1407,11 @@ window.G = window.G || {};
     p.zAge += dt;
     p.t01 = Math.min(1, p.zAge / p.zLife);
     if (p.zAge >= p.zLife) { zoneEnd(p, world); return; }
-    if (p.zFollow && p.fe) {
+    if (p.air) {
+      // it wraps its flyer and moves with it, also when the flyer swoops
+      p._pgy = p.groundY; p._palt = p.alt;
+      if (p.fe && alive(p.fe)) { const q = airOf(world, p.fe); p.x = q.x; p.y = p.groundY = q.lat; p.alt = q.alt; } else p.fe = null;
+    } else if (p.zFollow && p.fe) {
       if (alive(p.fe)) {
         const dx = p.fe.x - p.x, dy = p.fe.y - p.y, d = Math.hypot(dx, dy);
         const step = 300 * dt;
@@ -1144,26 +1436,30 @@ window.G = window.G || {};
   // --- pulses (rings from the runner, each enemy hit once) -----------
   function pulse(c, o) {
     // o: r, speed, damage, knock, stun, slow{frac,sec}, eraseShots, onEach(e), healPer, healMax, kind
+    // BOSSES2 PB: it lies on the road (rule 10). forward: true + arcDeg = a wave up the road from (o.x, o.y), not a ring; o.alt = in the sky
+    const x0 = o.x !== undefined ? o.x : c.o.x, y0 = o.y !== undefined ? o.y : c.o.y;
     const p = carrier(c, {
-      kind: o.kind || c.kind, x: c.o.x, y: c.o.y, radius: 1, r: 0, life: o.r / Math.max(50, o.speed) + 0.3,
+      kind: o.kind || c.kind, x: x0, y: roadY(y0), radius: 1, r: 0, life: o.r / Math.max(50, o.speed) + 0.3, ground: LAY.layer !== 'air',
       phase: 'ring', maxR: o.r, scale: o.scale || 1, update: pulseUpdate,
     });
     if (!p) return null;
     p.pr = o.r; p.psp = Math.max(50, o.speed); p.cur = 0; p.hitSet = new Set();
     p.pdmg = o.damage; p.pknock = o.knock || 0; p.pstun = o.stun || 0; p.pslow = o.slow || null;
     p.erase = !!o.eraseShots; p.onEach = o.onEach || null; p.healPer = o.healPer || 0; p.healMax = o.healMax || 0; p.healed = 0;
-    p.home = c.w && c.w.origin ? c.w.origin : null; p.follow = o.follow !== false; p.hs = o.hs || hsrc(c);
-    p.cx = c.o.x; p.cy = c.o.y;
+    p.home = c.w && c.w.origin ? c.w.origin : null; p.pFollow = o.follow !== false && !o.forward; p.hs = o.hs || hsrc(c);
+    p.cx = x0; p.cy = y0; p.half = o.arcDeg > 0 ? o.arcDeg / 2 * DEG : 0; p.arcDeg = o.arcDeg || 0; p.forward = !!o.forward; p.aimA = num(o.ang, 0); p.angle = p.aimA; p.fixedAngle = true;
+    if (LAY.layer === 'air') { p.air = true; p.groundY = roadY(y0); p.alt = num(o.alt, 110); }
     return p;
   }
   function pulseUpdate(p, dt, world) {
-    if (p.follow) { const h = p.home || runnerOf(world); p.cx = h.x; p.cy = h.y; }
-    p.x = p.cx; p.y = p.cy;
+    if (p.pFollow) { const h = p.home || runnerOf(world); p.cx = h.x; p.cy = h.y; }
+    p.x = p.cx; p.y = roadY(p.cy); p.angle = p.aimA;
+    if (p.onWave) p.onWave(p, world);
     if (p.cur >= p.pr) { p.t01 = 1; return; }
     p.cur = Math.min(p.pr, p.cur + p.psp * dt);
     p.r = p.cur; p.radius = Math.max(1, p.cur); p.t01 = p.cur / p.pr;
     if (quiet(world, p)) return;
-    for (const e of inCircle(world, p.cx, p.cy, p.cur)) {
+    for (const e of p.half ? inCone(world, p.cx, p.cy, p.aimA, p.half, p.cur) : inCircle(world, p.cx, p.cy, p.cur)) {
       if (p.hitSet.has(e)) continue;
       p.hitSet.add(e);
       const st = {};
@@ -1172,7 +1468,7 @@ window.G = window.G || {};
       if (p.pslow) { st.slow = stSlow(p.pslow.frac, p.pslow.sec); any = true; }
       const ok = hitE(p.hs, e, p.pdmg, { knock: p.pknock > 0 ? outward(p.cx, p.cy, e, p.pknock) : undefined, status: any ? st : undefined });
       if (ok) {
-        if (p.healPer > 0 && p.healed < p.healMax) { const h = Math.min(p.healPer, p.healMax - p.healed); p.healed += h; healRunner(p.hs.W || world, h); }
+        if (p.healPer > 0 && p.healed < p.healMax) { const h = Math.min(p.healPer, p.healMax - p.healed); p.healed += h; healRunner(p.hs.W || world, h, p.source); }
         if (p.onEach) p.onEach(e, p, world);
       }
     }
@@ -1182,11 +1478,14 @@ window.G = window.G || {};
         const s = L[i];
         if (!shotLive(s)) continue;
         const d = Math.hypot(s.x - p.cx, s.y - p.cy);
+        if (p.half && d > 24 && Math.abs(angDiff(Math.atan2(s.y - p.cy, s.x - p.cx), p.aimA)) > p.half) continue;
         if (Math.abs(d - p.cur) <= 16 + num(s.radius, 5) || d < p.cur) killShot(world, s);
       }
     }
   }
 
+  /** Effects of ours that lie on the road (rule 10) wherever they are used on it. */
+  const FLAT_FX = { shockwave: 1 };
   // --- bursts (one-off circle of damage) -----------------------------
   function burstAt(hs, world, x, y, r, dmg, o) {
     o = o || {};
@@ -1199,7 +1498,7 @@ window.G = window.G || {};
       });
       if (ok) { n++; if (o.onEach) o.onEach(e); }
     }
-    if (o.fx !== false) fxAdd(world, o.fx || 'explosion', x, y, { r, life: o.fxLife || 0.4, color: o.color });
+    if (o.fx !== false) fxAdd(world, o.fx || 'explosion', x, roadY(num(o.fxY, y)), { r, life: o.fxLife || 0.4, color: o.color, h: o.alt, ground: o.alt === undefined && FLAT_FX[o.fx] ? true : undefined });
     return n;
   }
 
@@ -1208,7 +1507,7 @@ window.G = window.G || {};
     // o: x0 (left edge), y, len, wid, life, dps, tick, slow, stuck, eruption, root, vuln, kind
     const cx = o.x0 + o.len / 2;
     const p = carrier(c, {
-      kind: o.kind || c.kind, x: cx, y: o.y, radius: o.len / 2, len: o.len, width: o.wid, w: o.len, h: o.wid,
+      kind: o.kind || c.kind, x: cx, y: o.y, radius: o.len / 2, len: o.len, width: o.wid, w: o.len, h: o.wid, ground: true,
       life: o.life, maxLife: o.life, phase: 'strip', scale: o.scale || 1, update: stripUpdate,
     });
     if (!p) return null;
@@ -1274,8 +1573,9 @@ window.G = window.G || {};
       }
       const a = ph + (i * TAU) / n;
       const R = typeof spec.r === 'function' ? spec.r(i) : spec.r;
+      const RY = spec.ry > 0 ? spec.ry : Math.min(R, 95);
       p.x = ctr.x + Math.cos(a) * R;
-      p.y = ctr.y + Math.sin(a) * R;
+      p.y = roadY(ctr.y + Math.sin(a) * RY);
       p.vx = 0; p.vy = 0;
       p.angle = a + Math.PI / 2;
       p.orbitA = a; p.orbitR = R; p.cx = ctr.x; p.cy = ctr.y; p.spin = spec.omega >= 0 ? 1 : -1;
@@ -1313,15 +1613,17 @@ window.G = window.G || {};
     const due = [];
     for (const it of q) (it.at <= t ? due : keep).push(it);
     w.mem.q = keep;
-    for (const it of due) guard('queue:' + w.id, () => it.fn(world));
+    for (const it of due) guard('queue:' + w.id, () => withLay(it.lay.layer, it.lay.follow, it.lay.own, () => it.fn(world)));
   }
   function enqueue(c, delay, fn) {
     const m = c.w.mem;
     if (!m.q) m.q = [];
     if (m.q.length > 40) return;
-    m.q.push({ at: nowT(c.world) + delay, fn });
+    m.q.push({ at: nowT(c.world) + delay, fn, lay: layNow() });
   }
 
+  /** One throw of a weapon: its target and layer first, then its own code inside that layer. */
+  function fireIn(spec, c) { aimLayer(c); return withLay(c.layer, null, c.o, () => spec.fire(c)); }
   function makeWeapon(id) {
     const spec = SPEC[id];
     return {
@@ -1332,7 +1634,7 @@ window.G = window.G || {};
           tick(world);
           if (spec.alwaysOn) return true;
           const c = ctx(w, world);
-          const ok = spec.fire(c);
+          const ok = fireIn(spec, c);
           if (ok === false) { w.mem.pending = true; return false; }
           w.mem.pending = false;
           w.fireN = num(w.fireN, 0) + 1;   // PLAYTEST2 §1.3: core plays a Shade's attack pose when this moves
@@ -1354,10 +1656,10 @@ window.G = window.G || {};
           // a targeted weapon with no target holds at 0 and fires the moment one appears (DESIGN §4.0)
           if (w.mem.pending && !spec.alwaysOn) {
             const c0 = ctx(w, world);
-            if (spec.fire(c0) !== false) { w.mem.pending = false; w.timer = effCd(c0); w.fireN = num(w.fireN, 0) + 1; }
+            if (fireIn(spec, c0) !== false) { w.mem.pending = false; w.timer = effCd(c0); w.fireN = num(w.fireN, 0) + 1; }
           }
           runQueue(w, world);
-          if (spec.update) spec.update(ctx(w, world), dt);
+          if (spec.update) { const c = ctx(w, world); withLay(c.layer, null, c.o, () => spec.update(c, dt)); }
         });
       },
       reset(w, world) {
@@ -1377,19 +1679,19 @@ window.G = window.G || {};
   /* ================================================================== */
   SPEC.nemean_club = {
     fire(c) {
-      const { S: Sx, P, o, world } = c;
-      const ap = aimPick(c, 560, 8, num(Sx.speed, 490) * c.ps);
-      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
-      const ang = ap ? ap.ang : t ? aimAt(o, t, 8, num(Sx.speed, 490) * c.ps) : 0;
+      const { S: Sx, P } = c, h = handOf(c);
+      const ap = aimPick(c, NR(), 8, num(Sx.speed, 490) * c.ps);
+      const t = ap ? ap.t : c.tgt;
+      const ang = ap ? ap.ang : t ? aimAt(h, t, 0, num(Sx.speed, 490) * c.ps) : 0;
       const n = (c.ev ? Math.max(num(P.clubs, 3), num(Sx.count, 3)) : num(Sx.count, 1)) + c.ca;
       const spread = aimBoomGap(ap, num(Sx.spread, 15) * DEG, n);
-      const shock = c.ev && P.returnShock ? P.returnShock : null;
+      const shock = c.ev && P.returnShock && c.layer !== 'air' ? P.returnShock : null;   // the catch burst lies on the road: road throws only (B7.3)
       const hs = hsrc(c);
       for (let k = 0; k < n; k++) {
         const i = aimOrder(ap, k, n);
-        const a = ang + (i - (n - 1) / 2) * spread;
+        const a = ang + onMark(c, t, n, spread, num(Sx.radius, 24) * c.am) + (i - (n - 1) / 2) * spread;
         boomerang(c, {
-          x: o.x, y: o.y - 8, ang: a, speed: num(Sx.speed, 490) * c.ps, range: num(Sx.range, 300),
+          x: h.x, y: h.y, ang: a, speed: num(Sx.speed, 490) * c.ps, range: num(Sx.range, 300),
           radius: num(Sx.radius, 24) * c.am, damage: num(Sx.damage, 18), tick: num(Sx.tick, 0.4),
           scale: num(Sx.radius, 24) / Math.max(1, l1Size(c.base, 'radius') || 24) * c.am,
           onReturn: shock ? (p, world2, h) => {
@@ -1407,18 +1709,18 @@ window.G = window.G || {};
   SPEC.hoplite_javelin = {
     fire(c) {
       const { S: Sx, o, world } = c;
-      const n = num(Sx.count, 1) + c.ca;
-      const targets = nearestN(world, o.x, o.y, 560, n);
+      const n = num(Sx.count, 1) + c.ca, rng = reachOf(c, c.layer);
+      const targets = volley(c, rng, n);
       if (!targets.length) return false;
       const used = new Set();
       const throwAt = (i, world2) => {
         let t = targets[i];
-        if (!hittable(t) || used.has(t)) t = nearest(world2, o.x, o.y, 560, used) || nearest(world2, o.x, o.y, 560);
+        if (!aimable(t) || used.has(t)) t = nearest(world2, o.x, o.y, rng, used) || nearest(world2, o.x, o.y, rng);
         if (!t) return;
         used.add(t);
-        const a = aimAt(o, t, 10, num(Sx.speed, 840) * c.ps);
+        const h = handOf(c), a = aimAt(h, t, 0, num(Sx.speed, 840) * c.ps);
         shot(c, {
-          x: o.x, y: o.y - 10, ang: a, speed: num(Sx.speed, 840) * c.ps, radius: num(Sx.radius, 6), damage: num(Sx.damage, 26),
+          skyT: t, x: h.x, y: h.y, ang: a, speed: num(Sx.speed, 840) * c.ps, radius: num(Sx.radius, 6), damage: num(Sx.damage, 26),
           pierce: num(Sx.pierce, 3) + c.pa, life: 1.25,
         });
         csfx(c, 'fire_' + c.kind);
@@ -1433,11 +1735,22 @@ window.G = window.G || {};
   function discusHit(p, e, world) {
     p.hitSet.add(e);
     if (p.bLeft <= 0) { p.life = Math.min(p.life, 0.05); return; }
-    const next = nearest(world, e.x, e.y, p.bRange, p.hitSet);
+    // BOSSES2 PB: it bounces on in its own layer, never back towards the thrower
+    let next = null, bd = p.bRange * p.bRange;
+    for (const q of enemiesOf(world)) {
+      if (p.hitSet.has(q) || !aimable(q) || !(q.isBoss || (p.air ? q.x > e.x - 10 : stillAhead(p, q)))) continue;
+      const d2 = (q.x - e.x) * (q.x - e.x) + (q.y - e.y) * (q.y - e.y);
+      if (d2 <= bd) { bd = d2; next = q; }
+    }
     if (!next) { p.life = Math.min(p.life, 0.05); return; }
     p.bLeft--;
     p.bounceN++;
-    const a = Math.atan2(next.y - p.y, next.x - p.x);
+    if (p.air) {
+      p.hopTo = next;
+      if (p.cRef) csfx(p.cRef, 'fire_olympic_discus', { pitch: Math.pow(2, Math.min(12, p.bounceN) / 12) });
+      return;
+    }
+    const mxA = AR('steerDeg') * DEG, a = clamp(Math.atan2(next.y - p.y, next.x - p.x), -mxA, mxA);
     p.vx = Math.cos(a) * p.spd; p.vy = Math.sin(a) * p.spd; p.angle = a;
     p.target = next;
     p.life = Math.max(p.life, Math.hypot(next.x - p.x, next.y - p.y) / p.spd + 0.35);
@@ -1445,18 +1758,17 @@ window.G = window.G || {};
   }
   SPEC.olympic_discus = {
     fire(c) {
-      const { S: Sx, o, world } = c;
-      const t = nearest(world, o.x, o.y, 560);
+      const { S: Sx } = c, h = handOf(c), t = c.tgt;
       if (!t) return false;
       const n = num(Sx.count, 1) + c.ca;
-      const base = aimAt(o, t, 8, num(Sx.speed, 650) * c.ps);
+      const base = aimAt(h, t, 0, num(Sx.speed, 650) * c.ps);
       const spread = num(Sx.spread, 20) * DEG;
       const bounces = Math.max(0, Math.floor(num(Sx.bounces, 4)));
       for (let i = 0; i < n; i++) {
-        const a = base + (i - (n - 1) / 2) * spread;
+        const a = base + onMark(c, t, n, spread, num(Sx.radius, 14) * c.am) + (i - (n - 1) / 2) * spread;
         const p = shot(c, {
-          x: o.x, y: o.y - 8, ang: a, speed: num(Sx.speed, 650) * c.ps, radius: num(Sx.radius, 14) * c.am,
-          damage: num(Sx.damage, 14), pierce: bounces + c.pa, life: 560 / (num(Sx.speed, 650) * c.ps) + 0.3,
+          x: h.x, y: h.y, ang: a, speed: num(Sx.speed, 650) * c.ps, radius: num(Sx.radius, 14) * c.am,
+          damage: num(Sx.damage, 14), pierce: c.layer === 'air' ? 0 : bounces + c.pa, spin: 18, life: 560 / (num(Sx.speed, 650) * c.ps) + 0.3,
           onHit: discusHit, extra: { bounces, selfSteer: true, spin: 18 },
         });
         if (p) { p.bLeft = bounces + c.pa; p.bRange = num(Sx.bounceRange, 240); p.hitSet = new Set(); p.bounceN = 0; p.cRef = c; p.target = t; }
@@ -1484,21 +1796,35 @@ window.G = window.G || {};
   /* ================================================================== */
   function lobZone(c, tx, ty, zo) {
     const flight = num(zo.flight, 0.5);
+    ty = roadY(ty); tx = lobX(c, tx, ty);
     return lob(c, {
       tx, ty, flight, kind: zo.lobKind || (c.kind + '_lob'), spin: zo.spin || 0,
       onLand: (p, world) => {
-        zone(c, Object.assign({ x: tx, y: ty }, zo));
+        zone(c, Object.assign({ x: tx, y: roadY(ty) }, zo));
         if (zo.shatter) csfx(c, 'glass_shatter');
         if (zo.landFx) fxAdd(world, zo.landFx, tx, ty, { r: zo.r * 0.6, life: 0.3, color: zo.color });
       },
     });
   }
+  /** BOSSES2 PB: the middle of the group round target t (within r of it): what the player sees marked is what the throw lands on. */
+  function groupAt(world, t, r) {
+    let sx = 0, sy = 0, n = 0;
+    for (const e of inCircle(world, t.x, t.y, r)) if (aheadOk(e)) { sx += e.x; sy += e.y; n++; }
+    return n ? { x: sx / n, y: sy / n, n } : { x: t.x, y: t.y, n: 1 };
+  }
   SPEC.robe_of_nessus = {
+    reach() { return 520; },
     fire(c) {
       const { S: Sx, P, o, world } = c;
       const n = num(Sx.count, 1) + c.ca;
       const ap = aimPick(c, 520, 0, 0);
+      if (c.layer === 'air') return robeSky(c, ap, n);
       let cells = densestCells(world, o.x, o.y, 520, n);
+      if (!ap && c.tgt) {
+        // the first robe lands on the group round the marked target, the rest on the densest packs
+        const first = groupAt(world, c.tgt, num(Sx.area, 100) * 0.55);
+        cells = [first].concat(cells.filter((q) => q && q.n > 0 && Math.hypot(q.x - first.x, q.y - first.y) > 60)).slice(0, Math.max(1, n));
+      }
       if (ap) {
         // aimed: the first robe lands on the aim point (the pick, else the point along the line), the rest as before
         const first = { x: ap.x, y: clampRoad(world, ap.y, 8), n: 1 };
@@ -1522,18 +1848,38 @@ window.G = window.G || {};
     },
   };
 
+  /** The robe at a flyer (B7.3): the pot goes up to it, and a cloud 0.6 x the size wraps it and moves with it. Nothing falls on the road. */
+  function robeSky(c, ap, n) {
+    const { S: Sx, P, world } = c, h = handOf(c), r0 = num(Sx.area, 100) * c.am * AR('robeSky');
+    if (!ap && !c.tgt) return false;
+    const eb = c.ev && P.expireBurst ? { r: num(P.expireBurst.r, 120) * c.am, damage: num(P.expireBurst.damage, 60), color: '#FF7A2A' } : null;
+    for (let i = 0; i < n; i++) {
+      airShot(c, {
+        kind: c.kind + '_lob', x: h.x, y: h.y, ang: ap ? ap.ang : 0, speed: 560, radius: 10, damage: 0, spin: 6,
+        onArrive: (p, w2, e) => {
+          csfx(c, 'glass_shatter');
+          if (!e) { airPuff(p, w2); return; }
+          const q = airOf(w2, e);
+          zone(c, { x: q.x, y: q.lat, alt: q.alt, followE: e, r: r0, dps: num(Sx.dps, 8), tick: num(Sx.tick, 0.5), life: num(Sx.duration, 3) * c.dm,
+            type: c.ev ? 'burn' : 'poison', expireBurst: eb, scale: r0 / (l1Size(c.base, 'area') || 100) });
+        },
+      }, false);
+    }
+    csfx(c, 'fire_' + c.kind);
+    return true;
+  }
+
   SPEC.hydra_darts = {
     fire(c) {
-      const { S: Sx, o, world } = c;
-      const t = nearest(world, o.x, o.y, 560);
+      const { S: Sx } = c, h = handOf(c), t = c.tgt;
       if (!t) return false;
       const n = num(Sx.count, 1) + c.ca;
-      const base = aimAt(o, t, 10, num(Sx.speed, 950) * c.ps);
+      const base = aimAt(h, t, 0, num(Sx.speed, 950) * c.ps);
       const spread = num(Sx.spread, 8) * DEG;
       const pst = { poison: { dps: num(Sx.poisonDps, 4), sec: num(Sx.poisonSec, 3) * c.dm, stacks: num(Sx.poisonStacks, 5) } };
       for (let i = 0; i < n; i++) {
         shot(c, {
-          x: o.x, y: o.y - 10, ang: base + (i - (n - 1) / 2) * spread, speed: num(Sx.speed, 950) * c.ps,
+          x: h.x, y: h.y, ang: base + (i - (n - 1) / 2) * spread, speed: num(Sx.speed, 950) * c.ps,
           radius: num(Sx.radius, 5), damage: num(Sx.damage, 6), pierce: num(Sx.pierce, 0) + c.pa, life: 0.75, status: pst,
         });
       }
@@ -1578,7 +1924,7 @@ window.G = window.G || {};
       const lit = off <= 0 || (m.cyc % (on + off)) < on;
       const r = num(Sx.area, 75) * c.am;
       if (!liveRef(m.fire, world)) {
-        m.fire = carrier(c, { kind: c.kind, x: o.x, y: o.y, radius: r, r, life: 0.25, phase: 'aura' });
+        m.fire = carrier(c, { kind: c.kind, x: o.x, y: o.y, radius: r, r, life: 0.25, phase: 'aura', ground: true, fixedAngle: true });
       }
       const p = m.fire;
       if (p) {
@@ -1618,21 +1964,20 @@ window.G = window.G || {};
   }
   SPEC.calydonian_bow = {
     fire(c) {
-      const { S: Sx, P, o, w, world } = c;
+      const { S: Sx, P, w, world } = c, h = handOf(c);
       const sp = num(Sx.speed, 1200) * c.ps;
-      const ap = aimPick(c, 560, 12, sp);
+      const ap = aimPick(c, NR(), 12, sp);
       // an aimed arrow flies the aim line: the hunter's-mark homing is off for it
-      const home = atalantaHome(c) && !ap;
-      const mk = home ? markTarget(world) : null;
-      const t = ap ? ap.t : (mk && Math.hypot(mk.x - o.x, mk.y - o.y) <= 560) ? mk : nearest(world, o.x, o.y, 560);
+      const t = ap ? ap.t : c.tgt;
       if (!t && !ap) return false;
+      const home = atalantaHome(c) && !ap && t === markTarget(world);
       const n = num(Sx.count, 1) + c.ca;
-      const base = ap ? ap.ang : aimAt(o, t, 12, sp);
+      const base = ap ? ap.ang : aimAt(h, t, 0, sp);
       const spread = aimGap(ap, num(Sx.spread, 6) * DEG, n);
       const common = { speed: sp, radius: num(Sx.radius, 5), pierce: num(Sx.pierce, 1) + c.pa, life: 0.62, critAdd: num(Sx.critAdd, 0), markHome: home, markTurn: markTurnRate() };
       for (let k = 0; k < n; k++) {
         const i = aimOrder(ap, k, n);
-        shot(c, Object.assign({ x: o.x, y: o.y - 12, ang: base + (i - (n - 1) / 2) * spread, damage: num(Sx.damage, 9) }, common));
+        shot(c, Object.assign({ x: h.x, y: h.y, ang: base + onMark(c, t, n, spread, num(Sx.radius, 5)) + (i - (n - 1) / 2) * spread, damage: num(Sx.damage, 9) }, common));
       }
       if (c.ev) {
         w.mem.volley = (num(w.mem.volley, 0) + 1);
@@ -1643,7 +1988,7 @@ window.G = window.G || {};
           for (let i = 0; i < k; i++) {
             const a = base + (k > 1 ? (i / (k - 1) - 0.5) * fan : 0);
             shot(c, Object.assign({}, common, {
-              x: o.x, y: o.y - 12, ang: a, damage: num(Sx.damage, 9) * num(P.moonMult, 3), scale: 1.4, extra: { silver: true },
+              x: h.x, y: h.y, ang: a, damage: num(Sx.damage, 9) * num(P.moonMult, 3), scale: 1.4, extra: { silver: true },
             }));
           }
           csfx(c, 'fire_' + c.kind, { pitch: 1.5 });
@@ -1656,7 +2001,7 @@ window.G = window.G || {};
 
   SPEC.boar_tusk_spear = {
     fire(c) {
-      const { S: Sx, o, world } = c;
+      const { S: Sx, o, world } = c, h = handOf(c);
       const home = atalantaHome(c);
       // param `behind` (name kept for saves and data): a second throw, now forward too (PLAYTEST1 §1.6)
       const throws = num(Sx.behind, 0) > 0 ? 2 : 1;
@@ -1666,14 +2011,14 @@ window.G = window.G || {};
       for (let k = 0; k < throws; k++) {
         const dir = 1;
         let a;
-        if (k === 0) { first = sideNearest(world, o.x, o.y, 560, 1); a = firstAng = first ? aimAt(o, first, 12, sp) : 0; }
-        else a = secondThrowAngle(world, o, first, firstAng, 12, sp).ang;
+        if (k === 0) { first = c.tgt; a = firstAng = launch(first ? aimAt(h, first, 0, sp) : 0); }
+        else a = launch(secondThrowAngle(world, h, first, firstAng, 0, sp).ang);
         const kn = num(Sx.knock, 0) * c.km;
         shot(c, {
-          x: o.x, y: o.y - 12, ang: a, speed: sp, radius: num(Sx.radius, 8), damage: num(Sx.damage, 30),
+          x: h.x, y: h.y, ang: a, speed: sp, radius: num(Sx.radius, 8), damage: num(Sx.damage, 30),
           pierce: Infinity, life: range / sp, knock: kn > 0 ? { x: Math.cos(a) * kn, y: Math.sin(a) * kn } : 0,
-          markHome: home && dir > 0 && k === 0, markTurn: markTurnRate(),
-          onExpire: (p, w2) => fxAdd(w2, 'dust', p.x, p.y + 6, { r: 14, life: 0.35 }),
+          markHome: home && dir > 0 && k === 0 && !!first && first === markTarget(world), markTurn: markTurnRate(),
+          onExpire: c.layer === 'air' ? undefined : (p, w2) => fxAdd(w2, 'dust', p.x, p.y + 6, { r: 14, life: 0.35 }),
         });
       }
       csfx(c, 'fire_' + c.kind);
@@ -1750,6 +2095,7 @@ window.G = window.G || {};
   };
 
   SPEC.hunters_mark = {
+    reach(c) { return num(c.S.range, 560); },
     fire(c) {
       const { S: Sx, o, world, w } = c;
       const n = Math.max(1, num(Sx.count, 1));
@@ -1765,7 +2111,7 @@ window.G = window.G || {};
         const entry = { e, until: t + sec, refund: num(Sx.refundSec, 0), owner: w };
         s.marks.push(entry);
         const p = carrier(c, { kind: c.kind, x: e.x, y: e.y, radius: eR(e) + 8, r: clamp(eR(e) + 4, 12, 40), life: sec, maxLife: sec, phase: 'mark', update: markUpdate });
-        if (p) { p.e = e; p.entry = entry; p.ws = world; }
+        if (p) { p.e = e; p.entry = entry; p.ws = world; pinTo(p, e, world); }
       }
       csfx(c, 'fire_' + c.kind);
       return true;
@@ -1779,13 +2125,21 @@ window.G = window.G || {};
       const en = p.entry;
       if (en && !en.done && en.refund > 0 && nowT(world) <= en.until + 0.05) {
         en.done = true;
-        refundAbility(p.ws || world, 'swift_foot', en.refund);
+        const W0 = p.ws || world, hero = (DATA().RUNNERS || {})[runnerIdOf(W0)];   // the ULTIMATE of whoever holds the mark (Atalanta, Artemis, Athena)
+        refundAbility(W0, (hero && hero.ability && hero.ability.id) || 'swift_foot', en.refund);
       }
       return;
     }
-    p.x = e.x; p.y = e.y;
+    pinTo(p, e, world);
     p.radius = eR(e) + 8;
     p.angle += 2 * dt;
+  }
+  /** Keeps a mark on an enemy's body: over the road when it flies. */
+  function pinTo(p, e, world) {
+    const q = airOf(world, e);
+    p.x = e.x; p.y = q.lat; p.follow = e.uid;
+    if (layerOf(e) === 'air' || q.alt > 40) { p.air = true; p.noCollide = true; p._pgy = num(p.groundY, q.lat); p._palt = num(p.alt, q.alt); p.groundY = q.lat; p.alt = q.alt; }
+    else { p.air = false; p.groundY = undefined; p.alt = undefined; }
   }
   function refundAbility(world, abilityId, sec) {
     const a = S(world).abilities[abilityId];
@@ -1824,6 +2178,20 @@ window.G = window.G || {};
     a.hs = hsrc(c, { bonusXp: 0, tempo: false, ally: true });
     a.cRef = c; a.home = c.w && c.w.origin ? c.w.origin : null;
     return a;
+  }
+  /** BOSSES2 PB, rules 1 and 12: a helper hunts what is ahead of the runner and not behind itself; it never turns round. */
+  function allyTarget(world, a, range) {
+    const L = enemiesOf(world);
+    let best = null, bd = range * range;
+    for (let i = 0; i < L.length; i++) {
+      const e = L[i];
+      if (!aimable(e) || (!e.isBoss && e.x < a.x - 30)) continue;
+      let d2 = (e.x - a.x) * (e.x - a.x) + (e.y - a.y) * (e.y - a.y);
+      if (d2 > range * range) continue;
+      if (e.heartRunner) d2 *= FOX_AIM_BIAS;
+      if (d2 <= bd) { bd = d2; best = e; }
+    }
+    return best;
   }
   function warriorEnd(a, world) {
     if (a.exploded) return;
@@ -1866,7 +2234,7 @@ window.G = window.G || {};
     if (a.hp <= 0) { warriorEnd(a, world); return; }
     let tgt = a.target;
     if (!hittable(tgt) || (a.retarget = num(a.retarget, 0) - dt) <= 0) {
-      tgt = nearest(world, a.x, a.y, 620);
+      tgt = allyTarget(world, a, 620);
       a.target = tgt; a.retarget = 0.4;
     }
     const top = roadTop(world) + 6, bot = roadBottom(world) - 4;
@@ -1879,7 +2247,7 @@ window.G = window.G || {};
         a.x += (dx / d) * step; a.y += (dy / d) * step;
         if (a.anim !== 'rise' && a.anim !== 'attack') a.anim = 'run';
       }
-      a.facing = dx >= 0 ? 1 : -1;
+      a.facing = 1;
       a.cdT -= dt;
       if (d <= reach + 2 && a.cdT <= 0) {
         a.cdT = a.strikeCd;
@@ -1893,7 +2261,7 @@ window.G = window.G || {};
           const ang = Math.atan2(dy, dx);
           const cc = Object.assign({}, a.cRef, { o: { x: a.x, y: a.y }, kind: a.cRef.base + '_spear' });
           shot(cc, {
-            x: a.x, y: a.y - 14, ang, speed: a.spearSpeed, radius: 5, damage: a.spearDmg, pierce: 0, life: a.spearRange / a.spearSpeed + 0.2,
+            x: a.x + 8, y: a.y, alt0: 30, ang, speed: a.spearSpeed, radius: 5, damage: a.spearDmg, pierce: 0, life: a.spearRange / a.spearSpeed + 0.2,
             bonusXp: a.hs.bonusXp,
           });
         }
@@ -1902,7 +2270,7 @@ window.G = window.G || {};
       const h = a.home || runnerOf(world);
       const gx = h.x + 70, gy = clamp(h.y + (a.slotY || 0), top, bot);
       const dx = gx - a.x, dy = gy - a.y, d = Math.hypot(dx, dy);
-      if (d > 8) { const step = Math.min(d, a.spd * 0.6 * dt); a.x += (dx / d) * step; a.y += (dy / d) * step; a.facing = dx >= 0 ? 1 : -1; }
+      if (d > 8) { const step = Math.min(d, a.spd * 0.6 * dt); a.x += (dx / d) * step; a.y += (dy / d) * step; a.facing = 1; }
       else if (a.anim !== 'rise') a.anim = 'idle';
     }
     a.y = clamp(a.y, top, bot);
@@ -1929,7 +2297,7 @@ window.G = window.G || {};
   SPEC.dragon_teeth = {
     fire(c) {
       const { S: Sx, P, o, w, world } = c;
-      if (!nearest(world, o.x, o.y, 640)) return false;
+      if (!nearest(world, o.x, o.y, NR() + 80)) return false;
       const m = w.mem;
       const life = num(Sx.duration, 10) * c.dm;
       if (c.borrowed) {
@@ -1951,22 +2319,22 @@ window.G = window.G || {};
 
   SPEC.hecates_bolt = {
     fire(c) {
-      const { S: Sx, o, world } = c;
+      const { S: Sx } = c, h = handOf(c);
       const n = num(Sx.count, 2) + c.ca;
       const sp = num(Sx.speed, 460) * c.ps;
-      const ap = aimPick(c, 560, 16, sp);
-      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
+      const ap = aimPick(c, NR(), 16, sp);
+      const t = ap ? ap.t : c.tgt;
       if (!t && !ap) return false;
-      const base = ap ? ap.ang : aimAt(o, t, 16, sp);
+      const base = ap ? ap.ang : aimAt(h, t, 0, sp);
       // the fan's full width is 2 x spread; aimed, it tightens to +-AIM_FAN_HALF
       const spread = ap ? Math.min(num(Sx.spread, 30) * DEG, AIM_FAN_HALF) : num(Sx.spread, 30) * DEG;
       for (let k = 0; k < n; k++) {
         const i = aimOrder(ap, k, n);
         shot(c, {
-          x: o.x, y: o.y - 16, ang: base + (n > 1 ? (i / (n - 1) - 0.5) * spread * 2 : 0), speed: sp,
+          x: h.x, y: h.y, ang: base + (n > 1 ? (i / (n - 1) - 0.5) * spread * 2 : 0), speed: sp,
           radius: num(Sx.radius, 7), damage: num(Sx.damage, 14), pierce: num(Sx.pierce, 0) + c.pa, life: 2.4,
           // aimed: it homes on the pick only, and with none it flies straight along the aim
-          turn: ap && !t ? 0 : num(Sx.homing, 4), target: t, hitCooldown: 0.5, retarget: ap ? aimRetarget : undefined,
+          turn: ap && !t ? 0 : num(Sx.homing, 4), target: t, hitCooldown: 0.5, retarget: ap ? aimRetarget : undefined, again: 1,
         });
       }
       csfx(c, 'fire_' + c.kind);
@@ -1974,7 +2342,24 @@ window.G = window.G || {};
     },
   };
 
+  /* BOSSES2 PB, section B4: Medea throws her cauldron at the thickest group on the road ahead. It bursts and leaves a bubbling green pool:
+   * whoever stands in it is poisoned, and stays poisoned for a while after leaving. It heals nobody. */
+  function cauldronPoolUpdate(p, dt, world) {
+    p.age += dt;
+    p.t01 = Math.min(1, p.age / p.dur);
+    if (p.age >= p.dur) { p.life = 0; return; }
+    if (quiet(world, p)) return;
+    p.tk += dt;
+    if (p.tk < p.tick) return;
+    p.tk -= p.tick;
+    // poison is refreshed, never stacked: standing in two pools does not double it
+    for (const e of inCircle(world, p.x, p.y, p.r)) {
+      applyStatus(p.hs.W || world, e, p.pst, p.hs.id);
+      trackPoison(p.hs.W || world, e, num(p.pst.poison.sec, 3));
+    }
+  }
   SPEC.cauldron_splash = {
+    reach() { return 520; },
     fire(c) {
       const { S: Sx, o, world } = c;
       const n = num(Sx.count, 1) + c.ca;
@@ -1982,20 +2367,20 @@ window.G = window.G || {};
       if (!cells.length || !cells[0].n) return false;
       const r = num(Sx.area, 80) * c.am;
       const hs = hsrc(c);
+      const pst = { poison: { dps: num(Sx.poisonDps, 6), sec: num(Sx.poisonSec, 3) * c.dm }, slow: stSlow(num(Sx.slow, 0.4), num(Sx.slowSec, 0.7)) };
+      const dur = num(Sx.duration, 3) * c.dm;
       for (let i = 0; i < n; i++) {
         const cell = cells[i % cells.length];
         const jitter = i >= cells.length ? 60 : 0;
-        const tx = cell.x + (rnd(world) - 0.5) * jitter, ty = cell.y + (rnd(world) - 0.5) * jitter * 0.5;
+        const x1 = cell.x + (rnd(world) - 0.5) * jitter, ty = roadY(cell.y + (rnd(world) - 0.5) * jitter * 0.5), tx = lobX(c, x1, ty);
         lob(c, {
           tx, ty, flight: num(Sx.flight, 0.6), kind: c.kind, spin: 8,
           onLand: (p, world2) => {
-            let healed = 0;
-            const healPer = num(Sx.healPerHit, 0), healMax = num(Sx.healMax, 0);
-            burstAt(hs, world2, tx, ty, r, num(Sx.damage, 35), {
-              status: { slow: stSlow(num(Sx.slow, 0.4), num(Sx.slowSec, 3) * c.dm) }, fx: c.kind + '_burst', fxLife: 0.45,
-              onEach: () => { if (healPer > 0 && healed < healMax) { const h = Math.min(healPer, healMax - healed); healed += h; healRunner(world2, h); } },
-            });
-            csfx(c, 'fire_' + c.kind, { pitch: 0.9 });
+            burstAt(hs, world2, tx, ty, r, num(Sx.damage, 14), { status: pst, fx: c.kind + '_burst', fxLife: 0.45 });
+            const z = carrier(c, { kind: c.base + '_pool', x: tx, y: ty, radius: r, r, life: dur + 0.5, maxLife: dur, phase: 'zone', update: cauldronPoolUpdate });
+            if (z) { z.age = 0; z.dur = dur; z.tick = Math.max(0.1, num(Sx.tick, 0.5)); z.tk = 0; z.pst = pst; z.hs = hs; z.scale = r / (l1Size(c.base, 'area') || 80); }
+            csfx(c, 'fire_' + c.kind, { pitch: 0.8 });
+            csfx(c, 'hit_dot_poison');
           },
         });
       }
@@ -2056,10 +2441,28 @@ window.G = window.G || {};
     const dx = px - (x1 + vx * t), dy = py - (y1 + vy * t);
     return dx * dx + dy * dy;
   }
+  /** One bolt meets a regular enemy: true when it became a pig (and what an Apotheosis adds to that). */
+  function pigRoll(p, e, world) {
+    if (!p.rolled) p.rolled = new Set();
+    if (!(p.pigChance > 0) || !isRegular(e) || p.rolled.has(e)) return false;
+    p.rolled.add(e);
+    if (rnd(world) >= p.pigChance) return false;
+    const W = (p.hs && p.hs.W) || world, x = e.x, y = e.y, air = layerOf(e) === 'air' ? airOf(world, e) : null;
+    if (!pigEnemy(W, e, p.source, {})) return false;
+    const evo = p.evoP;
+    if (evo) {
+      const pop = evo.pigPop || { r: 80, damage: 25 };
+      burstAt(p.hs, world, x, y, num(pop.r, 80) * num(p.am, 1), num(pop.damage, 25), { fx: p.kind + '_burst', exclude: e, alt: air ? air.alt : undefined });
+      if (rnd(world) < num(evo.goldenPigChance, 0.1)) {
+        dropCoins(W, x, y, Math.max(1, Math.round(num(evo.goldenPigCoins, 5) * coinScale(world))));
+        fxAdd(world, 'pig_pop', x, y - 10, { r: 50, life: 0.6, golden: true, h: air ? air.alt : undefined });
+      }
+    }
+    return true;
+  }
   function wandUpdate(p, dt, world) {
     shotUpdate(p, dt, world);
     if (!(p.pigChance > 0) || quiet(world, p) || p.life <= 0) return;
-    const W = (p.hs && p.hs.W) || world;
     const nx = p.x + p.vx * dt, ny = p.y + p.vy * dt;
     const L = enemiesOf(world);
     for (let i = 0; i < L.length; i++) {
@@ -2067,38 +2470,24 @@ window.G = window.G || {};
       if (!hittable(e) || !isRegular(e)) continue;
       const rr = p.radius + eR(e);
       if (segDist2(e.x, e.y, p.x, p.y, nx, ny) > rr * rr) continue;
-      if (!p.rolled) p.rolled = new Set();
-      if (p.rolled.has(e)) continue;
-      p.rolled.add(e);
-      if (rnd(world) >= p.pigChance) continue;
-      const x = e.x, y = e.y;
-      if (!pigEnemy(W, e, p.source, {})) continue;
-      const evo = p.evoP;
-      if (evo) {
-        const pop = evo.pigPop || { r: 80, damage: 25 };
-        burstAt(p.hs, world, x, y, num(pop.r, 80) * num(p.am, 1), num(pop.damage, 25), { fx: p.kind + '_burst', exclude: e });
-        if (rnd(world) < num(evo.goldenPigChance, 0.1)) {
-          dropCoins(W, x, y, Math.max(1, Math.round(num(evo.goldenPigCoins, 5) * coinScale(world))));
-          fxAdd(world, 'pig_pop', x, y - 10, { r: 50, life: 0.6, golden: true });
-        }
-      }
+      if (!pigRoll(p, e, world)) continue;
       p.pierceLeft = num(p.pierceLeft, 0) - 1;
       if (p.pierceLeft < 0) { p.life = 0; p.vx = 0; p.vy = 0; return; }
     }
   }
   SPEC.swine_wand = {
     fire(c) {
-      const { S: Sx, P, o, world } = c;
-      const ap = aimPick(c, 560, 18, num(Sx.speed, 700) * c.ps);
-      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
+      const { S: Sx, P } = c, h = handOf(c);
+      const ap = aimPick(c, NR(), 18, num(Sx.speed, 700) * c.ps);
+      const t = ap ? ap.t : c.tgt;
       if (!t && !ap) return false;
       const n = num(Sx.count, 1) + c.ca;
-      const base = ap ? ap.ang : aimAt(o, t, 18, num(Sx.speed, 700) * c.ps);
+      const base = ap ? ap.ang : aimAt(h, t, 0, num(Sx.speed, 700) * c.ps);
       const spread = aimGap(ap, num(Sx.spread, 10) * DEG, n);
       for (let k = 0; k < n; k++) {
         const i = aimOrder(ap, k, n);
         const p = shot(c, {
-          x: o.x, y: o.y - 18, ang: base + (i - (n - 1) / 2) * spread, speed: num(Sx.speed, 700) * c.ps,
+          x: h.x, y: h.y, ang: base + onMark(c, t, n, spread, num(Sx.radius, 6)) + (i - (n - 1) / 2) * spread, speed: num(Sx.speed, 700) * c.ps, airStrike: pigRoll,
           radius: num(Sx.radius, 6), damage: num(Sx.damage, 10), pierce: num(Sx.pierce, 0) + c.pa, life: 0.95,
           onHit: wandHit, update: wandUpdate,
         });
@@ -2123,7 +2512,7 @@ window.G = window.G || {};
       const hs = hsrc(c);
       for (let i = 0; i < n; i++) {
         const cell = cells[i % cells.length];
-        const tx = cell.x, ty = cell.y;
+        const ty = roadY(cell.y), tx = lobX(c, cell.x, ty);
         lob(c, {
           tx, ty, flight: num(Sx.flight, 0.6), kind: c.kind, spin: 9,
           onLand: (p, world2) => {
@@ -2160,8 +2549,7 @@ window.G = window.G || {};
       let right = o.x + num(Sx.aheadOffset, 120) + len, y0 = o.y;
       let cells = null;
       if (!inRect(world, right - len / 2, o.y, len / 2 + 30, wid / 2 + 70).length) {
-        const onRoad = (e) => e.y >= top - 10 && (!e.flying || e.isBoss || e.diving);
-        cells = densestCells(world, o.x, o.y, num(Sx.aimRange, 520), n, onRoad).filter((q) => q && q.n > 0);
+        cells = densestCells(world, o.x, o.y, num(Sx.aimRange, 520), n).filter((q) => q && q.n > 0);
         if (!cells.length) return false;
         right = cells[0].x + len / 2; y0 = cells[0].y;
       }
@@ -2239,23 +2627,23 @@ window.G = window.G || {};
 
   SPEC.pelta_rush = {
     fire(c) {
-      const { S: Sx, o, world } = c;
+      const { S: Sx, world } = c, h = handOf(c);
       // param `behind` (name kept for saves and data): a second throw, now forward too (PLAYTEST1 §1.6)
       const throws = num(Sx.behind, 0) > 0 ? 2 : 1;
       const n = num(Sx.count, 1) + c.ca;
       const sp = num(Sx.speed, 680) * c.ps;
-      const ap = aimPick(c, 560, 10, sp);
+      const ap = aimPick(c, NR(), 10, sp);
       let first = null, firstAng = 0;
       for (let k = 0; k < throws; k++) {
         let base;
         if (k === 0) {
-          first = ap ? ap.t : sideNearest(world, o.x, o.y, 560, 1);
-          base = firstAng = ap ? ap.ang : first ? aimAt(o, first, 10, sp) : 0;
-        } else base = secondThrowAngle(world, o, first, firstAng, 10, sp).ang;
+          first = ap ? ap.t : c.tgt;
+          base = firstAng = ap ? ap.ang : launch(first ? aimAt(h, first, 0, sp) : 0);
+        } else base = launch(secondThrowAngle(world, h, first, firstAng, 0, sp).ang);
         for (let j = 0; j < n; j++) {
           const i = k === 0 ? aimOrder(ap, j, n) : j;
           boomerang(c, {
-            x: o.x, y: o.y - 10, ang: base + (i - (n - 1) / 2) * aimBoomGap(k === 0 && ap, 12 * DEG, n), speed: sp, range: num(Sx.range, 350),
+            x: h.x, y: h.y, ang: base + onMark(c, k === 0 && first, n, aimBoomGap(ap, 12 * DEG, n), num(Sx.radius, 20) * c.am) + (i - (n - 1) / 2) * aimBoomGap(k === 0 && ap, 12 * DEG, n), speed: sp, range: num(Sx.range, 350),
             radius: num(Sx.radius, 20) * c.am, damage: num(Sx.damage, 22), tick: num(Sx.tick, 0.4), spin: 10,
             status: num(Sx.stun, 0) > 0 ? { stun: { sec: num(Sx.stun, 0.8) * c.dm } } : null,
           });
@@ -2266,18 +2654,6 @@ window.G = window.G || {};
     },
   };
 
-  function riderExpire(p, world) {
-    if (!p.both || p.back || quiet(world, p)) return;
-    const c = p.cRef;
-    if (!c) return;
-    const w = viewW(world);
-    const back = proj(c, {
-      kind: p.kind, x: w + 30, y: p.y, vx: -p.spd, radius: p.radius, damage: p.damage, pierce: Infinity,
-      hitCooldown: BIG, life: (w + 80) / p.spd, angle: Math.PI, phase: 'back', width: p.width, scale: 1, dir: -1, onHit: shotHitCommon,
-      update: (pp) => { pp.angle = Math.PI; },
-    });
-    if (back) { back.back = true; back.hs = p.hs; }
-  }
   SPEC.amazon_riders = {
     fire(c) {
       const { S: Sx, o, world } = c;
@@ -2288,20 +2664,22 @@ window.G = window.G || {};
       if (n > 3) ys.push(clamp(o.y, roadTop(world) + 20, roadBottom(world) - 20));
       for (let i = 4; i < n; i++) ys.push(clamp(o.y + (i % 2 ? -35 : 35) * Math.ceil((i - 3) / 2), roadTop(world) + 15, roadBottom(world) - 15));
       const sp = num(Sx.speed, 810) * c.ps;
-      const gap = num(Sx.gap, 0.2);
+      const gap = num(Sx.gap, 0.2), h0 = o;
       const r = (num(Sx.width, 50) / 2) * c.am;
       const both = num(Sx.bothWays, 0) > 0;
       const w = viewW(world);
       ys.slice(0, n).forEach((y, i) => {
         const go = () => {
           const p = proj(c, {
-            kind: c.kind, x: -30, y, vx: sp, radius: r, damage: num(Sx.damage, 30), pierce: Infinity, hitCooldown: BIG,
-            life: (w + 80) / sp, angle: 0, phase: 'ride', width: r * 2, scale: 1, onHit: shotHitCommon, onExpire: riderExpire,
+            kind: c.kind, x: Math.min(-30, h0.x - 200), y: roadY(y), vx: sp, radius: r, damage: num(Sx.damage, 30), pierce: Infinity, hitCooldown: BIG,
+            life: (w + 80) / sp, angle: 0, alt: 0, smear: false, phase: 'ride', width: r * 2, scale: 1, onHit: shotHitCommon,
             update: (pp) => { pp.angle = 0; },
           });
-          if (p) { p.both = both; p.spd = sp; p.cRef = c; p.hs = hsrc(c); }
+          if (p) { p.spd = sp; p.hs = hsrc(c); }
         };
         if (i === 0) go(); else enqueue(c, gap * i, go);
+        // BOSSES2 PB: level 5 (bothWays, the field's old name) is a second wave up the road, never a ride back
+        if (both) enqueue(c, 0.5 + gap * i, go);
       });
       csfx(c, 'fire_' + c.kind);
       return true;
@@ -2313,16 +2691,10 @@ window.G = window.G || {};
       const { S: Sx, o, world } = c;
       const len = num(Sx.range, num(Sx.area, 240)) * c.am;
       const half = (num(Sx.spread, 120) / 2) * DEG;
-      // PLAYTEST1 §1.6: straight ahead, at the horde coming down the road (it faced the pursuers behind before); with no
-      // one in that cone it turns on the densest pack in reach (a boss included), and with no one in reach it holds and
-      // cries the moment someone comes (DESIGN §4.0)
-      let ang = 0;
-      if (!inCone(world, o.x, o.y, ang, half, len).length) {
-        const cell = densestCells(world, o.x, o.y, len + 80, 1)[0];
-        if (!cell) return false;
-        ang = Math.atan2(cell.y - o.y, cell.x - o.x);
-        if (!inCone(world, o.x, o.y, ang, half, len).length) return false;
-      }
+      // BOSSES2 PB: always straight up the road, at the horde coming down it; with no one in that cone it holds and cries the
+      // moment someone comes (DESIGN §4.0)
+      const ang = 0;
+      if (!inCone(world, o.x, o.y, ang, half, len).length) return false;
       const hs = hsrc(c);
       const vuln = num(Sx.vuln, 0.2), vsec = num(Sx.vulnSec, num(Sx.duration, 3)) * c.dm;
       const stun = num(Sx.stun, 0) * c.dm;
@@ -2332,7 +2704,7 @@ window.G = window.G || {};
         if (stun > 0) st.stun = { sec: stun };
         hitE(hs, e, num(Sx.damage, 15), { knock: outward(o.x, o.y, e, kn), status: st });
       }
-      const p = carrier(c, { kind: c.kind, x: o.x, y: o.y, radius: len, len, angle: ang, spread: half * 2, life: 0.45, phase: 'cone', update: (pp, dt) => { pp.age = num(pp.age, 0) + dt; pp.t01 = Math.min(1, pp.age / 0.45); } });
+      const p = carrier(c, { kind: c.kind, x: o.x, y: o.y, radius: len, len, angle: ang, spread: half * 2, life: 0.45, phase: 'cone', ground: true, fixedAngle: true, update: (pp, dt) => { pp.age = num(pp.age, 0) + dt; pp.t01 = Math.min(1, pp.age / 0.45); } });
       if (p) p.scale = len / (l1Size(c.base, 'range') || 240);
       csfx(c, 'fire_' + c.kind);
       return true;
@@ -2342,24 +2714,31 @@ window.G = window.G || {};
   /* ================================================================== */
   /* ARIADNE                                                            */
   /* ================================================================== */
+  /** BOSSES2 PB, section B5: the thread's points in the world: her hand, then the body of every tied foe that is still ahead of her. */
+  function threadPts(p, world) {
+    const h = p.home || runnerOf(world), H = AR('hand') || HAND0, jz = !p.home && typeof world.jumpZ === 'function' ? num(world.jumpZ(), 0) : 0;
+    // the outside of her hand, so that the thread shows beside her: low on a road throw, raised on a throw at the sky
+    const w = [[h.x + num(H.x, 14), roadY(h.y + num(H.side, 10) + 8), (p.air ? num(H.alt, 46) + 22 : num(H.alt, 46) - 10) + jz]], q = [[w[0][0], w[0][1]]];
+    for (const e of p.chain) if (alive(e) && e.x > h.x + 4) { const a = airOf(world, e); w.push([a.x, a.lat, p.air ? a.alt : a.alt + Math.min(26, eR(e) * 0.9)]); q.push([e.x, e.y]); }
+    p.wpts = w; p.pts = w; p.points = q;
+    p.x = h.x + 3; p.y = roadY(h.y);
+    return w.length > 1;
+  }
   function threadUpdate(p, dt, world) {
-    p.age += dt;
+    p.age += dt; p.pulseT += dt;
     p.t01 = Math.min(1, p.age / p.dur);
-    const h = p.home || runnerOf(world);
-    const pts = [[h.x, h.y - 20]];
-    let any = false;
-    for (const e of p.chain) if (alive(e)) { pts.push([e.x, e.y]); any = true; }
-    p.points = pts;
-    p.x = h.x; p.y = h.y;
+    const h = p.home || runnerOf(world), any = threadPts(p, world);
     if (p.age >= p.dur || !any) { p.life = 0; return; }
     if (quiet(world, p)) return;
     p.tk += dt;
     if (p.tk >= p.tick) {
       p.tk -= p.tick;
+      p.pulseT = 0;   // a bright bead runs down the thread, and the knots swell
       let cx = 0, cy = 0, k = 0;
-      for (const e of p.chain) if (alive(e)) { cx += e.x; cy += e.y; k++; }
+      const tied = p.chain.filter((e) => alive(e) && e.x > h.x + 4);
+      for (const e of tied) { cx += e.x; cy += e.y; k++; }
       if (k) { cx /= k; cy /= k; }
-      for (const e of p.chain) {
+      for (const e of tied) {
         if (!hittable(e)) continue;
         let knock;
         if (p.pull > 0 && !p.pulled && k > 1 && !isHeartRunner(e)) {
@@ -2372,13 +2751,14 @@ window.G = window.G || {};
     }
   }
   function squareUpdate(p, dt, world) {
-    p.age += dt;
+    p.age += dt; p.pulseT = num(p.pulseT, 9) + dt;
     p.t01 = Math.min(1, p.age / p.dur);
     if (p.age >= p.dur) { p.life = 0; return; }
     if (quiet(world, p)) return;
     p.tk += dt;
     if (p.tk >= p.tick) {
       p.tk -= p.tick;
+      p.pulseT = 0;
       const half = p.size / 2;
       for (const e of inRect(world, p.x, p.y, half, half)) {
         hitE(p.hs, e, p.dmg, { status: { slow: stSlow(1, p.tick + 0.15) } });
@@ -2386,19 +2766,28 @@ window.G = window.G || {};
     }
   }
   SPEC.red_thread = {
+    reach(c) { return num(c.S.range, 560); },
     fire(c) {
       const { S: Sx, P, o, w, world } = c;
       const hop = num(Sx.area, 200) * c.am;
       const ap = aimPick(c, num(Sx.range, 560), 0, 0);
       // aimed: the tether starts at the pick, else at the foe nearest the aim point within one hop (none: it holds)
-      const first = ap ? (ap.t || nearest(world, ap.x, ap.y, hop)) : nearest(world, o.x, o.y, num(Sx.range, 560));
+      const first = ap ? (ap.t || (c.layer === 'air' ? null : nearest(world, ap.x, ap.y, hop))) : c.tgt;
       if (!first) return false;
       const n = Math.max(1, num(Sx.count, 3));
       const chain = [first];
       const used = new Set(chain);
       while (chain.length < n) {
         const last = chain[chain.length - 1];
-        const nx = nearest(world, last.x, last.y, hop, used);
+        // each hop goes on up the road (or the sky): at most 40 u back towards her
+        let nx = null, bd = hop * hop;
+        for (const e of enemiesOf(world)) {
+          if (used.has(e) || !aimable(e) || e.x < last.x - 40) continue;
+          let d2 = (e.x - last.x) * (e.x - last.x) + (e.y - last.y) * (e.y - last.y);
+          if (d2 > hop * hop) continue;
+          if (e.heartRunner) d2 *= FOX_AIM_BIAS;
+          if (d2 <= bd) { bd = d2; nx = e; }
+        }
         if (!nx) break;
         chain.push(nx); used.add(nx);
       }
@@ -2406,18 +2795,22 @@ window.G = window.G || {};
       const tick = num(Sx.tick, 0.5);
       const p = carrier(c, { kind: c.kind, x: o.x, y: o.y, radius: 4, life: dur, maxLife: dur, phase: 'tether', update: threadUpdate });
       if (p) {
-        p.age = 0; p.dur = dur; p.tick = tick; p.tk = tick; p.dmg = num(Sx.dps, 14) * tick; p.chain = chain;
+        p.age = 0; p.dur = dur; p.tick = tick; p.tk = tick; p.dmg = num(Sx.dps, 14) * tick; p.chain = chain; p.pulseT = 0; p.alt = 22;
         p.pull = num(Sx.pull, 0) * c.km; p.pulled = false; p.hs = hsrc(c); p.home = w.origin || null;
-        p.points = [[o.x, o.y]].concat(chain.map(e => [e.x, e.y]));
+        threadPts(p, world);
+        if (c.layer === 'air' && !c.shade && world.runner) world.runner.aimUp = 1;
       }
       if (c.ev) {
         w.mem.casts = num(w.mem.casts, 0) + 1;
-        if (w.mem.casts % Math.max(1, num(P.squareEvery, 3)) === 0) {
+        if (w.mem.casts % Math.max(1, num(P.squareEvery, 3)) === 0) w.mem.netDue = true;
+        // the net lies on the road: one that falls due on a throw at the sky waits for the next road throw (B7.3)
+        if (w.mem.netDue && c.layer !== 'air') {
+          w.mem.netDue = false;
           const cell = densestCells(world, o.x, o.y, 520, 1)[0];
           if (cell && cell.n) {
             const size = num(P.squareSize, 160) * c.am;
             const sqSec = num(P.squareSec, 2) * c.dm;
-            const sq = carrier(c, { kind: c.kind + '_square', x: cell.x, y: cell.y, radius: size / 2, size, square: true, life: sqSec, maxLife: sqSec, phase: 'square', update: squareUpdate });
+            const sq = carrier(c, { kind: c.kind + '_square', x: cell.x, y: clampRoad(world, cell.y, Math.min(size / 2, 100)), ground: true, fixedAngle: true, radius: size / 2, size, square: true, life: sqSec, maxLife: sqSec, phase: 'square', update: squareUpdate });
             if (sq) { sq.age = 0; sq.dur = num(P.squareSec, 2) * c.dm; sq.tick = 0.5; sq.tk = 0.5; sq.dmg = num(P.squareDps, 30) * 0.5; sq.size = size; sq.hs = hsrc(c); }
           }
         }
@@ -2430,12 +2823,13 @@ window.G = window.G || {};
   SPEC.corona_burst = {
     fire(c) {
       const { S: Sx, o, world } = c;
-      const n = Math.max(1, num(Sx.count, 8) + c.ca);
-      const a0 = rnd(world) * TAU;
+      // BOSSES2 PB: a fan up the road (fanDeg wide), the same number of shards; half of them used to fly behind her
+      const h = handOf(c), n = Math.max(1, num(Sx.count, 8) + c.ca), fan = num(Sx.fanDeg, 140);
+      const j0 = (rnd(world) - 0.5) * (fan * DEG) / n;
       const sp = num(Sx.speed, 540) * c.ps;
       for (let i = 0; i < n; i++) {
         shot(c, {
-          x: o.x, y: o.y - 20, ang: a0 + (i * TAU) / n, speed: sp, radius: num(Sx.radius, 6), damage: num(Sx.damage, 9),
+          x: h.x, y: h.y, wide: fan / 2, ang: j0 + (n > 1 ? (i / (n - 1) - 0.5) * fan * DEG : 0), speed: sp, radius: num(Sx.radius, 6), damage: num(Sx.damage, 9),
           pierce: num(Sx.pierce, 1) + c.pa, life: 540 / sp + 0.1, extra: { spin: 10 },
         });
       }
@@ -2454,7 +2848,7 @@ window.G = window.G || {};
       const w = viewW(world);
       for (let i = 0; i < L.length; i++) {
         const e = L[i];
-        if (!hittable(e) || e.x < -20 || e.x > w + 20) continue;
+        if (!hittable(e) || e.x < o.x || e.x > w + 20) continue;
         for (let k = 0; k < lanes.length; k++) if (Math.abs(e.y - lanes[k]) <= half) { counts[k]++; break; }
       }
       const order = lanes.map((y, k) => ({ y, n: counts[k], d: Math.abs(y - o.y) })).sort((a, b) => (b.n - a.n) || (a.d - b.d));
@@ -2467,7 +2861,7 @@ window.G = window.G || {};
       for (let i = 0; i < n; i++) {
         const y = i < order.length ? order[i].y : clamp(o.y + (i % 2 ? 35 : -35), roadTop(world) + 20, roadBottom(world) - 20);
         const p = proj(c, {
-          kind: c.kind, x: -60, y, vx: sp, radius: r, damage: num(Sx.damage, 40), pierce: Infinity, hitCooldown: BIG,
+          kind: c.kind, x: -60, y: roadY(y), alt: 0, smear: false, vx: sp, radius: r, damage: num(Sx.damage, 40), pierce: Infinity, hitCooldown: BIG,
           life: (w + 140) / sp, knock: { x: kn, y: 0 }, status: stun > 0 ? { stun: { sec: stun } } : null,
           angle: 0, phase: 'charge', width: r * 2 * (50 / 54), scale: 1, onHit: shotHitCommon, update: (pp) => { pp.angle = 0; },
         });
@@ -2484,7 +2878,7 @@ window.G = window.G || {};
       const n = Math.max(1, num(Sx.count, 1));
       const len = num(Sx.length, 270) * c.am;
       const wid = num(Sx.width, 40) * c.am;
-      const ahead = sideNearest(world, o.x, o.y, 560, 1);
+      const ahead = sideNearest(world, o.x, o.y, NR(), 1);
       const y0 = clamp(ahead && Math.abs(ahead.y - o.y) < 90 ? ahead.y : o.y, roadTop(world) + wid / 2, roadBottom(world) - wid / 2);
       const ys = [y0];
       for (let i = 1; i < n; i++) {
@@ -2513,7 +2907,7 @@ window.G = window.G || {};
       const nx = nearest(world, e.x, e.y, p.chainRange, new Set([e]));
       if (nx) {
         hitE(p.hs, nx, p.chainDmg, {});
-        fxAdd(world, 'lightning', e.x, e.y - 10, { x2: nx.x, y2: nx.y - 10, life: 0.18, color: '#B06BFF' });
+        boltFx(world, e, nx, { life: 0.18, color: '#B06BFF' });
       }
     } else if (p.ill === 'gold' && p.goldCoins > 0) {
       dropCoins(W, e.x, e.y, p.goldCoins);
@@ -2523,13 +2917,15 @@ window.G = window.G || {};
         if (!p.cRef) return;
         const cc = p.cRef;
         if (num(cc.w.mem.liveWisps, 0) > 60) return;
-        launchWisp(cc, x, y, rnd(W) * TAU, p.gen + 1);
+        // forward again, and in the layer its victim was beaten in
+        launchWisp(cc, x, y, (rnd(W) - 0.5) * 1.6, p.gen + 1, null, at);
       };
+      const at = LAY.layer === 'air' ? airOf(world, e) : null;
       if (isDead(e)) spawnFrom(e.x, e.y);
       else watchKill(W, e, 0.1, (ee) => spawnFrom(ee.x, ee.y));
     }
   }
-  function launchWisp(c, x, y, ang, gen, ap) {
+  function launchWisp(c, x, y, ang, gen, ap, from, first) {
     const { S: Sx, P, world } = c;
     const kinds = c.ev ? GIFTS : ILLS;
     const ill = kinds[Math.floor(rnd(world) * kinds.length) % kinds.length];
@@ -2542,11 +2938,11 @@ window.G = window.G || {};
     else if (ill === 'frost') st = { slow: stSlow(num(Sx.slow, 0.4), num(Sx.slowSec, 2) * c.dm) };
     const sp = num(Sx.speed, 380) * c.ps;
     // aimed (ap): the wisp homes on the pick only; with none it flies straight along its launch angle
-    const tgt = ap ? ap.t : randomIn(world, x, y, num(Sx.range, 520)) || nearest(world, x, y, 700);
+    const tgt = ap ? ap.t : first && aimable(first) ? first : randomIn(world, x, y, num(Sx.range, 520)) || nearest(world, x, y, 700);
     const m = c.w.mem;
     m.liveWisps = num(m.liveWisps, 0) + 1;
     const p = shot(c, {
-      kind: c.kind + '_' + ill, x, y, ang, speed: sp, radius: num(Sx.radius, 6), damage: dmg,
+      kind: c.kind + '_' + ill, x, y, ang, from: from || undefined, skyT: ap || gen ? undefined : tgt, speed: sp, radius: num(Sx.radius, 6), damage: dmg,
       pierce: num(Sx.pierce, 0) + c.pa, life: 3.2, status: st, turn: ap && !tgt ? 0 : num(Sx.homing, 5), target: tgt,
       retarget: ap ? aimRetarget : (pp, w2) => randomIn(w2, pp.x, pp.y, 520) || nearest(w2, pp.x, pp.y, 700),
       onHit: wispHit,
@@ -2560,27 +2956,29 @@ window.G = window.G || {};
     const prevHit = p.onHit;
     let counted = false;
     p.onHit = function (pp, e, w2) {
-      prevHit(pp, e, w2);
+      if (prevHit) prevHit(pp, e, w2);
       if (!counted && !(pp.pierce > 0)) { counted = true; m.liveWisps = Math.max(0, num(m.liveWisps, 1) - 1); }
     };
     return p;
   }
   SPEC.jar_of_ills = {
+    reach(c) { return num(c.S.range, 520); },
     fire(c) {
-      const { S: Sx, o, world } = c;
+      const { S: Sx } = c, h = handOf(c);
       const ap = aimPick(c, num(Sx.range, 520), 22, num(Sx.speed, 380) * c.ps);
-      if (!ap && !randomIn(world, o.x, o.y, num(Sx.range, 520))) return false;
+      if (!ap && !c.tgt) return false;
       const n = num(Sx.count, 3) + c.ca;
       if (ap) {
         // aimed: the lid tips toward the aim and the wisps leave in a tight fan along it, centre first
         for (let k = 0; k < n; k++) {
           const i = aimOrder(ap, k, n);
-          launchWisp(c, o.x, o.y - 22, ap.ang + fanA(i, n, aimGap(ap, 12 * DEG, n)), 0, ap);
+          launchWisp(c, h.x, h.y, ap.ang + fanA(i, n, aimGap(ap, 12 * DEG, n)), 0, ap);
         }
       } else {
         for (let i = 0; i < n; i++) {
-          const a = -Math.PI / 2 + (n > 1 ? (i / (n - 1) - 0.5) * 2.2 : 0);
-          launchWisp(c, o.x, o.y - 22, a, 0);
+          // BOSSES2 PB: out of the jar's mouth in a fan up the road; the first goes to the marked target
+          const a = n > 1 ? (i / (n - 1) - 0.5) * 2 * 48 * DEG : 0;
+          launchWisp(c, h.x, h.y, a, 0, null, null, i === 0 ? c.tgt : null);
         }
       }
       csfx(c, 'fire_' + c.kind);
@@ -2596,6 +2994,12 @@ window.G = window.G || {};
     sw.lastT = t;
     sw.age += dt;
     sw.ph += sw.omega * dt;
+    if (sw.air) {
+      // round a flyer: it goes where the flyer goes, and never comes down
+      if (sw.e && alive(sw.e) && layerOf(sw.e) === 'air') { const q = airOf(world, sw.e); sw.x = q.x; sw.y = q.lat; sw.alt = q.alt; }
+      else { const e = nearest(world, sw.x, sw.y, 220); if (e) { sw.e = e; } }
+      return;
+    }
     if (sw.follow) {
       sw.retarget -= dt;
       if (sw.retarget <= 0) {
@@ -2614,29 +3018,33 @@ window.G = window.G || {};
     if (sw.age >= sw.dur) { p.life = 0; return; }
     p.life = Math.max(p.life, 0.2);
     const a = sw.ph + p.k * (TAU / sw.n) + Math.sin(sw.age * 7 + p.k) * 0.25;
-    const R = sw.r * (0.75 + 0.25 * Math.sin(sw.age * 3 + p.k * 1.7));
+    const R = sw.r * (0.55 + 0.45 * Math.sin(sw.age * 3 + p.k * 1.7));   // BOSSES2 PB: the ring breathes in to its middle, so a lone enemy there is stung too
     p.x = sw.x + Math.cos(a) * R;
-    p.y = sw.y + Math.sin(a) * R * 0.8;
+    p.y = roadY(sw.y + Math.sin(a) * R * 0.8);
+    if (sw.air) { p._pgy = num(p.groundY, p.y); p._palt = num(p.alt, sw.alt); p.groundY = p.y; p.alt = sw.alt + Math.sin(a * 2 + p.k) * 14; }
     p.vx = 0; p.vy = 0;
     p.angle = a + Math.PI / 2;
     p.t01 = sw.age / sw.dur;
   }
   SPEC.swarm_of_woes = {
+    reach(c) { return num(c.S.range, 520); },
     fire(c) {
       const { S: Sx, o, world } = c;
-      const cell = densestCells(world, o.x, o.y, num(Sx.range, 520), 1)[0];
+      const air = c.layer === 'air', q = air && c.tgt ? airOf(world, c.tgt) : null;
+      const cell = air ? (q ? { x: q.x, y: q.lat, n: 1 } : null) : densestCells(world, o.x, o.y, num(Sx.range, 520), 1)[0];
       if (!cell || !cell.n) return false;
       const n = Math.max(1, num(Sx.count, 6) + c.ca);
       const sw = {
         x: cell.x, y: cell.y, gx: cell.x, gy: cell.y, r: num(Sx.area, 68) * c.am, n, ph: rnd(world) * TAU,
         omega: num(Sx.omega, 4), age: 0, dur: num(Sx.duration, 3) * c.dm, follow: num(Sx.follow, 0) > 0, retarget: 0.5, lastT: -1,
+        air, e: air ? c.tgt : null, alt: q ? q.alt : 0,
       };
       for (let k = 0; k < n; k++) {
         const p = proj(c, {
           kind: c.kind, x: sw.x, y: sw.y, radius: num(Sx.radius, 10), damage: num(Sx.damage, 4), pierce: Infinity,
           hitCooldown: num(Sx.tick, 0.3), life: sw.dur + 0.5, phase: 'swarm', update: woeUpdate, onHit: shotHitCommon,
         });
-        if (p) { p.sw = sw; p.k = k; p.hs = hsrc(c); }
+        if (p) { p.sw = sw; p.k = k; p.hs = hsrc(c); if (air) { p.air = true; p.groundY = p.y; p.alt = sw.alt; } }
       }
       csfx(c, 'fire_' + c.kind);
       return true;
@@ -2737,7 +3145,7 @@ window.G = window.G || {};
           const hs = hsrc(c), rr = num(Sx.rayRange, 450);
           for (const p of orbs) {
             if (!p || Math.hypot(boss.x - p.x, boss.y - p.y) - eR(boss) > rr) continue;
-            if (hitE(hs, boss, num(Sx.damage, 10) * num(Sx.rayMult, 1), {})) fxAdd(world, 'lightning', p.x, p.y, { x2: boss.x, y2: boss.y - eR(boss) * 0.5, life: 0.16, color: '#FFF2B0' });
+            if (hitE(hs, boss, num(Sx.damage, 10) * num(Sx.rayMult, 1), {})) boltFx(world, { x: p.x, y: p.y, alt: 26 }, boss, { life: 0.16, color: '#FFF2B0' });
           }
         }
       } else m.ray = 0;
@@ -2747,7 +3155,7 @@ window.G = window.G || {};
       if (m.heal >= every) {
         m.heal -= every;
         if (world.inHandoff !== true) {
-          healRunner(world, num(Sx.heal, 2));
+          healRunner(world, num(Sx.heal, 2), 'hopes_light');
           csfx(c, 'fire_hopes_light');
           const r = runnerOf(world);
           fxAdd(world, 'shield', r.x, r.y - 30, { r: 20, life: 0.35, color: '#FFE9A8' });
@@ -2761,19 +3169,38 @@ window.G = window.G || {};
   /* ================================================================== */
   /* ORPHEUS                                                            */
   /* ================================================================== */
+  /* BOSSES2 PB, section B6: a wave leaves the lyre and goes up the road: an arc arcDeg wide that grows to `area`. At flyers the same wave is lifted
+   * to their height, with lyreSky x the reach, and touches only them. */
+  function waveLines(p, world) {
+    // the three staff lines in the sky, as points in the world (on the road the art lies in the ground plane and needs none)
+    const N = 9, w = [], o = p.own || runnerOf(world);
+    for (let j = 0; j < 3; j++) {
+      const rr = Math.max(4, p.cur - j * 13);
+      for (let i = 0; i < N; i++) { const a = p.aimA + (i / (N - 1) - 0.5) * 2 * p.half; w.push([p.cx + Math.cos(a) * rr, clamp(p.cy + Math.sin(a) * rr, 270, 540), num(p.h0, 46) + (p.alt - num(p.h0, 46)) * Math.min(1, rr / Math.max(60, p.pr * 0.45)) + (1 - j) * 5]); }
+    }
+    p.wpts = w; p.waveN = N;
+  }
   SPEC.lyre_pulse = {
+    reach(c) { return num(c.S.area, 240) * c.am + 40; },
+    skyReach(c) { return num(c.S.area, 240) * c.am * AR('lyreSky') + 20; },
     fire(c) {
-      const { S: Sx, P } = c;
-      const r = num(Sx.area, 200) * c.am;
-      // radial: the aim changes nothing in play; aimed rings carry aimAng (the drawn cone highlight)
-      const aimAng = c.aim ? aimAngOf(c.aim) : undefined;
+      const { S: Sx, P, world } = c, air = c.layer === 'air';
+      const r = num(Sx.area, 240) * c.am * (air ? AR('lyreSky') : 1);
+      const ap = aimPick(c, r, 0, 0), t = ap ? ap.t : c.tgt;
+      // aimed waves carry aimAng (test and highlight). The wave is 100 degrees wide and goes up the road: it turns only as far as a target (or the
+      // player's slide) lies outside its middle 60 degrees, at most 20, so its edge never points to the side (the owner's "music sticking out")
+      const aimAng = ap ? ap.ang : undefined, side = ap ? ap.ang : t ? Math.atan2(t.y - c.o.y, t.x - c.o.x) : 0;
+      const ang = Math.sign(side) * clamp(Math.abs(side) - 30 * DEG, 0, 20 * DEG);
       const ring = () => {
+        const h = handOf(c);
         const p = pulse(c, {
-          r, speed: num(Sx.speed, 400), damage: num(Sx.damage, 16), eraseShots: !!(c.ev && num(P.eraseShots, 1)),
-          slow: c.ev ? { frac: num(P.slow, 0.3), sec: num(P.slowSec, 1) * c.dm } : null, follow: true,
-          scale: r / (l1Size(c.base, 'area') || 200),
+          r, x: h.x, y: h.y, ang, arcDeg: num(Sx.arcDeg, 100), forward: true, alt: air ? (t && alive(t) ? airOf(world, t).alt : 110) : undefined,
+          speed: num(Sx.speed, 400), damage: num(Sx.damage, 16), eraseShots: !!(c.ev && num(P.eraseShots, 1)),
+          slow: c.ev ? { frac: num(P.slow, 0.3), sec: num(P.slowSec, 1) * c.dm } : null,
+          scale: r / (l1Size(c.base, 'area') || 240), onEach: (e, pp, w2) => fxOn(w2, 'note_pop', e, 34, { r: 12, life: 0.4 }),
         });
-        if (p && aimAng !== undefined) p.aimAng = aimAng;
+        if (p) { p.h0 = h.alt; if (air) p.onWave = waveLines; if (aimAng !== undefined) p.aimAng = aimAng; }
+        if (p && air) { waveLines(p, world); if (!c.shade && world.runner) world.runner.aimUp = 1; }
         return p;
       };
       ring();
@@ -2805,19 +3232,19 @@ window.G = window.G || {};
       const n = Math.max(1, num(Sx.count, 1) + c.ca);
       const sp = num(Sx.speed, 650) * c.ps;
       const gap = num(Sx.bounceGap, 120);
-      const bounces = Math.max(1, Math.round(num(Sx.bounces, 3)));
+      const bounces = Math.max(1, Math.round(num(Sx.bounces, 3))), h = handOf(c);
       let first = null, firstAng = 0;
       for (let k = 0; k < songs; k++) {
         let a;
-        if (k === 0) { first = sideNearest(world, o.x, o.y, 560, 1); a = firstAng = first ? aimAt(o, first, 0, sp) : 0; }
-        else a = secondThrowAngle(world, o, first, firstAng, 0, sp).ang;
+        if (k === 0) { first = sideNearest(world, o.x, o.y, NR(), 1); a = firstAng = launch(first ? aimAt(h, first, 0, sp) : 0); }
+        else a = secondThrowAngle(world, h, first, firstAng, 0, sp).ang;
         // "bounces along the road": keep the line mostly horizontal
         const lim = 35 * DEG;
         a = clamp(a, -lim, lim);
         for (let i = 0; i < n; i++) {
           const aa = a + (i - (n - 1) / 2) * 10 * DEG;
           const p = carrier(c, {
-            kind: c.kind, x: o.x, y: o.y, vx: Math.cos(aa) * sp, vy: Math.sin(aa) * sp, radius: num(Sx.radius, 8),
+            kind: c.kind, x: h.x, y: h.y, alt0: h.alt, vx: Math.cos(aa) * sp, vy: Math.sin(aa) * sp, radius: num(Sx.radius, 8),
             life: (gap * bounces) / sp + 0.4, angle: aa, phase: 'note', update: noteUpdate,
           });
           if (p) {
@@ -2843,22 +3270,23 @@ window.G = window.G || {};
       if (m.aimT <= 0) {
         m.aimT = 0.25;
         const cell = densestCells(world, o.x, o.y, 520, 1)[0];
-        m.want = cell && cell.n ? Math.atan2(cell.y - o.y, cell.x - o.x) : num(m.want, 0);
+        m.want = cell && cell.n ? launch(Math.atan2(cell.y - o.y, cell.x - o.x)) : 0;
         m.hasT = !!(cell && cell.n);
       }
       m.ang = num(m.ang, num(m.want, 0));
       const d = angDiff(num(m.want, 0), m.ang);
       m.ang += clamp(d, -3.5 * dt, 3.5 * dt);
+      const coneA = (k) => m.ang + (dirs > 1 ? (k * 2 - 1) * num(Sx.dirDeg, 20) * DEG : 0);
       if (!Array.isArray(m.cones)) m.cones = [];
       for (let k = 0; k < Math.max(dirs, m.cones.length); k++) {
         if (k >= dirs) { if (m.cones[k]) m.cones[k].life = 0; continue; }
         let p = m.cones[k];
         if (!liveRef(p, world)) {
-          p = m.cones[k] = carrier(c, { kind: c.kind, x: o.x, y: o.y, radius: len, len, life: 0.25, phase: 'cone' });
+          p = m.cones[k] = carrier(c, { kind: c.kind, x: o.x, y: o.y, radius: len, len, life: 0.25, phase: 'cone', ground: true, fixedAngle: true });
         }
         if (!p) continue;
-        // the second cone (k = 1) is the deliberate back-to-back twin of the evolved shape, not a default angle
-        p.x = o.x; p.y = o.y; p.len = len; p.radius = len; p.angle = m.ang + k * Math.PI; p.spread = half * 2;
+        // BOSSES2 PB: level 5 is two cones side by side up the road (dirDeg either way of the aim); one used to play behind him
+        p.x = o.x; p.y = o.y; p.len = len; p.radius = len; p.angle = coneA(k); p.spread = half * 2;
         p.life = 0.25; p.active = !!m.hasT; p.seenT = nowT(world); p.scale = len / (l1Size(c.base, 'length') || 300);
       }
       m.cones.length = dirs;
@@ -2877,7 +3305,7 @@ window.G = window.G || {};
         const hs = hsrc(c);
         const hitSet = new Set();
         for (let k = 0; k < dirs; k++) {
-          for (const e of inCone(world, o.x, o.y, m.ang + k * Math.PI, half, len)) {
+          for (const e of inCone(world, o.x, o.y, coneA(k), half, len)) {
             if (hitSet.has(e)) continue;
             hitSet.add(e);
             hitE(hs, e, dmg, { status: st });
@@ -2891,6 +3319,7 @@ window.G = window.G || {};
 
   const SPIRIT_SLOTS = [[-18, -62], [-24, 34], [-50, -30], [-52, 14], [6, -80], [-70, -6]];
   SPEC.echo_choir = {
+    reach(c) { return num(c.S.range, 520) + 60; },
     update(c, dt) {
       const { S: Sx, w, world, o } = c;
       const m = w.mem;
@@ -2902,7 +3331,7 @@ window.G = window.G || {};
         let a = m.spirits[i];
         const slot = SPIRIT_SLOTS[i % SPIRIT_SLOTS.length];
         const ring = Math.floor(i / SPIRIT_SLOTS.length);
-        const gx = o.x + slot[0] - ring * 20, gy = o.y + slot[1] + Math.sin(m.bob * 2.2 + i * 1.3) * 4;
+        const gx = o.x + slot[0] - ring * 20, gy = roadY(o.y + slot[1]);
         if (!liveRef(a, world)) {
           a = m.spirits[i] = addAllyObj(world, {
             kind: c.kind, x: gx, y: gy, life: 0.3, hp: Infinity, maxHp: Infinity, radius: 10, untargetable: true,
@@ -2913,28 +3342,30 @@ window.G = window.G || {};
         a.x += (gx - a.x) * Math.min(1, dt * 10);
         a.y += (gy - a.y) * Math.min(1, dt * 10);
         a.life = 0.3; a.seenT = nowT(world); a.animT = num(a.animT, 0) + dt;
+        a.groundY = a.y; a.alt = 24 + Math.sin(m.bob * 2.2 + i * 1.3) * 4;   // they float beside him, over the road
         if (a.anim === 'attack' && a.animT > 0.25) a.anim = 'idle';
       }
       m.spirits.length = n;
     },
     fire(c) {
-      const { S: Sx, w, world, o } = c;
+      const { S: Sx, w, o } = c;
       const m = w.mem;
-      if (!nearest(world, o.x, o.y, num(Sx.range, 520) + 60)) return false;
+      if (!c.tgt) return false;
       const spirits = Array.isArray(m.spirits) ? m.spirits : [];
       const sp = num(Sx.speed, 700) * c.ps;
       const n = Math.max(0, num(Sx.count, 2) + c.ca);
       let any = false;
       for (let i = 0; i < n; i++) {
         const a = spirits[i];
-        const sx = a ? a.x : o.x - 20, sy = a ? a.y : o.y - 40;
-        const t = nearest(world, sx, sy, num(Sx.range, 520) + 60);
+        const sx = a ? a.x : o.x - 20, sy = roadY(a ? a.y : o.y - 40), alt = a ? num(a.alt, 24) + 16 : 40;
+        // each spirit picks for itself, road or sky (B7.3)
+        const q = pickIn(c, { from: { x: sx, y: sy } }), t = q && q.e;
         if (!t) continue;
         const ang = Math.atan2(t.y - sy, t.x - sx);
-        shot(c, {
-          kind: c.base + '_note', x: sx, y: sy, ang, speed: sp, radius: num(Sx.radius, 6), damage: num(Sx.damage, 12),
-          pierce: num(Sx.pierce, 0) + c.pa, life: 1.1,
-        });
+        withLay(q.layer, null, c.o, () => shot(c, {
+          kind: c.base + '_note', x: sx, y: sy, alt0: alt, ang, speed: sp, radius: num(Sx.radius, 6), damage: num(Sx.damage, 12),
+          pierce: num(Sx.pierce, 0) + c.pa, life: 1.1, skyT: t, from: q.layer === 'air' ? { x: sx, lat: sy, alt } : undefined,
+        }));
         if (a) { a.anim = 'attack'; a.animT = 0; }
         any = true;
       }
@@ -2969,7 +3400,7 @@ window.G = window.G || {};
     const w = viewW(world);
     for (let i = 0; i < L.length; i++) {
       const e = L[i];
-      if (!hittable(e) || e.x < -20 || e.x > w + 20) continue;
+      if (!hittable(e) || e.x < o.x || e.x > w + 20) continue;
       for (let k = 0; k < lanes.length; k++) if (Math.abs(e.y - lanes[k]) <= half) { counts[k]++; break; }
     }
     return lanes.map((y, k) => ({ y, n: counts[k], d: Math.abs(y - o.y) })).sort((a, b) => (b.n - a.n) || (a.d - b.d));
@@ -3004,7 +3435,7 @@ window.G = window.G || {};
   function sweepShot(c, o) {
     const w = viewW(c.world);
     const p = proj(c, {
-      kind: o.kind, x: -60, y: o.y, vx: o.speed, radius: o.r, damage: o.damage, pierce: Infinity, hitCooldown: BIG,
+      kind: o.kind, x: -60, y: roadY(o.y), alt: 0, smear: false, vx: o.speed, radius: o.r, damage: o.damage, pierce: Infinity, hitCooldown: BIG,
       life: (w + 140) / o.speed, knock: o.knock > 0 ? { x: o.knock, y: 0 } : 0, status: o.status || null,
       angle: 0, phase: 'charge', width: o.r * 2, scale: o.scale || 1,
       onHit: o.onHit ? function (pp, e, w2) { shotHitCommon(pp, e, w2); o.onHit(pp, e, w2); } : shotHitCommon,
@@ -3013,37 +3444,119 @@ window.G = window.G || {};
     if (p) p.hs = hsrc(c);
     return p;
   }
+  /* A stab that is seen (Pelian Spear, Bident): the weapon runs from the hand on the enemy's side (or the free one, at a kerb), over the road, to the reach of the hit. Only the picture is
+   * made here, the hits are the caller's. Its points are real places (x, across the road, height), so core puts them on the screen in the road's own
+   * perspective. stabReach() picks the point it ends at: the one that shows the longest weapon without its tip hanging over the grass. */
+  const STAB = { sec: 0.24, hand: { x: 10, side: 24, alt: 42 }, shoulder: { x: 2, side: 13, alt: 58 }, butt: 0.16, altMax: 68, altMin: 12, pad: 10, a: {}, b: {} };
+  function stabTip(o, ang, d, alt, off) { return [o.x + Math.cos(ang) * d, o.y + Math.sin(ang) * d + off, alt]; }
+  /** The place across the road (at that x and height) nearest to y whose picture, hw to either side, still has road behind it. */
+  function overRoad(world, x, y, alt, hw) {
+    const cam = typeof G !== 'undefined' && G.CAM;
+    if (!cam || typeof cam.project !== 'function' || typeof cam.unproject !== 'function' || alt > 118) return y;
+    const lo = roadTop(world) + STAB.pad, hi = roadBottom(world) - STAB.pad, A = STAB.a, B = STAB.b;
+    let w = cam.project(x, lo, alt, A); const a = cam.unproject(w.sx, w.sy, B).y;
+    w = cam.project(x, hi, alt, A); const b = cam.unproject(w.sx, w.sy, B).y;
+    if (!(b - a > 1)) return y;
+    const u = (hi - lo) / (b - a), y0 = lo + (lo - a) * u + hw, y1 = lo + (hi - a) * u - hw;
+    return y0 < y1 ? clamp(y, y0, y1) : (y0 + y1) / 2;
+  }
+  function stabReach(c, t, ang, len, hw, side) {
+    const cam = typeof G !== 'undefined' && G.CAM, o = c.o, A = STAB.a, B = STAB.b;
+    const dT = t ? Math.min(len, Math.hypot(t.x - o.x, t.y - o.y)) : Math.min(len, 90);
+    const off = side * 27 * Math.max(0, 1 - Math.abs(ang) / 0.5), jz = stabJump(c);
+    let best = { ang, d: len, alt: 40, off }, bs = -BIG;
+    if (!cam || typeof cam.project !== 'function') return best;
+    const h0 = cam.project(o.x + STAB.hand.x, o.y + side * STAB.hand.side, STAB.hand.alt + jz, A), hx = h0.sx, hy = h0.sy;
+    const h1 = cam.project(o.x + STAB.hand.x, o.y + side * STAB.hand.side + 10, STAB.hand.alt + jz, B), px = Math.max(0.05, Math.abs(h1.sx - hx) / 10);
+    const e = stabTip(o, ang, Math.max(dT, 50), 34, off), g = cam.project(e[0], e[1], e[2], B), ea = Math.atan2(g.sy - hy, g.sx - hx);
+    // the longest picture wins (up to 100 u of it; under 58 u it hardly reads), less what the kerb pushes the point aside, less how far it points past the
+    // enemy, less what of the shaft would lie behind his own back; a line straighter up the road is tried too, for an enemy between him and the kerb
+    for (let f = 0; f <= 2; f++) {
+      const an = ang * (1 - f / 2), of = side * 27 * Math.max(0, 1 - Math.abs(an) / 0.5);
+      if (f && Math.abs(ang) < 0.12) break;
+      for (let i = 0; i <= 6; i++) {
+        const d = len + (dT - len) * i / 6;
+        for (let alt = STAB.altMax; alt >= STAB.altMin; alt -= 8) {
+          const q = stabTip(o, an, d, alt + jz * 0.3, of), y = overRoad(c.world, q[0], q[1], q[2], hw), w = cam.project(q[0], y, q[2], A);
+          const l = Math.hypot(w.sx - hx, w.sy - hy) / px, back = Math.max(0, side * (hx - w.sx) / px - 4);
+          const sc = Math.min(100, l) - Math.max(0, 58 - l) * 2 - Math.abs(y - q[1]) * 0.7 - Math.abs(angDiff(Math.atan2(w.sy - hy, w.sx - hx), ea)) * 70 - back * 4;
+          if (sc > bs) { bs = sc; best = { ang: an, d, alt, off: of, score: sc }; }
+        }
+      }
+    }
+    return best;
+  }
+  function stabJump(c) { return Math.max(0, handOf(c).alt - num((AR('hand') || HAND0).alt, 46)); }
+  function stabPts(p) {
+    const c = p.cRef, o = c.o, q = p.stab, jz = stabJump(c), sd = q.side;
+    // out of a jump the hand is up with him and the point goes down to the road
+    const H = [o.x + STAB.hand.x, o.y + sd * STAB.hand.side, STAB.hand.alt + jz], T = stabTip(o, q.ang, q.d, q.alt + jz * 0.3, q.off), L = p.wpts;
+    T[1] = overRoad(c.world, T[0], T[1], T[2], p.hw);
+    p.x = o.x + 14; p.y = roadY(o.y); p.alt = STAB.hand.alt + jz;
+    L[0] = H; L[1] = T; L[2] = [T[0], T[1] - p.hw, T[2]]; L[3] = [T[0], T[1] + p.hw, T[2]];
+    const b = STAB.butt; L[4] = [H[0] - (T[0] - H[0]) * b, H[1] - (T[1] - H[1]) * b, H[2] - (T[2] - H[2]) * b];
+    L[5] = [o.x + STAB.shoulder.x, o.y + sd * STAB.shoulder.side, STAB.shoulder.alt + jz];
+  }
+  function stabUpdate(p, dt) {
+    p.age += dt; p.t01 = Math.min(1, p.age / STAB.sec); p.vx = p.vy = 0;
+    stabPts(p);
+  }
+  /** o: {len, ang, t: the enemy it goes for (or null), hw: half the width of its light, u} */
+  function stab(c, o) {
+    const y = c.o.y, side = y > roadBottom(c.world) - 42 ? -1 : y < roadTop(c.world) + 42 ? 1 : o.ang < -0.05 ? -1 : 1;   // at a kerb: the hand that is over the road
+    const p = carrier(c, {
+      kind: c.kind, x: c.o.x + 14, y: c.o.y, alt: STAB.hand.alt, radius: o.len, len: o.len, width: o.hw * 2, angle: o.ang, life: STAB.sec, maxLife: STAB.sec, phase: 'thrust', fixedAngle: true,
+      smear: false, ground: false, update: stabUpdate,
+    });
+    if (!p) return null;
+    p.cRef = c; p.ang0 = o.ang; p.hw = o.hw; p.age = 0; p.t01 = 0; p.wpts = [];
+    // the other hand, when it shows clearly more of the weapon (an enemy between him and the kerb)
+    const m = stabReach(c, o.t, o.ang, o.len, o.hw, side), n = stabReach(c, o.t, o.ang, o.len, o.hw, -side);
+    p.stab = n.score > m.score + 12 ? Object.assign({ side: -side }, n) : Object.assign({ side }, m);
+    stabPts(p);
+    return p;
+  }
   /** An instant cone of hits toward the nearest enemy in reach (Bident, Sword of Ares). Returns the enemies hit or null. */
   function coneStrike(c, def) {
     const { S: Sx, o, world } = c;
     const len = num(Sx.range, num(Sx.area, def.len)) * c.am;
     // aimed: the cleave is centred on the aim (on the pick when there is one) and swings even at nothing
     const ap = aimPick(c, len + 12, 0, 0);
-    const t = ap ? ap.t : nearest(world, o.x, o.y, len + 12);
+    const t = ap ? ap.t : c.tgt;
     if (!t && !ap) return null;
-    const ang = ap ? ap.ang : Math.atan2(t.y - o.y, t.x - o.x);
+    const ca = num(Sx.critAdd, 0), dmg = num(Sx.damage, def.damage) * (def.mult || 1);
+    if (c.layer === 'air') return lightBlade(c, { kind: def.light, ang: ap ? ap.ang : 0, damage: dmg, critAdd: ca, onHit: def.onHit });
+    const ang = ap ? ap.ang : launch(Math.atan2(t.y - o.y, t.x - o.x));
     const half = (num(Sx.spread, def.spread) / 2) * DEG;
-    const hs = hsrc(c);
-    const ca = num(Sx.critAdd, 0);
-    const dmg = num(Sx.damage, def.damage) * (def.mult || 1);
+    const hs = hsrc(c), h = handOf(c);
     const list = inCone(world, o.x, o.y, ang, half, len);
-    for (const e of list) hitE(hs, e, dmg, { critAdd: ca > 0 ? ca : undefined });
-    fxAdd(world, def.fx, o.x, o.y - 10, { angle: ang, spread: half * 2, r: len, life: 0.22, color: def.color });
+    for (const e of list) { hitE(hs, e, dmg, { critAdd: ca > 0 ? ca : undefined }); if (def.onHit) def.onHit(e, world); }
+    if (def.stab) stab(c, { len, ang, t, hw: clamp(len * Math.tan(half) * 0.36, 12, 16) });
+    else fxAdd(world, def.fx, h.x, h.y, { angle: ang, spread: half * 2, r: len, life: 0.22, color: def.color, ground: true });
     csfx(c, 'fire_' + c.kind);
     return list;
   }
+  /** BOSSES2 PB, B7.3: a blade at a flyer: one slash (or stab) of light flies up from it. Up to 3 flyers within splashAir. */
+  function lightBlade(c, o) {
+    const h = handOf(c);
+    airShot(c, { kind: o.kind, x: h.x, y: h.y, ang: o.ang, speed: 900, radius: 16, damage: o.damage, critAdd: o.critAdd, pierce: 2, onHit: o.onHit ? (pp, e, w2) => o.onHit(e, w2) : null }, false);
+    csfx(c, 'fire_' + c.kind);
+    return [];
+  }
+  const L1_LEN = (c, d) => num(c.S.range, num(c.S.area, d)) * c.am + 12;
 
   /* --- Zeus ------------------------------------------------------------ */
   SPEC.thunderbolt_cast = {
+    reach(c) { return num(c.S.range, 600); },
     fire(c) {
-      const { S: Sx, P, o, w, world } = c;
+      const { S: Sx, P, w, world } = c, h = handOf(c);
       const range = num(Sx.range, 600);
       const sp = num(Sx.speed, 1400) * c.ps;
       const ap = aimPick(c, range, 16, sp);
-      const t = ap ? ap.t : nearest(world, o.x, o.y, range);
+      const t = ap ? ap.t : c.tgt;
       if (!t && !ap) return false;
       const n = Math.max(1, num(Sx.count, 1) + c.ca);
-      const base = ap ? ap.ang : aimAt(o, t, 16, sp);
+      const base = ap ? ap.ang : aimAt(h, t, 0, sp);
       const boltGap = aimGap(ap, 8 * DEG, n);
       const hs = hsrc(c);
       const arcN = Math.max(0, Math.round(num(Sx.arcCount, 1)));
@@ -3055,13 +3568,13 @@ window.G = window.G || {};
         skip.add(e);
         for (const nx of nearestN(w2, e.x, e.y, arcR, arcN, skip)) {
           skip.add(nx);
-          if (hitE(hs, nx, arcD, {})) fxAdd(w2, 'lightning', e.x, e.y - 10, { x2: nx.x, y2: nx.y - 10, life: 0.16, color: '#9FE3FF' });
+          if (hitE(hs, nx, arcD, {})) boltFx(w2, e, nx, { life: 0.16, color: '#9FE3FF' });
         }
       } : null;
       for (let k = 0; k < n; k++) {
         const i = aimOrder(ap, k, n);
         shot(c, {
-          kind: hintOf(c, 'projectile', 'bolt'), x: o.x, y: o.y - 16, ang: base + fanA(i, n, boltGap), speed: sp,
+          kind: hintOf(c, 'projectile', 'bolt'), x: h.x, y: h.y, ang: base + onMark(c, t, n, boltGap, num(Sx.radius, 7)) + fanA(i, n, boltGap), speed: sp,
           radius: num(Sx.radius, 7), damage: num(Sx.damage, 20), pierce: num(Sx.pierce, 1) + c.pa, life: range / sp + 0.05,
           critAdd: num(Sx.critAdd, 0), onHit,
         });
@@ -3073,10 +3586,11 @@ window.G = window.G || {};
           const r = num(P.strikeR, 70) * c.am;
           const dmg = num(Sx.damage, 20) * num(P.strikeMult, 3);
           // aimed with no pick: the sky strike falls on the aim point
-          let lx = t ? t.x : ap.x, ly = t ? t.y : ap.y;
+          const air = c.layer === 'air', es = air && !t ? emptySky(world, c.o, ap.ang) : null, at0 = t && air ? airOf(world, t) : es;
+          let lx = t ? t.x : es ? es.x : ap.x, ly = t ? t.y : es ? es.lat : ap.y, la = air ? num(at0 && at0.alt, 110) : undefined;
           enqueue(c, 0.12, (w2) => {
-            if (t && alive(t)) { lx = t.x; ly = t.y; }
-            burstAt(hs, w2, lx, ly, r, dmg, { fx: 'lightning_strike', fxLife: 0.35 });
+            if (t && alive(t)) { lx = t.x; ly = t.y; if (air) la = airOf(w2, t).alt; }
+            burstAt(hs, w2, lx, ly, r, dmg, { fx: 'lightning_strike', fxLife: 0.35, alt: la });
             csfx(c, 'fire_' + c.kind, { pitch: 0.6 });
           });
         }
@@ -3089,7 +3603,7 @@ window.G = window.G || {};
   SPEC.chain_lightning = {
     fire(c) {
       const { S: Sx, o, world } = c;
-      const first = nearest(world, o.x, o.y, 560);
+      const first = c.tgt;
       if (!first) return false;
       const jumps = Math.max(0, Math.round(num(Sx.jumps, num(Sx.bounces, 4)))) + c.pa;
       const hop = num(Sx.jumpRange, num(Sx.bounceRange, 220)) * c.am;
@@ -3097,16 +3611,19 @@ window.G = window.G || {};
       const stun = num(Sx.stun, 0) * c.dm;
       const hs = hsrc(c);
       const used = new Set();
-      let prev = { x: o.x, y: o.y - 30 }, cur = first, dmg = num(Sx.damage, 30), k = 0;
+      const h0 = handOf(c);
+      let prev = { x: h0.x, y: h0.y, alt: h0.alt }, cur = first, dmg = num(Sx.damage, 30), k = 0;
+      if (c.layer === 'air' && !c.shade && world.runner) world.runner.aimUp = 1;
       const step = (w2) => {
         if (!cur || !hittable(cur)) return;
         used.add(cur);
         const st = k === 0 && stun > 0 ? stunSt(cur, stun) : null;
         hitE(hs, cur, dmg, { status: st || undefined });
-        fxAdd(w2, 'lightning', prev.x, prev.y, { x2: cur.x, y2: cur.y - 10, life: 0.34, color: '#9FE3FF', thick: 1.8 });
+        const at = airOf(w2, cur);
+        boltFx(w2, prev, cur, { life: 0.34, color: '#9FE3FF', thick: 1.8 });
         k++;
         if (k > jumps) return;
-        prev = { x: cur.x, y: cur.y - 10 };
+        prev = { x: at.x, y: at.lat, alt: at.alt };
         cur = nearest(w2, cur.x, cur.y, hop, used);
         dmg *= fall;
         if (cur) enqueue(c, 0.06, step);
@@ -3120,12 +3637,12 @@ window.G = window.G || {};
   /* --- Poseidon -------------------------------------------------------- */
   SPEC.trident_throw = {
     fire(c) {
-      const { S: Sx, P, o, world } = c;
+      const { S: Sx, P } = c, h = handOf(c);
       const range = num(Sx.range, 340);
       const sp = num(Sx.speed, 900) * c.ps;
-      const ap = aimPick(c, 560, 12, sp);
-      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
-      const ang = ap ? ap.ang : t ? aimAt(o, t, 12, sp) : 0;
+      const ap = aimPick(c, NR(), 12, sp);
+      const t = ap ? ap.t : c.tgt;
+      const ang = ap ? ap.ang : t ? aimAt(h, t, 0, sp) : 0;
       const n = Math.max(1, num(Sx.count, 1) + c.ca);
       const gap = aimBoomGap(ap, num(Sx.spread, 10) * DEG, n);
       const slow = num(Sx.slow, 0);
@@ -3134,11 +3651,12 @@ window.G = window.G || {};
       for (let k = 0; k < n; k++) {
         const i = aimOrder(ap, k, n);
         const p = boomerang(c, {
-          kind: hintOf(c, 'projectile', 'trident'), x: o.x, y: o.y - 12, ang: ang + fanA(i, n, gap), speed: sp, range,
+          kind: hintOf(c, 'projectile', 'trident'), x: h.x, y: h.y, ang: ang + onMark(c, t, n, gap, r) + fanA(i, n, gap), speed: sp, range,
           radius: r, damage: num(Sx.damage, 22), tick: num(Sx.tick, 0.4), status: st, scale: r / (l1Size(c.base, 'radius') || 10),
         });
         if (!p) continue;
         p.spin = 0; p.fixedAngle = false;   // the trident points where it flies
+        if (p.air) continue;   // the water trail lies on the road: road throws only (B7.3)
         if (c.ev) {
           // Lord of the Deep: a water trail (small slowing, damaging pools every 70 u of flight)
           const u0 = p.update;
@@ -3150,7 +3668,7 @@ window.G = window.G || {};
             pp.trD += Math.hypot(pp.vx, pp.vy) * dt;
             if (pp.trD >= 70 && pp.life > 0 && !quiet(w2, pp)) {
               pp.trD = 0;
-              zone(c, { kind: pp.kind + '_trail', x: pp.x, y: pp.y + 6, r: tr.r, dps: tr.dps, tick: 0.5, life: tr.life, slow: tr.slow, type: undefined });
+              withLay(pp.layer, null, pp.own, () => zone(c, { kind: pp.kind + '_trail', x: pp.x, y: pp.y, r: tr.r, dps: tr.dps, tick: 0.5, life: tr.life, slow: tr.slow, type: undefined }));   // BOSSES2 PB: this update is set after the throw, so it names the throw's layer itself
             }
           };
         } else {
@@ -3186,46 +3704,48 @@ window.G = window.G || {};
 
   /* --- Hades ----------------------------------------------------------- */
   SPEC.bident_strike = {
+    reach(c) { return L1_LEN(c, 150); },
     fire(c) {
-      const { S: Sx, P, world } = c;
-      const list = coneStrike(c, { len: 150, spread: 40, damage: 24, fx: 'sweep', color: '#FF8A3D' });
-      if (!list) return false;
-      if (c.ev && list.length) {
+      const { S: Sx, P } = c;
+      let onHit = null;
+      if (c.ev) {
         // Twin-Forked Doom: every enemy it kills rises as a shade that bites the nearest enemy once
         const hs = hsrc(c);
         const bite = num(Sx.damage, 24) * num(P.shadeBite, 1);
         let rose = 0;
-        for (const e of list) {
+        onHit = (e, world) => {
+          const up = LAY.layer === 'air' ? airOf(world, e).alt : undefined;
           watchKill(world, e, 0.15, (ee, w2) => {
             if (rose >= 6 || ee.escaped || ee.pig) return;
             rose++;
             const x = ee.x, y = ee.y;
-            fxAdd(w2, 'shade_rise', x, y, { r: 18, life: 0.4 });
+            fxAdd(w2, 'shade_rise', x, y, { r: 18, life: 0.4, h: up });
             defer(w2, 0.25, (w3) => {
               const t = nearest(w3, x, y, 180);
-              if (t && hitE(hs, t, bite, {})) fxAdd(w3, 'bite', t.x, t.y - 8, { r: 14, life: 0.2, color: '#9AA7B8' });
+              if (t && hitE(hs, t, bite, {})) fxOn(w3, 'bite', t, 8, { r: 14, life: 0.2, color: '#9AA7B8' });
             });
           });
-        }
+        };
       }
-      return true;
+      return !!coneStrike(c, { len: 150, spread: 40, damage: 24, stab: true, color: '#FF8A3D', light: 'light_stab', onHit });
     },
   };
 
   SPEC.soul_reap = {
+    reach() { return 600; },
     fire(c) {
-      const { S: Sx, o, world } = c;
+      const { S: Sx } = c, h = handOf(c);
       const n = Math.max(1, num(Sx.count, 3) + c.ca);
-      const targets = nearestN(world, o.x, o.y, 600, n);
+      const targets = volley(c, reachOf(c, c.layer), n);
       if (!targets.length) return false;
       const sp = num(Sx.speed, 520) * c.ps;
       const heal = c.shade || c.borrowed ? 0 : num(Sx.healPerKill, 0);
       const gap = fanGap(c, 30);
-      const onHit = heal > 0 ? (pp, e, w2) => { if (isDead(e) && !e.escaped) healRunner(w2, heal); } : null;
+      const onHit = heal > 0 ? (pp, e, w2) => { if (isDead(e) && !e.escaped) healRunner(w2, heal, 'soul_reap'); } : null;
       for (let i = 0; i < n; i++) {
         const t = targets[i % targets.length];
         shot(c, {
-          kind: hintOf(c, 'projectile', 'soul'), x: o.x, y: o.y - 20, ang: aimAt(o, t, 20, sp) + fanA(i, n, gap), speed: sp,
+          kind: hintOf(c, 'projectile', 'soul'), skyT: t, x: h.x, y: h.y, ang: aimAt(h, t, 0, sp) + fanA(i, n, gap), speed: sp,
           radius: num(Sx.radius, 7), damage: num(Sx.damage, 18), pierce: num(Sx.pierce, 0) + c.pa, life: 2.4,
           turn: num(Sx.homing, 6), target: t, hitCooldown: 0.5, onHit,
         });
@@ -3243,25 +3763,36 @@ window.G = window.G || {};
     const a = Math.atan2(pp.vy, pp.vx);
     const k = Math.max(1, pp.splitN);
     const sp = Math.hypot(pp.vx, pp.vy) || 900;
+    if (pp.air) {
+      // in the sky each splinter goes on to another flyer, or straight on up the road at that height
+      const at = airOf(w2, e), L = nearestN(w2, e.x, e.y, 260, k, new Set([e])).filter((q) => layerOf(q) === 'air' && q.x > e.x - 60);
+      for (let j = 0; j < k; j++) {
+        const q = L.length ? L[j % L.length] : null, aa = fanA(j, k, 20 * DEG);
+        airShot(c, { kind: pp.kind + '_split', ang: 0, speed: 900, radius: pp.radius, damage: pp.damage, pierce: 0, how: 'rise', skyT: q, from: { x: at.x + 6, lat: at.lat, alt: at.alt },
+          sky: { x: at.x + 160 * Math.cos(aa), lat: roadY(at.lat + 160 * Math.sin(aa)), alt: at.alt } }, false);
+      }
+      return;
+    }
     for (let j = 0; j < k; j++) {
       const aa = a + fanA(j, k, 20 * DEG);
       const off = eR(e) + 10;
       shot(c, {
-        kind: pp.kind + '_split', x: e.x + Math.cos(aa) * off, y: e.y + Math.sin(aa) * off, ang: aa, speed: sp,
+        kind: pp.kind + '_split', x: e.x + Math.cos(aa) * off, y: e.y + Math.sin(aa) * off, alt0: 22, ang: aa, speed: sp,
         radius: pp.radius, damage: pp.damage, pierce: 0, life: 0.35,
       });
     }
   }
   SPEC.owl_spear = {
+    reach(c) { return num(c.S.range, 420) + 40; },
     fire(c) {
-      const { S: Sx, P, o, w, world } = c;
+      const { S: Sx, P, w } = c, h = handOf(c);
       const range = num(Sx.range, 420);
       const sp = num(Sx.speed, 1100) * c.ps;
       const ap = aimPick(c, range + 40, 14, sp);
-      const t = ap ? ap.t : nearest(world, o.x, o.y, range + 40);
+      const t = ap ? ap.t : c.tgt;
       if (!t && !ap) return false;
       const n = Math.max(1, num(Sx.count, 1) + c.ca);
-      const base = ap ? ap.ang : aimAt(o, t, 14, sp);
+      const base = ap ? ap.ang : aimAt(h, t, 0, sp);
       let split = false;
       if (c.ev) {
         w.mem.spears = num(w.mem.spears, 0) + 1;
@@ -3270,7 +3801,7 @@ window.G = window.G || {};
       for (let k = 0; k < n; k++) {
         const i = aimOrder(ap, k, n);
         const p = shot(c, {
-          kind: hintOf(c, 'projectile', 'owl_spear'), x: o.x, y: o.y - 14, ang: base + fanA(i, n, aimGap(ap, num(Sx.spread, 8) * DEG, n)), speed: sp,
+          kind: hintOf(c, 'projectile', 'owl_spear'), x: h.x, y: h.y, ang: base + onMark(c, t, n, aimGap(ap, num(Sx.spread, 8) * DEG, n), num(Sx.radius, 6)) + fanA(i, n, aimGap(ap, num(Sx.spread, 8) * DEG, n)), speed: sp,
           radius: num(Sx.radius, 6), damage: num(Sx.damage, 16), pierce: num(Sx.pierce, 2) + c.pa, life: range / sp + 0.05,
           onHit: split ? owlSplit : null,
         });
@@ -3302,29 +3833,26 @@ window.G = window.G || {};
 
   /* --- Ares ------------------------------------------------------------ */
   SPEC.ares_sword = {
+    reach(c) { return L1_LEN(c, 130); },
     fire(c) {
-      const { S: Sx, P, w, world } = c;
-      let mult = 1;
+      const { P, w, world } = c;
+      let mult = 1, onHit = null;
       if (c.ev) {
         // Sword of War: kills within stackSec of each other stack +stackPct damage (max stackMax)
         const m = w.mem;
         if (nowT(world) - num(m.lastKill, -BIG) > num(P.stackSec, 2)) m.stacks = 0;
         mult = 1 + num(P.stackPct, 0.05) * clamp(num(m.stacks, 0), 0, num(P.stackMax, 6));
       }
-      const list = coneStrike(c, { len: 130, spread: 100, damage: 22, fx: 'cleave', color: '#FFB08A', mult });
-      if (!list) return false;
       if (c.ev) {
         const m = w.mem;
-        for (const e of list) {
-          watchKill(world, e, 0.15, (ee, w2) => {
-            if (ee.escaped) return;
-            const t = nowT(w2);
-            m.stacks = t - num(m.lastKill, -BIG) <= num(P.stackSec, 2) ? Math.min(num(P.stackMax, 6), num(m.stacks, 0) + 1) : 1;
-            m.lastKill = t;
-          });
-        }
+        onHit = (e, w1) => watchKill(w1, e, 0.15, (ee, w2) => {
+          if (ee.escaped) return;
+          const t = nowT(w2);
+          m.stacks = t - num(m.lastKill, -BIG) <= num(P.stackSec, 2) ? Math.min(num(P.stackMax, 6), num(m.stacks, 0) + 1) : 1;
+          m.lastKill = t;
+        });
       }
-      return true;
+      return !!coneStrike(c, { len: 130, spread: 100, damage: 22, fx: 'cleave', color: '#FFB08A', light: 'light_slash', mult, onHit });
     },
   };
 
@@ -3333,12 +3861,12 @@ window.G = window.G || {};
     a.animT += dt;
     if (a.life <= dt * 1.5) { fxAdd(world, 'smoke', a.x, a.y, { r: 16, life: 0.35 }); a.life = 0; return; }
     let t = a.target;
-    if (!hittable(t) || (a.rt = num(a.rt, 0) - dt) <= 0) { t = a.target = nearest(world, a.x, a.y, 720); a.rt = 0.3; }
+    if (!hittable(t) || (a.rt = num(a.rt, 0) - dt) <= 0) { t = a.target = allyTarget(world, a, 720); a.rt = 0.3; }
     const top = roadTop(world) + 6, bot = roadBottom(world) - 4;
     if (!t) {
       const h = a.home || runnerOf(world);
       const dx = h.x + 60 - a.x, dy = h.y + (a.slotY || 0) - a.y, d = Math.hypot(dx, dy);
-      if (d > 8) { const st = Math.min(d, a.spd * 0.6 * dt); a.x += (dx / d) * st; a.y += (dy / d) * st; a.facing = dx >= 0 ? 1 : -1; }
+      if (d > 8) { const st = Math.min(d, a.spd * 0.6 * dt); a.x += (dx / d) * st; a.y += (dy / d) * st; a.facing = 1; }
       return;
     }
     const dx = t.x - a.x, dy = t.y - a.y, d = Math.hypot(dx, dy) || 1;
@@ -3348,7 +3876,7 @@ window.G = window.G || {};
       a.x += (dx / d) * st; a.y += (dy / d) * st;
       if (a.anim !== 'attack' || a.animT > 0.25) a.anim = 'run';
     }
-    a.facing = dx >= 0 ? 1 : -1;
+    a.facing = 1;   // BOSSES2 PB, rule 12: seen from behind, never turning round
     a.cdT -= dt;
     if (d <= reach + 2 && a.cdT <= 0 && !quiet(world, a)) {
       a.cdT = a.strikeCd;
@@ -3365,7 +3893,7 @@ window.G = window.G || {};
   SPEC.phobos_deimos = {
     fire(c) {
       const { S: Sx, o, w, world } = c;
-      if (!nearest(world, o.x, o.y, 640)) return false;
+      if (!nearest(world, o.x, o.y, NR() + 80)) return false;
       const m = w.mem;
       m.hounds = (Array.isArray(m.hounds) ? m.hounds : []).filter(a => a && a.life > 0 && (nowT(world) - num(a.seenT, -BIG) <= 0.2 || a.age === 0));
       let n = Math.max(1, num(Sx.count, 2) + c.ca);
@@ -3391,13 +3919,13 @@ window.G = window.G || {};
   /* --- Apollo ---------------------------------------------------------- */
   SPEC.sun_arrows = {
     fire(c) {
-      const { S: Sx, P, o, w, world } = c;
+      const { S: Sx, P, w } = c, h = handOf(c);
       const sp = num(Sx.speed, 1300) * c.ps;
-      const ap = aimPick(c, 560, 14, sp);
-      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
+      const ap = aimPick(c, NR(), 14, sp);
+      const t = ap ? ap.t : c.tgt;
       if (!t && !ap) return false;
       const n = Math.max(1, num(Sx.count, 1) + c.ca);
-      const base = ap ? ap.ang : aimAt(o, t, 14, sp);
+      const base = ap ? ap.ang : aimAt(h, t, 0, sp);
       const burnSec = num(Sx.burnSec, 2) * c.dm;
       const st = { burn: { dps: num(Sx.burnDps, 4), sec: burnSec } };
       let onHit = null;
@@ -3415,7 +3943,7 @@ window.G = window.G || {};
       for (let k = 0; k < n; k++) {
         const i = aimOrder(ap, k, n);
         shot(c, {
-          kind: hintOf(c, 'projectile', 'sun_arrow'), x: o.x, y: o.y - 14, ang: base + fanA(i, n, aimGap(ap, num(Sx.spread, 8) * DEG, n)), speed: sp,
+          kind: hintOf(c, 'projectile', 'sun_arrow'), x: h.x, y: h.y, ang: base + onMark(c, t, n, aimGap(ap, num(Sx.spread, 8) * DEG, n), num(Sx.radius, 5)) + fanA(i, n, aimGap(ap, num(Sx.spread, 8) * DEG, n)), speed: sp,
           radius: num(Sx.radius, 5), damage: num(Sx.damage, 12), pierce: num(Sx.pierce, 1) + c.pa, life: 0.62, status: st, onHit,
         });
       }
@@ -3452,7 +3980,7 @@ window.G = window.G || {};
       const hs = hsrc(c);
       for (let i = 0; i < n; i++) {
         const cell = cells[i % cells.length];
-        const tx = cell.x + (i >= cells.length ? (rnd(world) - 0.5) * 80 : 0), ty = cell.y;
+        const ty = roadY(cell.y), tx = lobX(c, cell.x + (i >= cells.length ? (rnd(world) - 0.5) * 80 : 0), ty);
         lob(c, {
           tx, ty, flight: num(Sx.flight, 0.6), kind: c.base + '_lob', spin: 6,
           onLand: (p, w2) => {
@@ -3471,29 +3999,37 @@ window.G = window.G || {};
 
   /* --- Achilles -------------------------------------------------------- */
   SPEC.pelian_spear = {
+    reach(c) { return num(c.S.length, 200) * c.am + 20; },
     fire(c) {
       const { S: Sx, P, o, world } = c;
       const len = num(Sx.length, 200) * c.am;
       const wid = num(Sx.width, 40) * c.am;
       // aimed: the thrust goes along the aim (at the pick when there is one), even at nothing
       const ap = aimPick(c, len + 20, 0, 0);
-      const t = ap ? ap.t : nearest(world, o.x, o.y, len + 20);
+      const t = ap ? ap.t : c.tgt;
       if (!t && !ap) return false;
-      const ang = ap ? ap.ang : Math.atan2(t.y - o.y, t.x - o.x);
-      const x2 = o.x + Math.cos(ang) * len, y2 = o.y + Math.sin(ang) * len;
       const hs = hsrc(c);
       const ca = num(Sx.critAdd, 0);
       const dmg = num(Sx.damage, 26);
+      if (c.layer === 'air') {
+        // a stab of light; Wrath of Peleus's ring bursts round the flyer it hits
+        let rung = false;
+        lightBlade(c, { kind: 'light_stab', ang: ap ? ap.ang : 0, damage: dmg, critAdd: ca, onHit: c.ev ? (e, w2) => {
+          if (rung) return;
+          rung = true;
+          burstAt(hs, w2, e.x, e.y, num(P.ringR, 80) * c.am, dmg * num(P.ringMult, 0.6), { fx: 'shockwave', fxLife: 0.3, knock: 60 * c.km, alt: airOf(w2, e).alt });
+        } : null });
+        return true;
+      }
+      const ang = ap ? ap.ang : launch(Math.atan2(t.y - o.y, t.x - o.x));
+      const x2 = o.x + Math.cos(ang) * len, y2 = o.y + Math.sin(ang) * len;
       for (const e of inSeg(world, o.x, o.y, x2, y2, wid / 2)) hitE(hs, e, dmg, { critAdd: ca > 0 ? ca : undefined });
-      const dur = Math.max(0.08, num(Sx.duration, 0.15));
-      const p = carrier(c, {
-        kind: c.base, x: o.x, y: o.y, radius: len, len, width: wid, angle: ang, life: dur, maxLife: dur, phase: 'thrust', fixedAngle: true,
-        update: (pp, dt) => { pp.age = num(pp.age, 0) + dt; pp.t01 = Math.min(1, pp.age / dur); pp.vx = 0; pp.vy = 0; pp.angle = ang; },
-      });
-      if (p) p.scale = len / (l1Size(c.base, 'length') || 200);
+      stab(c, { len, ang, t, hw: clamp(wid * 0.36, 10, 16) });
       if (c.ev) {
         // Wrath of Peleus: the thrust ends in a shock ring
-        burstAt(hs, world, x2, y2, num(P.ringR, 80) * c.am, dmg * num(P.ringMult, 0.6), { fx: 'shockwave', fxLife: 0.3, knock: 60 * c.km });
+        // (drawn a little nearer the middle than it hits when that end is at the kerb, so the ring is seen on the road)
+        const rr = num(P.ringR, 80) * c.am, in2 = Math.min(rr * 0.8, 85);
+        burstAt(hs, world, x2, y2, rr, dmg * num(P.ringMult, 0.6), { fx: 'shockwave', fxLife: 0.3, knock: 60 * c.km, fxY: clamp(y2, roadTop(world) + in2, roadBottom(world) - in2) });
       }
       csfx(c, 'fire_' + c.kind);
       return true;
@@ -3503,7 +4039,7 @@ window.G = window.G || {};
   SPEC.myrmidons = {
     fire(c) {
       const { S: Sx, o, w, world } = c;
-      if (!nearest(world, o.x, o.y, 640)) return false;
+      if (!nearest(world, o.x, o.y, NR() + 80)) return false;
       const m = w.mem;
       const live = teethAlive(m, world).length;
       let max = Math.max(1, num(Sx.maxAlive, 3) + c.ca);
@@ -3532,33 +4068,40 @@ window.G = window.G || {};
   function cadRicochet(pp, e, w2) {
     pp.hitSet.add(e);
     if (!(pp.ricLeft > 0)) return;
-    const nx = nearest(w2, e.x, e.y, 260, pp.hitSet);
+    let nx = null, bd = 260 * 260;
+    for (const q of enemiesOf(w2)) {
+      if (pp.hitSet.has(q) || !aimable(q) || !(q.isBoss || (pp.air ? q.x > e.x - 10 : stillAhead(pp, q)))) continue;
+      const d2 = (q.x - e.x) * (q.x - e.x) + (q.y - e.y) * (q.y - e.y);
+      if (d2 <= bd) { bd = d2; nx = q; }
+    }
     if (!nx) return;
     pp.ricLeft--;
+    if (pp.air) { pp.hopTo = nx; return; }
     pp.target = nx;
-    const a = Math.atan2(nx.y - pp.y, nx.x - pp.x);
+    const mxA = AR('steerDeg') * DEG, a = clamp(Math.atan2(nx.y - pp.y, nx.x - pp.x), -mxA, mxA);
     const sp = Math.hypot(pp.vx, pp.vy) || pp.spd;
     pp.vx = Math.cos(a) * sp; pp.vy = Math.sin(a) * sp; pp.angle = a;
     pp.life = Math.max(pp.life, 0.8);
   }
   SPEC.caduceus_bolt = {
+    reach() { return 600; },
     fire(c) {
-      const { S: Sx, P, o, world } = c;
+      const { S: Sx, P } = c, h = handOf(c);
       const sp = num(Sx.speed, 700) * c.ps * (c.ev ? num(P.speedMult, 1.5) : 1);
       const ap = aimPick(c, 600, 18, sp);
-      const t = ap ? ap.t : nearest(world, o.x, o.y, 600);
+      const t = ap ? ap.t : c.tgt;
       if (!t && !ap) return false;
       const n = Math.max(1, num(Sx.count, 2) + c.ca);
       const ric = c.ev ? Math.max(0, Math.round(num(P.ricochet, 1))) : 0;
       const gap = aimGap(ap, fanGap(c, 20), n);
-      const base = ap ? ap.ang : aimAt(o, t, 18, sp);
+      const base = ap ? ap.ang : aimAt(h, t, 0, sp);
       for (let k = 0; k < n; k++) {
         const i = aimOrder(ap, k, n);
         const p = shot(c, {
-          kind: hintOf(c, 'projectile', 'caduceus'), x: o.x, y: o.y - 18, ang: base + fanA(i, n, gap), speed: sp,
-          radius: num(Sx.radius, 6), damage: num(Sx.damage, 7), pierce: num(Sx.pierce, 0) + c.pa + ric, life: 1.6,
+          kind: hintOf(c, 'projectile', 'caduceus'), x: h.x, y: h.y, ang: base + onMark(c, t, n, gap, num(Sx.radius, 6)) + fanA(i, n, gap), speed: sp,
+          radius: num(Sx.radius, 6), damage: num(Sx.damage, 7), pierce: num(Sx.pierce, 0) + c.pa + (c.layer === 'air' ? 0 : ric), life: 1.6,
           turn: ap && !t ? 0 : num(Sx.homing, 8), target: t, hitCooldown: 0.5, onHit: ric > 0 ? cadRicochet : null,
-          retarget: ap ? aimRetarget : undefined,
+          retarget: ap ? aimRetarget : undefined, again: ric > 0 ? 1 : 0,   // no second enemy to bounce to: it bursts in the one it hit
         });
         if (p) { p.ricLeft = ric; p.hitSet = new Set(); }
       }
@@ -3593,34 +4136,30 @@ window.G = window.G || {};
   /* --- Artemis --------------------------------------------------------- */
   function moonArrows(pp, e, w2) {
     // Moonlit Hunt: a marked enemy is also hit by markArrows homing arrows from the sky (at most 6 per volley)
-    if (!pp.cRef || pp.moon || !hasStatus(e, 'mark') || quiet(w2, pp)) return;
+    if (!pp.cRef || pp.moon || pp.air || !hasStatus(e, 'mark') || quiet(w2, pp)) return;   // the deer's mark is a road thing (B7.3)
     const v = pp.volley;
     if (!v || v.n >= 6) return;
     const c = pp.cRef;
     for (let j = 0; j < pp.markArrows && v.n < 6; j++) {
       v.n++;
-      const x = e.x - 50 + j * 100, y = e.y - 200;
-      shot(c, {
-        kind: pp.kind + '_moon', x, y, ang: Math.atan2(e.y - y, e.x - x), speed: 1000, radius: pp.radius, damage: pp.damage,
-        pierce: 0, life: 0.7, turn: 14, target: e, extra: { moon: true },
-      });
+      skyFall(c, e, { kind: pp.kind + '_moon', back: 50 - j * 30, speed: 1000, radius: pp.radius, damage: pp.damage, pierce: 0, extra: { moon: true } });
     }
   }
   SPEC.silver_arrows = {
     fire(c) {
-      const { S: Sx, P, o, world } = c;
+      const { S: Sx, P } = c, h = handOf(c);
       const sp = num(Sx.speed, 1300) * c.ps;
-      const ap = aimPick(c, 560, 14, sp);
-      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
+      const ap = aimPick(c, NR(), 14, sp);
+      const t = ap ? ap.t : c.tgt;
       if (!t && !ap) return false;
       const n = Math.max(1, num(Sx.count, 3) + c.ca);
       const gap = aimGap(ap, fanGap(c, 14), n);
-      const base = ap ? ap.ang : aimAt(o, t, 14, sp);
+      const base = ap ? ap.ang : aimAt(h, t, 0, sp);
       const volley = { n: 0 };
       for (let k = 0; k < n; k++) {
         const i = aimOrder(ap, k, n);
         const p = shot(c, {
-          kind: hintOf(c, 'projectile', 'silver_arrow'), x: o.x, y: o.y - 14, ang: base + fanA(i, n, gap), speed: sp,
+          kind: hintOf(c, 'projectile', 'silver_arrow'), x: h.x, y: h.y, ang: base + onMark(c, t, n, gap, num(Sx.radius, 5)) + fanA(i, n, gap), speed: sp,
           radius: num(Sx.radius, 5), damage: num(Sx.damage, 7), pierce: num(Sx.pierce, 1) + c.pa, life: 0.62,
           onHit: c.ev ? moonArrows : null,
         });
@@ -3654,38 +4193,41 @@ window.G = window.G || {};
   /* --- Perseus --------------------------------------------------------- */
   SPEC.harpe_slash = {
     fire(c) {
-      const { S: Sx, P, o, world } = c;
+      const { S: Sx, P } = c, h0 = handOf(c);
       const range = num(Sx.range, 220);
       const sp = num(Sx.speed, 800) * c.ps;
-      const ap = aimPick(c, 560, 10, sp);
-      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
-      const ang = ap ? ap.ang : t ? aimAt(o, t, 10, sp) : 0;
+      const ap = aimPick(c, NR(), 10, sp);
+      const t = ap ? ap.t : c.tgt;
+      const ang = ap ? ap.ang : t ? aimAt(h0, t, 0, sp) : 0;
       const n = Math.max(1, num(Sx.count, 1) + c.ca);
       const gap = aimBoomGap(ap, num(Sx.spread, 15) * DEG, n);
       const r = num(Sx.radius, 16) * c.am;
       const ca = num(Sx.critAdd, 0);
       const twice = !!(c.ev && P.doubleReturn);
       const throwOne = (x, y, a, second) => {
+        if (second && LAY.layer === 'air' && !skyTarget(c)) return null;   // nobody left up there for the second trip
         const p = boomerang(c, {
           kind: hintOf(c, 'projectile', 'harpe'), x, y, ang: a, speed: sp, range, radius: r, damage: num(Sx.damage, 14),
           tick: num(Sx.tick, 0.3), spin: 16, scale: r / (l1Size(c.base, 'radius') || 16),
           // Sickle of Kronos: once back, the harpe flies the same line again (every enemy it hit is cut twice more)
-          onReturn: twice && !second ? (pp, w2, h) => throwOne(h.x, h.y - 10, a, true) : null,
+          onReturn: twice && !second ? (pp, w2, h) => throwOne(h.x, h.y, a, true) : null,
         });
         if (p) p.wCritAdd = ca;
         return p;
       };
-      for (let k = 0; k < n; k++) throwOne(o.x, o.y - 10, ang + fanA(aimOrder(ap, k, n), n, gap), false);
+      for (let k = 0; k < n; k++) throwOne(h0.x, h0.y, ang + onMark(c, t, n, gap, r) + fanA(aimOrder(ap, k, n), n, gap), false);
       csfx(c, 'fire_' + c.kind);
       return true;
     },
   };
 
+  const MIRROR = { r: 45, alt: 56 };
+  function mirrorAt(q, x, y, jump) { q[0][0] = q[1][0] = x + 16; q[0][1] = y; q[1][1] = y + MIRROR.r; q[0][2] = q[1][2] = MIRROR.alt + jump; }
   SPEC.mirror_shield = {
     fire(c) {
       const { S: Sx, o, w, world } = c;
       // held until there is something to turn back or to hit
-      if (!nearest(world, o.x, o.y, 560) && !shotsNear(world, o.x, o.y, 420).length) return false;
+      if (!c.tgt && !shotsNear(world, o.x, o.y, 420).length) return false;
       const sec = num(Sx.duration, 2) * c.dm;
       // core turns enemy shots that touch the runner back while reflectT > 0 (GODS §8 G6); a Shade only flashes
       const r0 = world.runner;
@@ -3694,14 +4236,19 @@ window.G = window.G || {};
         r0.reflectMult = num(Sx.reflectMult, 1.5);
         w.mem.reflSeen = r0.reflectT;
       }
-      fxAdd(world, 'shield', o.x, o.y - 24, { r: 36, life: sec, follow: c.shade ? undefined : runnerOf(world), color: '#DDE6EE', mirror: true });
+      // the big polished shield in front of him: its middle and its rim are real places, moved with him in update() (a Shade's stays where it was cast)
+      const mp = [[0, 0, 0], [0, 0, 0]];
+      mirrorAt(mp, o.x, o.y, 0);
+      if (!c.shade) w.mem.mirPts = mp;
+      fxAdd(world, 'mirror_shield', o.x + 16, o.y, { r: MIRROR.r, life: sec, fx: 16, follow: c.shade ? undefined : runnerOf(world), color: '#DDE6EE', wpts: mp });
       const r = num(Sx.area, 110) * c.am;
       const hs = hsrc(c);
-      enqueue(c, sec, (w2) => {
+      // the closing flash is on the road only; the shots it turns back go to whoever shot them (core.js reflectShot)
+      withLay('ground', null, c.o, () => enqueue(c, sec, (w2) => {
         const h = w.origin || runnerOf(w2);
         burstAt(hs, w2, h.x, h.y, r, num(Sx.damage, 20), { fx: 'shockwave', fxLife: 0.35, knock: 80 * c.km, color: '#DDE6EE' });
         csfx(c, 'fire_' + c.kind, { pitch: 1.3 });
-      });
+      }));
       csfx(c, 'fire_' + c.kind);
       return true;
     },
@@ -3710,6 +4257,7 @@ window.G = window.G || {};
       const r0 = c.world.runner;
       const m = c.w.mem;
       if (!r0 || c.shade) return;
+      if (m.mirPts) mirrorAt(m.mirPts, r0.x, r0.y, stabJump(c));
       if (r0.reflectT > 0 && r0.reflectT === m.reflSeen) r0.reflectT = Math.max(0, r0.reflectT - dt);
       m.reflSeen = r0.reflectT;
     },
@@ -3718,14 +4266,14 @@ window.G = window.G || {};
   /* --- Medusa ---------------------------------------------------------- */
   SPEC.serpent_spit = {
     fire(c) {
-      const { S: Sx, P, o, w, world } = c;
+      const { S: Sx, P, w } = c, h = handOf(c);
       const sp = num(Sx.speed, 900) * c.ps;
-      const ap = aimPick(c, 560, 18, sp);
-      const t = ap ? ap.t : nearest(world, o.x, o.y, 560);
+      const ap = aimPick(c, NR(), 18, sp);
+      const t = ap ? ap.t : c.tgt;
       if (!t && !ap) return false;
       const n = Math.max(1, num(Sx.count, 3) + c.ca);
       const gap = aimGap(ap, fanGap(c, 18), n);
-      const base = ap ? ap.ang : aimAt(o, t, 18, sp);
+      const base = ap ? ap.ang : aimAt(h, t, 0, sp);
       const psec = num(Sx.poisonSec, 3) * c.dm;
       const st = { poison: { dps: num(Sx.poisonDps, 2), sec: psec } };
       let onHit = null;
@@ -3734,11 +4282,12 @@ window.G = window.G || {};
         const m = w.mem;
         const cr = num(P.cloudR, 40) * c.am;
         onHit = (pp, e, w2) => {
+          const up = LAY.layer === 'air' ? airOf(w2, e).alt : undefined;   // the cloud stays in the layer it was beaten in
           const go = (ee, w3) => {
             if (ee.escaped || ee.pig || ee.dead === 'pig') return;
             m.clouds = (Array.isArray(m.clouds) ? m.clouds : []).filter(q => liveRef(q, w3));
             if (m.clouds.length >= 8 || m.clouds.some(q => Math.hypot(q.x - ee.x, q.y - ee.y) < cr * 0.8)) return;
-            const q = zone(c, { kind: pp.kind + '_cloud', x: ee.x, y: ee.y, r: cr, dps: num(P.cloudDps, 6), tick: 0.25, life: num(P.cloudSec, 1) * c.dm, type: 'poison' });
+            const q = zone(c, { kind: pp.kind + '_cloud', x: ee.x, y: ee.y, alt: up, r: cr, dps: num(P.cloudDps, 6), tick: 0.25, life: num(P.cloudSec, 1) * c.dm, type: 'poison' });
             if (q) m.clouds.push(q);
           };
           if (isDead(e)) go(e, w2); else watchKill(w2, e, psec, go);
@@ -3747,7 +4296,7 @@ window.G = window.G || {};
       for (let k = 0; k < n; k++) {
         const i = aimOrder(ap, k, n);
         shot(c, {
-          kind: hintOf(c, 'projectile', 'spit'), x: o.x, y: o.y - 18, ang: base + fanA(i, n, gap), speed: sp,
+          kind: hintOf(c, 'projectile', 'spit'), x: h.x, y: h.y, ang: base + onMark(c, t, n, gap, num(Sx.radius, 5)) + fanA(i, n, gap), speed: sp,
           radius: num(Sx.radius, 5), damage: num(Sx.damage, 5), pierce: num(Sx.pierce, 0) + c.pa, life: 0.7, status: st, onHit,
         });
       }
@@ -3757,12 +4306,14 @@ window.G = window.G || {};
   };
 
   SPEC.stone_gaze = {
+    reach(c) { return L1_LEN(c, 300); },
     fire(c) {
       const { S: Sx, o, world } = c;
-      const len = num(Sx.range, num(Sx.area, 300)) * c.am;
-      const t = nearest(world, o.x, o.y, len + 12);
+      // BOSSES2 PB: at flyers the same cone is lifted to them (B7.3), and reaches as far as the sky pick does
+      const air = c.layer === 'air', len = Math.max(num(Sx.range, num(Sx.area, 300)) * c.am, air ? AR('skyReach') : 0);
+      const t = c.tgt;
       if (!t) return false;
-      const ang = Math.atan2(t.y - o.y, t.x - o.x);
+      const ang = launch(Math.atan2(t.y - o.y, t.x - o.x));
       const half = (num(Sx.spread, 60) / 2) * DEG;
       const hs = hsrc(c);
       const dmg = num(Sx.damage, 18);
@@ -3776,7 +4327,13 @@ window.G = window.G || {};
         else st = petrifySt(e, pet) || undefined;
         hitE(hs, e, dmg, { status: st });
       }
-      fxAdd(world, hintOf(c, 'effect', 'gaze_cone'), o.x, o.y - 24, { angle: ang, spread: half * 2, r: len, life: 0.45, color: '#F2E25A' });
+      const jz = !c.shade && typeof world.jumpZ === 'function' ? num(world.jumpZ(), 0) : 0;
+      if (air) {
+        const q = airOf(world, t), eye = [o.x + 10, roadY(o.y), 74 + jz], w = [eye];
+        for (let i = 0; i <= 8; i++) { const a = ang + (i / 8 - 0.5) * 2 * half; w.push([o.x + Math.cos(a) * len, clamp(o.y + Math.sin(a) * len, 240, 570), q.alt]); }
+        fxAdd(world, hintOf(c, 'effect', 'gaze_cone'), eye[0], eye[1], { h: eye[2], wpts: w, angle: ang, spread: half * 2, r: len, life: 0.45, color: '#F2E25A' });
+        if (!c.shade && world.runner) world.runner.aimUp = 1;
+      } else fxAdd(world, hintOf(c, 'effect', 'gaze_cone'), o.x + 10, roadY(o.y), { angle: ang, spread: half * 2, r: len, life: 0.45, color: '#F2E25A', ground: true });
       csfx(c, 'fire_' + c.kind);
       return true;
     },
@@ -3835,7 +4392,7 @@ window.G = window.G || {};
           tick(world);
           if (!a.mem || typeof a.mem !== 'object') a.mem = {};
           S(world).abilities[id] = a;
-          const ok = spec.use(a, world);
+          const ok = withLay('both', null, runnerOf(world), () => spec.use(a, world));   // BOSSES2 PB: every ultimate reaches road and sky
           if (ok === false) return false;
           sfx(world, 'ability_' + rid);
           return true;
@@ -3848,7 +4405,7 @@ window.G = window.G || {};
           if (!a.mem || typeof a.mem !== 'object') a.mem = {};
           S(world).abilities[id] = a;
           dt = num(dt, num(world.dt, 1 / 60));
-          if (spec.update) spec.update(a, dt, world);
+          if (spec.update) withLay('both', null, runnerOf(world), () => spec.update(a, dt, world));
           traitTick(world, dt);
         });
       },
@@ -3856,7 +4413,7 @@ window.G = window.G || {};
         return guard(id + '.autoWanted', () => {
           if (!world) return false;
           if (a && a.active && spec.noAutoWhileActive) return false;
-          return !!spec.auto(a || {}, world);
+          return !!withLay('both', null, null, () => spec.auto(a || {}, world));
         }, false);
       },
       // core.js calls the ABILITY's passive when a runner takes the reins (CONTRACT: "a trait applied once"),
@@ -3893,7 +4450,7 @@ window.G = window.G || {};
     use(a, world) {
       const c = actx(world, 'nemean_roar');
       const h = runnerOf(world);
-      const p = carrier(c, { kind: 'nemean_roar', x: h.x, y: h.y, radius: 1, r: 0, life: 1, phase: 'ring', update: roarUpdate });
+      const p = carrier(c, { kind: 'nemean_roar', x: h.x, y: h.y, radius: 1, r: 0, life: 1, phase: 'ring', ground: true, fixedAngle: true, update: roarUpdate });
       if (!p) return false;
       p.age = 0; p.ringSec = Math.max(0.05, abNum('nemean_roar', 'ringSec')); p.maxR = abNum('nemean_roar', 'radius');
       p.dmg = abNum('nemean_roar', 'damage') * abilityMult(world); p.stun = abNum('nemean_roar', 'stun') * durM(world);
@@ -3946,7 +4503,7 @@ window.G = window.G || {};
           const nx = nearestN(world, e.x, e.y, abNum('poisoned_gift', 'jumpRange'), Math.max(1, abNum('poisoned_gift', 'jumps')), skip);
           for (const n2 of nx) {
             marks.set(n2, t + left);
-            fxAdd(world, 'lightning', e.x, e.y - 8, { x2: n2.x, y2: n2.y - 8, life: 0.25, color: '#7CFF6B' });
+            boltFx(world, e, n2, { life: 0.25, color: '#7CFF6B' });
             fxAdd(world, 'nessus_mark', n2.x, n2.y - 10, { r: eR(n2) + 8, life: left, follow: n2 });
           }
         } else if (!hittable(e)) {
@@ -4049,7 +4606,7 @@ window.G = window.G || {};
       const c = actx(world, 'helios_serpents');
       const am = abilityMult(world);
       const spec = {
-        mem: a.mem, kind: 'helios_serpents', r: abNum('helios_serpents', 'radius'), omega: abNum('helios_serpents', 'omega') || 2.5,
+        mem: a.mem, kind: 'helios_serpents', r: abNum('helios_serpents', 'radius'), ry: 80, omega: abNum('helios_serpents', 'omega') || 2.5,
         radius: 18, damage: abNum('helios_serpents', 'damage') * am, tick: abNum('helios_serpents', 'tick') || 0.4,
         status: { burn: { dps: abNum('helios_serpents', 'burnDps') * am, sec: abNum('helios_serpents', 'burnSec') * durM(world) } },
       };
@@ -4156,10 +4713,23 @@ window.G = window.G || {};
   });
 
   // --- Ariadne: Labyrinth Gate -----------------------------------------
+  /** BOSSES2 PB, rule 10: the four corners on the road (kept to the road's band), then the same four at the top of the low walls. */
+  function gateWalls(p, h) {
+    const q = p.size / 2, x0 = h.x - q, x1 = h.x + q, y0 = Math.max(ROAD_Y0 - 4, h.y - q), y1 = Math.min(ROAD_Y1 + 4, h.y + q), w = [];
+    if (p.near) { w.push([x0, y0, 0], [x0, y1, 0], [x0, y0, 30], [x0, y1, 30]); p.x = x0; }
+    else { w.push([x0, y0, 0], [x1, y0, 0], [x1, y1, 0], [x0, y1, 0], [x0, y0, 30], [x1, y0, 30], [x1, y1, 30], [x0, y1, 30]); p.x = x1; }
+    p.alt = 0; p.wpts = w;
+  }
+  function gateNear(p, dt, world) {
+    const h = runnerOf(world), m = p.main;
+    p.y = roadY(h.y); gateWalls(p, h);
+    if (!m || m.dead || !(m.life > 0)) p.life = 0; else { p.life = m.life; p.age = m.age; p.t01 = m.t01; }
+  }
   function gateUpdate(p, dt, world) {
     p.age += dt;
     const h = runnerOf(world);
-    p.x = h.x; p.y = h.y;
+    p.x = h.x; p.y = roadY(h.y);
+    gateWalls(p, h);
     p.t01 = Math.min(1, p.age / p.dur);
     if (p.age >= p.dur) { p.life = 0; return; }
     if (quiet(world, p)) return;
@@ -4194,7 +4764,12 @@ window.G = window.G || {};
       const size = abNum('labyrinth_gate', 'size');
       const p = carrier(c, { kind: 'labyrinth_gate', x: h.x, y: h.y, radius: size / 2, size, life: dur, maxLife: dur, phase: 'walls', update: gateUpdate });
       if (!p) return false;
-      p.age = 0; p.dur = dur; p.size = size; p.push = abNum('labyrinth_gate', 'push') * knockM(world); p.pushed = new Map();
+      p.age = 0; p.dur = dur; p.size = size; p.push = abNum('labyrinth_gate', 'push') * knockM(world); p.pushed = new Map(); gateWalls(p, h);
+      {
+        // the wall nearest the camera is its own piece, so that it stands in front of her and the others behind
+        const q = carrier(c, { kind: 'labyrinth_gate', x: h.x, y: h.y, radius: size / 2, size, near: true, life: dur, maxLife: dur, phase: 'walls', update: gateNear });
+        if (q) { q.main = p; q.age = 0; q.dur = dur; q.size = size; gateWalls(q, h); }
+      }
       a.mem.until = nowT(world) + dur; a.active = true; a.timeLeft = dur;
       return true;
     },
@@ -4240,7 +4815,7 @@ window.G = window.G || {};
         for (const e of list) {
           if (e.isBoss) applyStatus(world, e, { slow: stBossSlow(num(ed.bossSlow, 0.5), num(ed.bossSlowSec, 3) * dm) }, 'open_the_lid');
           else applyStatus(world, e, { stun: { sec: num(ed.freezeSec, 3) * dm }, petrify: { sec: num(ed.freezeSec, 3) * dm } }, 'open_the_lid');
-          fxAdd(world, 'frost', e.x, e.y - 10, { r: eR(e) + 8, life: e.isBoss ? 0.6 : num(ed.freezeSec, 3) * dm, follow: e });
+          fxOn(world, 'frost', e, 10, { r: eR(e) + 8, life: e.isBoss ? 0.6 : num(ed.freezeSec, 3) * dm, follow: e });
         }
       } else if (pick === 'golden_rain') {
         a.mem.rainUntil = nowT(world) + num(ed.sec, 8) * dm;
@@ -4248,7 +4823,7 @@ window.G = window.G || {};
         a.mem.rainSet = new Set();
         fxAdd(world, 'golden_rain', viewW(world) / 2, 0, { life: num(ed.sec, 8) * dm });
       } else if (pick === 'hope') {
-        healRunner(world, num(ed.healFrac, 0.4) * num(r.maxHp, 100));
+        healRunner(world, num(ed.healFrac, 0.4) * num(r.maxHp, 100), 'open_the_lid');
         fxAdd(world, 'hope', r.x, r.y - 20, { r: 120, life: 0.8 });
         sfx(world, 'heal');
       } else if (pick === 'chaos') {
@@ -4257,9 +4832,10 @@ window.G = window.G || {};
         const n = Math.max(1, num(ed.count, 6));
         fxAdd(world, 'chaos', r.x, r.y - 24, { r: 90, life: 0.6 });
         for (let i = 0; i < n; i++) {
-          const ang = -Math.PI / 2 + (i / Math.max(1, n - 1) - 0.5) * 2.6;
+          // BOSSES2 PB: out of the jar's mouth up the road; the spirits never turn round
+          const ang = (i / Math.max(1, n - 1) - 0.5) * 2 * 50 * DEG, h = handOf(c);
           shot(c, {
-            kind: 'open_the_lid_chaos', x: r.x, y: r.y - 24, ang, speed: num(ed.speed, 320), radius: 8, damage: num(ed.damage, 40) * am,
+            kind: 'open_the_lid_chaos', x: h.x, y: h.y, ang, speed: num(ed.speed, 320), radius: 8, damage: num(ed.damage, 40) * am,
             pierce: 0, life: num(ed.life, 4), turn: num(ed.turn, 4), target: randomIn(world, r.x, r.y, 600) || nearest(world, r.x, r.y, 800),
             retarget: (pp, w2) => nearest(w2, pp.x, pp.y, 800), hitCooldown: BIG,
           });
@@ -4306,10 +4882,10 @@ window.G = window.G || {};
         const st = addVuln({}, vuln, sec, 'stillness');
         if (!e.isBoss) st.stun = { sec, stillness: true };
         applyStatus(world, e, st, 'song_of_stillness');
-        fxAdd(world, 'stun', e.x, e.y - 18, { r: eR(e) + 6, life: sec, follow: e });
+        fxOn(world, 'still_note', e, 18, { r: eR(e) + 6, life: sec, follow: e });
       }
-      const R0 = runnerOf(world);
-      fxAdd(world, 'song_of_stillness', R0.x, R0.y, { r: 330, life: 0.9 });
+      const R0 = runnerOf(world), L0 = AR('lyre') || LYRE0;
+      fxAdd(world, 'song_of_stillness', R0.x + num(L0.x, 12), roadY(R0.y + num(L0.side, -8)), { r: 330, life: 0.9, ground: true });
       a.mem.until = nowT(world) + sec; a.active = true; a.timeLeft = sec;
       return true;
     },
@@ -4482,7 +5058,7 @@ window.G = window.G || {};
         const am = abilityMult(world);
         while (q.made < q.n && t >= q.t0 + q.made * q.gap) {
           q.rings.push({ x: R0.x, y: R0.y, r: 0, hit: new Set() });
-          fxAdd(world, 'quake_ring', R0.x, R0.y, { r: q.R, life: q.R / q.sp + 0.15 });
+          fxAdd(world, 'quake_ring', R0.x, roadY(R0.y), { r: q.R, life: q.R / q.sp + 0.15, ground: true });
           q.made++;
         }
         for (const ring of q.rings) {
@@ -4508,9 +5084,9 @@ window.G = window.G || {};
           q.tk += dt;
           if (q.tk >= 0.5 && world.inHandoff !== true) {
             q.tk -= 0.5;
-            const top = roadTop(world) - 10;
             const st = { slow: stSlow(abNum(id, 'floodSlow') || 0.5, 0.7) };
-            for (const e of screenAndBoss(world, (e) => e.y >= top && (!e.flying || e.isBoss || e.diving))) hitE(hs, e, (abNum(id, 'floodDps') || 12) * 0.5 * am, { status: st });
+            // BOSSES2 PB: like every ultimate the flood reaches flyers too (its spray)
+            for (const e of screenAndBoss(world)) hitE(hs, e, (abNum(id, 'floodDps') || 12) * 0.5 * am, { status: st });
           }
         }
         if (q.floodUntil && t >= q.floodUntil) a.mem.eq = null;
@@ -4532,7 +5108,7 @@ window.G = window.G || {};
       a.mem.rift = { x, y, r: abNum(id, 'radius') || 140, tk: 0 };
       a.mem.until = nowT(world) + dur;
       a.active = true; a.timeLeft = dur;
-      fxAdd(world, 'rift', x, y, { r: a.mem.rift.r, life: dur });
+      fxAdd(world, 'rift', x, y, { r: a.mem.rift.r, life: dur, ground: true });
       return true;
     },
     update(a, dt, world) {
@@ -4563,7 +5139,7 @@ window.G = window.G || {};
         const ed = e.def || (DATA().ENEMIES && DATA().ENEMIES[e.id]) || {};
         if (isRegular(e) && !isHeartRunner(e) && !ed.noExecute && num(e.hp, 0) / Math.max(1, num(e.maxHp, 1)) < below) {
           hitE(hs, e, Math.max(1, e.hp) * 4 + 10, { execute: true, crit: false });
-          fxAdd(world, 'soul', e.x, e.y - 10, { r: 16, life: 0.5 });
+          fxOn(world, 'soul', e, 10, { r: 16, life: 0.5 });
           continue;
         }
         hitE(hs, e, (abNum(id, 'dps') || 30) * tick * am, {});
@@ -4583,14 +5159,15 @@ window.G = window.G || {};
       a.mem.until = t + dur;
       a.active = true; a.timeLeft = dur;
       buffFx(world, id, { damageBonus: abNum(id, 'damageBonus') || 0.25 }, a.mem.until);
-      fxAdd(world, 'owl_ward', R0.x, R0.y, { r: abNum(id, 'radius') || 260, life: dur, follow: R0 });
+      fxAdd(world, 'owl_ward', R0.x, R0.y, { r: abNum(id, 'radius') || 260, life: dur, follow: R0, ground: true });
       const hs = abHs(world, id);
       const dmg = (abNum(id, 'owlDamage') || 30) * abilityMult(world);
       const targets = nearestN(world, R0.x, R0.y, 900, Math.max(1, Math.round(abNum(id, 'owls') || 6)));
       targets.forEach((e, i) => {
         defer(world, 0.1 + 0.08 * i, (w2) => {
           if (!hittable(e)) return;
-          fxAdd(w2, 'owl_ward_dive', e.x, e.y - 10, { x0: R0.x, y0: R0.y - 90, life: 0.3 });
+          const q = airOf(w2, e);
+          fxAdd(w2, 'owl_ward_dive', q.x, q.lat, { h: q.alt, wpts: [[R0.x + 6, roadY(R0.y), 150], [q.x, q.lat, q.alt]], life: 0.3 });
           hitE(hs, e, dmg, {});
         });
       });
@@ -4642,7 +5219,7 @@ window.G = window.G || {};
       const per = abNum(id, 'healPerKill') || 2;
       let healed = 0;
       for (const e of Array.from(seen)) {
-        if (isDead(e)) { seen.delete(e); if (!e.escaped && !e.pig && healed < 10) { healed++; healRunner(world, per); } }
+        if (isDead(e)) { seen.delete(e); if (!e.escaped && !e.pig && healed < 10) { healed++; healRunner(world, per, 'bloodlust'); } }
         else if (!hittable(e)) seen.delete(e);
       }
       for (const e of screenEnemies(world)) seen.add(e);
@@ -4777,11 +5354,7 @@ window.G = window.G || {};
           if (k % be !== be - 1) list = list.filter((q) => !q.isBoss);
           if (!list.length) continue;
           const e = list[k % list.length];
-          const x = e.x - 40 + (k % 3) * 40, y = Math.min(e.y - 220, -20);
-          shot(c, {
-            kind: 'silver_arrow_moon', x, y, ang: Math.atan2(e.y - y, e.x - x), speed: 1100, radius: 7, damage: dmg,
-            pierce: 0, life: 0.9, turn: 14, target: e, status: st,
-          });
+          skyFall(c, e, { kind: 'silver_arrow_moon', back: 60 - (k % 3) * 20, speed: 1100, radius: 7, damage: dmg, pierce: 0, status: st });
         }
         if (mf.n >= mf.total) a.mem.mf = null;
       }
@@ -4805,7 +5378,7 @@ window.G = window.G || {};
         if (e.isBoss) hitE(hs, e, (abNum(id, 'bossDamage') || 120) * am, { status: { slow: stBossSlow(abNum(id, 'bossSlow') || 0.4, (abNum(id, 'bossSlowSec') || 3) * dm) } });
         else hitE(hs, e, (abNum(id, 'damage') || 50) * am, { status: petrifySt(e, (abNum(id, 'petrify') || 3) * dm) || undefined });
       }
-      fxAdd(world, 'gaze_cone', R0.x, R0.y - 24, { angle: 0, spread: half * 2, r: len, life: 0.7, color: '#8DBF7A' });
+      fxAdd(world, 'gaze_cone', R0.x + 10, roadY(R0.y), { angle: 0, spread: half * 2, r: len, life: 0.7, color: '#8DBF7A', ground: true });
       a.active = false; a.timeLeft = 0;
       return true;
     },
@@ -4831,7 +5404,7 @@ window.G = window.G || {};
         longest = Math.max(longest, s2);
       }
       foxUltHit(abHs(world, id), world);
-      fxAdd(world, 'shriek', R0.x, R0.y - 20, { r: 420, life: 0.8 });
+      fxAdd(world, 'shriek', R0.x, roadY(R0.y), { r: 420, life: 0.8, ground: true });
       a.mem.until = t + longest;
       a.active = longest > 0; a.timeLeft = longest;
       return true;
@@ -4876,12 +5449,12 @@ window.G = window.G || {};
             const r0 = num(td.cloudR, 34);
             s.blooms = (s.blooms || []).filter(q => liveRef(q, world));
             if (s.blooms.length >= 10 || s.blooms.some(q => Math.hypot(q.x - e.x, q.y - e.y) < r0 * 0.8)) continue;
-            const c = actx(world, 'venom_bloom', { x: e.x, y: e.y });
+            const lay = layerOf(e), c = actx(world, 'venom_bloom', { x: e.x, y: e.y });   // BOSSES2 PB: the cloud hangs in the layer she beat it in
             // drawn as a small Robe of Nessus cloud (art_fx has no separate venom-bloom sprite); kill credit says venom_bloom
-            const q = zone(c, {
-              kind: 'robe_of_nessus_cloud', x: e.x, y: e.y, r: r0, dps: num(td.dps, 6), tick: 0.25,
+            const q = withLay(lay, null, runnerOf(world), () => zone(c, {
+              kind: 'robe_of_nessus_cloud', x: e.x, y: e.y, alt: lay === 'air' ? airOf(world, e).alt : undefined, r: r0, dps: num(td.dps, 6), tick: 0.25,
               life: num(td.sec, 1) * durM(world), type: 'poison',
-            });
+            }));
             if (q) s.blooms.push(q);
           }
         }
@@ -5033,6 +5606,19 @@ window.G = window.G || {};
     /** The projectile kinds this file creates, for art_fx (see the report). */
     kinds() { return KINDS.slice(); },
     dangerAt(world, x, y) { return guard('helpers.dangerAt', () => dangerAt(world, x, y), 0); },
+    /* BOSSES2 PB: which target weapon w goes for next (B7.4), {e, layer} or null; o: {layer, keep: uid}. */
+    pickTarget(world, w, o) {
+      return guard('helpers.pickTarget', () => {
+        if (!world || !w) return null;
+        if (!w.mem || typeof w.mem !== 'object') w.mem = {};
+        const c = ctx(w, world);
+        return SPEC[c.base] ? pickIn(c, o || {}) : null;
+      }, null);
+    },
+    /** Sends projectile p up to flyer e ('lob' | 'rise'), B2 rule 5. */
+    airFlight(world, p, e, how, o) { return guard('helpers.airFlight', () => airFlight(world, p, e, how, o), p); },
+    /** Where a throw at the empty sky ends. */
+    emptySky(world, o, ang) { return emptySky(world, o || runnerOf(world), num(ang, 0)); },
   };
   const KINDS = [];
   for (const id of WEAPON_IDS) KINDS.push(id);
@@ -5046,6 +5632,7 @@ window.G = window.G || {};
     // GODS §1.4 / §1.5 (projectiles and carriers; allies `hound`, `myrmidon`)
     'bolt', 'trident', 'trident_trail', 'wave_sweep', 'soul', 'owl_spear', 'owl_spear_split', 'sun_arrow', 'plague_volley_lob',
     'caduceus', 'cattle', 'silver_arrow', 'silver_arrow_moon', 'hind', 'harpe', 'spit', 'spit_cloud', 'hound', 'myrmidon',
+    'light_slash', 'light_stab', 'cauldron_splash_pool',   // BOSSES2 PB
   );
   /** The effect kinds the GODS weapons and ultimates add through world.addEffect (for art_fx). */
   const GOD_EFFECTS = ['lightning_strike', 'quake_ring', 'flood', 'rift', 'owl_ward', 'owl_ward_dive', 'sun_flare', 'gaze_cone',
@@ -5059,8 +5646,8 @@ window.G = window.G || {};
   HELPERS.aimPick = (world, w, range) => guard('helpers.aimPick', () => {
     if (!world || !w) return null;
     if (!w.mem || typeof w.mem !== 'object') w.mem = {};
-    const c = ctx(w, world);
-    return aimPick(c, num(range, num(c.S.range, num(aimCfg().rangeDefault, 520))), 0, 0);
+    const c = aimLayer(ctx(w, world));
+    return withLay(c.layer, null, c.o, () => aimPick(c, num(range, num(c.S.range, num(aimCfg().rangeDefault, 520))), 0, 0));
   }, null);
 
   const defineHidden = (obj, k, v) => { try { Object.defineProperty(obj, k, { value: v, enumerable: false, configurable: true, writable: true }); } catch (e) { /* ignore */ } };

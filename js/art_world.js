@@ -5768,22 +5768,82 @@ window.G = window.G || {};
     if (br > 0.01) drawRails(ctx, cam, scrollX, xNear, bx(cam, PP.zFar), br);
   }
   // WORLDS C.2: what a final boss does to the place (art_chars sets ART._mood while it draws him; core draws the warnings later, on top):
-  // sea = the thin sheet of water over the road, at most 25 % alpha; dark = the light goes for a moment
-  const MOOD_OFF = { sea: 0, dark: 0, at: -1e9 };
+  // sea = the water over the road (drawFlood; below 1 only its far part), dark = the light goes for a moment
+  const MOOD_OFF = { sea: 0, dark: 0, storm: 0, at: -1e9 };
   function drawMood(ctx, cam, scrollX, t, y0, y1, zN, zS, ga) {
     const M = ART._mood || MOOD_OFF; if (M.sea <= 0 && M.dark <= 0) return;
-    if ((typeof performance !== 'undefined' ? performance.now() : 0) - M.at > 250) { M.sea = M.dark = 0; return; }
+    if ((typeof performance !== 'undefined' ? performance.now() : 0) - M.at > 250) { M.sea = M.dark = M.storm = 0; return; }
     if (M.dark > 0.01) { ctx.globalAlpha = ga * 0.42 * M.dark; ctx.fillStyle = '#120E2A'; ctx.fillRect(-60, -60, cam.W + 120, cam.H + 120); }
-    if (M.sea > 0.01) {
-      const zf = Math.min(zS, 2400), z0 = lerp(zf * 0.9, zN, M.sea);   // it runs in from the far end
-      ctx.globalAlpha = ga * 0.22; ctx.fillStyle = '#0F6FA8'; ctx.beginPath(); gquad(ctx, cam, y0, y1, z0, zf); ctx.fill();
-      ctx.globalAlpha = ga * 0.25; ctx.fillStyle = '#FFFFFF'; ctx.beginPath();
-      const sc = scrollX + t * 120, a0 = bx(cam, z0), a1 = bx(cam, 1500);
-      for (let k = Math.floor((a0 + sc) / 60); k * 60 - sc < a1; k++) { const x = Math.max(a0, k * 60 - sc), y = y0 + 8 + hash(k * 7) * 130; gquad(ctx, cam, y, y + 34 + hash(k) * 34, bz(cam, x), bz(cam, x + 5)); }
-      ctx.fill();
+    if (M.storm > 0.01) {   // BOSSES2 PA, A8: Zeus's last third: a black sky behind his hall, and a bolt in it about every second and a half
+      const hz = cam.horizonY; ctx.globalAlpha = ga * 0.74 * M.storm; ctx.fillStyle = '#070512'; ctx.fillRect(-60, -60, cam.W + 120, hz + 60);
+      ctx.globalAlpha = ga * M.storm; skyBolt(ctx, cam.W, hz, hz * 0.62, t, 1.5, 0.05);
     }
+    if (M.sea > 0.01) drawFlood(ctx, cam, scrollX, t, y0, y1, zN, zS, M.sea, ga);
     ctx.globalAlpha = ga;
   }
+  /* The flooded road (Poseidon's last third): deep water from kerb to kerb with swells that run at you, their crests, and foam along both edges
+   * and at the front while it is still coming in (sea < 1). Much darker than the blue of a low attack's mark, so red and blue marks stand out on it. */
+  const FLOOD = { deep: '#12506E', swell: '#1E7390', crest: '#A9E9F0', X: [], ink: '#0E2C42' };
+  function drawFlood(ctx, cam, scrollX, t, y0, y1, zN, zS, sea, ga) {
+    const zf = Math.min(zS, 2400), z0 = lerp(zf * 0.9, zN, sea), xa = bx(cam, z0), sc = scrollX + t * 70, out = 24;
+    const edge = (u, s) => Math.sin(u * 0.021 + s) * 7 + Math.sin(u * 0.047 + s * 2.1 + t * 1.7) * 4;
+    const X = FLOOD.X; X.length = 0; X.push(xa);
+    for (let k = Math.ceil((xa + scrollX + 6) / 46), i = 0; i < 40; k++, i++) { const x = k * 46 - scrollX; if (bz(cam, x) > 1700) break; X.push(x); }
+    X.push(bx(cam, zf));
+    const n = X.length;
+    ctx.globalAlpha = ga * 0.9; ctx.fillStyle = FLOOD.deep; ctx.beginPath();
+    for (let i = 0; i < n; i++) { const z = bz(cam, X[i]); ctx.lineTo(bsx(cam, y0 - out + edge(X[i] + scrollX, 1), z), bsy(cam, z)); }
+    for (let i = n - 1; i >= 0; i--) { const z = bz(cam, X[i]); ctx.lineTo(bsx(cam, y1 + out + edge(X[i] + scrollX, 4), z), bsy(cam, z)); }
+    ctx.closePath(); ctx.fill();
+    // the swells: wavy bands across the whole road
+    const wv = (k, y) => 15 * Math.sin(y * 0.043 + k * 1.9 + t * 1.6) + 6 * Math.sin(y * 0.11 + k), Y0 = y0 - 14, dY = (y1 - y0 + 28) / 8, k0 = Math.floor((xa + sc) / 92);
+    ctx.fillStyle = FLOOD.swell; ctx.beginPath();
+    let kE = k0;
+    for (let k = k0; k < k0 + 24; k++) {
+      const x = k * 92 - sc, za = bz(cam, Math.max(xa, x)), zb = bz(cam, Math.max(xa, x + 42)); kE = k;
+      if (za > zf || bsy(cam, za) - bsy(cam, zb) < 0.8 && x > xa) break;
+      for (let i = 0; i <= 8; i++) { const y = Y0 + dY * i, z = bz(cam, Math.max(xa, x + wv(k, y))); if (i) ctx.lineTo(bsx(cam, y, z), bsy(cam, z)); else ctx.moveTo(bsx(cam, y, z), bsy(cam, z)); }
+      for (let i = 8; i >= 0; i--) { const y = Y0 + dY * i, z = bz(cam, Math.max(xa, x + 34 + 10 * Math.sin(y * 0.03 + k) + wv(k, y) * 0.5)); ctx.lineTo(bsx(cam, y, z), bsy(cam, z)); }
+      ctx.closePath();
+    }
+    ctx.fill();
+    // the crests on them: short curved strokes, three to a swell
+    ctx.globalAlpha = ga * 0.85; ctx.fillStyle = FLOOD.crest; ctx.beginPath();
+    for (let k = k0; k < kE; k++) for (let j = 0; j < 3; j++) {
+      const y = y0 + 6 + (j + 0.15 + 0.7 * hash(k * 7 + j)) * (y1 - y0 - 12) / 3, x = k * 92 - sc + wv(k, y) - 3; if (x < xa) continue;
+      const z = bz(cam, x), kk = cam.f / z, w = (13 + hash(k * 5 + j) * 12) * kk * cam.latMul, h = Math.max(0.5, 3.4 * kk), SX = bsx(cam, y, z), SY = bsy(cam, z);
+      ctx.moveTo(SX - w, SY); ctx.quadraticCurveTo(SX, SY - h * 2.6, SX + w, SY); ctx.quadraticCurveTo(SX, SY - h * 0.9, SX - w, SY);
+    }
+    ctx.fill();
+    // foam: ink first, then white, so it reads as the game's other foam does
+    ctx.globalAlpha = ga;
+    for (let q = 0; q < 2; q++) {
+      ctx.fillStyle = q ? '#FFFFFF' : FLOOD.ink; ctx.beginPath();
+      for (let k = Math.ceil((xa + scrollX) / 27), i = 0; i < 34; k++, i++) {
+        const u = k * 27, z = bz(cam, u - scrollX), kk = cam.f / z, b = 8.5 + 3.5 * Math.sin(k * 2.4 + t * 2.6), r = b * kk + (q ? 0 : Math.min(2, 2.2 * kk)); if (b * kk < 1.3) break;
+        for (let e = 0; e < 2; e++) { const SX = bsx(cam, e ? y1 + out + edge(u, 4) : y0 - out + edge(u, 1), z), SY = bsy(cam, z) - b * 0.3 * kk; if (SX < -20 || SX > cam.W + 20) continue; ctx.moveTo(SX + r, SY); ctx.ellipse(SX, SY, r, r * 0.72, 0, 0, TAU); }
+      }
+      if (sea < 0.985) for (let i = 0, z = bz(cam, xa), kk = cam.f / z; i <= 16; i++) {
+        const y = y0 - out + (y1 - y0 + 2 * out) * i / 16, b = 9 + 4 * Math.sin(i * 2.1 + t * 5), r = b * kk + (q ? 0 : Math.min(2, 2.2 * kk)), SX = bsx(cam, y, z), SY = bsy(cam, z) - b * 0.3 * kk;
+        ctx.moveTo(SX + r, SY); ctx.ellipse(SX, SY, r, r * 0.8, 0, 0, TAU);
+      }
+      ctx.fill();
+    }
+  }
+  /** Is the road flooded at the near end, 0..1? Core draws the water round the feet on it with drawWade. */
+  ART.floodNow = function () { const M = ART._mood; return M && M.sea > 0.9 && (typeof performance !== 'undefined' ? performance.now() : 0) - M.at < 250 ? clamp((M.sea - 0.9) * 10, 0, 1) : 0; };
+  /** The foam round the shins of someone who runs through it (as at the sea-horses' feet): at his ground point, in his own units; ph = his
+   *  run phase, w = half its width. White with an ink rim, so it reads on the water and on a blue mark alike. */
+  ART.drawWade = function (ctx, t, ph, w) {
+    for (let q = 0; q < 2; q++) {
+      ctx.fillStyle = q ? '#FFFFFF' : FLOOD.ink; ctx.beginPath();
+      for (let i = 0; i < 7; i++) { const u = i / 3 - 1, r = w * (0.27 - 0.09 * u * u + 0.035 * Math.sin(t * 7 + i * 2.3)) + (q ? 0 : 2.4), x = u * w * 0.92, y = -w * 0.1 + w * 0.13 * (1 - u * u) - (i & 1 ? 1 : 0) * 2; ctx.moveTo(x + r, y); ctx.ellipse(x, y, r, r * 0.86, 0, 0, TAU); }
+      ctx.fill();
+    }
+    ctx.beginPath();   // drops thrown up at the knees, one on each side in turn
+    for (let i = 0; i < 6; i++) { const v = ph * 2 + i * 0.31, u = v - Math.floor(v), sd = i & 1 ? 1 : -1, x = sd * w * (0.4 + 0.6 * u), y = -w * 0.4 - Math.sin(u * Math.PI) * w * (0.3 + 0.12 * (i % 3)), r = 2.4 * (1 - u * 0.6); ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, TAU); }
+    ctx.fill();
+  };
   // WORLDS B.2: a river beside the left verge (black water, or fire): two flat bands and drifting glints, between the props and the kerb
   function drawRiver(ctx, B, cam, scrollX, t, zN, zS, fg, ga) {
     const C = B.river, hz = cam.horizonY, H = cam.H;
@@ -5835,9 +5895,9 @@ window.G = window.G || {};
   // storm_terrace: one bolt far off in the clouds, at most once in 4.6 s and small; none when flashes are reduced (weather.reduced or the device)
   let RMQ = null;
   function calm() { if (WX.reduced) return true; try { if (RMQ == null) RMQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : NO; return !!RMQ.matches; } catch (e) { return false; } }
-  function skyBolt(ctx, W, hz, rh, t) {
-    const n = Math.floor(t / 4.6), u = t - n * 4.6; if (u > 0.3 || calm()) return;
-    const x = W * (0.12 + 0.76 * hash(n * 7 + 3)), y0 = hz * 0.42, y1 = hz - rh * 0.7, ga = ctx.globalAlpha;
+  function skyBolt(ctx, W, hz, rh, t, every, top) {   // every, top (BOSSES2 PA): for the storm of Zeus's last third
+    const ev = every || 4.6, n = Math.floor(t / ev), u = t - n * ev; if (u > 0.3 || calm()) return;
+    const x = W * (0.12 + 0.76 * hash(n * 7 + 3)), y0 = hz * (top || 0.42), y1 = hz - rh * 0.7, ga = ctx.globalAlpha;
     ctx.globalAlpha = ga * (1 - u / 0.3) * 0.9; drawGlow(ctx, '#FFE36B', x, y0, rh * 0.9, 0.5);
     ctx.beginPath(); for (let i = 0; i <= 5; i++) { const q = i / 5, xx = x + (hash(n + i * 3) - 0.5) * rh * 0.34 * (i ? 1 : 0), yy = lerp(y0, y1, q); if (i) ctx.lineTo(xx, yy); else ctx.moveTo(xx, yy); }
     ctx.lineJoin = 'miter'; ctx.strokeStyle = '#FFF6C8'; ctx.lineWidth = Math.max(2, rh * 0.045); ctx.stroke(); ctx.globalAlpha = ga;

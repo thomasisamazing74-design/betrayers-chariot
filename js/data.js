@@ -223,6 +223,56 @@ window.G = window.G || {};
     holdWhenNoTarget: true,         // a targeted weapon's timer holds at 0 until a target appears
   };
 
+  /* BOSSES2 PB: section B2. One rule set for how every attack flies. Which enemies it may hit at all is its layer (WEAPON_LAYERS, canHit). */
+  const AIM_RULES = {
+    minAhead: 4,            // a ground target must be at least this far ahead of the runner
+    minAheadAir: 90,        // a flyer in the sky nearer than this is overhead: not a target (one that has swooped down uses minAhead)
+    coneDeg: 60,            // targets outside +-60 deg of straight ahead are ignored, unless within nearRange
+    nearRange: 120,         // close by, anything ahead counts
+    launchDeg: 55,          // no shot leaves at more than +-55 deg
+    steerDeg: 60,           // a homing shot never turns past +-60 deg
+    hand: { x: 14, side: 10, alt: 46 }, lyre: { x: 12, side: -8, alt: 42 },   // where throws and shots leave from
+    lob: { peak: 70, minSec: 0.35, maxSec: 0.75, spin: 12 },   // thrown weapons at flyers
+    rise: { peak: 12, minSec: 0.20, maxSec: 0.60 },            // arrows, bolts, orbs at flyers
+    splashAir: 50,          // other flyers this close to the hit flyer can be hit too, up to the weapon's pierce
+    // section B7: ground and air
+    skyReach: 420,          // every aimed weapon reaches at least this far in the sky
+    scoreAir: 1.25, scoreWarn: 0.6, stick: 0.85,               // auto-aim (B7.4)
+    // the slide on ATTACK and SPECIAL (B7.5). SPECIAL throws once: while it could go either way it waits this long for a still thumb, this long for one on its way up
+    slide: { skyPx: 40, roadPx: 24, fullPx: 96, specialWaitSec: 0.2, specialSlideSec: 0.7, noSlide: ['mirror_shield'] },
+    skyLockDeg: 20, oweSec: 1.2, emptySky: { ahead: 300, alt: 110 },
+    robeSky: 0.6, lyreSky: 1.6,                                // size of the robe's cloud and of the lyre's wave at flyers (B7.3)
+  };
+  /* BOSSES2 PB: section B7.3. 'aim' = picks one target, road or sky, and hits only that layer; 'ground' = the road only, always.
+   * All 20 ATTACKs are 'aim'. An Apotheosis follows its base weapon; every ultimate is 'both'. */
+  const WEAPON_LAYERS = (function () {
+    const o = {};
+    for (const id of ['nemean_club', 'robe_of_nessus', 'calydonian_bow', 'hecates_bolt', 'swine_wand', 'pelta_rush', 'red_thread', 'jar_of_ills', 'lyre_pulse',
+      'caduceus_bolt', 'silver_arrows', 'harpe_slash', 'serpent_spit', 'owl_spear', 'ares_sword', 'sun_arrows', 'pelian_spear', 'bident_strike', 'trident_throw', 'thunderbolt_cast',
+      'hoplite_javelin', 'boar_tusk_spear', 'soul_reap', 'chain_lightning', 'stone_gaze', 'swarm_of_woes', 'mirror_shield',
+      'olympic_discus', 'hydra_darts', 'hunters_mark', 'echo_choir', 'borrowed_gift']) o[id] = 'aim';
+    for (const id of ['centaur_blood', 'cauldron_splash', 'kykeon_goblet', 'amazon_riders', 'ghost_bull', 'skipping_song', 'stolen_cattle', 'hind_of_ceryneia', 'aegis_bash',
+      'phobos_deimos', 'plague_volley', 'myrmidons', 'tidal_wave',
+      'hoplon_bash', 'pyre_of_oeta', 'golden_apples', 'dragon_teeth', 'fleece_ward', 'loom_threads', 'moly_bloom', 'labrys_whirl', 'war_cry', 'corona_burst', 'dionysus_vine', 'hopes_light', 'lament']) o[id] = 'ground';
+    return o;
+  })();
+  /** Which layer an enemy is in right now. Never decided from y: a live flyer keeps its shadow's y in the road band. */
+  function layerOf(e) {
+    if (e.isBoss) return e.airborne > 0.5 ? 'air' : 'ground';          // only Medea's Drakon; the same test as core's bossAirborne
+    return e.flying && !e.diving ? 'air' : 'ground';
+  }
+  /** The one function that decides whether an attack can hit an enemy. follow: uid of the flyer a sky throw is flying to. */
+  function canHit(layer, e, follow) {
+    return layer === 'both' || layer === layerOf(e) || (follow != null && follow === e.uid);
+  }
+  /** Section B2: is enemy e in front of the runner (or Shade) o who owns the attack, so that it may be aimed at? The duel boss always is. */
+  function isAhead(o, e) {
+    if (e.isBoss || !o) return true;
+    const dx = e.x - o.x, dy = e.y - o.y, A = AIM_RULES;
+    if (dx < (layerOf(e) === 'air' ? A.minAheadAir : A.minAhead)) return false;
+    return Math.abs(dy) <= dx * Math.tan(A.coneDeg * Math.PI / 180) || Math.hypot(dx, dy) <= A.nearRange;
+  }
+
   /* Weapon archetypes and their boss multiplier (DESIGN §4.0) */
   const ARCHETYPES = ['straight', 'homing', 'boomerang', 'ricochet', 'lob', 'zone', 'burst', 'orbit', 'pulse',
     'aura', 'sweep', 'summon', 'tether', 'cone', 'strip', 'radial', 'mark', 'special'];
@@ -596,7 +646,8 @@ window.G = window.G || {};
     if (!u) return 0;
     return u.effectPerLevel * Math.max(0, num(level, 0));
   }
-  /** UI text of a Temple row's total effect at a level, e.g. "+10%" (DESIGN §12.11 "now → next"). */
+  /** What a Temple row gives in all at a level, in plain words (PLAIN.templeNow), e.g. "12% more health" (DESIGN §12.11 "now → next").
+   *  '' = nothing yet (level 0 of a row that starts from nothing): the screen then says only what the next level gives. */
   function upgradeEffectText(upgradeId, level) {
     const u = UPGRADES[upgradeId];
     if (!u) return '';
@@ -604,19 +655,19 @@ window.G = window.G || {};
     if (u.runner) return l <= 0 ? 'none' : OATH_LEVELS.slice(0, l).map(o => o.name).join(' + ');
     const v = u.effectPerLevel * l;
     const pct = x => Math.round(x * 1000) / 10;
+    const say = n => fmt(PLAIN.templeNow[upgradeId] || '{n}', { n });
+    switch (upgradeId) {   // the rows that start from something, so level 0 has a figure too
+      case 'favour_of_tyche': { const o = rarityOdds(v, 99); return say(pct(1 - o.common)); }
+      case 'oracle_reroll': return say(LEVELUP.baseRerolls + v);
+      case 'victors_laurel': return say(1 + v);
+      case 'shade_bond': return say(pct(Math.min(SHADES.damageMax, SHADES.damageBase + v)));
+    }
+    if (l <= 0) return '';
     switch (u.format) {
-      case 'pct': return '+' + pct(v) + '%';
-      case 'pctNeg': return '\u2212' + pct(v) + '%';
-      case 'regen': return '+' + round2(v) + ' HP/s';
-      case 'shade': return '\u00d7' + round2(SHADES.damageBase + v) + ' Shade damage';
-      case 'treasury': return '+' + pct(v) + '% rate, +' + l + ' h cap';
-      case 'laurels': return '+' + pct(v) + '% damage and HP';
-      default: {
-        // '+1 reroll', '+1 start level', '+1 revive': singular at exactly 1 (' armour' and ' luck' have no plural s)
-        let unit = u.unit || '';
-        if (v === 1 && /s$/.test(unit)) unit = unit.slice(0, -1);
-        return '+' + round2(v) + unit;
-      }
+      case 'pct': case 'pctNeg': case 'laurels': return say(pct(v));
+      case 'regen': return say(round2(v * 60));
+      case 'treasury': return pct(v) + '% faster, ' + l + (l === 1 ? ' more hour' : ' more hours');
+      default: return upgradeId === 'breath_of_asclepius' && l > 1 ? 'Twice each run' : say(round2(v));
     }
   }
   /** Oath cost for the next level (same formula as the Temple). */
@@ -775,16 +826,20 @@ window.G = window.G || {};
   /** Drachma Pouch filler: 25 × n. */
   function pouchCoins(leg) { return LEVELUP.fillers.coins.perLeg * Math.max(1, num(leg, 1)); }
 
-  /** Seeded mulberry32 RNG (DESIGN §5.6). Returns a function giving 0..1. */
+  /** Seeded mulberry32 RNG (DESIGN §5.6). Returns a function giving 0..1; .get() and .set(v) read and put back its one number of
+   *  state (RESUME: a run picked up again goes on with the same stream). */
   function makeRng(seed) {
     let a = (num(seed, 1) >>> 0) || 1;
-    return function rng() {
+    function rng() {
       a = (a + 0x6D2B79F5) >>> 0;
       let t = a;
       t = Math.imul(t ^ (t >>> 15), t | 1);
       t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
+    }
+    rng.get = () => a;
+    rng.set = (v) => { a = num(v, 1) >>> 0; };
+    return rng;
   }
 
   /** PLAYTEST2 I12.2: one full shuffle of the bosses a run may meet, as a list of ids. The start runner and BOSS_BAG.never are left
@@ -882,6 +937,7 @@ window.G = window.G || {};
   /** C1.5: how a boss finishes the runner. A boss without an entry uses the labrys swing (a final boss: with FINAL_DEFEAT's times). */
   function bossKill(bossId) {
     if (BOSS_KILLS[bossId]) return BOSS_KILLS[bossId];
+    if (BETRAYALS[bossId]) return { id: BETRAYALS[bossId].move, dur: SCENES.betray.sec, hitAt: SCENES.betray.hitAt, skipAfter: SCENES.betray.skipAfter, trauma: 0.5, sound: BETRAYALS[bossId].sound };   // BOSSES2 A7: never in play
     const b = BOSSES[bossId], k = Object.assign({}, BOSS_KILLS.penthesilea);
     return b && b.final ? Object.assign(k, { dur: FINAL_DEFEAT.sec, hitAt: FINAL_DEFEAT.hitAt, skipAfter: FINAL_DEFEAT.skipAfter, sound: 'defeat_strike' }) : k;
   }
@@ -1456,7 +1512,7 @@ window.G = window.G || {};
       startWeapon: g.slots.A, weaponPool: [g.slots.A, g.slots.B, g.slots.C, g.slots.D],
       ability: ABILITIES[g.ability], trait: TRAITS[g.trait],
       // thrall and freed are fallbacks only (never shown in normal play); a gacha-only runner never betrays (no `betray`)
-      lines: { opening: g.lines.opening, thrall: g.lines.opening, freed: g.lines.opening, betrayed: g.lines.betrayed, death: g.lines.death, noThrall: 'Woven at the Loom' },
+      lines: { opening: g.lines.opening, thrall: g.lines.opening, freed: g.lines.opening, betrayed: g.lines.betrayed, death: g.lines.death, noThrall: 'Woven at Summon' },
       betrayMove: null, boss: null, mountId: null, canBeBoss: false,
       headKey: g.headKey, silhouetteKey: g.silhouetteKey,
       palette: g.palette, motif: g.motif,
@@ -1691,7 +1747,8 @@ window.G = window.G || {};
         { text: '+1 javelin (0.15 s later, at the next nearest), damage \u00d70.65', set: { count: 2, damage: 17 } },
         { text: '+5 damage', set: { damage: 22 } },
         { text: 'Pierce +3', set: { pierce: 6 } },
-        { text: 'Cooldown \u221225%', set: { cooldown: 1.35 } },
+        // a SPECIAL is never ready before specialMinCd (3.5 s), so a level of a fast one may not be a shorter wait
+        { text: '+1 javelin', set: { count: 3, damage: 20 } },
       ] },
     { id: 'olympic_discus', name: 'Olympic Discus', owner: 'alkaios', slot: 'C', archetype: 'ricochet', targeting: 'nearest',
       desc: 'A discus that ricochets from the nearest enemy to the nearest unhit enemy within 240 u, 4 times.',
@@ -1780,8 +1837,8 @@ window.G = window.G || {};
       ups: [
         { text: '+10 damage', set: { damage: 40 } },
         { text: 'A second throw', set: { behind: 1 } },
-        { text: 'Cooldown \u221220%', set: { cooldown: 2.08 } },
-        { text: '+5 damage, knockback 160', set: { damage: 45, knock: 160 } },
+        { text: '+10 damage', set: { damage: 50 } },      // a shorter wait would do nothing (specialMinCd)
+        { text: '+6 damage, knockback 160', set: { damage: 56, knock: 160 } },
       ] },
     { id: 'golden_apples', name: 'Golden Apples', owner: 'atalanta', slot: 'C', archetype: 'special', targeting: 'ahead', areaBoss: true,
       desc: 'A golden apple rolls up the road from the runner\u2019s y and bursts on the first enemy it touches (or after 700 u): r 55, slow 50% for 2 s. With a boss ahead within 700 u, it is bowled at the boss first.',
@@ -1830,13 +1887,13 @@ window.G = window.G || {};
       ] },
     { id: 'cauldron_splash', name: 'Cauldron Splash', owner: 'medea', slot: 'C', archetype: 'lob', lands: 'burst', targeting: 'densest',
       desc: 'A bubbling cauldron (0.6 s arc) splashes the densest crowd (r 80); enemies hit turn frog-green and slow 40% for 3 s.',
-      notes: 'healPerHit/healMax = HP healed per enemy hit, max per splash.',
-      base: { damage: 35, cooldown: 4.0, speed: 0, pierce: PIERCE_ALL, area: 80, count: 1, duration: 3, flight: 0.6, slow: 0.4, slowSec: 3, healPerHit: 0, healMax: 0 },
+      notes: 'BOSSES2 B4: no healing at any level. The splash (damage) leaves a pool (area, duration s): every tick it poisons (poisonDps for poisonSec s) and slows (slow) the road enemies in it.',
+      base: { damage: 14, cooldown: 4.0, speed: 0, pierce: PIERCE_ALL, area: 80, count: 1, duration: 3, flight: 0.6, tick: 0.5, poisonDps: 6, poisonSec: 3, slow: 0.4, slowSec: 0.7 },
       ups: [
-        { text: '+12 damage', set: { damage: 47 } },
+        { text: '+3.5 poison', set: { poisonDps: 9.5 } },
         { text: 'Splash radius +20%', set: { area: 96 } },
-        { text: 'Cooldown \u221225%', set: { cooldown: 3.0 } },
-        { text: 'Heals you 2 HP per enemy hit (max 10 per splash)', set: { healPerHit: 2, healMax: 10 } },
+        { text: '+3.5 poison', set: { poisonDps: 13 } },      // 4 s to 3.5 s is all a shorter wait could give, and nothing with the Sundial
+        { text: 'Heals you 2 HP per enemy hit (max 10 per splash)', set: { poisonSec: 5, duration: 4 } },
       ] },
     { id: 'fleece_ward', name: 'Fleece Ward', owner: 'medea', slot: 'D', archetype: 'orbit', targeting: 'self', alwaysOn: true,
       desc: 'Golden fleece tufts circle the runner at r 80; each blocks 1 enemy shot, then recharges in 4 s.',
@@ -1870,7 +1927,7 @@ window.G = window.G || {};
       ups: [
         { text: 'Charm lasts 4 s', set: { charm: 4, duration: 4 } },
         { text: 'Splash radius +25%', set: { area: 93.75 } },
-        { text: 'Cooldown \u221220%', set: { cooldown: 2.8 } },
+        { text: 'Charm lasts 5 s, +10 boss damage', set: { charm: 5, duration: 5, bossDamage: 50 } },      // a shorter wait would do nothing (specialMinCd)
         { text: 'Charmed enemies deal double damage to their kin', set: { kinMult: 4 } },
       ] },
     { id: 'loom_threads', name: 'Loom Threads', owner: 'circe', slot: 'C', archetype: 'strip', targeting: 'ahead',
@@ -1920,7 +1977,7 @@ window.G = window.G || {};
       ] },
     { id: 'amazon_riders', name: 'Amazon Riders', owner: 'penthesilea', slot: 'C', archetype: 'sweep', targeting: 'lanes',
       desc: 'Three pale-gold spectral riders cross the road left to right, one per lane, 0.2 s apart.',
-      notes: 'width = each rider\u2019s band, u; gap = s between riders; a 4th rider rides the runner\u2019s y; bothWays 1 = they sweep back right to left.',
+      notes: 'width = each rider\u2019s band, u; gap = s between riders; a 4th rider rides the runner\u2019s y; bothWays 1 = a second wave rides the same way 0.5 s later (BOSSES2 B3; the field name is kept).',
       base: { damage: 30, cooldown: 7.0, speed: 810, pierce: PIERCE_ALL, radius: 25, count: 3, width: 50, gap: 0.2, bothWays: 0 },
       ups: [
         { text: '+1 rider (on the runner\u2019s line)', set: { count: 4 } },
@@ -1955,10 +2012,11 @@ window.G = window.G || {};
         stats: {}, params: { squareEvery: 3, squareSize: 160, squareSec: 2, squareDps: 30 } } },
     { id: 'corona_burst', name: 'Corona Burst', owner: 'ariadne', slot: 'B', archetype: 'radial', targeting: 'self',
       desc: 'A ring of 8 star shards bursts outward from the runner, piercing 1.',
-      base: { damage: 9, cooldown: 3.0, speed: 540, pierce: 1, radius: 6, count: 8 },
+      notes: 'BOSSES2 B3: a fanDeg fan up the road (was a full ring), damage x0.75 because more shards hit.',
+      base: { damage: 6.75, cooldown: 3.0, speed: 540, pierce: 1, radius: 6, count: 8, fanDeg: 140 },
       ups: [
-        { text: '+4 shards, damage \u00d70.9', set: { count: 12, damage: 8 } },
-        { text: '+2 damage', set: { damage: 10 } },
+        { text: '+4 shards, damage \u00d70.9', set: { count: 12, damage: 6 } },
+        { text: '+2 damage', set: { damage: 7.5 } },
         { text: 'Cooldown \u221220%', set: { cooldown: 2.4 } },
         { text: 'Pierce 3', set: { pierce: 3 } },
       ] },
@@ -2031,10 +2089,10 @@ window.G = window.G || {};
     /* ---------------- Orpheus ---------------- */
     { id: 'lyre_pulse', name: 'Lyre of Thrace', owner: 'orpheus', slot: 'A', archetype: 'pulse', targeting: 'self',
       desc: 'A ring of golden notes expands from the runner (400 u/s) out to r 200.',
-      notes: 'count 2 = a second ring ringDelay s later.',
-      base: { damage: 16, cooldown: 1.6, speed: 400, pierce: PIERCE_ALL, area: 200, count: 1, ringDelay: 0.3 },
+      notes: 'BOSSES2 B6: a wave up the road from the lyre, arcDeg wide, growing at speed u/s to area (at flyers area x AIM_RULES.lyreSky, lifted to them). count 2 = a second wave ringDelay s later.',
+      base: { damage: 16, cooldown: 1.6, speed: 400, pierce: PIERCE_ALL, area: 240, count: 1, ringDelay: 0.3, arcDeg: 100 },
       ups: [
-        { text: 'Ring radius +20%', set: { area: 240 } },
+        { text: 'Ring radius +20%', set: { area: 288 } },
         { text: '+6 damage', set: { damage: 22 } },
         { text: 'A second ring 0.3 s later, damage \u00d70.68', set: { count: 2, damage: 15 } },
         { text: 'Cooldown \u221225%', set: { cooldown: 1.2 } },
@@ -2054,8 +2112,8 @@ window.G = window.G || {};
       ] },
     { id: 'lament', name: 'Lament', owner: 'orpheus', slot: 'C', archetype: 'cone', targeting: 'densest', alwaysOn: true,
       desc: 'A continuous sad melody cone (300 u long, 26\u00b0) toward the densest direction: 10 dps and slow 30%.',
-      notes: 'length/area = cone length; angle = cone width, degrees; dirs 2 = it also plays the opposite way.',
-      base: { dps: 10, tick: 0.5, cooldown: 0, speed: 0, pierce: PIERCE_ALL, area: 300, count: 1, range: 300, length: 300, angle: 26, slow: 0.3, dirs: 1 },
+      notes: 'length/area = cone length; angle = cone width, degrees; dirs 2 = two cones side by side, dirDeg either way of the aim (BOSSES2 B3).',
+      base: { dps: 10, tick: 0.5, cooldown: 0, speed: 0, pierce: PIERCE_ALL, area: 300, count: 1, range: 300, length: 300, angle: 26, slow: 0.3, dirs: 1, dirDeg: 20 },
       ups: [
         { text: '+3 dps', set: { dps: 13 } },
         { text: 'Cone widens to 34\u00b0', set: { angle: 34 } },
@@ -2075,15 +2133,16 @@ window.G = window.G || {};
   ];
 
   /* GODS §1.4: the 22 slot-A and slot-B weapons of the gacha-only runners. One level-up pattern for all 22:
-   * L2 damage ×1.25; L3 the weapon's own count/pierce step; L4 cooldown ×0.85; L5 the weapon's own bonus.
+   * L2 damage ×1.25; L3 the weapon's own count/pierce step; L4 cooldown ×0.85 (l4: another gain, for a SPECIAL whose wait is
+   * already at or near specialMinCd, so that a shorter one would do nothing); L5 the weapon's own bonus.
    * Status fields are seconds or fractions (petrify s, stun s, slow fraction, burn/poison dps and s); 0 = not used.
    * Every one is implemented by weapons.js SPEC.<id> from the existing helpers only (G2). */
-  function godWeapon(def, l3, l5) {
+  function godWeapon(def, l3, l5, l4) {
     const b = def.base;
     def.ups = [
       { text: 'Damage +25%', set: { damage: round2(b.damage * 1.25) } },
       l3,
-      { text: 'Cooldown \u221215%', set: { cooldown: round2(b.cooldown * 0.85) } },
+      l4 || { text: 'Cooldown \u221215%', set: { cooldown: round2(b.cooldown * 0.85) } },
       l5,
     ];
     return def;
@@ -2102,7 +2161,7 @@ window.G = window.G || {};
       desc: 'Lightning strikes the nearest enemy and jumps to the nearest unhit enemy within 220 u, 4 times; each jump deals 90% of the last.',
       notes: 'jumps = jumps after the first hit (bounces = the same number, for the ricochet helper); jumpRange = bounceRange; falloff = damage kept per jump; stun = s on the first target.',
       base: { damage: 30, cooldown: 3.5, speed: 1600, pierce: 0, radius: 8, count: 1, jumps: 4, bounces: 4, jumpRange: 220, bounceRange: 220, falloff: 0.9, stun: 0 } },
-      { text: '+2 jumps', set: { jumps: 6, bounces: 6 } }, { text: 'Stuns the first target for 0.3 s', set: { stun: 0.3 } }),
+      { text: '+2 jumps', set: { jumps: 6, bounces: 6 } }, { text: 'Stuns the first target for 0.3 s', set: { stun: 0.3 } }, { text: 'Damage +20%', set: { damage: 45 } }),
     /* ---------------- Poseidon ---------------- */
     godWeapon({ id: 'trident_throw', name: 'Trident of the Sea', owner: 'poseidon', slot: 'A', archetype: 'boomerang', targeting: 'nearest', projectile: 'trident',
       desc: 'The trident flies 340 u at the nearest enemy and returns, piercing everything on the way out and back.',
@@ -2130,7 +2189,7 @@ window.G = window.G || {};
       desc: 'Three souls seek the nearest enemies (turn 6 rad/s).',
       notes: 'homing = turn rate rad/s; healPerKill = HP healed per kill by a soul.',
       base: { damage: 18, cooldown: 4, speed: 520, pierce: 0, radius: 7, count: 3, spread: 30, homing: 6, healPerKill: 0 } },
-      { text: '+2 souls', set: { count: 5 } }, { text: 'Heals 1 HP per soul kill', set: { healPerKill: 1 } }),
+      { text: '+2 souls', set: { count: 5 } }, { text: 'Heals 1 HP per soul kill', set: { healPerKill: 1 } }, { text: '+1 soul', set: { count: 6 } }),
     /* ---------------- Athena ---------------- */
     godWeapon({ id: 'owl_spear', name: 'Spear of Athena', owner: 'athena', slot: 'A', archetype: 'straight', targeting: 'nearest', projectile: 'owl_spear',
       desc: 'A spear thrown at the nearest enemy, piercing 2 (reach 420 u).',
@@ -2172,7 +2231,7 @@ window.G = window.G || {};
       desc: 'A volley arcs onto the densest crowd: 10 on landing and a plague cloud (r 80) that poisons for 10 dps over 3 s.',
       notes: 'flight = lob time, s; area = cloud radius; poisonDps/poisonSec = the poison status; duration = cloud life.',
       base: { damage: 10, cooldown: 4, speed: 0, pierce: PIERCE_ALL, area: 80, count: 1, duration: 3, flight: 0.6, poisonDps: 10, poisonSec: 3 } },
-      { text: 'Cloud radius +20', set: { area: 100 } }, { text: '+1 volley (next-densest crowd)', set: { count: 2 } }),
+      { text: 'Cloud radius +20', set: { area: 100 } }, { text: '+1 volley (next-densest crowd)', set: { count: 2 } }, { text: '+2 poison', set: { poisonDps: 12 } }),
     /* ---------------- Achilles ---------------- */
     godWeapon({ id: 'pelian_spear', name: 'Pelian Spear', owner: 'achilles', slot: 'A', archetype: 'strip', targeting: 'nearest',
       desc: 'A lightning-fast spear thrust: everything in a 200 \u00d7 40 u line toward the nearest enemy is hit.',
@@ -2365,7 +2424,8 @@ window.G = window.G || {};
     autopilotPriority: ['evolve', 'weapon_up_slotA', 'weapon_up', 'weapon_new', 'blessing_up', 'blessing_new', 'filler'],
     choiceKinds: ['weapon_up', 'weapon_new', 'blessing_up', 'blessing_new', 'evolve', 'heal', 'coins'],
     newText: 'NEW',
-    levelText: 'Lv {from} \u2192 {to}',
+    levelText: 'Level {from} \u2192 {to}',
+    evolveText: 'BEST FORM',
   };
 
   const XP = {
@@ -2410,7 +2470,7 @@ window.G = window.G || {};
     { id: 'harpy', name: 'Harpy', killerName: 'a harpy', kind: 'regular',
       hp: 8, speed: 215, damage: 10, radius: 12, size: 30, coins: 1, coinChance: 0.2, xp: 1,
       minDist: 150, cost: 1.5, pack: 2, side: 'sky_ahead', flying: true, mass: 0, deathPop: 'feathers',
-      spawn: { weight: 6, perKm: -0.2, limit: 3 },
+      spawn: { weight: 7, perKm: -0.2, limit: 4 },
       params: { hoverSec: 1, shadowR: 35, shadowSec: 0.9, diveDamage: 10, exitSide: 'left' },
       colors: { wings: '#4B3F5C', body: '#8C8794', talons: '#D9B44A', hair: '#1A1A1A', eyes: '#5CF2D6' } },
     { id: 'vrykolakas', name: 'Restless Dead', killerName: 'the Restless Dead', kind: 'regular',
@@ -2453,8 +2513,8 @@ window.G = window.G || {};
       colors: { coat: '#2A2433', wings: '#3A3050', tips: '#D9D2BC', mane: '#D9D2BC', rider: '#D9D2BC', eyes: '#5CF2D6' } },
     { id: 'stymphalian', name: 'Stymphalian Bird', killerName: 'a Stymphalian bird', kind: 'regular',
       hp: 8, speed: 270, damage: 7, radius: 9, size: 22, coins: 1, coinChance: 0.3, xp: 1,
-      minDist: 2600, cost: 4, pack: 5, side: 'sky_ahead', flying: true, mass: 0, deathPop: 'feathers', formation: 'V',
-      spawn: { weight: 3, perKm: 0.1, limit: 4 },
+      minDist: 2600, cost: 3.2, pack: 4, side: 'sky_ahead', flying: true, mass: 0, deathPop: 'feathers', formation: 'V',
+      spawn: { weight: 4, perKm: 0.1, limit: 5 },
       shots: { feather: 'stymphalian_feather' },
       params: { feathers: 2, featherSec: 0.5, featherSpeed: 400, featherDamage: 7, featherR: 5, crossDir: 'left', vSpacing: 26 },
       colors: { feathers: '#B8862E', beak: '#B8862E', eyes: '#5CF2D6' } },
@@ -2545,7 +2605,7 @@ window.G = window.G || {};
       colors: { armour: '#F4EFE2', trim: '#FFC83D', crest: '#FFFFFF', shield: '#E0B84A', cloth: '#7FA6CC', eyes: '#BFEFFF' } }),
     worldFoe('hellhound', { id: 'gold_hound', name: 'Golden Hound', killerName: 'a golden hound', hp: 32, speed: 285, damage: 14, coins: 3, xp: 3, cost: 4.8, pack: 3, deathPop: 'scrap', params: { lungeDamage: 14 },
       colors: { body: '#E8B23A', dark: '#A8741E', joints: '#6E4A1A', highlight: '#FFF1B8', eyes: '#BFEFFF' } }),
-    worldFoe('stymphalian', { id: 'storm_eagle', name: 'Storm Eagle', killerName: 'a storm eagle', hp: 13, speed: 280, damage: 9, radius: 12, size: 32, coins: 2, xp: 2, cost: 4.4, pack: 4, deathPop: 'feathers', params: { featherDamage: 9 },
+    worldFoe('stymphalian', { id: 'storm_eagle', name: 'Storm Eagle', killerName: 'a storm eagle', hp: 13, speed: 280, damage: 9, radius: 12, size: 32, coins: 2, xp: 2, cost: 3.3, pack: 3, deathPop: 'feathers', params: { featherDamage: 9 },
       colors: { feathers: '#3E4468', head: '#F4EFE2', beak: '#FFC83D', sparks: '#FFE36B', eyes: '#BFEFFF' } }));
   const ENEMIES = {};
   for (const e of ENEMY_DEFS) {
@@ -2620,6 +2680,7 @@ window.G = window.G || {};
   const SPAWN = {
     table: ENEMY_DEFS.filter(e => !e.heartRunner && !e.worldOnly).map(e => e.id),   // GODS §4: never the heart runner; WORLDS B.3: nor a world's own enemies
     heavyElites: ['bone_chariot', 'hydra_spawn', 'ker_reaper'],
+    flyers: { groups: { mortal_road: 1, underworld: 1, ocean: 2, olympus: 2 }, behind: 20 },   // BOSSES2 PB: B7.9, how many flyer groups may be in play at once; a member more than `behind` u behind the runner no longer counts
     // PLAYTEST1 §1.1: every director spawn enters AHEAD (x >= runner.x + approach.minAhead) and comes toward the runner.
     // xOffset is from the view's right edge (960): ahead 220 -> x 1180 (= approach.spawnX), sky_ahead 160 -> x 1120 (= skyX).
     // behind / sky_behind are kept as code paths (a telegraphed flanker later); no ENEMY_DEFS side uses them.
@@ -2639,7 +2700,7 @@ window.G = window.G || {};
                 passGap: 70, retreatSpeed: 60, passVyMult: 0.5, noContactAfterPassSec: 0.3, cullX: -320,
                 aheadCountFrom: 200, behindCountFrom: -40, packSpreadV: 26, packSpreadMult: 1.2,
                 ambush: { from: 200, to: 620 }, contactGraceSec: 0.5,
-                budgetMult: 1.1, budgetMultRange: [0.85, 1.40] },
+                budgetMult: 1.05, budgetMultRange: [0.85, 1.40] },
     warnRampSec: 5, warnMult: 0.3,
     // PLAYTEST2 §9: nothing spawns from the stare-down until the boss is beaten or the run ends (core's bossOnly())
     turningRampFrom: 0.3, turningRampSec: 8,
@@ -2723,12 +2784,15 @@ window.G = window.G || {};
         atk('hoof_flurry', 'Hoof Flurry', 'nessus', 'mount', 3, { duel: true, tele: { shape: 'arc', sec: 0.7, r: 170, r0: 30, spread: 100 }, damage: 9, active: 0.15, recover: 0.9, knock: 0, lastKnock: 60, hits: 3, followTele: 0.6, clash: true, dodge: 'side', sound: 'atk_nessus_trample' }),
         atk('rear_stomp', 'Rearing Stomp', 'nessus', 'mount', 5, { duel: true, tele: { shape: 'circle', sec: 0.9, r: 190, at: 'boss' }, damage: 20, active: 0.12, recover: 1.1, knock: 160, armor: true, low: true, dodge: 'jump', sound: 'atk_nessus_trample' }),
         atk('centaur_lunge', 'Centaur Lunge', 'nessus', 'mount', 6, { duel: true, tele: { shape: 'stripe', sec: 0.8, len: 320, width: 70 }, damage: 22, active: 0.25, recover: 1.2, knock: 200, lunge: 200, clash: true, dodge: 'side', sound: 'atk_nessus_trample' }),
+        /* BOSSES2 PA: on foot, before she has her mount */
+        atk('robe_lash', 'Robe Lash', 'robe_of_nessus', 'rider', 3, { duel: true, tele: { shape: 'arc', sec: 0.7, r: 180, r0: 30, spread: 100 }, damage: 9, active: 0.15, recover: 0.9, knock: 0, lastKnock: 60, hits: 3, followTele: 0.6, clash: true, dodge: 'side', sound: 'atk_robe_toss' }),
+        atk('venom_ring', 'Venom Ring', 'centaur_blood', 'rider', 5, { duel: true, tele: { shape: 'circle', sec: 0.9, r: 190, at: 'boss' }, damage: 20, active: 0.12, recover: 1.1, knock: 160, armor: true, low: true, dodge: 'jump', sound: 'atk_black_blood' }),
       ],
       phases: [
-        { until: 0.60, attacks: ['dart_fan', 'robe_toss', 'nessus_trample'], signature: null, mods: {},
-          duel: ['hoof_flurry', 'rear_stomp', 'dart_fan'], duelMods: { dart_fan: { interruptible: true, dodge: 'side' } } },
-        { until: 0, attacks: ['black_blood', 'robe_toss', 'dead_pack'], signature: 'black_blood', mods: { robe_toss: { count: 3 } },
-          duel: ['centaur_lunge', 'hoof_flurry', 'robe_toss', 'rear_stomp'], duelMods: { hoof_flurry: { hits: 4 }, robe_toss: { interruptible: true, dodge: 'any' } } },
+        { until: 0.50, attacks: ['dart_fan', 'robe_toss'], signature: null, mods: {},
+          duel: ['robe_lash', 'venom_ring', 'dart_fan'], duelMods: { dart_fan: { interruptible: true, dodge: 'side' } } },
+        { until: 0, attacks: ['black_blood', 'robe_toss', 'dead_pack', 'nessus_trample'], signature: 'black_blood', mods: { robe_toss: { count: 3 } },
+          duel: ['hoof_flurry', 'centaur_lunge', 'robe_toss', 'rear_stomp'], duelMods: { hoof_flurry: { hits: 4, damage: 12 }, robe_toss: { interruptible: true, dodge: 'any' } } },
       ] },
 
     { runner: 'atalanta', mountId: 'calydonian_boar', hpMult: 1.00, size: 190, freed: 'flee', saddle: '#3E7A3A',
@@ -2744,10 +2808,13 @@ window.G = window.G || {};
         atk('quick_shot', 'Point-blank Arrows', 'calydonian_bow', 'rider', 3, { duel: true, tele: { shape: 'line', sec: 0.6, width: 12 }, damage: 8, active: 0.1, recover: 0.6, knock: 0, hits: 3, followTele: 0.6, speed: 900, r: 6, interruptible: true, dodge: 'side', sound: 'atk_arrow_stream' }),
         atk('bristle_spin', 'Bristle Spin', 'calydonian_boar', 'mount', 5, { duel: true, tele: { shape: 'circle', sec: 0.8, r: 200, at: 'boss' }, damage: 16, active: 0.12, recover: 1.0, knock: 140, armor: true, low: true, dodge: 'jump', sound: 'atk_boar_rush' }),
         atk('the_hunt', 'The Hunt', 'calydonian_boar', 'mount', 8, { duel: true, chain: ['tusk_gore', 'quick_shot(2)', 'tusk_gore'], sound: 'atk_boar_rush' }),
+        /* BOSSES2 PA: on foot */
+        atk('spear_jab', 'Spear Jab', 'boar_tusk_spear', 'rider', 4, { duel: true, tele: { shape: 'stripe', sec: 0.7, len: 300, width: 60 }, damage: 20, active: 0.2, recover: 1.0, knock: 160, lunge: 160, clash: true, dodge: 'side', sound: 'atk_tusk_spear' }),
+        atk('low_shaft', 'Low Shaft', 'boar_tusk_spear', 'rider', 5, { duel: true, tele: { shape: 'arc', sec: 0.8, r: 205, r0: 30, spread: 190 }, damage: 18, active: 0.12, recover: 1.0, knock: 100, low: true, dodge: 'jump', sound: 'atk_tusk_spear' }),
       ],
       phases: [
-        { until: 0.55, attacks: ['arrow_stream', 'boar_rush', 'thrall_dash'], signature: null, mods: {},
-          duel: ['tusk_gore', 'quick_shot', 'bristle_spin', 'thrall_dash'], duelMods: { thrall_dash: { hits: 40, window: 1, minGap: 6, invulnSec: 0 } } },
+        { until: 0.50, attacks: ['arrow_stream', 'tusk_spear', 'thrall_dash'], signature: null, mods: {},
+          duel: ['spear_jab', 'low_shaft', 'quick_shot', 'thrall_dash'], duelMods: { thrall_dash: { hits: 40, window: 1, minGap: 6, invulnSec: 0 } } },
         { until: 0, attacks: ['rotten_apples', 'tusk_spear', 'boar_rush'], signature: 'rotten_apples', mods: { boar_rush: { cooldown: 6 } },
           duel: ['the_hunt', 'bristle_spin', 'rotten_apples', 'thrall_dash'], duelMods: { thrall_dash: { hits: 40, window: 1, minGap: 6, invulnSec: 0 }, rotten_apples: { interruptible: true, dodge: 'side' } } },
       ] },
@@ -2771,12 +2838,17 @@ window.G = window.G || {};
         atk('claw_rake', 'Claw Rake', 'colchian_drakon', 'mount', 4.5, { duel: true, tele: { shape: 'arc', sec: 0.7, r: 190, r0: 30, spread: 120 }, damage: 14, active: 0.15, recover: 0.9, knock: 80, hits: 2, followTele: 0.6, clash: true, dodge: 'side', sound: 'dragon_tail' }),
         atk('scorch', 'Scorch', 'colchian_drakon', 'mount', 5, { duel: true, tele: { shape: 'cone', sec: 0.9, r: 300, r0: 30, spread: 40, sweep: 30 }, damage: 3, tick: 0.25, active: 0.8, recover: 1.0, knock: 0, burn: { dps: 6, sec: 2 }, dodge: 'side', sound: 'dragon_fire' }),
         atk('dive_strike', 'Dive', 'colchian_drakon', 'mount', 6.5, { duel: true, tele: { shape: 'circle', sec: 1.0, r: 120, at: 'runner' }, damage: 22, active: 0.25, recover: 1.6, knock: 180, armor: true, dodge: 'any', ring: { speed: 300, maxR: 320, gaps: 0, gapDeg: 0, damage: 10, low: true }, sound: 'dragon_land' }),
+        /* BOSSES2 PA: on foot */
+        atk('hex_bolts', 'Hex Bolts', 'hecates_bolt', 'rider', 3.5, { duel: true, tele: { shape: 'line', sec: 0.7, width: 14 }, damage: 9, active: 0.1, recover: 0.8, knock: 0, hits: 2, followTele: 0.6, speed: 700, r: 7, interruptible: true, dodge: 'side', sound: 'atk_hecate_orbs' }),
+        atk('poison_ring', 'Poison Ring', 'cauldron_splash', 'rider', 5, { duel: true, tele: { shape: 'circle', sec: 0.9, r: 190, at: 'boss' }, damage: 16, active: 0.12, recover: 1.1, knock: 120, armor: true, low: true, dodge: 'jump', sound: 'atk_sown_teeth' }),
       ],
       phases: [
-        { until: 0.70, attacks: ['fire_sweep', 'tail_swipe', 'sown_teeth'], signature: 'fire_sweep', mods: {}, airborne: false,
-          duel: ['claw_rake', 'tail_swipe', 'scorch'], duelMods: { tail_swipe: { armor: true, dodge: 'jump' } } },
-        { until: 0.35, onEnter: 'take_off', attacks: ['strafing_run', 'wing_gust', 'fire_sweep'], signature: 'strafing_run', mods: { fire_sweep: { cooldown: 8, fromAir: true } }, airborne: true,
-          duel: ['dive_strike', 'strafing_run', 'wing_gust'], duelMods: { wing_gust: { push: 90, dodge: 'back' }, strafing_run: { dodge: 'side' } } },
+        // BOSSES2 A4: on foot, then on the flying Drakon, then on the ground Drakon
+        { until: 0.50, attacks: ['hecate_orbs', 'sown_teeth'], signature: null, mods: {}, airborne: false,
+          duel: ['hex_bolts', 'poison_ring', 'hecate_orbs'], duelMods: { hecate_orbs: { interruptible: true, dodge: 'any' } } },
+        { until: 0.25, onEnter: 'take_off', attacks: ['strafing_run', 'wing_gust', 'fire_sweep'], signature: 'strafing_run', mods: { fire_sweep: { cooldown: 8, fromAir: true } }, airborne: true,
+          duel: ['dive_strike', 'strafing_run', 'wing_gust', 'hecate_orbs'], press: { recover: 0.65, gap: 0.2, damage: 1.9 }, cdMult: 0.5,
+          duelMods: { wing_gust: { push: 90, dodge: 'back', cooldown: 14, gustSec: 1.0, embers: 9 }, strafing_run: { dodge: 'side', climbSec: 0.35, diveSpeed: 900, returnSpeed: 900, burnStripe: { sec: 2, dps: 14, tick: 0.5 } }, hecate_orbs: { interruptible: true, dodge: 'any', cooldown: 3, count: 6 } } },
         { until: 0, onEnter: 'crash_landing', attacks: ['twin_sweep', 'tail_swipe', 'hecate_orbs', 'wing_gust'], signature: 'twin_sweep', mods: { tail_swipe: { cooldown: 5 }, wing_gust: { cooldown: 12, fromGround: true } }, airborne: false,
           duel: ['twin_sweep', 'claw_rake', 'tail_swipe', 'hecate_orbs'], duelMods: { claw_rake: { hits: 3 }, tail_swipe: { armor: true, dodge: 'jump' }, hecate_orbs: { interruptible: true } } },
       ],
@@ -2794,11 +2866,14 @@ window.G = window.G || {};
         atk('paw_swipe', 'Paw Swipe', 'aiaian_lion', 'mount', 3, { duel: true, tele: { shape: 'arc', sec: 0.7, r: 170, r0: 30, spread: 110 }, damage: 12, active: 0.15, recover: 0.9, knock: 60, hits: 2, followTele: 0.6, clash: true, dodge: 'side', sound: 'atk_lion_pounce' }),
         atk('low_swipe', 'Low Swipe', 'aiaian_lion', 'mount', 5, { duel: true, tele: { shape: 'arc', sec: 0.8, r: 210, r0: 30, spread: 170 }, damage: 14, active: 0.12, recover: 1.0, knock: 100, low: true, dodge: 'jump', sound: 'atk_lion_pounce' }),
         atk('lions_maul', "Lion's Maul", 'aiaian_lion', 'mount', 8, { duel: true, chain: ['paw_swipe(2)', 'lion_pounce'], sound: 'atk_lion_pounce' }),
+        /* BOSSES2 PA: on foot */
+        atk('wand_strike', 'Wand Strike', 'swine_wand', 'rider', 3, { duel: true, tele: { shape: 'arc', sec: 0.7, r: 175, r0: 30, spread: 100 }, damage: 9, active: 0.15, recover: 0.9, knock: 0, lastKnock: 60, hits: 2, followTele: 0.6, clash: true, dodge: 'side', sound: 'atk_wand_bolts' }),
+        atk('swine_ripple', 'Swine Ripple', 'kykeon_goblet', 'rider', 5, { duel: true, tele: { shape: 'circle', sec: 0.9, r: 190, at: 'boss' }, damage: 16, active: 0.12, recover: 1.0, knock: 120, low: true, dodge: 'jump', sound: 'atk_kykeon_spill' }),
       ],
       phases: [
-        { until: 0.50, attacks: ['wand_bolts', 'lion_pounce', 'kykeon_spill'], signature: null, mods: {},
-          duel: ['paw_swipe', 'lion_pounce', 'wand_bolts', 'low_swipe'], duelMods: { lion_pounce: { tele: { shape: 'circle', r: 70, at: 'runner', sec: 0.9 }, damage: 22, active: 0.6, recover: 1.0, knock: 180, armor: true, dodge: 'any' }, wand_bolts: { interruptible: true, dodge: 'side' } } },
-        { until: 0, attacks: ['swine_hex', 'loom_snare', 'wand_bolts'], signature: 'swine_hex', mods: { wand_bolts: { count: 5 } },
+        { until: 0.50, attacks: ['wand_bolts', 'kykeon_spill'], signature: null, mods: {},
+          duel: ['wand_strike', 'swine_ripple', 'kykeon_spill'], duelMods: { kykeon_spill: { interruptible: true, dodge: 'any' } } },
+        { until: 0, attacks: ['swine_hex', 'loom_snare', 'wand_bolts', 'lion_pounce'], signature: 'swine_hex', mods: { wand_bolts: { count: 5 } },
           duel: ['lions_maul', 'swine_hex', 'kykeon_spill', 'low_swipe'], duelMods: { lion_pounce: { tele: { shape: 'circle', r: 70, at: 'runner', sec: 0.9 }, damage: 22, active: 0.6, recover: 1.0, knock: 180, armor: true, dodge: 'any' }, swine_hex: { interruptible: true }, kykeon_spill: { interruptible: true } } },
       ] },
 
@@ -2816,12 +2891,12 @@ window.G = window.G || {};
         atk('pelta_bash', 'Shield Bash', 'pelta_rush', 'rider', 4, { duel: true, tele: { shape: 'stripe', sec: 0.7, len: 240, width: 70 }, damage: 14, active: 0.2, recover: 0.9, knock: 120, lunge: 120, vuln: { mult: 1.15, sec: 2 }, clash: true, dodge: 'side', sound: 'atk_pelta_throw' }),
         atk('queen_whirl', "Queen's Whirl", 'labrys_whirl', 'rider', 7, { duel: true, tele: { shape: 'circle', sec: 0.8, r: 160, at: 'boss' }, damage: 10, tick: 0.5, active: 1.5, recover: 1.0, knock: 0, armor: true, dodge: 'back', sound: 'atk_whirling_labrys' }),
         atk('axe_sweep', 'Reaping Sweep', 'labrys_whirl', 'rider', 5, { duel: true, tele: { shape: 'arc', sec: 0.8, r: 210, r0: 30, spread: 200 }, damage: 15, active: 0.12, recover: 1.0, knock: 100, low: true, dodge: 'jump', sound: 'atk_whirling_labrys' }),
-        atk('amazon_onslaught', 'Amazon Onslaught', 'labrys_whirl', 'rider', 9, { duel: true, chain: ['labrys_chop(2)', 'pelta_bash', 'rear_kick'], sound: 'atk_whirling_labrys' }),
+        atk('amazon_onslaught', 'Amazon Onslaught', 'labrys_whirl', 'rider', 9, { duel: true, chain: ['labrys_chop(4)', 'pelta_bash', 'rear_kick'], sound: 'atk_whirling_labrys' }),
       ],
       phases: [
-        { until: 0.50, attacks: ['whirling_labrys', 'pelta_throw', 'warhorse_charge'], signature: null, mods: {},
-          duel: ['labrys_chop', 'rear_kick', 'pelta_throw', 'axe_sweep'], duelMods: { pelta_throw: { interruptible: true, dodge: 'side' } } },
-        { until: 0, attacks: ['spectral_riders', 'queens_cry', 'whirling_labrys'], signature: 'spectral_riders', mods: { whirling_labrys: { axes: 3 } },
+        { until: 0.50, attacks: ['whirling_labrys', 'pelta_throw'], signature: null, mods: {},
+          duel: ['labrys_chop', 'axe_sweep', 'pelta_bash'], duelMods: {} },   // BOSSES2 A4: on foot
+        { until: 0, attacks: ['spectral_riders', 'queens_cry', 'whirling_labrys', 'warhorse_charge'], signature: 'spectral_riders', mods: { whirling_labrys: { axes: 3 } },
           duel: ['amazon_onslaught', 'queen_whirl', 'queens_cry', 'axe_sweep'], duelMods: { queens_cry: { interruptible: true } } },
       ] },
 
@@ -2838,15 +2913,18 @@ window.G = window.G || {};
         atk('hoof_quake', 'Hoof Quake', 'minotaur', 'mount', 6, { duel: true, tele: { shape: 'circle', sec: 0.9, r: 140, at: 'front' }, damage: 16, active: 0.12, recover: 1.2, knock: 120, ring: { speed: 300, maxR: 320, gaps: 0, gapDeg: 0, damage: 10, low: true }, armor: true, low: true, dodge: 'jump', sound: 'atk_horn_charge' }),
         atk('bull_rush', 'Bull Rush', 'minotaur', 'mount', 5, { duel: true, tele: { shape: 'stripe', sec: 0.8, len: 340, width: 60 }, damage: 24, active: 0.25, recover: 1.3, knock: 240, lunge: 220, clash: true, dodge: 'side', sound: 'atk_horn_charge' }),
         atk('minotaurs_fury', "Minotaur's Fury", 'minotaur', 'mount', 9, { duel: true, chain: ['horn_hook', 'horn_hook', 'bull_rush'], sound: 'atk_horn_charge' }),
+        /* BOSSES2 PA: on foot */
+        atk('thread_whip', 'Thread Whip', 'red_thread', 'rider', 3, { duel: true, tele: { shape: 'stripe', sec: 0.7, len: 320, width: 60 }, damage: 18, active: 0.15, recover: 0.9, knock: 100, clash: true, dodge: 'side', sound: 'atk_thread_snare' }),
+        atk('thread_trip', 'Trip Line', 'red_thread', 'rider', 5, { duel: true, tele: { shape: 'arc', sec: 0.8, r: 210, r0: 30, spread: 200 }, damage: 16, active: 0.12, recover: 1.0, knock: 80, low: true, dodge: 'jump', sound: 'atk_thread_snare' }),
       ],
       phases: [
-        { until: 0.50, attacks: ['horn_charge', 'thread_snare', 'star_shards'], signature: null, mods: {},
-          duel: ['horn_hook', 'hoof_quake', 'thread_snare'], duelMods: { thread_snare: { bindSec: 1.0, interruptible: true, dodge: 'side' } } },
-        { until: 0, attacks: ['labyrinth_walls', 'double_charge'], signature: 'labyrinth_walls', mods: {},
+        { until: 0.50, attacks: ['thread_snare', 'star_shards'], signature: null, mods: {},
+          duel: ['thread_whip', 'thread_trip', 'star_shards'], duelMods: { star_shards: { interruptible: true, dodge: 'any' } } },
+        { until: 0, attacks: ['labyrinth_walls', 'double_charge', 'horn_charge'], signature: 'labyrinth_walls', mods: {},
           duel: ['minotaurs_fury', 'hoof_quake', 'star_shards'], duelMods: { star_shards: { interruptible: true } } },
       ] },
 
-    { runner: 'pandora', mountId: 'pithos_of_ills', hpMult: 1.00, size: 150, freed: 'crumble', saddle: '#E05A9B',
+    { runner: 'pandora', mountId: 'pithos_of_ills', hpMult: 1.00, footScale: 1.6, size: 150, freed: 'crumble', saddle: '#E05A9B',
       freedText: 'The lid slams shut on the Ills, the legs crumble to dust, and the jar shrinks back into the one she hugs.',
       attacks: [
         atk('jar_wisps', 'Jar Wisps', 'jar_of_ills', 'rider', 3, { glowSec: 0.6, count: 4, turn: 3, speed: 280, life: 4, hp: 8, damage: 9, r: 6, star1: 'homing' }),
@@ -2861,11 +2939,13 @@ window.G = window.G || {};
         // DUEL §3.8 duel-only moves
         atk('lid_slam', 'Lid Slam', 'pithos_of_ills', 'mount', 3, { duel: true, tele: { shape: 'circle', sec: 0.8, r: 100, at: 'runner' }, damage: 18, active: 0.15, recover: 1.0, knock: 120, clash: true, dodge: 'side', sound: 'atk_scuttle_stomp' }),
         atk('ills_burst', 'Burst of Ills', 'jar_of_ills', 'rider', 6, { duel: true, tele: { shape: 'circle', sec: 0.9, r: 200, at: 'boss' }, damage: 14, active: 0.12, recover: 1.0, knock: 100, wisps: { count: 2, damage: 8, speed: 260 }, interruptible: true, low: true, dodge: 'jump', sound: 'atk_woe_swarm' }),
+        /* BOSSES2 PA: on foot */
+        atk('jar_swing', 'Jar Swing', 'jar_of_ills', 'rider', 3, { duel: true, tele: { shape: 'arc', sec: 0.75, r: 175, r0: 30, spread: 110 }, damage: 11, active: 0.15, recover: 0.95, knock: 140, clash: true, dodge: 'side', sound: 'atk_jar_wisps' }),
       ],
       phases: [
-        { until: 0.50, attacks: ['jar_wisps', 'woe_swarm', 'scuttle_stomp'], signature: null, mods: {},
-          duel: ['lid_slam', 'scuttle_stomp', 'jar_wisps', 'ills_burst'], duelMods: { ills_burst: { wisps: null }, scuttle_stomp: { gap: 80, dodge: 'any' }, jar_wisps: { interruptible: true } } },
-        { until: 0, attacks: ['lift_the_lid', 'jar_wisps'], signature: 'lift_the_lid', mods: { jar_wisps: { count: 6 } },
+        { until: 0.50, attacks: ['jar_wisps', 'woe_swarm'], signature: null, mods: {},
+          duel: ['jar_swing', 'ills_burst', 'jar_wisps'], duelMods: { jar_wisps: { interruptible: true, dodge: 'any' }, ills_burst: { wisps: null, damage: 12 } } },   // on foot it comes far more often than from the Jar: no wisps with it, as in her first half before
+        { until: 0, attacks: ['lift_the_lid', 'jar_wisps', 'scuttle_stomp'], signature: 'lift_the_lid', mods: { jar_wisps: { count: 6 } },
           duel: ['lift_the_lid', 'lid_slam', 'ills_burst'], duelMods: { lid_slam: { hits: 2, followTele: 0.6 }, lift_the_lid: { interruptible: true } } },
       ] },
 
@@ -2882,21 +2962,26 @@ window.G = window.G || {};
         // DUEL §3.8 duel-only moves
         atk('head_slam', 'Three-Head Slam', 'cerberus', 'mount', 5, { duel: true, tele: { shape: 'arc', sec: 0.8, r: 210, r0: 30, spread: 140 }, damage: 20, active: 0.12, recover: 1.1, knock: 180, armor: true, low: true, dodge: 'jump', sound: 'atk_triple_bite' }),
         atk('hounds_frenzy', "Hounds' Frenzy", 'cerberus', 'mount', 9, { duel: true, chain: ['triple_bite', 'triple_bite', 'head_slam'], sound: 'atk_triple_bite' }),
+        /* BOSSES2 PA: on foot */
+        atk('string_slash', 'String Slash', 'lyre_pulse', 'rider', 3, { duel: true, tele: { shape: 'stripe', sec: 0.7, len: 320, width: 56 }, damage: 15, active: 0.15, recover: 0.9, knock: 80, clash: true, dodge: 'side', sound: 'atk_skipping_note' }),
+        atk('low_chord', 'Low Chord', 'lyre_pulse', 'rider', 5, { duel: true, tele: { shape: 'arc', sec: 0.8, r: 210, r0: 30, spread: 200 }, damage: 14, active: 0.12, recover: 1.0, knock: 80, low: true, dodge: 'jump', sound: 'atk_note_ring' }),
       ],
       phases: [
-        { until: 0.50, attacks: ['note_ring', 'triple_bite', 'skipping_note'], signature: null, mods: {},
-          duel: ['triple_bite', 'head_slam', 'note_ring'], duelMods: { triple_bite: { recover: 0.9, clash: true, dodge: 'side' }, note_ring: { dodge: 'any' } } },
-        { until: 0, attacks: ['dirge_cone', 'gate_howl', 'note_ring'], signature: 'dirge_cone', mods: { note_ring: { cooldown: 3 } },
+        { until: 0.50, attacks: ['note_ring', 'skipping_note'], signature: null, mods: {},
+          duel: ['string_slash', 'low_chord', 'skipping_note'], duelMods: { skipping_note: { dodge: 'side' } } },
+        { until: 0, attacks: ['dirge_cone', 'gate_howl', 'note_ring', 'triple_bite'], signature: 'dirge_cone', mods: { note_ring: { cooldown: 3 } },
           duel: ['hounds_frenzy', 'dirge_cone', 'note_ring'], duelMods: { triple_bite: { recover: 0.9, clash: true, dodge: 'side' }, dirge_cone: { interruptible: true, dodge: 'side' }, note_ring: { dodge: 'any' } } },
       ] },
   ];
 
   /* PLAYTEST3 C3: ARES, LORD OF WAR, the final boss of the first world. On foot, bigger than any runner, with his two hounds. He has
-   * no easy set (a final boss ignores position 1's) and no road-style `attacks` lists: every move is a duel move. phases[i].entry =
-   * the staged beat when the phase starts (no damage); cdMult = his cooldowns in that phase; look = art's tag. hpMult, dmgMult and
+   * no easy set (a final boss ignores position 1's) and no road-style `attacks` lists: every move is a duel move. phases[i].scene =
+   * the cutscene when the phase starts (no damage); cdMult = his cooldowns in that phase; look = art's tag. hpMult, dmgMult and
    * the last phase's cdMult are the sim's knobs (C5.3). hound_rush: one hound runs down the stripe and returns. */
+  /* BOSSES2: the finals' `press` makes each phase harder than the one before (test/b2_harder.js), hpMult sets the clear rate (trained,
+     test/polish_balance_sim.js): Ares 1.42 before the round, now 1.18: 0.56 of 32 trained runs clear World 1. */
   BOSS_DEFS.push({
-    runner: 'ares', mountId: 'war_hounds', final: true, title: 'Ares, Lord of War', hpMult: 1.42, dmgMult: 1.0, size: 230, freed: 'flee',
+    runner: 'ares', mountId: 'war_hounds', final: true, title: 'Ares, Lord of War', hpMult: 1.18, dmgMult: 1.0, size: 230, topFrac: [0.70, 0.70, 0.70], freed: 'flee',
     freedText: 'Ares drops to one knee on his shield. Phobos and Deimos whimper and flee past the towers.',
     look: { iron: '#2A2227', crimson: '#9E1B2A', eyes: '#FF5A2E' },
     stare: { panel: '#6E1420', ray: '#C8182E', embers: '#FF5A2E', tag: '#FF5A2E' },   // read through finalLook(id)
@@ -2908,15 +2993,16 @@ window.G = window.G || {};
       atk('war_stomp', 'War Stomp', 'war_hounds', 'rider', 6, { duel: true, tele: { shape: 'circle', sec: 0.9, r: 140, at: 'front' }, damage: 15, active: 0.12, recover: 1.2, knock: 120, armor: true, low: true, dodge: 'jump', ring: { speed: 300, maxR: 340, gaps: 0, gapDeg: 0, damage: 10, low: true } }),
       atk('war_shout', 'War Cry', 'war_hounds', 'rider', 8, { duel: true, tele: { shape: 'circle', sec: 0.95, r: 200, at: 'boss' }, damage: 12, active: 0.12, recover: 1.0, knock: 140, interruptible: true, dodge: 'back' }),
       atk('hounds_of_war', 'Hounds of War', 'war_hounds', 'mount', 7, { duel: true, chain: ['hound_rush', 'hound_rush'], sound: 'atk_hound_rush' }),
-      atk('lords_onslaught', 'Onslaught', 'war_hounds', 'rider', 9, { duel: true, chain: ['spear_thrust', 'shield_wall', 'spear_reap'], sound: 'atk_spear_thrust' }),
+      atk('lords_onslaught', 'Onslaught', 'war_hounds', 'rider', 9, { duel: true, chain: ['spear_thrust', 'spear_reap', 'war_stomp'], sound: 'atk_spear_thrust' }),   // BOSSES2 A8: by then he has thrown his shield away
     ],
     phases: [
-      { until: 0.66, attacks: [], signature: null, mods: {}, look: 'spear',
+      { until: 0.66, attacks: [], signature: null, mods: {}, look: 'spear', press: { damage: 0.92 },
         duel: ['spear_thrust', 'shield_wall', 'spear_reap'], duelMods: {} },
-      { until: 0.33, attacks: [], signature: null, mods: {}, look: 'hounds', entry: { id: 'plant_spear', sec: 0.9, sound: 'mount_war_hounds' },
+      { until: 0.33, attacks: [], signature: null, mods: {}, look: 'hounds', press: { tele: 0.95, damage: 1.12 }, scene: { kind: 'phase2', id: 'ares' },
         duel: ['hounds_of_war', 'war_stomp', 'spear_thrust', 'war_shout'], duelMods: {} },
-      { until: 0, attacks: [], signature: null, mods: {}, look: 'burning', cdMult: 0.6, entry: { id: 'war_cry', sec: 0.9, sound: 'atk_war_shout' },
-        duel: ['lords_onslaught', 'hounds_of_war', 'war_stomp', 'spear_reap'], duelMods: {} },
+      { until: 0, attacks: [], signature: null, mods: {}, look: 'burning', press: { tele: 0.92, gap: 0.5, damage: 1.35 }, cdMult: 0.6, scene: { kind: 'phase3', id: 'ares' },
+        duel: ['lords_onslaught', 'hounds_of_war', 'war_stomp', 'spear_reap'],   // damage: his own x 1.10, rounded up
+        duelMods: { spear_thrust: { damage: 18 }, spear_reap: { damage: 18 }, hound_rush: { damage: 15 }, war_stomp: { damage: 17 } } },
     ] });
 
   /*
@@ -2928,13 +3014,15 @@ window.G = window.G || {};
    * hpMult, dmgMult and the last phase's cdMult are the sim's knobs (WORLDS B.6); cooldown, recover, knock and lane widths are start values.
    */
   const duelMove = (mount, id, name, from, cooldown, o) => atk(id, name, mount, from, cooldown, Object.assign({ duel: true }, o));
+  /* BOSSES2: hpMult for the clear rate, as at Ares. Before the round Hades 1.30, Poseidon 1.24, Zeus 1.45; now 1.20, 1.12, 1.25: 0.41,
+     0.35 and 0.13 of the trained runs clear Worlds 2, 3 and 4 (32 to 40 runs each, so give or take 0.09). */
   BOSS_DEFS.push({
-    runner: 'hades', mountId: 'gate_hound', final: true, title: 'Hades, Lord of the Dead', hpMult: 1.30, dmgMult: 1.0, size: 235, freed: 'flee',
+    runner: 'hades', mountId: 'gate_hound', final: true, title: 'Hades, Lord of the Dead', hpMult: 1.20, dmgMult: 1.0, size: 235, topFrac: [0.72, 0.76, 0.84], freed: 'flee',
     freedText: 'The helm rolls away. Hades kneels, and Cerberus slinks back through the gate.',
     look: { iron: '#2B2440', cloth: '#4A1F6E', trim: '#C9A24A', eyes: '#7CFFE0' },
     stare: { panel: '#1E1636', ray: '#5A2EA6', embers: '#5CF2D6', tag: '#7CFFE0' },
     attacks: [
-      duelMove('gate_hound', 'fork_lunge', 'Bident Lunge', 'rider', 3, { tele: { shape: 'stripe', sec: 0.70, len: 310, width: 56 }, damage: 16, active: 0.15, recover: 0.8, knock: 120, lunge: 120, clash: true, dodge: 'side' }),
+      duelMove('gate_hound', 'fork_lunge', 'Bident Lunge', 'rider', 3, { tele: { shape: 'stripe', sec: 0.70, len: 310, width: 56 }, damage: 16, active: 0.15, recover: 0.8, knock: 120, lunge: 120, hits: 1, followTele: 0.62, clash: true, dodge: 'side' }),
       duelMove('gate_hound', 'fork_reap', 'Reaping Bident', 'rider', 5, { tele: { shape: 'arc', sec: 0.80, r: 220, r0: 30, spread: 200 }, damage: 16, active: 0.12, recover: 1.0, knock: 100, low: true, dodge: 'jump' }),
       duelMove('gate_hound', 'cerberus_bites', 'Three Bites', 'mount', 4, { tele: { shape: 'circle', sec: 0.75, r: 62, at: 'runner' }, damage: 9, active: 0.12, recover: 0.9, knock: 0, lastKnock: 60, hits: 3, followTele: 0.62, dodge: 'side' }),
       duelMove('gate_hound', 'soul_tide', 'Soul Tide', 'rider', 7, { kind: 'lanes', lanes: 2, waves: 1, gap: 0.8, speed: 620, width: 66, tele: { shape: 'lane', sec: 0.90 }, damage: 14, active: 0.15, recover: 0.9, knock: 80, dodge: 'side' }),
@@ -2945,15 +3033,15 @@ window.G = window.G || {};
       duelMove('gate_hound', 'gate_of_teeth', 'Gate of Teeth', 'mount', 9, { chain: ['cerberus_bites', 'grave_quake'], sound: 'atk_cerberus_bites' }),
     ],
     phases: [
-      { until: 0.66, attacks: [], signature: null, mods: {}, look: 'bident', cdMult: 1,
-        duel: ['fork_lunge', 'fork_reap', 'cerberus_bites'], duelMods: {} },
-      { until: 0.33, attacks: [], signature: null, mods: {}, look: 'helm', cdMult: 1, entry: { id: 'don_helm', sec: 0.9, sound: 'mount_gate_hound' },
-        duel: ['from_the_dark', 'soul_tide', 'grave_quake', 'dead_wail'], duelMods: {} },
-      { until: 0, attacks: [], signature: null, mods: {}, look: 'gates', cdMult: 0.80, entry: { id: 'open_graves', sec: 0.9, sound: 'atk_grave_quake' },
-        duel: ['from_the_dark', 'gate_of_teeth', 'soul_tide', 'fork_reap'], duelMods: { soul_tide: { waves: 3 } } },
+      { until: 0.66, attacks: [], signature: null, mods: {}, look: 'bident', press: { damage: 0.84 }, cdMult: 1,
+        duel: ['fork_lunge', 'fork_reap', 'grave_quake'], duelMods: {} },
+      { until: 0.33, attacks: [], signature: null, mods: {}, look: 'hounds', press: { tele: 0.95, damage: 0.92 }, cdMult: 0.95, scene: { kind: 'phase2', id: 'hades' },
+        duel: ['gate_of_teeth', 'soul_tide', 'fork_lunge', 'cerberus_bites'], duelMods: { cerberus_bites: { damage: 8 } } },
+      { until: 0, attacks: [], signature: null, mods: {}, look: 'helm', press: { tele: 0.85, recover: 0.8, gap: 0.5, damage: 1.25 }, cdMult: 0.70, scene: { kind: 'phase3', id: 'hades' },
+        duel: ['from_the_dark', 'soul_tide', 'dead_wail', 'grave_quake'], duelMods: { fork_lunge: { hits: 2 }, soul_tide: { waves: 3 } } },
     ] });
   BOSS_DEFS.push({
-    runner: 'poseidon', mountId: 'sea_steeds', final: true, title: 'Poseidon, Lord of the Sea', hpMult: 1.24, dmgMult: 1.0, size: 240, freed: 'flee',
+    runner: 'poseidon', mountId: 'sea_steeds', final: true, title: 'Poseidon, Lord of the Sea', hpMult: 1.12, dmgMult: 1.0, size: 240, topFrac: [0.74, 0.82, 0.82], freed: 'flee',
     freedText: 'The tide goes out. Poseidon kneels, and his horses leap back into the sea.',
     look: { iron: '#1F5F7A', cloth: '#0F4C6E', trim: '#FF9E7A', eyes: '#8CF5E4' },
     stare: { panel: '#0B3A5E', ray: '#1C86C8', embers: '#8CF5E4', tag: '#8CF5E4' },
@@ -2969,15 +3057,15 @@ window.G = window.G || {};
       duelMove('sea_steeds', 'flood_and_fork', 'Flood and Fork', 'rider', 9, { chain: ['breaker', 'tide_lunge', 'tide_reap'], sound: 'atk_breaker' }),
     ],
     phases: [
-      { until: 0.66, attacks: [], signature: null, mods: {}, look: 'trident', cdMult: 1,
-        duel: ['tide_lunge', 'tide_reap', 'steed_charge'], duelMods: {} },
-      { until: 0.33, attacks: [], signature: null, mods: {}, look: 'tide', cdMult: 0.95, entry: { id: 'raise_tide', sec: 0.9, sound: 'atk_breaker' },
-        duel: ['matched_pair', 'breaker', 'geysers', 'deep_call', 'tide_lunge'], duelMods: { breaker: { waves: 2 } } },
-      { until: 0, attacks: [], signature: null, mods: {}, look: 'flood', cdMult: 0.75, entry: { id: 'flood_road', sec: 0.9, sound: 'atk_earth_shaker' },
-        duel: ['flood_and_fork', 'earth_shaker', 'matched_pair', 'geysers'], duelMods: { breaker: { waves: 2 } } },
+      { until: 0.66, attacks: [], signature: null, mods: {}, look: 'trident', press: { damage: 0.82 }, cdMult: 1,
+        duel: ['tide_lunge', 'tide_reap', 'geysers'], duelMods: { geysers: { hits: 2 } } },
+      { until: 0.33, attacks: [], signature: null, mods: {}, look: 'tide', press: { tele: 0.95, damage: 0.88 }, cdMult: 0.95, scene: { kind: 'phase2', id: 'poseidon' },
+        duel: ['matched_pair', 'breaker', 'deep_call', 'tide_lunge'], duelMods: { breaker: { waves: 2 } } },
+      { until: 0, attacks: [], signature: null, mods: {}, look: 'flood', press: { tele: 0.85, recover: 0.8, gap: 0.5, damage: 1.15 }, cdMult: 0.75, scene: { kind: 'phase3', id: 'poseidon' },
+        duel: ['flood_and_fork', 'matched_pair', 'earth_shaker', 'breaker', 'geysers'], duelMods: { breaker: { waves: 2 } } },
     ] });
   BOSS_DEFS.push({
-    runner: 'zeus', mountId: 'sky_eagle', final: true, title: 'Zeus, King of the Gods', hpMult: 1.45, dmgMult: 1.0, size: 250, freed: 'flee',
+    runner: 'zeus', mountId: 'sky_eagle', final: true, title: 'Zeus, King of the Gods', hpMult: 1.25, dmgMult: 1.0, size: 250, topFrac: [0.74, 0.74, 0.78], freed: 'flee',
     freedText: 'The bolt goes dark. Zeus bows his head, and the eagle flies.',
     look: { iron: '#E9E2D0', cloth: '#4A4F86', trim: '#FFC83D', eyes: '#BFEFFF' },
     stare: { panel: '#4A3A0E', ray: '#FFC83D', embers: '#FFFFFF', tag: '#FFE36B' },
@@ -2995,52 +3083,78 @@ window.G = window.G || {};
       duelMove('sky_eagle', 'last_judgement', 'Last Judgement', 'rider', 9, { chain: ['storm_lanes', 'ground_current', 'bolt_lance'], sound: 'atk_storm_lanes' }),
     ],
     phases: [
-      { until: 0.75, attacks: [], signature: null, mods: {}, look: 'throne', cdMult: 1,
-        duel: ['bolt_lance', 'sky_sweep', 'eagle_dive'], duelMods: {} },
-      { until: 0.50, attacks: [], signature: null, mods: {}, look: 'eagle', cdMult: 0.9, entry: { id: 'call_eagle', sec: 0.9, sound: 'mount_sky_eagle' },
-        duel: ['wings_and_bolt', 'falling_bolts', 'thunderclap', 'gather_storm'], duelMods: {} },
-      { until: 0.22, attacks: [], signature: null, mods: {}, look: 'storm', cdMult: 0.7, entry: { id: 'call_storm', sec: 0.9, sound: 'atk_gather_storm' },
-        duel: ['sky_wrath', 'storm_lanes', 'eagle_dive', 'ground_current'], duelMods: { bolt_lance: { hits: 2 } } },
-      { until: 0, attacks: [], signature: null, mods: {}, look: 'king', cdMult: 0.70, entry: { id: 'kings_wrath', sec: 0.9, sound: 'atk_thunderclap' },
-        duel: ['last_judgement', 'sky_wrath', 'falling_bolts', 'wings_and_bolt'], duelMods: { bolt_lance: { hits: 2 }, storm_lanes: { waves: 3 }, ground_current: { waves: 2 } } },
+      { until: 0.66, attacks: [], signature: null, mods: {}, look: 'throne', press: { damage: 0.86 }, cdMult: 1,
+        duel: ['bolt_lance', 'sky_sweep', 'falling_bolts'], duelMods: { falling_bolts: { hits: 2 } } },
+      { until: 0.33, attacks: [], signature: null, mods: {}, look: 'eagle', press: { tele: 0.95, damage: 0.93 }, cdMult: 0.9, scene: { kind: 'phase2', id: 'zeus' },
+        duel: ['wings_and_bolt', 'eagle_dive', 'thunderclap', 'gather_storm', 'falling_bolts'], duelMods: {} },
+      { until: 0, attacks: [], signature: null, mods: {}, look: 'storm', press: { tele: 0.85, recover: 0.8, gap: 0.5, damage: 1.10 }, cdMult: 0.70, scene: { kind: 'phase3', id: 'zeus' },
+        duel: ['falling_bolts', 'sky_wrath', 'storm_lanes', 'last_judgement', 'ground_current'], duelMods: { bolt_lance: { hits: 2 }, storm_lanes: { waves: 3 }, ground_current: { waves: 2 } } },
     ] });
 
   /*
    * PLAYTEST2 I12.4: the easy set, used when a boss is the FIRST of its run: short readable attacks, no chain, no signature, no
-   * transformation (Medea stays on the ground), always one attack to jump and one to side-dash. Two phases, changing at 50%.
+   * transformation (Medea stays on the ground), always one attack to jump and one to side-dash. Two phases, changing at 50%
+   * (BOSSES2 A4: the first on foot with rider moves only, the second on the mount).
    * [phase 1, phase 2] = {duel, duelMods, attacks (DUEL.enabled = false)}; numbers not listed come from the attack itself.
    */
   const POUNCE = { tele: { shape: 'circle', r: 70, at: 'runner', sec: 0.9 }, damage: 22, active: 0.6, recover: 1.0, knock: 180, armor: true, dodge: 'any' };
   const EASY_SETS = {
     deianira: [
-      { duel: ['hoof_flurry', 'rear_stomp'], attacks: ['dart_fan', 'robe_toss', 'nessus_trample'] },
-      { duel: ['centaur_lunge', 'rear_stomp', 'robe_toss'], duelMods: { robe_toss: { interruptible: true, dodge: 'any' } }, attacks: ['dart_fan', 'robe_toss', 'dead_pack'] }],
+      { duel: ['robe_lash', 'venom_ring'], attacks: ['dart_fan', 'robe_toss'] },
+      { duel: ['hoof_flurry', 'rear_stomp', 'centaur_lunge'], duelMods: { hoof_flurry: { hits: 3, damage: 13 } }, attacks: ['dart_fan', 'robe_toss', 'dead_pack', 'nessus_trample'] }],
     atalanta: [
-      { duel: ['tusk_gore', 'bristle_spin'], attacks: ['arrow_stream', 'boar_rush'] },
-      { duel: ['tusk_gore', 'bristle_spin', 'quick_shot'], attacks: ['tusk_spear', 'arrow_stream', 'boar_rush'] }],
+      { duel: ['spear_jab', 'low_shaft'], attacks: ['arrow_stream', 'tusk_spear'] },
+      { duel: ['tusk_gore', 'bristle_spin', 'quick_shot'], duelMods: { quick_shot: { hits: 4, damage: 15 } }, attacks: ['tusk_spear', 'arrow_stream', 'boar_rush'] }],
     medea: [
-      { duel: ['claw_rake', 'tail_swipe'], duelMods: { tail_swipe: { armor: true, dodge: 'jump' } }, attacks: ['fire_sweep', 'tail_swipe'], airborne: false },
+      { duel: ['hex_bolts', 'poison_ring'], attacks: ['hecate_orbs', 'sown_teeth'], airborne: false },
       { duel: ['scorch', 'tail_swipe', 'claw_rake'], duelMods: { tail_swipe: { armor: true, dodge: 'jump' } }, attacks: ['fire_sweep', 'tail_swipe', 'sown_teeth'], airborne: false }],
     circe: [
-      { duel: ['paw_swipe', 'low_swipe'], attacks: ['wand_bolts', 'lion_pounce'] },
+      { duel: ['wand_strike', 'swine_ripple'], attacks: ['wand_bolts', 'kykeon_spill'] },
       { duel: ['lion_pounce', 'low_swipe', 'paw_swipe'], duelMods: { lion_pounce: POUNCE }, attacks: ['wand_bolts', 'lion_pounce', 'kykeon_spill'] }],
     penthesilea: [
       { duel: ['labrys_chop', 'axe_sweep'], attacks: ['whirling_labrys', 'pelta_throw'] },
-      { duel: ['rear_kick', 'axe_sweep', 'labrys_chop'], attacks: ['whirling_labrys', 'pelta_throw', 'warhorse_charge'] }],
+      { duel: ['labrys_chop', 'axe_sweep', 'rear_kick'], duelMods: { labrys_chop: { hits: 5, damage: 11 } }, attacks: ['whirling_labrys', 'pelta_throw', 'warhorse_charge'] }],
     ariadne: [
-      { duel: ['horn_hook', 'hoof_quake'], attacks: ['horn_charge', 'star_shards'] },
+      { duel: ['thread_whip', 'thread_trip'], attacks: ['thread_snare', 'star_shards'] },
       { duel: ['bull_rush', 'hoof_quake', 'horn_hook'], attacks: ['horn_charge', 'thread_snare', 'star_shards'] }],
     pandora: [
-      { duel: ['lid_slam', 'ills_burst'], duelMods: { ills_burst: { wisps: null } }, attacks: ['jar_wisps', 'scuttle_stomp'] },
-      { duel: ['lid_slam', 'ills_burst', 'scuttle_stomp'], duelMods: { ills_burst: { wisps: null }, scuttle_stomp: { gap: 80, dodge: 'any' } }, attacks: ['jar_wisps', 'woe_swarm', 'scuttle_stomp'] }],
+      { duel: ['jar_swing', 'ills_burst'], duelMods: { ills_burst: { wisps: null, damage: 12 } }, attacks: ['jar_wisps', 'woe_swarm'] },
+      { duel: ['lid_slam', 'ills_burst', 'scuttle_stomp'], duelMods: { lid_slam: { hits: 3, followTele: 0.65, damage: 15 }, ills_burst: { wisps: null }, scuttle_stomp: { gap: 80, dodge: 'any' } }, attacks: ['jar_wisps', 'woe_swarm', 'scuttle_stomp'] }],
     orpheus: [
-      { duel: ['triple_bite', 'head_slam'], duelMods: { triple_bite: { recover: 0.9, clash: true, dodge: 'side' } }, attacks: ['note_ring', 'triple_bite'] },
+      { duel: ['string_slash', 'low_chord'], attacks: ['note_ring', 'skipping_note'] },
       { duel: ['triple_bite', 'head_slam', 'note_ring'], duelMods: { triple_bite: { recover: 0.9, clash: true, dodge: 'side' }, note_ring: { dodge: 'any' } }, attacks: ['note_ring', 'triple_bite', 'skipping_note'] }],
   };
 
+  /* BOSSES2 PA: the duel scenes (js/core.js, the "cut" engine). Times in s. from / to: how far ahead of the runner the boss runs when
+   * he is first seen, and where he turns. half: runnerId -> 'mount' | 'enrage'; without a row, 'mount' for a boss with a mount. */
+  const SCENES = {
+    enabled: true, reducedSec: 1.2,
+    catchup: { sec: 2.4, skipAfter: 0.3, from: 1250, to: 230, turnAt: 1.7, reducedSec: 1.0 },   // from: far enough to be a small runner up the road
+    mount:   { sec: 2.6, skipAfter: 0.4, callAt: 0.4, comeAt: 0.8, saddleAt: 1.6, roarAt: 2.0 },
+    enrage:  { sec: 2.2, skipAfter: 0.4, hitAt: 0.8, roarAt: 1.2, cdMult: 0.85 },
+    phase2:  { sec: 2.6, skipAfter: 0.4, hitAt: 1.4 },
+    phase3:  { sec: 2.6, skipAfter: 0.4, hitAt: 1.4 },
+    betray:  { sec: 4.4, hitAt: 2.9, skipAfter: 0.4, handAt: 0.5, takeAt: 1.5, turnAt: 2.0, awayAt: 3.4, reducedSec: 2.0 },
+    half: {},
+    // the poses the finals strike in their scenes (js/art_chars.js draws them by these ids)
+    poses: { phase2: { ares: 'plant_spear', hades: 'open_graves', poseidon: 'raise_tide', zeus: 'call_eagle' }, phase3: { ares: 'war_cry', hades: 'don_helm', poseidon: 'flood_road', zeus: 'call_storm' } },
+    captions: {
+      catchup: '{NAME} IS AHEAD', guards: '{NAME} GUARDS THE ROAD', mount: '{NAME} CALLS {MOUNT}!', enrage: '{NAME} IS FURIOUS!',
+      hand: '{NAME} OFFERS A HAND', betray: '{NAME} BETRAYS YOU!',
+      phase2: { ares: 'ARES CALLS HIS HOUNDS', hades: 'CERBERUS IS LOOSE', poseidon: 'THE SEA-HORSES RISE', zeus: 'THE EAGLE COMES' },
+      phase3: { ares: 'ARES THROWS HIS SHIELD AWAY', hades: 'HADES VANISHES', poseidon: 'THE SEA TAKES THE ROAD: JUMP THE WAVES', zeus: 'ZEUS IS FURIOUS' },
+    },
+  };
+  /* After the change at half health every rival is faster than on foot (measured for a player who stands still and for one who dodges):
+   * press = {tele: his warnings (x, never under 0.6 s), recover: his pause after a move, gap: between two moves, damage}, cdMult: how soon
+   * a move is ready again. A phase's own `press` or `cdMult` wins. */
+  const RIVAL_PRESS = { tele: 0.92, recover: 0.6, gap: 0.3, cdMult: 0.7 };
   const BOSSES = {};
   for (const d of BOSS_DEFS) {
+    // BOSSES2 A4: every rival changes at half health, with a scene (he calls his mount, or he is enraged)
+    if (!d.final) { const half = SCENES.half[d.runner] || (d.mountId ? 'mount' : 'enrage'); d.phases[1].scene = { kind: half, id: d.runner }; if (EASY_SETS[d.runner]) EASY_SETS[d.runner][1].scene = { kind: half, id: d.runner }; }
     if (EASY_SETS[d.runner]) d.easy = EASY_SETS[d.runner].map((p, i) => Object.assign({ until: i === 0 ? 0.5 : 0, signature: null, mods: {}, duelMods: {} }, p));
+    if (!d.final) for (const L of [d.phases, d.easy || []]) L.forEach((p, i) => { if (i) { p.press = Object.assign({}, RIVAL_PRESS, p.press); if (p.cdMult == null) p.cdMult = RIVAL_PRESS.cdMult; } });
     const r = RUNNERS[d.runner];
     const m = MOUNTS[d.mountId];
     const attacks = {};
@@ -3056,6 +3170,7 @@ window.G = window.G || {};
       mountName: m.name,
       radius: round2(0.28 * d.size),
       holdClamp: 'default',
+      footScale: 1.7,          // BOSSES2 A5: how large a rival is drawn on foot (x the runner's figure)
       thrallLine: r && r.lines ? r.lines.thrall : '',
       freedLine: r && r.lines ? r.lines.freed : '',
       phaseTicks,
@@ -3074,7 +3189,7 @@ window.G = window.G || {};
    * the final boss. biomes: by stage (stageBiome). final: the last stage's boss, finalGate: art's gate behind him, gateBanner: shown
    * 150 m before him. teaser: shown on the previous world's "World cleared" screen.
    * diff: hp, dmg: every boss of the world (core.spawnBoss); budget: the road's spawn budget (core.budgetMult); foeHp, foeDmg, foeSpeed:
-   * road enemies (enemyAt) and hazards (difficulty); pay: enemy coins (enemyAt). Each is applied once, there and nowhere else. The first
+   * road enemies (enemyAt) and hazards (difficulty); pay: enemy coins, xp: enemy experience (enemyAt; BOSSES2 B7.9). Each is applied once, there and nowhere else. The first
    * row is all 1. Tuned with test/polish_balance_sim.js against WORLDS B.6.
    * roster: {enemyId: {from (m of this run), weight, perKm, limit}} as ENEMIES[..].spawn, null = SPAWN.table. events: the road events
    * that may happen, null = all. surge: the surge caption. clear: coins every time, threads only the first time (worldClearThreads).
@@ -3084,41 +3199,41 @@ window.G = window.G || {};
   const WORLDS = [
     { id: 'mortal_road', n: 1, name: 'The Mortal Road', ships: true, stages: 5, biomes: ['argos', 'thessaly', 'obsidian', 'groves', 'etna'],
       pool: 'BOSS_BAG', final: 'ares', finalGate: 'war_camp', gateBanner: 'THE WAR CAMP',
-      diff: { hp: 1, dmg: 1, budget: 1, foeHp: 1, foeDmg: 1, foeSpeed: 1, pay: 1 },
+      diff: { hp: 1, dmg: 1, budget: 1, foeHp: 1, foeDmg: 1, foeSpeed: 1, pay: 1, xp: 1 },
       roster: null, events: null, surge: 'THE DEAD SURGE', clear: { coins: 300, threads: 100 },
       portal: { color: '#5CF2D6', color2: '#7B3FF2' }, teaser: null, story: null,
-      text: { loss: 'He holds the Mortal Road. The Underworld stays shut.', clear: 'The Mortal Road is yours.', clearTitle: 'WORLD CLEARED',
+      text: { loss: 'He holds the Mortal Road. The Underworld stays shut.', lossOpen: 'He holds the Mortal Road.', clear: 'The Mortal Road is yours.', clearTitle: 'WORLD CLEARED',
         defeatCaption: '{NAME} HOLDS THE ROAD', enter: 'ENTER THE MORTAL ROAD', blurb: 'Sun, sand and Ares.' } },
     { id: 'underworld', n: 2, name: 'The Underworld', ships: true, stages: 5, biomes: ['broken_gates', 'asphodel', 'styx', 'phlegethon', 'house_of_hades'],
       pool: 'BOSS_BAG', final: 'hades', finalGate: 'hades_gate', gateBanner: 'THE HOUSE OF HADES',
-      diff: { hp: 1.18, dmg: 1.55, budget: 1.33, foeHp: 1.70, foeDmg: 1.70, foeSpeed: 1.03, pay: 1.15 },
-      roster: { shade_hoplite: foeRow(0, 10, -0.3, 5), vrykolakas: foeRow(0, 5, 0, 5), fury: foeRow(150, 5, 0.1, 6), hellhound: foeRow(700, 3, 0.15, 4.5),
+      diff: { hp: 1.18, dmg: 1.55, budget: 1.12, foeHp: 1.70, foeDmg: 1.70, foeSpeed: 1.03, pay: 1.22, xp: 1.18 },
+      roster: { shade_hoplite: foeRow(0, 10, -0.3, 5), vrykolakas: foeRow(0, 5, 0, 5), fury: foeRow(150, 6, 0.1, 7), hellhound: foeRow(700, 3, 0.15, 4.5),
         empousa: foeRow(1200, 2.5, 0.2, 4), monokeros: foeRow(1500, 1.5, 0.1, 2.5), gorgon: foeRow(1800, 2, 0.15, 3.5), cyclops: foeRow(4500, 1, 0.1, 1.6),
         bone_chariot: foeRow(6500, 0.5, 0.05, 0.8), ker_reaper: foeRow(8000, 0.4, 0.05, 0.7) },
       events: ['grave_ambush', 'bridge', 'oracle_shrine', 'hermes_cart', 'tomb_hoard', 'cursed_amphora', 'dust_storm'],
       surge: 'THE DEAD SURGE', clear: { coins: 450, threads: 150 },
       portal: { color: '#2FB4EE', color2: '#5CF2D6' }, teaser: 'The Underworld awaits', story: 'world_underworld',
-      text: { loss: 'He holds the Underworld. The Ocean stays shut.', clear: 'The Underworld is yours.', clearTitle: 'WORLD CLEARED',
+      text: { loss: 'He holds the Underworld. The Ocean stays shut.', lossOpen: 'He holds the Underworld.', clear: 'The Underworld is yours.', clearTitle: 'WORLD CLEARED',
         defeatCaption: '{NAME} KEEPS THE DEAD', enter: 'ENTER THE UNDERWORLD', blurb: 'The dead run faster here.' } },
     { id: 'ocean', n: 3, name: 'The Ocean', ships: true, stages: 5, biomes: ['foam_shore', 'drowned_city', 'coral_deep', 'black_trench', 'sea_throne'],
       pool: 'BOSS_BAG', final: 'poseidon', finalGate: 'sea_gate', gateBanner: 'THE SEA THRONE',
-      diff: { hp: 1.28, dmg: 1.95, budget: 1.34, foeHp: 1.72, foeDmg: 1.72, foeSpeed: 1.06, pay: 1.30 },
-      roster: { crab_guard: foeRow(0, 10, -0.3, 5), harpy: foeRow(100, 4, 0.1, 5), triton: foeRow(600, 3, 0.25, 5), hippocamp: foeRow(900, 2, 0.2, 3.5),
-        stymphalian: foeRow(1600, 3, 0.1, 4), gorgon: foeRow(2200, 2, 0.15, 3.5), khalkeos: foeRow(5000, 1, 0.1, 1.6), hydra_spawn: foeRow(6500, 0.6, 0.05, 0.9),
+      diff: { hp: 1.28, dmg: 1.95, budget: 1.16, foeHp: 1.72, foeDmg: 1.72, foeSpeed: 1.06, pay: 1.45, xp: 1.30 },
+      roster: { crab_guard: foeRow(0, 10, -0.3, 5), harpy: foeRow(100, 2.8, 0.1, 6), triton: foeRow(600, 3, 0.25, 5), hippocamp: foeRow(900, 2, 0.2, 3.5),
+        stymphalian: foeRow(1600, 4.5, 0.1, 6), gorgon: foeRow(2200, 2, 0.15, 3.5), khalkeos: foeRow(5000, 1, 0.1, 1.6), hydra_spawn: foeRow(6500, 0.6, 0.05, 0.9),
         cyclops: foeRow(7000, 0.8, 0.05, 1.2) },
       events: ['roadblock', 'sirens_rock', 'oasis', 'hermes_cart', 'tomb_hoard', 'golden_ram'],
-      surge: 'THE TIDE RISES', clear: { coins: 650, threads: 200 },
+      surge: 'THE TIDE RISES', surgeBreak: 'THE TIDE BREAKS!', clear: { coins: 650, threads: 200 },
       portal: { color: '#FFC83D', color2: '#FFFFFF' }, teaser: 'The Ocean awaits', story: 'world_ocean',
-      text: { loss: 'He holds the Ocean. Olympus stays shut.', clear: 'The Ocean is yours.', clearTitle: 'WORLD CLEARED',
+      text: { loss: 'He holds the Ocean. Olympus stays shut.', lossOpen: 'He holds the Ocean.', clear: 'The Ocean is yours.', clearTitle: 'WORLD CLEARED',
         defeatCaption: '{NAME} HOLDS THE SEA', enter: 'ENTER THE OCEAN', blurb: 'A dry road between two walls of water.' } },
     { id: 'olympus', n: 4, name: 'Olympus', ships: true, stages: 5, biomes: ['cloud_stairs', 'muse_meadow', 'eagle_crags', 'storm_terrace', 'thunder_throne'],
       pool: 'BOSS_BAG', final: 'zeus', finalGate: 'thunder_gate', gateBanner: 'THE HALL OF THUNDER',
-      diff: { hp: 1.40, dmg: 2.35, budget: 1.36, foeHp: 1.80, foeDmg: 1.76, foeSpeed: 1.09, pay: 1.50 },
-      roster: { cloud_guard: foeRow(0, 10, -0.2, 6), storm_eagle: foeRow(100, 3, 0.15, 5), pegasos: foeRow(500, 2.5, 0.2, 4), gold_hound: foeRow(700, 3, 0.2, 5),
+      diff: { hp: 1.40, dmg: 2.35, budget: 1.22, foeHp: 1.80, foeDmg: 1.76, foeSpeed: 1.09, pay: 1.60, xp: 1.15 },
+      roster: { cloud_guard: foeRow(0, 10, -0.2, 6), storm_eagle: foeRow(100, 2.3, 0.15, 6), pegasos: foeRow(500, 2.5, 0.2, 4), gold_hound: foeRow(700, 3, 0.2, 5),
         centaur: foeRow(1000, 3, 0.2, 4.5), monokeros: foeRow(1500, 2, 0.15, 3), gorgon: foeRow(2000, 1.5, 0.1, 2.5), khalkeos: foeRow(4000, 1.2, 0.1, 1.8),
         bone_chariot: foeRow(5500, 0.6, 0.05, 0.9), hydra_spawn: foeRow(7000, 0.5, 0.05, 0.8) },
       events: ['roadblock', 'oracle_shrine', 'oasis', 'hermes_cart', 'golden_ram', 'cursed_amphora', 'unicorn_stampede'],
-      surge: 'THE SKY FALLS', clear: { coins: 1000, threads: 300 },
+      surge: 'THE SKY FALLS', surgeBreak: 'THE SKY HOLDS!', clear: { coins: 1000, threads: 300 },
       portal: { color: '#FFF3B0', color2: '#FFC83D' }, teaser: 'Olympus awaits', story: 'world_olympus',
       text: { loss: 'He holds Olympus.', clear: 'The gods kneel. The road is run.', clearTitle: 'THE ROAD IS RUN',
         defeatCaption: '{NAME} HOLDS OLYMPUS', enter: 'ENTER OLYMPUS', blurb: 'The last climb. Zeus waits.' } },
@@ -3128,22 +3243,60 @@ window.G = window.G || {};
   const ARRIVAL = { sec: 1.6, flash: 0.5, portal: [0, 1.3], freeAt: 0.7, noSpawn: 2.5 };
 
   /* PLAYTEST3 C1.5: how each boss finishes the runner. dur s in all, the blow lands at hitAt, a tap after skipAfter jumps to the end.
-   * Core stages the boss (windup, active 0.15 s, idle); art draws drawBossKill and killVictim by `id`. Read through bossKill(id). */
+   * Core stages the boss (windup, active 0.15 s, idle); art draws drawBossKill and killVictim by `id`. Read through bossKill(id).
+   * BOSSES2 A7: a rival's is the betrayal (SCENES.betray: the hand held out, pulled away, then his own weapon at hitAt). */
   const BOSS_KILLS = {
-    deianira:    { id: 'kill_robe',   dur: 2.0, hitAt: 0.8,  trauma: 0.35 },
-    atalanta:    { id: 'kill_boar',   dur: 1.9, hitAt: 0.7,  trauma: 0.55 },
-    medea:       { id: 'kill_drakon', dur: 2.2, hitAt: 0.9,  trauma: 0.50 },
-    circe:       { id: 'kill_swine',  dur: 2.0, hitAt: 0.7,  trauma: 0.30 },
-    penthesilea: { id: 'kill_labrys', dur: 1.8, hitAt: 0.75, trauma: 0.60 },
-    ariadne:     { id: 'kill_thread', dur: 2.2, hitAt: 0.8,  trauma: 0.50 },
-    pandora:     { id: 'kill_jar',    dur: 2.1, hitAt: 0.7,  trauma: 0.45 },
-    orpheus:     { id: 'kill_lyre',   dur: 2.3, hitAt: 1.0,  trauma: 0.35 },
+    deianira:    { id: 'kill_robe',   dur: 4.4, hitAt: 2.9,  trauma: 0.35 },
+    atalanta:    { id: 'kill_boar',   dur: 4.4, hitAt: 2.9,  trauma: 0.55 },
+    medea:       { id: 'kill_drakon', dur: 4.4, hitAt: 2.9,  trauma: 0.50 },
+    circe:       { id: 'kill_swine',  dur: 4.4, hitAt: 2.9,  trauma: 0.30 },
+    penthesilea: { id: 'kill_labrys', dur: 4.4, hitAt: 2.9, trauma: 0.60 },
+    ariadne:     { id: 'kill_thread', dur: 4.4, hitAt: 2.9,  trauma: 0.50 },
+    pandora:     { id: 'kill_jar',    dur: 4.4, hitAt: 2.9,  trauma: 0.45 },
+    orpheus:     { id: 'kill_lyre',   dur: 4.4, hitAt: 2.9,  trauma: 0.35 },
     ares:        { id: 'defeat_ares', dur: 3.6, hitAt: 1.1,  trauma: 0.70, skipAfter: 1.0, sound: 'defeat_strike' },
     hades:       { id: 'defeat_hades',    dur: 3.6, hitAt: 1.1, trauma: 0.70, skipAfter: 1.0, sound: 'defeat_hades' },
     poseidon:    { id: 'defeat_poseidon', dur: 3.6, hitAt: 1.1, trauma: 0.70, skipAfter: 1.0, sound: 'defeat_poseidon' },
     zeus:        { id: 'defeat_zeus',     dur: 3.6, hitAt: 1.1, trauma: 0.70, skipAfter: 1.0, sound: 'defeat_zeus' },
   };
   for (const id in BOSS_KILLS) BOSS_KILLS[id] = Object.assign({ skipAfter: 0.4, sound: 'kill_' + id }, BOSS_KILLS[id]);
+  /* BOSSES2 PA: the weapon each of the 20 characters finishes the runner with (A7): {weapon, move (art's kill id), sound}. The rivals'
+   * and the final bosses' are played in a run (BOSS_KILLS); the other eight only through __GAME_DEBUG.forceScene('betray', id). */
+  const BETRAYALS = {
+    deianira:    { weapon: 'robe_of_nessus',   move: 'kill_robe' },
+    atalanta:    { weapon: 'calydonian_bow',   move: 'kill_boar' },
+    medea:       { weapon: 'cauldron_splash',  move: 'kill_drakon' },
+    circe:       { weapon: 'swine_wand',       move: 'kill_swine' },
+    penthesilea: { weapon: 'labrys_whirl',     move: 'kill_labrys' },
+    ariadne:     { weapon: 'red_thread',       move: 'kill_thread' },
+    pandora:     { weapon: 'jar_of_ills',      move: 'kill_jar' },
+    orpheus:     { weapon: 'lyre_pulse',       move: 'kill_lyre' },
+    ares:        { weapon: 'ares_sword',       move: 'defeat_ares' },
+    hades:       { weapon: 'bident_strike',    move: 'defeat_hades' },
+    poseidon:    { weapon: 'trident_throw',    move: 'defeat_poseidon' },
+    zeus:        { weapon: 'thunderbolt_cast', move: 'defeat_zeus' },
+    alkaios:     { weapon: 'nemean_club',      move: 'kill_club' },
+    athena:      { weapon: 'owl_spear',        move: 'kill_owl_spear' },
+    apollo:      { weapon: 'sun_arrows',       move: 'kill_sun_arrow' },
+    achilles:    { weapon: 'pelian_spear',     move: 'kill_ash_spear' },
+    hermes:      { weapon: 'caduceus_bolt',    move: 'kill_caduceus' },
+    artemis:     { weapon: 'silver_arrows',    move: 'kill_moon_arrow' },
+    perseus:     { weapon: 'harpe_slash',      move: 'kill_harpe' },
+    medusa:      { weapon: 'stone_gaze',       move: 'kill_gaze' },
+  };
+  // where the blow stands: back = his step away from the runner before it (26 by default), past = he ends up that far beside the runner
+  const BETRAYAL_STEPS = { atalanta: { back: 78 }, artemis: { back: 84 }, apollo: { back: 74 }, hermes: { back: -6 }, circe: { back: 2 },
+    achilles: { past: -54 }, penthesilea: { past: 34 }, ares: { past: 34 }, perseus: { past: 34 } };
+  for (const id in BETRAYAL_STEPS) Object.assign(BETRAYALS[id], BETRAYAL_STEPS[id]);
+  /* BOSSES2 A8: what a final boss looks like in each of his three phases: alone, then with his companions. shield / helm: only for the
+   * one who has it (on or off); mounted: he stands on his team; fury: the last phase's glow. */
+  const FINAL_FORMS = {
+    ares:     [{ shield: true }, { mates: true, shield: true }, { mates: true, shield: false, fury: true }],
+    hades:    [{ helm: false }, { mates: true, helm: false }, { mates: true, helm: true }],
+    poseidon: [{}, { mates: true, mounted: true }, { mates: true, mounted: true }],
+    zeus:     [{}, { mates: true }, { mates: true, fury: true }],
+  };
+  for (const id in BETRAYALS) BETRAYALS[id].sound = BOSS_KILLS[id] ? BOSS_KILLS[id].sound : 'fire_' + BETRAYALS[id].weapon;
 
   /* PLAYTEST3 C1.4: a world's final boss wins: sec long, skippable after skipAfter, then the run ends ('final_loss'). The remaining
    * hearts break from heartsAt on, one every heartsEvery; the portal dies over portal; he turns to the camera at turnAt. */
@@ -3361,8 +3514,8 @@ window.G = window.G || {};
       mods: { areaMult: 1.20 }, tint: { main: '#B8862E', glow: '#7CFF6B' }, decal: 'serpent_coil' },
     { id: 'aiaia_wand', name: 'Laurel Wand of Aiaia', runner: 'circe', button: 'attack', rarity: 'epic',
       mods: { damageMult: 1.08 }, onHit: { slow: { mult: 0.2, sec: 1 } }, tint: { main: '#6FAE3E', glow: '#E9F7EF' }, decal: 'oak_leaf' },
-    { id: 'moly_goblet', name: 'Moly Goblet', runner: 'circe', button: 'special', rarity: 'rare',
-      mods: { cooldownMult: 0.90 }, tint: { main: '#F1E9D2', glow: '#FFFFFF' }, decal: 'star' },
+    { id: 'moly_goblet', name: 'Moly Goblet', runner: 'circe', button: 'special', rarity: 'rare',   // not a shorter wait: her SPECIAL is at specialMinCd already
+      mods: { areaMult: 1.20 }, tint: { main: '#F1E9D2', glow: '#FFFFFF' }, decal: 'star' },
     { id: 'themiscyra_pelta', name: 'Pelta of Themiscyra', runner: 'penthesilea', button: 'attack', rarity: 'epic',
       mods: { damageMult: 1.08 }, poiseMult: 1.3, tint: { main: '#C8102E', glow: '#FFD27A' }, decal: 'moon' },
     { id: 'ares_riders', name: 'Riders of Ares', runner: 'penthesilea', button: 'special', rarity: 'rare',
@@ -3505,20 +3658,20 @@ window.G = window.G || {};
       // ECONOMY §2 / §1.5 / §5: prices, sources, results lines ({w} = weaveCost, {f} = fiveCost; {foes} = 1 / enemyChance,
       // {elites} = 1 / eliteChance, rounded; {cap} = perLegCap; {boss} = bossValue)
       oddsPrices: 'A weave takes {w} Fate Threads. Weave \u00d75 takes {f} and holds at least one Rare or better.',
-      oddsSources: 'About 1 in {foes} foes and 1 in {elites} elites drop a thread (at most {cap} on each stretch of road between bosses, and one is certain after {dryKills} foes without one), and every boss leaves {boss}. Firsts: +{firstFree} for each rival you beat for the first time, +{legMilestone} the first time you reach each stage from 2 to 5, and a big skein for the first clear of a world.',
+      oddsSources: 'About 1 in {foes} foes and 1 in {elites} tough enemies drop a thread (at most {cap} on each stretch of road between bosses, and one is certain after {dryKills} foes without one), and every boss leaves {boss}. Firsts: +{firstFree} for each rival you beat for the first time, +{legMilestone} the first time you reach each stage from 2 to 5, and many more for the first clear of a world.',
       fleeceToThreads: 'Spend {c} Fleece: +{t} Fate Threads',
       threadsPicked: '{n} picked up on the road', threadsFirsts: '+{n} for firsts',
-      nextWeave: '{n} / {w} to the next weave', weavesReady: '{n} weaves ready at the Loom',
+      nextWeave: '{n} / {w} to the next weave', weavesReady: '{n} weaves ready at Summon',
       fiveSummary: 'Weave \u00d75 \u00b7 best: {rarity}',
-      tapToContinue: 'Tap to continue', isNew: 'NEW!', locked: 'Weave at the Loom to unlock', startWith: 'Start with', equipped: 'Equipped',
+      tapToContinue: 'Tap to continue', isNew: 'NEW!', locked: 'Weave at Summon to unlock', startWith: 'Start with', equipped: 'Equipped',
       standard: 'Standard', none: 'None', run: 'RUN!', back: 'Back', threadsEarned: '+{n} Fate Threads', collected: 'Collected {n} / {total}',
-      styles: { melee: 'Melee', mid: 'Mid', ranged: 'Ranged' }, tabs: { runners: 'Runners', relics: 'Relics', offerings: 'Offerings' },
+      styles: { melee: 'Melee', mid: 'Mid', ranged: 'Ranged' }, tabs: { runners: 'Heroes', relics: 'Relics', offerings: 'Offerings' },
       pity: 'Epic or better within {n} weaves \u00b7 Legendary within {m}',
       // GODS §3.1 / §6: shown once on the Loom after this update (gacha.seenPoolNews); section headings; sky gallery / oath texts
-      poolNews: 'New at the Loom: Zeus, Poseidon and nine more heroes, and eleven new relics. Each item\u2019s odds are on the odds page.',
+      poolNews: 'New at Summon: Zeus, Poseidon and nine more heroes, and eleven new relics. Each item\u2019s odds are on the odds page.',
       sectionRoad: 'Heroes of the Road ({n})', sectionOlympians: 'Olympians and Heroes ({n})',
       relicGroupEmpty: '{name} \u00b7 0 / {n} relics', collectedOf: '{n} / {total}',
-      weaveThem: 'Weave them at the Loom', lockedHead: 'Weave at the Loom',
+      weaveThem: 'Weave them at Summon', lockedHead: 'Weave at Summon',
       oathHint: 'Weave a hero at Summon to swear their Oaths.',
       // PLAYTEST3 C8.2: the Offerings cards (GACHA.offers) and their buttons; {CUR} = the offer's currency (`short`) in capitals
       offeringsTitle: 'OFFERINGS', offerSpend: 'SPEND {n} {CUR}', offerNeed: 'NEED {n} {CUR}', offerNeedMore: 'NEED {n} MORE {CUR}', offerAll: 'YOU OWN THEM ALL', youHold: 'You hold',
@@ -3683,7 +3836,9 @@ window.G = window.G || {};
       radius: 80, choices: 2, blessingsOnly: true },
     hermes_cart: { id: 'hermes_cart', name: "Hermes' Cart", type: 'gift', weight: 2, from: 0,
       desc: 'Touch the cart and pay {cost} drachmae for a free level-up, Rare or better.',
-      durationSec: 10, costPerLeg: 30, floor: 'rare', oncePerCart: true },
+      durationSec: 10, costPerLeg: 30, floor: 'rare', oncePerCart: true,
+      stopAt: 0.5,          // where he waits, in view widths: inside the runner's reach (CHARIOT.boxX1 0.55). At 0.66 nobody ever got to him
+      caption: 'HERMES\u2019 CART: RUN INTO IT FOR A RARE CARD, {n} DRACHMAE' },
     golden_ram: { id: 'golden_ram', name: 'Golden Ram', type: 'gift', weight: 1, from: 0,
       desc: 'Catch the golden ram for drachmae and a free level-up.',
       hp: 300, windowSec: 8, coinsPerLeg: 50, levelUps: 1, r: 22 },
@@ -3714,7 +3869,8 @@ window.G = window.G || {};
    * and the card are about that. win: beating a boss (s from the final blow): the boss joins as a Shade (from joinAt) and at finishAt
    * the run goes on, with no card; a tap after skipAfter goes to finishAt. Momentum and chain bounty count bosses beaten (R.turnings). */
   const HANDOFF = {
-    win: { joinAt: 1.0, finishAt: 1.8, skipAfter: 1.0, rerolls: 1, invulnSec: 3, abilityCharged: true, due: true, caption: '{NAME} JOINS YOU',
+    // BOSSES2 A9: he kneels at kneelAt, rises as a pale-gold Shade from riseAt to joinAt, his portrait flies to the team row at flyAt
+    win: { joinAt: 1.6, finishAt: 3.2, skipAfter: 0.5, kneelAt: 0.3, riseAt: 1.0, flyAt: 2.0, flySec: 0.7, rerolls: 1, invulnSec: 3, abilityCharged: true, due: true, caption: '{NAME} JOINS YOU',
            dueTitle: 'VICTOR\u2019S PRIZE', dueLine: 'A free card, rare or better' },
     carry: {
       coins: 1, level: 'exact', xp: 'exact', blessings: 'all', weapons: 'mirror_slots', apotheosis: 'slotA_L5',
@@ -3746,8 +3902,10 @@ window.G = window.G || {};
     captionTakes: '{NAME} RUNS FOR OLYMPUS!',
     title: 'YOU ARE NOW {NAME}',
     button: 'RUN ON',
-    kitRow: '{from} L{level} \u2192 {to} L{level}',
-    summary: 'Lv {level} \u00b7 {blessings} blessings \u00b7 {coins} drachmae \u00b7 Chain \u00d7{chain} \u00b7 Momentum +{momentum}%',
+    kitRow: '{name} \u00b7 Level {level}',
+    summary: 'Level {level} \u00b7 {blessings} blessings \u00b7 {coins} drachmae',
+    kept: 'You keep: hits {momentum}% harder, {chain}% more drachmae',
+    notYet: 'Not found yet',
   };
 
   const SHADES = {
@@ -3780,14 +3938,14 @@ window.G = window.G || {};
     { id: 'owl_of_athena', name: 'Owl of Athena', desc: '+6% XP', stat: 'xpMult', effectPerLevel: 0.06, maxLevel: 5, baseCost: 90, costGrowth: 1.60, format: 'pct' },
     { id: 'purse_of_hermes', name: 'Purse of Hermes', desc: '+5% drachmae', stat: 'coinMult', effectPerLevel: 0.05, maxLevel: 10, baseCost: 75, costGrowth: 1.50, format: 'pct' },
     { id: 'lodestone', name: 'Lodestone', desc: '+10% magnet radius', stat: 'magnetMult', effectPerLevel: 0.10, maxLevel: 5, baseCost: 50, costGrowth: 1.50, format: 'pct' },
-    { id: 'bronze_plating', name: 'Bronze Plating', desc: '+1 armour', stat: 'armor', effectPerLevel: 1, maxLevel: 5, baseCost: 200, costGrowth: 1.80, format: 'flat', unit: ' armour' },
+    { id: 'bronze_plating', name: 'Bronze Plating', desc: '+1 armour', stat: 'armor', effectPerLevel: 1, maxLevel: 5, baseCost: 200, costGrowth: 1.80, format: 'flat' },
     { id: 'spring_of_hebe', name: 'Spring of Hebe', desc: '+0.15 HP/s regen', stat: 'regen', effectPerLevel: 0.15, maxLevel: 5, baseCost: 120, costGrowth: 1.60, format: 'regen' },
-    { id: 'favour_of_tyche', name: 'Favour of Tyche', desc: '+5 luck', stat: 'luck', effectPerLevel: 5, maxLevel: 5, baseCost: 150, costGrowth: 1.60, format: 'flat', unit: ' luck' },
-    { id: 'oracle_reroll', name: "Oracle's Reroll", desc: '+1 reroll per run', stat: 'rerolls', effectPerLevel: 1, maxLevel: 3, baseCost: 250, costGrowth: 2.50, format: 'flat', unit: ' rerolls' },
-    { id: 'victors_laurel', name: "Victor's Laurel", desc: 'Start each run 1 character level higher (free level-ups at 0 m)', stat: 'startLevel', effectPerLevel: 1, maxLevel: 5, baseCost: 200, costGrowth: 1.80, format: 'flat', unit: ' start levels' },
-    { id: 'breath_of_asclepius', name: 'Breath of Asclepius', desc: '+1 revive per run: back at 50% HP, 2 s invulnerable, nearby enemies pushed away 250 u', stat: 'revives', effectPerLevel: 1, maxLevel: 2, baseCost: 1500, costGrowth: 4.00, format: 'flat', unit: ' revives', revive: { hpFrac: 0.5, invulnSec: 2, push: 250 } },
+    { id: 'favour_of_tyche', name: 'Favour of Tyche', desc: '+5 luck', stat: 'luck', effectPerLevel: 5, maxLevel: 5, baseCost: 150, costGrowth: 1.60, format: 'flat' },
+    { id: 'oracle_reroll', name: "Oracle's Reroll", desc: '+1 reroll per run', stat: 'rerolls', effectPerLevel: 1, maxLevel: 3, baseCost: 250, costGrowth: 2.50, format: 'flat' },
+    { id: 'victors_laurel', name: "Victor's Laurel", desc: 'Start each run 1 character level higher (free level-ups at 0 m)', stat: 'startLevel', effectPerLevel: 1, maxLevel: 5, baseCost: 200, costGrowth: 1.80, format: 'flat' },
+    { id: 'breath_of_asclepius', name: 'Breath of Asclepius', desc: '+1 revive per run: back at 50% HP, 2 s invulnerable, nearby enemies pushed away 250 u', stat: 'revives', effectPerLevel: 1, maxLevel: 2, baseCost: 1500, costGrowth: 4.00, format: 'flat', revive: { hpFrac: 0.5, invulnSec: 2, push: 250 } },
     { id: 'heros_ransom', name: "Hero's Ransom", desc: '+10% boss and freeing drachmae', stat: 'bossCoinMult', effectPerLevel: 0.10, maxLevel: 5, baseCost: 150, costGrowth: 1.60, format: 'pct' },
-    { id: 'shade_bond', name: 'Shade Bond', desc: '+0.08 Shade damage (base 0.30)', stat: 'shadeMult', effectPerLevel: 0.08, maxLevel: 5, baseCost: 300, costGrowth: 1.70, format: 'shade' },
+    { id: 'shade_bond', name: 'Team Bond', desc: '+0.08 Shade damage (base 0.30)', stat: 'shadeMult', effectPerLevel: 0.08, maxLevel: 5, baseCost: 300, costGrowth: 1.70, format: 'shade' },
     { id: 'treasury_of_delphi', name: 'Treasury of Delphi', desc: 'Offering Bowl rate +15%, cap +1 h', stat: 'offline', effectPerLevel: 0.15, maxLevel: 8, baseCost: 150, costGrowth: 1.70, format: 'treasury' },
     { id: 'laurels_of_olympus', name: 'Laurels of Olympus', desc: '+3% damage and +3% max HP. Unlocks when the first 10 rows are all at L5 or more', stat: 'damageMult', stats: ['damageMult', 'maxHpMult'], effectPerLevel: 0.03, maxLevel: 999, baseCost: 4000, costGrowth: 1.22, format: 'laurels', endless: true,
       unlock: { rows: ['bronze_heart', 'whetstone', 'sun_axle', 'sundial_of_delos', 'forge_bellows', 'owl_of_athena', 'purse_of_hermes', 'lodestone', 'bronze_plating', 'spring_of_hebe'], level: 5 } },
@@ -3840,9 +3998,9 @@ window.G = window.G || {};
     text: { title: 'Training Grounds', short: 'Train', train: 'Train', mastered: 'Mastered', locked: 'Locked',
       lockedNote: 'Weave them at Summon to train them.',
       total: 'Training {n} / {max}', untrained: 'Untrained', now: 'Now', next: 'Next',
-      dmg: '+{n}% damage', cd: '\u2212{n}% cooldown', charge: '\u2212{n}% charge time',
+      dmg: 'hits {n}% harder', cd: 'ready {n}% sooner', charge: 'fills {n}% sooner',
       aria: 'Train {runner}\u2019s {track} to level {level} for {n} drachmae', pauseTag: 'Trained {n}',
-      oathRow: 'Oath', oathNote: 'Each hero\u2019s Oaths can also be sworn on the Training Grounds.' },
+      oathRow: 'Oath', oathNote: 'Each hero\u2019s Oaths can also be sworn on the Training tab.' },
   };
 
   /* ECONOMY §5: distance drachmae, paid for every banked run on top of the coins picked up (never multiplied) */
@@ -3870,7 +4028,7 @@ window.G = window.G || {};
     runOverTitle: 'THE RACE GOES ON',
     runOverLine: '{runner} fell to {killer} at {distance} m.',
     runOver: [
-      'The road remembers every runner.',
+      'The road remembers every hero.',
       'Someone is always running ahead.',
       'Clotho spins. Lachesis measures. Atropos yawns.',
       'Another thread. We have plenty.',
@@ -3920,6 +4078,7 @@ window.G = window.G || {};
     capBaseMinutes: 240,
     capPerTreasuryMinutes: 60,
     minAwayMinutes: 2,
+    cardMinutes: 30,      // away for less: the bowl fills all the same, but no screen comes up about it
     lastSeenEverySec: 10,
     liveTickSec: 1,
     text: STORY.bowl,
@@ -3962,7 +4121,8 @@ window.G = window.G || {};
       special: ['KeyK'],                      // SPECIAL, tap
       ability: ['KeyL', 'Space', 'KeyE'],     // ULTIMATE (the key list keeps the name 'ability'); Shift removed
       jump: ['KeyI'],                         // PLAYTEST2 item 13; also double-press or Shift + up
-      pause: ['KeyP', 'Escape'], autopilot: ['KeyT'],
+      pause: ['KeyP', 'Escape'],
+      sky: ['KeyU'], road: ['KeyH'],          // BOSSES2 PC, B7.5: held with ATTACK, the next throws go to the sky / to the road
       pick: ['Digit1', 'Digit2', 'Digit3', 'Digit4'], reroll: ['KeyR'], skip: ['KeyX'],
     },
     dragMult: 1.25,
@@ -4125,21 +4285,21 @@ window.G = window.G || {};
    * (and alt) matches nothing is skipped. Flags: save.tut[id] (true wins on merge). */
   const TUTORIALS = {
     sky: [
-      { target: '.sky-intro', text: 'This is the Sky of the Fallen. Every runner you meet on the road is remembered here.' },
-      { target: '.const:not(.unmet):not(.loom)', text: 'Each star picture is a runner you have met. Tap it to see their weapons, their ultimate and their best runs.' },
+      { target: '.sky-intro', text: 'This is the Sky of the Fallen. Every hero you meet on the road is remembered here.' },
+      { target: '.const:not(.unmet):not(.loom)', text: 'Each star picture is a hero you have met. Tap it to see their weapons, their ULTIMATE and their best runs.' },
       { target: '.const.unmet:not(.loom)', text: 'Faint stars are rivals you have not met. Beat them on the road and their stars light up.',
-        alt: { target: '.const.loom', text: 'These are woven at the Loom with Fate Threads.' } },
-      { target: '.records', text: 'Your longest chain and farthest run live here. Your fallen also fill the Offering Bowl while you are away.' },
+        alt: { target: '.const.loom', text: 'You get these at Summon, with Fate Threads.' } },
+      { target: '.records', text: 'Your highest stage and farthest run live here. Your fallen also fill the Offering Bowl while you are away.' },
     ],
     loom: [
-      { target: '[data-action="pull1"]', text: 'Weave to summon a new runner or a relic. Your first weave is free.' },
+      { target: '[data-action="pull1"]', text: 'Weave to summon a new hero or a relic. Your first weave is free.' },
       { target: '.g-pill[data-cur="thread"]', text: 'Fate Threads drop on the road and from every boss. 50 is one weave, 200 buys five.' },
       { target: '[data-action="odds"]', text: 'Every item\u2019s chance is listed here.' },
     ],
     upgrade: [
-      { target: '[data-action="train-atk"]', text: 'Spend drachmae to train this runner\u2019s ATTACK, SPECIAL and ULTIMATE.', place: 'below' },
-      { target: '.tr-strip', text: 'Every runner trains separately. Pick one here.' },
-      { target: '[data-action="hub-tab"][data-tab="temple"]', text: 'The Temple holds upgrades for every runner.' },
+      { target: '[data-action="train-atk"]', text: 'Spend drachmae to train this hero\u2019s ATTACK, SPECIAL and ULTIMATE.', place: 'below' },
+      { target: '.tr-strip', text: 'Every hero trains separately. Pick one here.' },
+      { target: '[data-action="hub-tab"][data-tab="temple"]', text: 'The Temple holds upgrades for every hero.' },
     ],
   };
   // §2.5: which screen opens each tutorial the first time it is shown (the hub's (i) replays it with force: true)
@@ -4156,17 +4316,37 @@ window.G = window.G || {};
   const UI_TEXT = {
     run: 'RUN', runAgain: 'Run Again',
     character: 'CHARACTER', summon: 'SUMMON', upgrade: 'UPGRADE', settings: 'Settings', back: 'Back', info: 'How this works',
-    hubs: { character: ['Runners', 'Collection', 'Sky'], upgrade: ['Training', 'Temple'] },
+    hubs: { character: ['Heroes', 'Collection', 'Sky'], upgrade: ['Training', 'Temple'] },
     hubTabs: { character: ['loadout', 'collection', 'sky'], upgrade: ['train', 'temple'] },
     hubTitles: { character: 'CHARACTER', upgrade: 'UPGRADE', loom: 'SUMMON' },
     skyIntro: 'Every rival you meet rises here as stars. Tap one to see who they are.',
-    aimTip: 'Hold ATTACK and drag to aim.',
+    aimTip: 'Hold ATTACK and slide sideways to aim.', aimTipKeys: 'Hold J and press U for the sky, H for the road.',
+    /* BOSSES2 PC: the two kinds of target (B7.6, B7.7) */
+    layers: {
+      ground: 'ROAD', air: 'SKY', roadOnly: 'Hits the road only!',
+      flyer: { title: 'Enemy in the sky!', lines: ['A throw hits the road or the sky, never both.', 'Hold ATTACK and slide up to throw at the sky.'],
+               linesBoth: ['A throw hits the road or the sky, never both.', 'Slide up on ATTACK or SPECIAL to throw at the sky.'],      // for a hero whose SPECIAL can fly
+               keys: ['A throw hits the road or the sky, never both.', 'Hold J and press U to throw at the sky.'], showSec: 6, seenSec: 3 },
+    },
+    /* BOSSES2 PC: the pause screen's cards and their panel (C5) */
+    pause: {
+      title: 'Paused', groups: { attack: 'ATTACK', special: 'SPECIAL', ultimate: 'ULTIMATE', passive: 'Passives', blessing: 'Blessings', team: 'Team' },
+      noBlessings: 'No blessings yet. Level up to be offered some.', noTeam: 'Nobody runs with you yet. Beat a rival and they join you.',
+      close: 'Close', what: 'What it does', have: 'Your level adds', level: 'Level {n} of {max}', topLevel: 'Top level.', nextLevel: 'Next level: {text}',
+      evolveAt: 'At top level with {blessing}: becomes {name}.', evolveNow: 'With {blessing} it becomes {name}.', evolved: 'Best form',
+      use: { attack: 'Tap or hold ATTACK. Ready every {n} seconds.', attackFast: 'Tap or hold ATTACK. Very fast.', special: 'Tap SPECIAL. Ready again after {n} seconds.',
+             ultimate: 'Tap ULTIMATE when it glows. Fills in about {n} seconds. Every kill fills it a little.', passive: 'Works by itself.', blessing: 'Always on.', team: 'No button needed. Each hit is {n}% as strong as yours.',
+             attackOne: 'Tap or hold ATTACK. Ready every second.' },
+      teamDoes: 'Fights beside you with {weapon}.',
+      hits: { aim: 'Hits the road or the sky, one at a time.', aimAttack: 'Slide up on ATTACK for the sky.', aimSpecial: 'Slide up on SPECIAL for the sky.', ground: 'Hits the road only.', both: 'Hits both the road and the sky.' },
+      trained: 'Trained {n} of {max}: {text}.', untrained: 'Not trained yet.', special: 'SPECIAL', passive: 'Passive', blessingOf: 'Blessing', team: 'On your team',
+    },
     tut: { next: 'Next', done: 'Got it', skip: 'Skip', step: '{n} / {of}' },
     // PLAYTEST2 §2, §3.3, §4.3, §5.3, §6
     home: 'HOME',
     firstJoin: '{NAME} fights beside you now.',
     revealSkip: 'Skip all', revealTap: 'Tap to continue',
-    bossN: 'BOSS {n}', bossNamed: 'BOSS {n} \u00b7 {NAME}', bossStep: '+{hp}% HP  +{dmg}% DMG',
+    bossN: 'BOSS {n}', bossNamed: 'BOSS {n} \u00b7 {NAME}', bossStep: '{hp}% more health, hits {dmg}% harder',
     ctlHint: { touch: 'Drag or tap to move. Swipe sideways to dash. Swipe up to JUMP.', keys: 'Arrows / WASD, drag or click to move. Shift to dash. I to jump.' },
     // PLAYTEST3 C2.5: the progress card
     stageLine: 'STAGE {n} \u00b7 {biome}', bossFight: 'BOSS {n} - {NAME}', finalFight: 'FINAL BOSS - {NAME}',
@@ -4181,7 +4361,7 @@ window.G = window.G || {};
     },
     // WORLDS D.7: the world chip and sheet, the start banner, the story panels (WORLDS[..].story) and the ending. {NAME} in locked: the
     // boss's name as written; in banner: the world's name in capitals
-    worlds: { chip: 'WORLD {n}', sheetTitle: 'Choose your road', locked: 'Beat {NAME} to open', cleared: 'Cleared {n}x', best: 'Best {time}', fresh: 'NEW', chosen: 'Chosen',
+    worlds: { chip: 'WORLD {n}', sheetTitle: 'Choose your road', locked: 'Beat {NAME} to open', cleared: 'Cleared {n} times', clearedOnce: 'Cleared once', best: 'Best {time}', fresh: 'NEW', chosen: 'Chosen',
       banner: 'WORLD {n}: {NAME}', chooseRoad: 'CHOOSE A ROAD', endingTitle: 'THE ROAD IS RUN', continue: 'CONTINUE',
       panels: {
         world_underworld: 'Ares has fallen. Below his gate the dead keep their own road, and Hades keeps the dead.',
@@ -4191,6 +4371,9 @@ window.G = window.G || {};
         heroes_rest: 'Every hero who ran this road sits down on the marble. Nobody argues about who was first.',
         road_run: 'The first mortal to reach the top becomes a god. The road stays open, for anyone quick enough.',
       } },
+    // RESUME: the title while a run waits
+    resume: { go: 'CONTINUE', line: '{name}, stage {n} of {of}', lineW: '{name}, world {w}, stage {n}', title: 'Your run is waiting', carry: 'CARRY ON', fresh: 'START A NEW RUN', keeps: 'You keep: {n} drachmae and {t} Fate Threads.', keeps0: 'You keep: {n} drachmae.', loses: 'You lose: your place on the road, your level, your cards and your team.',
+      endTitle: 'Stop here?', said: 'Continue your run. {line}, {hearts}', state: '{hearts}, level {l}', heart: '1 heart', hearts: '{n} hearts', leave: 'LEAVE, KEEP THIS RUN', leaveSub: 'Carry on later from the first screen.', end: 'END THIS RUN', endSub: 'You keep what you earned. The run is over.', back: 'BACK', lost: 'That run could not be opened again. You keep its {n} drachmae.' },
     // PLAYTEST2 items 11 and 13
     stageN: 'STAGE {n}', bossesBeaten: 'Bosses beaten', healedLine: 'Health restored: {n}', healthLabel: 'Health',
     finalTip: 'If he beats you, the run ends.',
@@ -4289,8 +4472,13 @@ window.G = window.G || {};
   const W24_SOUNDS = ['defeat_hades', 'defeat_poseidon', 'defeat_zeus', 'portal_arrive'];
   /* TUTORIAL C.5: the prologue: a passed step, a wrong answer, Zeus's last bolt, the fall's wind, a piece of gear lost, the landing */
   const PRO_SOUNDS = ['pro_ok', 'pro_retry', 'pro_strike', 'pro_fall', 'pro_gear', 'pro_land'];
+  // ONE MORE RUN: a rank of the kill streak, the surge's horn and its end, a new best on the road
+  const ROAD_SOUNDS = ['streak_up', 'surge_horn', 'surge_break', 'new_best'];
+  /* BOSSES2 PA: the duel scenes: the hand pulled away, a beaten rival rising and landing in the team, a mount called, Ares's shield
+   * on the road, Hades gone, the sea over the road, the sky gone black */
+  const B2_SOUNDS = ['betray_turn', 'join_rise', 'join_land', 'mount_call', 'shield_drop', 'helm_vanish', 'sea_rise', 'sky_black'];
   const SOUNDS = (function buildSounds() {
-    const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS, RESTYLE_SOUNDS, DUEL_SOUNDS, GACHA_SOUNDS, HEART_RUNNER_SOUNDS, ECON_SOUNDS, PT1_SOUNDS, PT2_SOUNDS, PT3_SOUNDS, W24_SOUNDS, PRO_SOUNDS);
+    const s = GENERAL_SOUNDS.slice().concat(DRAGON_SOUNDS, RESTYLE_SOUNDS, DUEL_SOUNDS, GACHA_SOUNDS, HEART_RUNNER_SOUNDS, ECON_SOUNDS, PT1_SOUNDS, PT2_SOUNDS, PT3_SOUNDS, W24_SOUNDS, PRO_SOUNDS, B2_SOUNDS, ROAD_SOUNDS);
     for (const id of WEAPON_ORDER) s.push('fire_' + id);
     for (const id of RUNNER_ORDER) s.push('ability_' + id);
     for (const id of RUNNER_ORDER) if (id !== FIRST_RUNNER && RUNNERS[id].betrayMove) s.push('betray_' + id);   // GODS §1.1: none for gacha-only
@@ -4356,6 +4544,46 @@ window.G = window.G || {};
   const SCREENS = ['title', 'story', 'run', 'levelup', 'boss_intro', 'handoff', 'pause', 'results', 'temple', 'sky', 'settings', 'offline',
     'loom', 'collection', 'loadout', 'train'];   // ECONOMY §7.1: + the Training Grounds
 
+  /* ================================================================== ONE MORE RUN: on the road (core.js, ui.js) */
+  /* STREAK: +1 for every credited kill. A hit that takes health or a lost heart ends it, and so do windowSec without a kill while a foe that
+   * can be killed is in reach. Duels, scenes, cards and pause freeze it. A rank fills the ULTIMATE a little; it never pays drachmae. */
+  const STREAK = {
+    windowSec: 2.5,
+    foeRange: 400,                            // units: 40 m
+    onHit: 'break',                           // 'break' | 'tier' (one rank down) | 'halve' | 'none'
+    showFrom: 10,                             // the counter appears at this many kills
+    tiers: [25, 50, 100, 200, 300],
+    names: ['KILL STREAK', 'BRAVE', 'MIGHTY', 'HEROIC', 'GODLIKE', 'OLYMPIAN'],
+    ult: [0, 0.04, 0.06, 0.08, 0.12, 0.16],   // share of the ULTIMATE bar when a rank is reached
+    more: { every: 100, ult: 0.08 },          // past the last rank every further hundred kills is a rank again: OLYMPIAN II, III, ...
+    colors: ['#FFF4D6', '#FFE45E', '#FFB02E', '#FF7A2E', '#FF4FA3', '#D9A6FF'],
+    pitch: [1, 1, 1.335, 1.498, 2, 2.67],     // of the two lyre notes: D, D, G, A, D, G
+    wordFrom: 2, wordSec: 0.9, wordSize: 1.8, // from this rank on the name stands over the hero
+    broken: { from: 25, sec: 1.2, text: 'BROKEN', color: '#B9B2C4' },
+    tip: 'A hit ends a streak.',
+  };
+  /* BEST_MARK: the furthest place reached on this world's road, until the world is cleared. Metres are road metres: a duel adds none. */
+  const BEST_MARK = {
+    minMetres: 300, showWithin: 1000,
+    farFade: [200, 240], lineLen: 2.2, postLat: [288, 522], postH: 236, clothBottom: 190,
+    cloth: 'YOUR BEST', clothPast: 'NEW BEST!', banner: 'NEW BEST!',
+    left: '{n} m to your best', duel: 'Win this: new best', past: 'NEW BEST +{n} m',
+  };
+  /* SURGE: the standard-bearer in every surge. Fell him and every common foe on the road falls with him; the next surge carries the next number. */
+  const SURGE = {
+    bearer: true,
+    foe: 'spartos',                           // worldForm() turns it into this world's own foe
+    mult: [2.0, 2.6, 3.2, 3.8, 4.4],          // spawn budget during a surge of strength 1 to 5 (strength 1 = SPAWN.surgeMult). A bigger horde brings no more experience than one of strength 1
+    hpMult: [1.0, 1.15, 1.3, 1.45, 1.6],      // on top of a grave-touched foe's x4
+    speedMult: 0.6, sizeMult: 1.15, lead: 1.2,
+    xpMult: 0.3,                              // of a grave-touched foe's gem. He comes at every surge: with the whole gem, an urn and ambrosia a strong player lost a third fewer hearts than before
+    line: { r: 900, speed: 1400 },            // the wave: every common foe within r falls, at this many units a second
+    purse: [6, 8, 10, 12, 14],                // drachmae x coinScale x the world's pay
+    numerals: ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII', 'XIII', 'XIV', 'XV'],
+    flag: { x: 12, h: 150, w: 62, clothH: 48 },
+    breakText: 'THE LINE BREAKS!', wordSec: 1.2, wordSize: 1.7, wordColor: '#FFC83D',
+    tip: 'Beat the one with the flag: the others fall too.', tipAt: 2.2,
+  };
   const SETTINGS_DEFAULTS = {
     sfx: 0.8, music: 0.7, shake: 'on', flashes: 'on', shortTurnings: false, autopilot: false, touchSens: 1.25, damageNumbers: true,
     autoFire: false,                // RESTYLE §3.2: "Auto-attack" (manual ATTACK/SPECIAL fire by themselves when a target is in range)
@@ -4484,6 +4712,94 @@ window.G = window.G || {};
     hostedEverySec: 20,
     localEveryChange: true,
   };
+  /* ================================================================== ONE MORE RUN: between two runs (js/road.js, js/deeds.js, ui.js) */
+  /* ROAD_MEMORY: what the road remembers. `on` switches each part off on its own. */
+  const ROAD_MEMORY = {
+    on: { deeds: true, forms: true, holds: true, guest: true, gift: true },
+    /* DEEDS: three lanes, one open deed in each; a deed pays once ever, when a run is banked. NEVER change id, key, scope, n or coins of a row that
+     * shipped: every device settles what was paid by this table. Add a row with a new id instead.
+     * scope 'run': the best of one run. 'total': added up over runs; a total that opens takes over what the run that opened it did, up to headStart of n. */
+    deeds: {
+      lanes: 3, headStart: 0.5,
+      list: [
+        { id: 'slay_300', lane: 0, key: 'kills', scope: 'total', n: 300, coins: 60, text: 'Beat 300 enemies' },
+        { id: 'wing_130', lane: 0, key: 'flying', scope: 'total', n: 130, coins: 120, text: 'Beat 130 flying enemies', short: '130 flying enemies' },
+        { id: 'run_10k', lane: 0, key: 'metres', scope: 'total', n: 10000, coins: 150, text: 'Run 10,000 m' },
+        { id: 'slay_3000', lane: 0, key: 'kills', scope: 'total', n: 3000, coins: 250, text: 'Beat 3,000 enemies', short: '3,000 enemies' },
+        { id: 'gorgon_16', lane: 0, key: 'k_gorgon', scope: 'total', n: 16, coins: 300, text: 'Beat 16 gorgons', short: '16 gorgons' },
+        { id: 'run_30k', lane: 0, key: 'metres', scope: 'total', n: 30000, coins: 350, text: 'Run 30,000 m' },
+        { id: 'stage_2', lane: 1, key: 'stage', scope: 'run', n: 2, coins: 60, text: 'Reach stage 2' },
+        { id: 'rival_1', lane: 1, key: 'bosses', scope: 'run', n: 1, coins: 100, text: 'Beat a rival' },
+        { id: 'coins_700r', lane: 1, key: 'coins', scope: 'run', n: 700, coins: 120, text: 'Earn 700 drachmae in one run', short: ['700 drachmae in one run', 'Earn 700 in one run'] },
+        { id: 'stage_4', lane: 1, key: 'stage', scope: 'run', n: 4, coins: 200, text: 'Reach stage 4' },
+        { id: 'rival_2r', lane: 1, key: 'bosses', scope: 'run', n: 2, coins: 250, text: 'Beat 2 rivals in one run', short: '2 rivals, one run' },
+        { id: 'fate_15r', lane: 1, key: 'threads', scope: 'run', n: 15, coins: 300, text: 'Pick up 15 Fate Threads in one run', short: ['Pick up 15 threads, one run', 'Get 15 threads, one run'] },
+        { id: 'stage_5', lane: 1, key: 'stage', scope: 'run', n: 5, coins: 350, text: 'Reach stage 5' },
+        { id: 'rival_3r', lane: 1, key: 'bosses', scope: 'run', n: 3, coins: 400, text: 'Beat 3 rivals in one run', short: '3 rivals, one run' },
+        { id: 'jump_5', lane: 2, key: 'jumps', scope: 'total', n: 5, coins: 60, text: 'Jump 5 times' },
+        { id: 'break_12', lane: 2, key: 'breaks', scope: 'total', n: 12, coins: 100, text: 'Get BREAK! on a rival 12 times', short: ['BREAK! a rival 12 times', '12 BREAK!s'] },
+        { id: 'ult_20', lane: 2, key: 'ults', scope: 'total', n: 20, coins: 150, text: 'Use your ULTIMATE 20 times', short: ['Use ULTIMATE 20 times', '20 ULTIMATEs'] },
+        { id: 'evo_1', lane: 2, key: 'evos', scope: 'total', n: 1, coins: 150, text: 'Get a best form', short: 'A best form' },
+        { id: 'clean_900', lane: 2, key: 'cleanM', scope: 'run', n: 900, coins: 200, text: 'Run 900 m without being hit', short: '900 m without a hit' },
+        { id: 'clash_5', lane: 2, key: 'clashes', scope: 'total', n: 5, coins: 200, text: 'Win 5 clashes', short: '5 clashes' },
+        { id: 'wave_3', lane: 2, key: 'cleared', scope: 'total', n: 3, coins: 250, text: 'Jump over 3 blue waves', short: '3 blue waves' },
+        { id: 'dodge_3', lane: 2, key: 'dodges', scope: 'total', n: 3, coins: 300, text: 'Make 3 PERFECT dodges', short: '3 PERFECT dodges' },
+        { id: 'evo_4', lane: 2, key: 'evos', scope: 'total', n: 4, coins: 400, text: 'Get 4 best forms', short: '4 best forms' },
+      ],
+      // a lane that is done goes on with these for ever ('e:<k>'): row i belongs to lane i % 3, and every lap adds `add` to n, up to `laps` times
+      endless: [
+        { key: 'kills', scope: 'total', n: 4000, add: 250, coins: 500, laps: 12, text: 'Beat {n} enemies', short: '{n} enemies' },
+        { key: 'bosses', scope: 'total', n: 7, add: 1, coins: 500, laps: 12, text: 'Beat {n} rivals' },
+        { key: 'breaks', scope: 'total', n: 40, add: 4, coins: 500, laps: 12, text: 'Get BREAK! on a rival {n} times', short: ['BREAK! a rival {n} times', '{n} BREAK!s'] },
+        { key: 'flying', scope: 'total', n: 300, add: 20, coins: 500, laps: 12, text: 'Beat {n} flying enemies', short: '{n} flying enemies' },
+        { key: 'coins', scope: 'total', n: 7000, add: 700, coins: 500, laps: 12, text: 'Earn {n} drachmae', short: 'Earn {n}' },
+        { key: 'ults', scope: 'total', n: 45, add: 4, coins: 500, laps: 12, text: 'Use your ULTIMATE {n} times', short: ['Use ULTIMATE {n} times', '{n} ULTIMATEs'] },
+        { key: 'metres', scope: 'total', n: 35000, add: 2500, coins: 500, laps: 12, text: 'Run {n} m' },
+        { key: 'threads', scope: 'total', n: 80, add: 8, coins: 500, laps: 12, text: 'Pick up {n} Fate Threads', short: ['Pick up {n} threads', 'Get {n} Fate Threads'] },
+        { key: 'clashes', scope: 'total', n: 14, add: 2, coins: 500, laps: 12, text: 'Win {n} clashes', short: '{n} clashes' },
+      ],
+    },
+    wreath: { leaves: 12, coins: 0, threads: 50 },      // every twelve deeds
+    form: { coins: 0, threads: 5, hintFrom: 3 },       // an Apotheosis reached for the first time; the cards say what it needs from this level of the main weapon on
+    /* HOLDS (old wounds): a rival who beats the runner holds that stage of that world with the health he had left, never under `floor`, until he is beaten.
+     * The world's last boss keeps his wounds until that world's first clear, never under `last` (one number for each world in turn). */
+    hold: { floor: 0.75, last: [0.9, 0.9, 0.9, 0.9] },
+    /* TODAY: one Loom hero lent on every calendar date (day number mod 11 into `order`), free, at `stars` stars and with the best training owned. The gift: the first
+     * run of a date that passes minDistance; up to `keep` missed dates wait too. `since`: no gift for an earlier date (never move it back). */
+    guest: { from: 1, stars: 5, order: ['zeus', 'artemis', 'achilles', 'medusa', 'poseidon', 'hermes', 'ares', 'perseus', 'athena', 'hades', 'apollo'] },
+    gift: { since: 20261224, threads: 10, minDistance: 1000, keep: 4 },
+    text: {
+      // deeds, GOALS to the player: the list on pause and on the results; the note on the road
+      deeds: 'GOALS', done: 'Done', fresh: 'New', deedDone: 'GOAL DONE', doneSum: '{k} done  +{n}', why: 'Every 12 goals: +{n} Fate Threads', wreath: '12 goals done: +{n} Fate Threads',
+      deedSaid: '{text}: {n} of {of}, +{coins} drachmae', deedSaidDone: '{text}: done, +{coins} drachmae',
+      // the Apotheosis: weapon at its last level + blessing
+      form: 'Best form', formLine: 'BEST FORM', lv: 'Level {n}', held: 'blessings {n} of {max}', ready: 'BEST FORM READY', readyAt: 'Comes at your next level-up', readyCard: 'Best form at your next level-up',
+      needBlessing: 'Needed for the best form of {weapon}', needWeapon: 'Best form at level {max} with {blessing}', needLevel: 'Best form at level {max}', recipe: '{weapon} at level {max} with {blessing}', recipeShort: 'Level {max} with {blessing}', take: 'Take {blessing}', reached: '{weapon}: level {n} of {of}', forged: 'You have it in this run',
+      oneShort: 'So close to your best form', wasReady: 'One more level-up would have done it', shortBlessing: 'Only {blessing} was missing', shortWeapon: '{weapon} was at level {n}', full: 'No room for {blessing}', fullWhy: 'You already had {n} blessings', newForm: 'A new best form, {n} of {of}. +{t} Fate Threads',
+      // old wounds
+      holds: '{name} is waiting on stage {n}', holdsRoad: '{name} is waiting at the end of {world}', ahead: '{NAME} IS WAITING ON STAGE {n}', lets: '{NAME} NO LONGER WAITS FOR YOU', wounded: 'Still hurt: starts at {p}% health', whole: 'Starts at full health', wounds: 'Still hurt: {p}% health',
+      stay: 'Next time he starts at {p}% health.', waits: '{name} is waiting',
+      // today
+      today: 'TODAY', guest: 'Today\u2019s guest', free: 'Free to play today, with five stars.', runAs: 'RUN AS {NAME}', close: 'Close',
+      attack: 'ATTACK', special: 'SPECIAL', ultimate: 'ULTIMATE', giftGot: '+{n} daily gift', giftsGot: '+{n} daily gifts',
+      // the results' own measure
+      ranOn: 'You ran on as {runner} and fell to {killer} at {distance} m.',
+      firstMark: 'Your best so far', newBest: 'New best! +{n} m', level: 'Same as your best', short: '{n} m short of your best', best: 'Best {n} m',
+      firstTime: 'Your best time so far', newTime: 'New best! {t} faster', bestTime: 'Best {t}',
+      firstLow: 'Your best try so far', newLow: 'Your best try yet. Before: {n}% left', bestLow: 'Your best try: {n}% left',
+      details: 'Details', hide: 'Hide details', bosses: 'Bosses', drachmae: 'drachmae', surges: 'Flag carriers beaten', streak: 'Longest kill streak', surgesRun: 'Flag carriers beaten in one run',
+    },
+  };
+  /* RESUME: a run cut short by a call, the lock screen or the phone waits on the title and goes on from where it was left. The build is a
+   * snapshot under its own key (this device only); its money stays in save.pendingRun until the run ends or is let go. */
+  const RESUME = {
+    v: 1,                 // the snapshot's own format. Raise it when a stored field changes its meaning: older ones are then banked, not continued
+    key: 'myth_chase_resume_v1',
+    minSec: 20,           // a run younger than this is banked as before: there is nothing to come back to yet
+    bossLead: 60,         // cut short in a boss fight: back on the road this many metres before the boss, who keeps his wounds
+    invulnSec: 3,
+    maxTries: 3,          // picked up this often without reaching one new checkpoint (a crash loop): the run is banked instead
+  };
   /** A fresh save object (CONTRACT shape plus DESIGN §11.8 fields). */
   function newSave() {
     return {
@@ -4603,7 +4919,18 @@ window.G = window.G || {};
     if (!a) return null;
     const p = phaseRow(bossId, phaseIndex, n);
     if (p && p.duelMods && p.duelMods[attackId]) Object.assign(a, JSON.parse(JSON.stringify(p.duelMods[attackId])));
-    return applyTier(a, n);
+    return applyPress(applyTier(a, n), p && p.press);
+  }
+  /** A phase's `press` (its pace, see BOSS_DEFS): shorter warnings, never under the floors every warning has, and shorter pauses after a
+   *  move. press.gap (the pause between two moves) and press.damage are read by js/foes.js. */
+  function applyPress(a, q) {
+    if (!q || a.chain || a.reactive || a.transition) return a;
+    const tele = (v, min) => round2(Math.max(Math.min(v, min), v * num(q.tele, 1)));
+    if (a.tele && typeof a.tele.sec === 'number') a.tele.sec = tele(a.tele.sec, TELEGRAPH.minSec);
+    if (typeof a.glowSec === 'number') a.glowSec = tele(a.glowSec, TELEGRAPH.minSec);
+    if (typeof a.followTele === 'number') a.followTele = tele(a.followTele, DUEL.followTeleMin);
+    if (typeof a.recover === 'number') a.recover = round2(a.recover * num(q.recover, 1));
+    return a;
   }
   /** Spawn-time numbers of an enemy at a distance in metres (grave-touched optional) (DESIGN §6, §15.2). WORLDS B.5: worldId applies
    *  that world's foeHp, foeDmg, foeSpeed and pay (coins); without it, the first world's numbers. */
@@ -4618,7 +4945,7 @@ window.G = window.G || {};
       speed: e.speed * Sp(Dkm) * worldDiff(worldId, 'foeSpeed'),
       coins: e.coins * coinScale(Dkm) * (g ? g.coinMult : 1) * worldDiff(worldId, 'pay'),
       coinChance: g ? 1 : e.coinChance,
-      xp: (g ? XP.shards.large.xp : e.xp) * xpScale(Dkm),
+      xp: (g ? XP.shards.large.xp : e.xp) * xpScale(Dkm) * worldDiff(worldId, 'xp'),   // BOSSES2 PB: B7.9, fewer foes, the same levels
       radius: e.radius * (g ? g.sizeMult : 1),
       size: e.size * (g ? g.sizeMult : 1),
       cost: e.cost * (g ? g.costMult : 1),
@@ -4720,14 +5047,14 @@ window.G = window.G || {};
     return clamp(1 + b.fold * (pA - 1) + num(b.spcFold, 0) * (pS - 1), 1, b.cap);
   }
   function pctText(v) { const r = Math.round(v * 1000) / 10; return String(Math.round(r) === r ? Math.round(r) : r); }
-  /** "+9% damage · −3% cooldown" (atk/spc), "+12% damage · −7.5% charge time" (ult); level 0 → text.untrained. */
+  /** "Hits 9% harder, ready 3% sooner" (atk/spc), "Hits 12% harder, fills 7.5% sooner" (ult); level 0 → text.untrained. */
   function trainEffectText(track, level) {
     const t = HERO_TRAINING.tracks[track], T = HERO_TRAINING.text;
     const L = trainLv(level);
     if (!t || L === 0) return T.untrained;
     const dmg = fmt(T.dmg, { n: pctText(t.dmgPerLevel * L) });
     const second = track === 'ult' ? fmt(T.charge, { n: pctText(t.chargePerLevel * L) }) : fmt(T.cd, { n: pctText(t.cdPerLevel * L) });
-    return dmg + ' \u00b7 ' + second;
+    return dmg.charAt(0).toUpperCase() + dmg.slice(1) + ', ' + second;
   }
 
   /*
@@ -4837,6 +5164,186 @@ window.G = window.G || {};
     };
   }
 
+  /* BOSSES2 PC: plain words (BOSSES2 C). Every player-facing description lives here and is written over the built tables at load,
+     so the numbers in the weapon rows and the words can change apart from each other. Weapons: the description, then levels 2 to 5.
+     Blessings: the description, then levels 1 to 5. Limits: 60 characters, ultimates and the jar 110. */
+  const PLAIN = {
+    weapons: {
+      nemean_club: ['Throws a club that hits on the way out and back.', 'Hits harder.', 'Throws 2 clubs. Each hits a little softer.', 'Throws more often.', 'A bigger club that hits harder.'],
+      hoplite_javelin: ['Throws a spear that goes through 3 enemies.', 'Throws 2 spears. Each hits a little softer.', 'Hits harder.', 'Each spear goes through 3 more enemies.', 'Throws 3 spears. Each hits a little softer.'],
+      olympic_discus: ['Throws a discus that bounces between 5 enemies.', 'Bounces 2 more times.', 'Hits harder.', 'Throws 2 discs. Each hits a little softer.', 'Bounces 3 more times and throws more often.'],
+      hoplon_bash: ['Your shield sends out a ring that shoves enemies away.', 'The ring reaches further.', 'Hits harder.', 'Happens more often.', 'Also stuns enemies for a moment.'],
+      robe_of_nessus: ['Throws a robe that turns into a cloud of poison.', 'A bigger cloud.', 'Throws 2 robes. Each poisons a little less.', 'Stronger poison.', 'Clouds last longer and follow enemies.'],
+      hydra_darts: ['Throws fast darts that poison. More darts, more poison.', 'Throws 1 more dart.', 'Stronger poison.', 'Throws more often.', 'Darts go through 2 enemies.'],
+      centaur_blood: ['Throws a vial that leaves a puddle of poison.', 'Throws 2 vials. Each poisons a little less.', 'Bigger puddles.', 'Stronger poison.', 'Puddles also slow enemies down.'],
+      pyre_of_oeta: ['A ring of fire burns around you, on and off.', 'A bigger ring.', 'Burns harder.', 'The fire never goes out.', 'Bigger still. Burning enemies take more damage.'],
+      calydonian_bow: ['Fires fast arrows that go through 1 enemy.', 'Fires 2 arrows. Each hits a little softer.', 'Hits harder.', 'Arrows go through 1 more enemy.', 'Fires faster, with more lucky double hits.'],
+      boar_tusk_spear: ['Throws a heavy spear through a whole line of enemies.', 'Hits harder.', 'Throws a second spear.', 'Hits 25% harder.', 'Hits harder and shoves enemies away.'],
+      golden_apples: ['Rolls an apple that bursts and slows enemies.', 'Rolls 2 apples. Each hits a little softer.', 'A bigger burst.', 'Hits harder.', 'Enemies it hits drop 1 more drachma.'],
+      hunters_mark: ['Marks the toughest enemy. You hit it harder.', 'You hit marked enemies even harder.', 'Marks more often.', 'Marks 2 enemies.', 'Beating a marked enemy charges your ULTIMATE.'],
+      dragon_teeth: ['Grows a warrior who fights for you. Up to 3.', 'Tougher warriors.', 'Warriors hit harder.', 'Grows them more often.', 'Warriors also throw spears.'],
+      hecates_bolt: ['Fires purple orbs that chase enemies.', 'Fires 1 more orb.', 'Hits harder.', 'Faster orbs that go through 1 enemy.', 'Fires 2 more orbs.'],
+      cauldron_splash: ['Spills a pool that poisons and slows enemies.', 'Stronger poison.', 'A bigger pool.', 'Even stronger poison.', 'The pool and its poison last longer.'],
+      fleece_ward: ['Golden fleece circles you and blocks enemy shots.', '1 more piece of fleece.', 'Hits harder.', 'Ready to block again sooner.', '1 more piece, in a wider circle.'],
+      swine_wand: ['Fires magic that can turn an enemy into a pig.', 'Fires 2 bolts. Each hits a little softer.', 'Makes pigs more often.', 'Hits harder.', 'Goes through 2 enemies. Even more pigs.'],
+      kykeon_goblet: ['Throws a drink that makes enemies fight each other.', 'They stay on your side longer.', 'A bigger splash.', 'They stay on your side even longer. Hits bosses harder.', 'Enemies on your side hit twice as hard.'],
+      loom_threads: ['Lays a sticky web on the road that slows and hurts.', 'Lays 2 webs. Each hurts a little less.', 'Webs hurt more.', 'Webs last longer.', 'Enemies get stuck in it for a second.'],
+      moly_bloom: ['A ring of flowers hits enemies and heals you a little.', 'Hits harder.', 'A bigger ring.', 'Happens more often.', 'Heals you more.'],
+      labrys_whirl: ['2 axes spin around you and cut enemies on the road.', '1 more axe.', 'A wider circle.', 'Hits harder.', '1 more axe. Axes shove enemies away.'],
+      pelta_rush: ['Throws a shield that stuns and comes back.', 'Hits harder.', 'Throws a second shield.', 'Throws more often.', 'Stuns for longer.'],
+      amazon_riders: ['3 ghost riders charge up the road.', '1 more rider, in your lane.', 'Hits harder.', 'They come more often.', 'A second wave of riders follows.'],
+      war_cry: ['A shout pushes enemies back. They take more damage.', 'Reaches further.', 'Enemies take even more damage.', 'Shouts more often.', 'Also stuns enemies for a moment.'],
+      red_thread: ['Ties 3 enemies together with a thread that hurts them.', 'Ties 1 more enemy.', 'Hurts more.', 'Pulls tied enemies together.', 'Ties 1 more enemy and lasts longer.'],
+      corona_burst: ['Throws a fan of 8 star shards up the road.', '4 more shards.', 'Hits harder.', 'Bursts more often.', 'Shards go through 3 enemies.'],
+      ghost_bull: ['A ghost bull charges down the busiest lane.', 'Hits harder.', 'Charges more often.', '2 bulls in 2 lanes. Each hits a little softer.', 'Bulls stun enemies for a second.'],
+      dionysus_vine: ['Vines grab enemies on the road and hold them.', 'Holds them longer.', 'Hits harder.', '2 rows of vines. Each hits a little softer.', 'Held enemies take more damage.'],
+      jar_of_ills: ['Lets out spirits that burn, freeze or shock enemies.', '1 more spirit.', 'Hits harder.', 'Lets them out more often.', '2 more spirits.'],
+      swarm_of_woes: ['A swarm of moths bites enemies for 3 seconds.', '3 more moths.', 'The swarm lasts longer.', 'Comes more often.', 'The swarm follows enemies.'],
+      borrowed_gift: ['Uses another hero\u2019s attack every few seconds.', 'Happens more often.', 'The borrowed attack is stronger.', 'Happens even more often.', 'Uses 2 different attacks.'],
+      hopes_light: ['A light circles you. It stuns enemies and heals you.', 'Hits harder.', 'Heals more often.', '1 more light.', 'Stuns for longer and heals more.'],
+      lyre_pulse: ['Sends a wave of music up the road.', 'The wave goes further.', 'Hits harder.', 'Sends a second wave soon after.', 'Plays more often.'],
+      skipping_song: ['A note bounces up the road and bursts 3 times.', 'Bounces 1 more time.', 'A second note bounces with it.', 'Hits harder.', 'Bounces 2 more times.'],
+      lament: ['A sad song flows ahead. It hurts and slows enemies.', 'Hurts more.', 'A wider song.', 'Slows enemies more.', 'Plays 2 songs side by side.'],
+      echo_choir: ['2 spirits float beside you and throw notes.', '1 more spirit.', 'Hits harder.', '1 more spirit.', 'Notes go through 2 enemies.'],
+      thunderbolt_cast: ['Throws lightning that jumps to 1 more enemy.', 'Hits 25% harder.', 'Jumps to 1 more enemy.', 'Throws more often.', 'More lucky double hits.'],
+      chain_lightning: ['Lightning jumps between 5 enemies.', 'Hits 25% harder.', 'Jumps 2 more times.', 'Hits 20% harder.', 'Stuns the first enemy for a moment.'],
+      trident_throw: ['Throws a trident that hits on the way out and back.', 'Hits 25% harder.', 'Throws 1 more trident.', 'Throws more often.', 'Slows enemies it hits.'],
+      tidal_wave: ['A wave rolls up the busiest lane and pushes enemies.', 'Hits 25% harder.', 'A wider wave.', 'Comes more often.', 'Pushes enemies further.'],
+      bident_strike: ['Swings a two-pronged spear at enemies close ahead.', 'Hits 25% harder.', 'A wider swing.', 'Swings more often.', 'More lucky double hits.'],
+      soul_reap: ['Sends 3 souls that chase enemies.', 'Hits 25% harder.', '2 more souls.', '1 more soul.', 'Heals you a little for each kill.'],
+      owl_spear: ['Throws a spear that goes through 2 enemies.', 'Hits 25% harder.', 'Goes through 2 more enemies.', 'Throws more often.', 'Throws 1 more spear.'],
+      aegis_bash: ['A flash pushes enemies back and turns them to stone.', 'Hits 25% harder.', 'Reaches further.', 'Flashes more often.', 'Enemies stay stone for longer.'],
+      ares_sword: ['Swings a sword in a wide arc close ahead.', 'Hits 25% harder.', 'A wider swing.', 'Swings more often.', 'More lucky double hits.'],
+      phobos_deimos: ['2 ghost hounds hunt enemies. Their bite stuns.', 'Hits 25% harder.', '1 more hound.', 'They come more often.', 'They hunt for longer.'],
+      sun_arrows: ['Fires golden arrows that set enemies on fire.', 'Hits 25% harder.', 'Fires 1 more arrow.', 'Fires more often.', 'Burns harder.'],
+      plague_volley: ['Arrows rain down and leave a cloud of poison.', 'Hits 25% harder.', 'A bigger cloud.', 'Stronger poison.', 'Hits a second group as well.'],
+      pelian_spear: ['A very fast stab through everything close ahead.', 'Hits 25% harder.', 'A longer stab.', 'Stabs more often.', 'More lucky double hits.'],
+      myrmidons: ['3 soldiers fight beside you for 5 seconds.', 'Hits 25% harder.', '1 more soldier.', 'They come more often.', 'They stay longer.'],
+      caduceus_bolt: ['Fires 2 winged bolts that chase enemies.', 'Hits 25% harder.', 'Fires 1 more bolt.', 'Fires more often.', 'Fires even more often.'],
+      stolen_cattle: ['4 ghost cows stampede up the road.', 'Hits 25% harder.', '2 more cows.', 'They come more often.', 'They shove enemies away.'],
+      silver_arrows: ['Fires 3 silver arrows that go through 1 enemy.', 'Hits 25% harder.', 'Goes through 1 more enemy.', 'Fires more often.', 'Fires 2 more arrows.'],
+      hind_of_ceryneia: ['A golden deer runs a lane. Enemies then take more damage.', 'Hits 25% harder.', 'Its path is wider.', 'Runs more often.', 'Enemies stay weak for longer.'],
+      harpe_slash: ['Throws a curved sword that cuts out and back.', 'Hits 25% harder.', 'Throws 1 more sword.', 'Throws more often.', 'More lucky double hits.'],
+      mirror_shield: ['For 2 seconds your shield sends enemy shots back.', 'Hits 25% harder.', 'Lasts longer.', 'Ready more often.', 'Its last flash hits harder.'],
+      serpent_spit: ['Your snakes spit 3 drops of poison.', 'Hits 25% harder.', 'Spits 1 more drop.', 'Spits more often.', 'Stronger poison.'],
+      stone_gaze: ['A look that turns enemies ahead to stone.', 'Hits 25% harder.', 'A wider look.', 'Looks more often.', 'Enemies stay stone for longer.'],
+    },
+    evolutions: {
+      twelve_labours: '3 clubs. Each one bursts when you catch it.',
+      shirt_of_fire: 'Clouds of fire that blow up at the end.',
+      bow_of_the_moon: 'Every 5th shot adds 7 strong silver arrows.',
+      army_of_colchis: 'Up to 5 bronze warriors who blow up at the end.',
+      aeaean_sorcery: 'Pigs pop and hurt others. Golden pigs drop drachmae.',
+      queens_cyclone: 'Axes swing out wide every 4 seconds and hit harder.',
+      labyrinth_unwound: 'Every 3rd throw drops a net that holds enemies.',
+      all_the_gifts: 'New spirits, and every kill lets out one more.',
+      lyre_of_the_gods: 'Waves of music wipe out enemy shots and slow enemies.',
+      king_of_the_sky: 'Every 4th throw calls a big bolt from the sky.',
+      lord_of_the_deep: 'The trident leaves water that hurts and slows.',
+      twin_forked_doom: 'Enemies it beats rise and bite for you once.',
+      spear_of_wisdom: 'Every 5th spear splits into 3.',
+      sword_of_war: 'Quick kills in a row make you hit harder and harder.',
+      sunlord_volley: 'Your arrows hit burning enemies much harder.',
+      wrath_of_peleus: 'Every stab ends in a burst.',
+      herald_of_olympus: 'Faster bolts that bounce to one more enemy.',
+      moonlit_hunt: '2 more arrows chase enemies your deer has touched.',
+      sickle_of_kronos: 'The sword goes out and back twice.',
+      gorgons_venom: 'Poisoned enemies burst into poison when beaten.',
+    },
+    blessings: {   // desc, then the five levels
+      ares_fury: ['All your attacks hit harder.', 'All attacks hit 10% harder.', '20% harder in all.', '30% harder in all.', '40% harder in all.', '50% harder in all.'],
+      athena_aegis: ['You take less damage and have more health.', 'Hits hurt you less. 6% more health.', 'Hits hurt even less. 12% more health.', 'Hits hurt even less. 18% more health.', 'Hits hurt even less. 24% more health.', 'Hits hurt even less. 30% more health.'],
+      apollo_light: ['ATTACK and passives are ready sooner.', 'ATTACK and passives are ready 6% sooner.', '12% sooner in all.', '18% sooner in all.', '24% sooner in all.', '30% sooner in all.'],
+      artemis_aim: ['More lucky double hits. Later, 1 more shot or helper.', 'More lucky double hits.', '1 more shot or helper for most weapons.', 'More lucky double hits.', '1 more shot or helper again.', 'More lucky double hits.'],
+      hermes_sandals: ['You run faster, shots fly faster, drachmae come to you.', 'Run faster, shots fly faster, drachmae from further away.', 'Faster again. Drachmae from further away.', 'Faster again. Drachmae from further away.', 'Faster again. Drachmae from further away.', 'Faster again. Drachmae from further away.'],
+      hephaestus_forge: ['Your clouds, rings and bursts are bigger.', 'Clouds, rings and bursts are 10% bigger.', '20% bigger in all.', '30% bigger in all.', '40% bigger in all.', '50% bigger in all.'],
+      poseidon_tide: ['You push enemies further. Later, shots go through more.', 'Push enemies further.', 'Push enemies further still.', 'Shots go through 1 more enemy.', 'Push enemies further still.', 'Shots go through 1 more enemy.'],
+      demeter_harvest: ['Your health slowly comes back.', 'Get 1 health back every 4 seconds.', 'Get 1 health back every 2 seconds.', 'Get 3 health back every 4 seconds.', 'Get 1 health back every second.', 'Get 5 health back every 4 seconds.'],
+      dionysus_cup: ['You level up faster. Poison, fire and stuns last longer.', 'Level up faster. Your effects last longer.', 'Faster again, and effects last longer.', 'Faster again, and effects last longer.', 'Faster again, and effects last longer.', 'Faster again, and effects last longer.'],
+      tyche_coin: ['More drachmae and better cards.', '6% more drachmae. Better cards show up.', '12% more in all. Better cards.', '18% more in all. Better cards.', '24% more in all. Better cards.', '30% more in all. Better cards.'],
+      hades_helm: ['You hit bosses and tough enemies harder.', 'Hit bosses and tough enemies 10% harder.', '20% harder in all.', '30% harder in all.', '40% harder in all.', '50% harder. Once a run, survive a deadly hit.'],
+    },
+    abilities: {
+      nemean_roar: 'A roar hurts and stuns enemies near you, throws them back and wipes out their shots.',
+      poisoned_gift: 'Poisons every enemy you can see. When one falls, its poison jumps to two more.',
+      swift_foot: 'Dash out of danger. Nothing can hurt you for a moment, then you attack twice as fast.',
+      helios_serpents: 'Two golden snakes circle you. They burn enemies and block shots for 6 seconds.',
+      swinefall: 'Turns every small enemy into a pig. Tough enemies and bosses take a big hit.',
+      amazon_charge: 'Charge ahead. Nothing can hurt you, and everything in your way is thrown aside.',
+      labyrinth_gate: 'Walls rise around you for 4 seconds. They stop shots and push enemies away.',
+      open_the_lid: 'Open the jar and see: a storm, frost, gold, health or wild spirits.',
+      song_of_stillness: 'Enemies stop and listen for 3 seconds and take more damage. Bosses keep fighting.',
+      wrath_of_olympus: 'Lightning rains on enemies for 5 seconds and stuns them.',
+      earthshaker_flood: 'Three quakes shake the road, then the sea floods it and slows enemies.',
+      gates_of_hades: 'A gate opens ahead. It pulls enemies in, hurts them and swallows weak ones.',
+      owl_strategy: 'For 5 seconds no shot can reach you and you hit harder. Six owls dive at enemies.',
+      bloodlust: 'For 6 seconds you hit harder and faster, and every kill heals you.',
+      noonday_sun: 'A flash of sun stuns and burns every enemy. Bosses burn but are not stunned.',
+      wrath_of_achilles: 'For 5 seconds almost nothing hurts you and you hit harder. Starts and ends with a blast.',
+      winged_sprint: 'Run very fast for 4 seconds and knock over everything you touch.',
+      moonfall: '24 moon arrows rain on enemies. Every enemy hit takes more damage for a while.',
+      gorgons_gaze: 'Hold up the Gorgon\u2019s head. Enemies ahead turn to stone. Bosses are hurt and slowed.',
+      gorgon_shriek: 'A scream turns small enemies to stone for 2 seconds. They take more damage and shatter.',
+    },
+    jar: {   // ABILITIES.open_the_lid.effectData
+      plague_storm: 'A storm hurts every enemy you can see.', frost: 'Freezes enemies for 3 seconds. Bosses are slowed.',
+      golden_rain: 'For 8 seconds every kill drops 2 more drachmae.', hope: 'Gives back a big part of your health.', chaos: '6 wild spirits chase enemies.',
+    },
+    traits: {
+      lion_pelt: 'Enemy shots hurt you 15% less.', venom_bloom: 'Poisoned enemies leave a poison cloud when beaten.', fleetfoot: '1 hit in 10 misses you.',
+      witchs_bargain: 'Enemies your helpers beat give more experience.', enchantress: 'Pigs and charmed enemies drop 25% more drachmae.',
+      battle_queen: 'You hit harder when enemies are close.', clew: 'Every 4 seconds, drachmae nearby fly to your hand.',
+      gift_bearer: 'Your first level up offers 4 cards, not 3.', tempo: 'Every 4th hit is a double hit.',
+      king_of_gods: 'You hit 8% harder.', tidebound: 'You take 8% less damage.', wealth_below: 'You get 20% more drachmae.', owl_eyed: 'You level up 15% faster.',
+      war_lust: 'More lucky double hits.', healer_god: 'You get 1 health back every second.', near_invulnerable: 'You take 12% less damage.',
+      fleet_herald: 'You move 12% faster.', huntress: 'More lucky double hits.', gods_favour: 'Better cards show up more often.', stone_skin: 'Every hit hurts you a little less.',
+    },
+    temple: {
+      bronze_heart: '6% more health.', whetstone: 'Hit 5% harder.', sun_axle: 'Move 4% faster.', sundial_of_delos: 'ATTACK and passives are ready 3% sooner.',
+      forge_bellows: 'Clouds, rings and bursts are 4% bigger.', owl_of_athena: 'Level up 6% faster.', purse_of_hermes: '5% more drachmae.',
+      lodestone: 'Drachmae fly to you from further away.', bronze_plating: 'Every hit hurts you a little less.', spring_of_hebe: 'Your health slowly comes back.',
+      favour_of_tyche: 'Better cards show up more often.', oracle_reroll: '1 more card reroll each run.', victors_laurel: 'Start each run 1 level higher.',
+      breath_of_asclepius: 'Get back up once more each run, at half health.', heros_ransom: '10% more drachmae from bosses.', shade_bond: 'Your team hits harder.',
+      treasury_of_delphi: 'The Offering Bowl fills faster and holds more.', laurels_of_olympus: 'Hit 3% harder. 3% more health.',
+    },
+    // what an upgrade gives in all, now and at the next level ({n} = the figure); a missing 'now' at level 0 means nothing yet
+    templeNow: {
+      bronze_heart: '{n}% more health', whetstone: '{n}% harder', sun_axle: '{n}% faster', sundial_of_delos: '{n}% sooner', forge_bellows: '{n}% bigger',
+      owl_of_athena: '{n}% faster', purse_of_hermes: '{n}% more', lodestone: '{n}% further', bronze_plating: 'Each hit takes {n} less health',
+      spring_of_hebe: '{n} health a minute', favour_of_tyche: '{n}% are rare or better', oracle_reroll: '{n} rerolls', victors_laurel: 'Level {n}',
+      breath_of_asclepius: 'Once each run', heros_ransom: '{n}% more', shade_bond: '{n}% of your strength', laurels_of_olympus: '{n}% harder, {n}% more health',
+    },
+    templeLocked: 'Opens when the first 10 upgrades are at level 5.',
+    oaths: ['15% more health.', '{weapon}: starts 1 level higher.', 'Hit harder. ULTIMATE sooner. Twice as strong on your team.'],
+    fillers: { heal: 'Get back 30% of your health.', coins: '+{n} drachmae' },
+  };
+  (function applyPlain() {
+    for (const id in PLAIN.weapons) {
+      const w = WEAPONS[id], t = PLAIN.weapons[id];
+      if (w) { w.desc = t[0]; w.levelText = t.slice(); }
+    }
+    for (const id in PLAIN.evolutions) {
+      if (EVOLUTIONS[id]) EVOLUTIONS[id].desc = PLAIN.evolutions[id];
+      for (const w in WEAPONS) { const e = WEAPONS[w].evolution; if (e && e.id === id) e.desc = PLAIN.evolutions[id]; }
+    }
+    for (const id in PLAIN.blessings) {
+      const b = BLESSINGS[id], t = PLAIN.blessings[id];
+      if (b) { b.desc = t[0]; b.levelText = t.slice(1); }
+    }
+    for (const id in PLAIN.abilities) if (ABILITIES[id]) ABILITIES[id].desc = PLAIN.abilities[id];
+    const lid = ABILITIES.open_the_lid && ABILITIES.open_the_lid.effectData;
+    for (const k in PLAIN.jar) if (lid && lid[k]) lid[k].desc = PLAIN.jar[k];
+    for (const id in PLAIN.traits) if (TRAITS[id]) TRAITS[id].desc = PLAIN.traits[id];
+    for (const rid in RUNNERS) {
+      const r = RUNNERS[rid];
+      if (r.trait && PLAIN.traits[r.trait.id]) r.trait.desc = PLAIN.traits[r.trait.id];
+      if (r.ability && PLAIN.abilities[r.ability.id]) r.ability.desc = PLAIN.abilities[r.ability.id];
+    }
+    for (const id in PLAIN.temple) if (UPGRADES[id]) UPGRADES[id].desc = PLAIN.temple[id];
+    PLAIN.oaths.forEach((t, i) => { if (OATH_LEVELS[i]) OATH_LEVELS[i].desc = t; });
+    for (const k in PLAIN.fillers) if (LEVELUP.fillers[k]) LEVELUP.fillers[k].desc = PLAIN.fillers[k];
+  })();
+
   /* ------------------------------------------------------------------ */
   /* G.DATA                                                              */
   /* ------------------------------------------------------------------ */
@@ -4861,6 +5368,7 @@ window.G = window.G || {};
     DUEL, STAREDOWN, GACHA, VARIANTS: GACHA.variants, CHARMS: GACHA.charms, VARIANT_ON_HIT_KINDS,
     AUDIO, MUSIC, SOUNDS,
     FONTS, PALETTE, UI, TELEGRAPH, SCREENS, SETTINGS_DEFAULTS, SETTINGS_OPTIONS, JUICE, PERF, SAVE,
+    STREAK, BEST_MARK, SURGE, ROAD_MEMORY, RESUME, ROAD_SOUNDS,   // ONE MORE RUN
     // helpers (pure)
     clamp, depthScale, computeView, holdOffsetScale,
     legLength, roadSpeed, scrollSpeed, roadStart,
@@ -4881,6 +5389,9 @@ window.G = window.G || {};
     duelHoldX, duelAirX, poiseMax, gachaPower, gachaHpMult, legendaryChance, chainLink, bossDuelAttack,
     // ECONOMY.md helpers (pure)
     distanceDrachmae, trainCost, trainCostTotal, trainLevels, trainEffect, trainFx, trainHpMult, trainEffectText,
+    SCENES, BETRAYALS, FINAL_FORMS, B2_SOUNDS,   // BOSSES2 PA
+    AIM_RULES, WEAPON_LAYERS, layerOf, canHit, isAhead,   // BOSSES2 PB
+    PLAIN,   // BOSSES2 C (PC)
   };
   } catch (err) {
     if (typeof console !== 'undefined' && console.error) console.error('[data.js] failed to build G.DATA:', err);

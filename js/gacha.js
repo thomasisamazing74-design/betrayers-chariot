@@ -258,6 +258,34 @@ window.G = window.G || {};
   }
   /** Refine of a relic: clamp(copies − 1, 0, refineCap). */
   function refine(save, vid) { return clamp(copiesOf(save, 'w:' + vid) - 1, 0, GD().dupes.refineCap); }
+  /** The level a player sees: 1 for the first copy, then 1 more for each refine. */
+  const relicLevel = (save, vid) => 1 + refine(save, vid);
+  /** What a relic does, in plain words, worked out from the numbers the run uses (core applyVariant). A change nobody could
+   *  feel is left out: a shorter wait under a SPECIAL's shortest one, or more enemies for a throw that goes through them all. */
+  function relicText(vid, rf) {
+    const gd = GD(), v = gd && gd.variants[vid], W = G.DATA;
+    if (!v || typeof W.weaponStats !== 'function') return '';
+    const m = v.mods || {}, st = W.weaponStats(v.weapon, 1) || {}, oh = v.onHit || {}, T = TEXT.relic, out = [];
+    const pc = (x) => Math.round((x - 1) * 100), add = (k, n) => out.push(fmt(T[k], { n }));
+    const hit = num(m.damageMult, 1) * (1 + num(gd.dupes.refineDmg, 0) * int0(rf));
+    if (pc(hit) > 0 && (num(st.damage, 0) > 0 || num(st.dps, 0) > 0)) add('damage', pc(hit));
+    if (num(m.countAdd, 0) > 0) add('count', m.countAdd);
+    const least = v.button === 'special' ? num(W.CONTROLS && W.CONTROLS.actions && W.CONTROLS.actions.specialMinCd, 3.5) : 0, cd = num(st.cooldown, 0);
+    const sooner = cd > 0 ? Math.round((1 - Math.max(least, cd * num(m.cooldownMult, 1)) / Math.max(least, cd)) * 100) : 0;
+    if (sooner > 0) add('cooldown', sooner);
+    if (pc(num(m.speedMult, 1)) > 0 && num(st.speed, 0) > 0) add('speed', pc(m.speedMult));
+    if (pc(num(m.areaMult, 1)) > 0) add(/^(lob|special)$/.test((W.WEAPONS[v.weapon] || {}).archetype) ? 'area' : 'reach', pc(m.areaMult));
+    if (num(m.pierceAdd, 0) > 0 && num(st.pierce, 0) < num(W.PIERCE_ALL, 999)) add(m.pierceAdd === 1 ? 'pierce1' : 'pierce', m.pierceAdd);
+    if (num(m.critAdd, 0) > 0) add('crit');
+    if (oh.burn) add('burn');
+    if (oh.poison) add('poison');
+    if (oh.slow) add('slow');
+    if (oh.petrify) add('petrify', Math.max(1, Math.round(1 / num(oh.petrify.chance, 1))));
+    if (num(v.poiseMult, 1) > 1) add('poise');
+    const steps = (((W.RUNNERS[v.runner] || {}).duel || {}).steps || []).length;
+    if (v.finisherExtra && steps) add('finisher', steps);
+    return out.join(' ');
+  }
   function charges(save, bid) { return clamp(copiesOf(save, 'c:' + bid), 0, GD().dupes.chargeCap); }
   /** The highest copy count an item keeps before further copies convert to Golden Fleece. */
   function copyCap(id) {
@@ -952,8 +980,8 @@ window.G = window.G || {};
   const TEXT = {
     loomTitle: 'The Loom of the Fates',
     collectionTitle: 'Collection',
-    loadoutTitle: 'Choose your runner',
-    oddsTitle: 'Odds of the Loom',
+    loadoutTitle: 'Choose your hero',
+    oddsTitle: 'Odds',
     offeringsTitle: 'OFFERINGS',
     offerSpend: 'SPEND {n} {CUR}', offerNeed: 'NEED {n} {CUR}', offerNeedMore: 'NEED {n} MORE {CUR}', offerAll: 'YOU OWN THEM ALL',
     pickTitle: 'Choose a gift of the Fates',
@@ -965,16 +993,20 @@ window.G = window.G || {};
     nothingLeft: 'You already hold every gift of that kind.',
     pityNow: 'Weaves since an Epic or better: {e} \u00b7 since a Legendary: {l}',
     pityRule: 'An Epic or better comes within {n} weaves; a Legendary within {m}. A Weave \u00d7{f} always holds a Rare or better.',
-    pityFive: 'Pity counts every weave: a Weave \u00d7{f} moves it on by {f}.',
-    freeRule: 'Your first weave is free and unlocks a new runner.',
-    dupeRule: 'Copies of a runner add hero stars (\u2605 up to 5), copies of a relic refine it (up to R4); beyond that they become Golden Fleece.',
+    pityFive: 'Every weave counts towards both: a Weave \u00d7{f} counts as {f}.',
+    freeRule: 'Your first weave is free and unlocks a new hero.',
+    dupeRule: 'Copies of a hero add hero stars (\u2605 up to 5). Copies of a relic raise its level (up to 5). Any more become Golden Fleece.',
     noMoney: 'Fate Threads are earned on the road.',
     fiveCount: '{n} results',
     fleeceThreadsSmall: 'One weave\u2019s worth of Fate Threads',
-    train: 'Train', trainTotal: 'Training {n} / {max}', lvBadge: 'Lv {n}',
-    kinds: { runner: 'Runner', variant: 'Relic', charm: 'Offering', pack: 'Gift' },
-    fleeceTag: '+{n} Fleece', bankTag: '+{n} drachmae', chargeTag: '\u00d7{n}',
-    starTag: '\u2605 {n}', refineTag: 'R {n}',
+    train: 'Train', trainTotal: 'Training {n} / {max}', lvBadge: 'Trained {n}',
+    kinds: { runner: 'Hero', variant: 'Relic', charm: 'Offering', pack: 'Gift' },
+    fleeceTag: '+{n} Fleece', bankTag: '+{n} drachmae', chargeTag: 'You have {n}',
+    starTag: '\u2605 {n}', refineTag: 'Level {n}',
+    // what a relic does (relicText), one short sentence for each thing it changes
+    relic: { damage: 'Hits {n}% harder.', cooldown: 'Ready {n}% sooner.', speed: 'Flies {n}% faster.', area: '{n}% bigger.', reach: 'Reaches {n}% further.', count: '{n} more each time.', pierce: 'Goes through {n} more enemies.', pierce1: 'Goes through 1 more enemy.',
+      crit: 'More lucky double hits.', burn: 'Burns enemies.', poison: 'Poisons enemies.', slow: 'Slows enemies.', petrify: 'Turns 1 enemy in {n} to stone.', poise: 'Breaks a boss\u2019s guard sooner.', finisher: 'Every {n}th hit on a boss bursts.' },
+    relicStandard: 'No relic.',
     unknown: '???',
     lockedShort: 'Locked', use: 'Use',
     threadsShort: '{n} threads',
@@ -1410,7 +1442,7 @@ window.G = window.G || {};
     if (r.bank) return { tag: fmt(TEXT.bankTag, { n: r.bank }) };
     if (r.fleece) return { tag: fmt(TEXT.fleeceTag, { n: r.fleece }) };
     if (r.kind === 'runner') return { tag: fmt(TEXT.starTag, { n: r.star }) };
-    if (r.kind === 'variant') return { tag: fmt(TEXT.refineTag, { n: r.refine }) };
+    if (r.kind === 'variant') return { tag: fmt(TEXT.refineTag, { n: 1 + int0(r.refine) }) };
     if (r.kind === 'charm') return { tag: fmt(TEXT.chargeTag, { n: r.charges }) };
     return { tag: '' };
   }
@@ -1933,11 +1965,11 @@ window.G = window.G || {};
     if (it.kind !== 'variant') return '';
     const v = gd.variants[it.ref] || {}, m = v.mods || {}, out = [];
     const pc = (x) => Math.round(Math.abs(x) * 100) + '%';
-    if (m.damageMult && Math.abs(m.damageMult - 1) > 0.004) out.push((m.damageMult > 1 ? '+' : '-') + pc(m.damageMult - 1) + ' damage');
-    if (m.cooldownMult && m.cooldownMult < 0.996) out.push(pc(1 - m.cooldownMult) + ' faster');
-    if (m.areaMult && m.areaMult > 1.004) out.push('+' + pc(m.areaMult - 1) + ' area');
-    if (m.countAdd) out.push('+' + m.countAdd + (m.countAdd > 1 ? ' shots' : ' shot'));
-    if (v.poiseMult && v.poiseMult > 1.004) out.push('+' + pc(v.poiseMult - 1) + ' guard break');
+    if (m.damageMult && Math.abs(m.damageMult - 1) > 0.004) out.push('hits ' + pc(m.damageMult - 1) + (m.damageMult > 1 ? ' harder' : ' softer'));   // BOSSES2 PC: plain words (C1)
+    if (m.cooldownMult && m.cooldownMult < 0.996) out.push('ready ' + pc(1 - m.cooldownMult) + ' sooner');
+    if (m.areaMult && m.areaMult > 1.004) out.push(pc(m.areaMult - 1) + ' bigger');
+    if (m.countAdd) out.push(m.countAdd + ' more ' + (m.countAdd > 1 ? 'shots' : 'shot'));
+    if (v.poiseMult && v.poiseMult > 1.004) out.push('wears bosses down ' + pc(v.poiseMult - 1) + ' faster');
     return runnerName(v.runner) + ' \u00b7 ' + (v.button === 'attack' ? TEXT.attack : TEXT.special) + (out.length ? ': ' + out.slice(0, 2).join(', ') : '');
   }
   /** Shows the texts whose time has come (rv.t0 moves back when a tap jumps to the finished state). */
@@ -2005,11 +2037,16 @@ window.G = window.G || {};
     startModels();
     return n;
   }
+  /** Where and when a tap took a reveal down (loom.shut). */
+  let tapped = null;
+  if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('click', (e) => { tapped = { x: e.clientX, y: e.clientY, t: nowMs() }; }, true);
+  function shutByTap() { loom.shut = tapped && nowMs() - tapped.t < 100 ? tapped : null; }
   /** Takes the single reveal down (keep: another one follows at once, so the sprite cache stays). */
   function closeReveal(keep) {
     const n = loom.reveal;
     loom.reveal = null; loom.rv = null;
     if (!n) return;
+    shutByTap();
     const gone = loom.models.filter((m) => n.contains(m.cv));
     loom.models = loom.models.filter((m) => gone.indexOf(m) < 0);
     gone.forEach((m) => { m.cv.width = 0; m.cv.height = 0; });
@@ -2020,7 +2057,7 @@ window.G = window.G || {};
   function closeSummary() {
     const n = loom.summary;
     loom.summary = null;
-    if (n) { if (openSheetEl === n) closeSheet(); else if (n.parentNode) n.parentNode.removeChild(n); stopModels(true); }
+    if (n) { shutByTap(); if (openSheetEl === n) closeSheet(); else if (n.parentNode) n.parentNode.removeChild(n); stopModels(true); }
   }
   /** Warms the figure's sprites while the pot wobbles (one sprite a frame), so the reveal starts smooth. */
   function warmReveal(res) {
@@ -2101,6 +2138,8 @@ window.G = window.G || {};
     const save = getSave() || {};
     const g = isObj(save.gacha) ? save.gacha : {};
     const side = el('div', 'g-side');
+    // "Tap to continue" lies on these buttons: the second tap of a double tap must not buy the next weave
+    side.addEventListener('click', (e) => { const q = loom.shut; if (q && nowMs() - q.t < 600 && Math.hypot(e.clientX - q.x, e.clientY - q.y) < 60) { q.t = nowMs(); e.stopPropagation(); e.preventDefault(); } }, true);      // each one starts the wait again: hammering on buys nothing
     const row = el('div', 'g-btns');
     const free = !g.freeUsed;
     // ECONOMY §2: "Weave" (FREE or 50 threads) and "Weave ×5" (200 threads); .off when fateOf is below the need
@@ -2266,6 +2305,7 @@ window.G = window.G || {};
   }
 
   function buildLoom(root, params, ext) {
+    loom.shut = null;
     if (ext) EXT = ext;
     injectCss();
     leaveLoom();
@@ -2410,7 +2450,7 @@ window.G = window.G || {};
         c.setAttribute('aria-label', (own ? runnerName(rid) : TEXT.lockedShort) + ', ' + RAR(it ? it.rarity : 'rare').label);
         c.setAttribute('data-runner', rid);
         if (own) {
-          // ECONOMY §7.2: the runner's training sum (0..30) as a small "Lv n" badge
+          // ECONOMY §7.2: the runner's training sum (0..30) as a small "Trained n" badge
           const ts = trainSum(save, rid);
           const lv = el('span', 'g-lv', fmt(TEXT.lvBadge, { n: ts }));
           lv.setAttribute('data-train', String(ts));
@@ -2450,8 +2490,9 @@ window.G = window.G || {};
         const own = owned(save, 'w:' + vid);
         const v = gd.variants[vid];
         const eq = isObj(lo.variants) && isObj(lo.variants[rid]) && lo.variants[rid][v.button] === vid;
-        const c = itemCard('w:' + vid, { size: 64, button: true, silhouette: !own, cls: own ? '' : 'lock', kindExtra: v.button === 'attack' ? TEXT.attack : TEXT.special, tag: own ? fmt(TEXT.refineTag, { n: refine(save, vid) }) : '', badge: eq ? tx('equipped') : '', badgeCls: 'eq' });
-        c.addEventListener('click', () => { sfx(own ? 'ui_click' : 'ui_deny'); });
+        const c = itemCard('w:' + vid, { size: 64, button: true, silhouette: !own, cls: own ? '' : 'lock', kindExtra: v.button === 'attack' ? TEXT.attack : TEXT.special, tag: own ? fmt(TEXT.refineTag, { n: relicLevel(save, vid) }) : '', badge: eq ? tx('equipped') : '', badgeCls: 'eq' });
+        if (own) c.title = relicText(vid, refine(save, vid));
+        c.addEventListener('click', () => { sfx(own ? 'ui_click' : 'ui_deny'); const e = X(); if (own && e.toast) e.toast(v.name + ': ' + relicText(vid, refine(save, vid))); });
         gg.appendChild(c);
       }
     }
@@ -2582,6 +2623,7 @@ window.G = window.G || {};
       line(TEXT.attack, weaponName(r.buttons && r.buttons.attack));
       line(TEXT.special, weaponName(r.buttons && r.buttons.special));
       line(TEXT.ultimate, (r.ability && r.ability.name) || '');
+      { const t = X().recipeLine && X().recipeLine(rid); if (t) line(((D().ROAD_MEMORY || {}).text || {}).formLine || 'BEST FORM', t); }
       card.appendChild(kit);
     } else card.appendChild(el('span', 'g-badge', TEXT.lockedShort));
     // ECONOMY §7.2: "Training n / 30" and a Train button that opens the Training Grounds on this runner
@@ -2606,6 +2648,7 @@ window.G = window.G || {};
     strip.setAttribute('role', 'listbox');
     const roadN = secs.length ? secs[0].runners.length : 0;
     let onB = null;
+    { const gt = X().guestTile && X().guestTile(); if (gt) { strip.appendChild(gt); strip.appendChild(el('span', 'g-div')); } }      // today's guest comes first and stays in view
     ids.forEach((id, i) => {
       if (i === roadN && roadN > 0 && roadN < ids.length) strip.appendChild(el('span', 'g-div'));
       const mine = runnerOwned(save, id);
@@ -2635,7 +2678,7 @@ window.G = window.G || {};
     });
     car.appendChild(strip);
     if (onB) {
-      const centre = () => { try { onB.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch (e) { /* old browsers */ } };
+      const centre = () => { strip.scrollLeft += (() => { const a = onB.getBoundingClientRect(), q = strip.getBoundingClientRect(); return a.left + a.width / 2 - q.left - q.width / 2; })(); };      // the row only: the page stays at its top
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(centre); else setTimeout(centre, 0);
     }
     box.appendChild(car);
@@ -2661,14 +2704,15 @@ window.G = window.G || {};
     for (const bt of ['attack', 'special']) {
       const vid = lv[bt] && owned(save, 'w:' + lv[bt]) ? lv[bt] : null;
       const mine = gd.variantOrder.filter((v) => gd.variants[v].runner === rid && gd.variants[v].button === bt && owned(save, 'w:' + v));
-      const val = vid ? gd.variants[vid].name + ' \u00b7 ' + fmt(TEXT.refineTag, { n: refine(save, vid) }) : tx('standard') + ' \u00b7 ' + weaponName(r && r.buttons ? r.buttons[bt] : '');
+      const val = vid ? gd.variants[vid].name + ' \u00b7 ' + fmt(TEXT.refineTag, { n: relicLevel(save, vid) }) : tx('standard') + ' \u00b7 ' + weaponName(r && r.buttons ? r.buttons[bt] : '');
       slot(bt === 'attack' ? TEXT.attackSlot : TEXT.specialSlot, vid ? 'w:' + vid : null, val, 'slot-' + bt, () => {
         sheet(root, bt === 'attack' ? TEXT.attackSlot : TEXT.specialSlot, (p) => {
           const grid = el('div', 'g-opts');
           const choice = (label, id) => {
-            const o = el('div', 'g-opt');
+            const o = el('div', 'g-opt'), lb = el('div', 'lb', label);
             o.appendChild(id ? itemCanvas('w:' + id, 40) : plain(r && r.buttons ? r.buttons[bt] : null, 40));
-            o.appendChild(el('div', 'lb', label));
+            lb.appendChild(el('small', '', id ? relicText(id, refine(save, id)) : TEXT.relicStandard));
+            o.appendChild(lb);
             o.appendChild(btn(vid === id ? tx('equipped') : TEXT.use, vid === id ? 'small primary' : 'small', () => {
               setLoadout((L) => { const cur = isObj(L.variants[rid]) ? L.variants[rid] : { attack: null, special: null }; cur[bt] = id; L.variants[rid] = cur; });
               closeSheet(); buildLoadout(root, lo.params);
@@ -2676,7 +2720,7 @@ window.G = window.G || {};
             grid.appendChild(o);
           };
           choice(tx('standard') + ' \u00b7 ' + weaponName(r && r.buttons ? r.buttons[bt] : ''), null);
-          mine.forEach((v) => choice(gd.variants[v].name + ' \u00b7 ' + fmt(TEXT.refineTag, { n: refine(save, v) }), v));
+          mine.forEach((v) => choice(gd.variants[v].name + ' \u00b7 ' + fmt(TEXT.refineTag, { n: relicLevel(save, v) }), v));
           p.appendChild(grid);
         }, 'slot');
       }, own, r && r.buttons ? r.buttons[bt] : null);
@@ -2755,7 +2799,7 @@ window.G = window.G || {};
     odds, roll, pull, canPull, weaveCost, exchange, pick, pickable, useCharm,
     fateOf, resolveEcon, econKind, econBackupKey, oddsPricesText, oddsSourcesText, paceTable,
     earnFromRun, backup, restoreFromBackup, firstHourTable, exactLegendaryChance, exactFirstHour,
-    owned, stars, refine, charges, runConfig, pickerNeeded, titleDot,
+    owned, stars, refine, relicText, charges, runConfig, pickerNeeded, titleDot,
     normalize, merge, floor,
     rarityProbs, makeRng, grant, strings, TEXT,
     anim: () => ({ playing: ANIM.playing, kind: ANIM.playing ? ANIM.kind : null, ms: Math.round(ANIM.ms), skipped: ANIM.skipped }),

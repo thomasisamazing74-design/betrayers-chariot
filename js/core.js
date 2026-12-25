@@ -426,7 +426,7 @@ window.G = window.G || {};
     if (!R) return;
     try {
       if (G.SFX && typeof G.SFX.setMusicState === 'function') {
-        G.SFX.setMusicState({ leg: R.leg, runnerId: R.runnerId, bossId: R.boss ? R.boss.id : null, final: !!(R.boss && R.boss.final), enemies: R.enemyCount, airborne: R.boss ? bossAirborne(R.boss) : false });
+        G.SFX.setMusicState({ leg: R.leg, runnerId: R.runnerId, bossId: R.boss ? R.boss.id : null, final: !!(R.boss && R.boss.final), enemies: R.enemyCount, streak: R.streak && !bossOnly() ? R.streak.tier : 0, airborne: R.boss ? bossAirborne(R.boss) : false });
       }
     } catch (err) { warn('setMusicState', err); }
   }
@@ -798,6 +798,7 @@ window.G = window.G || {};
     juice('ultCast', { x: r.x, y: r.y, alt: 40, noZoom: red, noSlow: red });
     addEffect('shockwave', r.x, r.y, { life: 0.6, r: 160, ground: true });
     sfx('ult_cast', panOpts(r.x, r.y));
+    R.tally.ults++;
     emit({ type: 'ultimate', runnerId: R.runnerId });
   }
   /* ---- PLAYTEST1 §5.1: the ULTIMATE sequence (wind-up, release at 0.28 s, follow-through to 0.70 s) */
@@ -838,7 +839,8 @@ window.G = window.G || {};
   }
   function ultRelease(q) {
     q.fired = true;
-    const a = q.a;
+    const a = q.a, b0 = R.boss && !R.boss.defeated ? R.boss : null;
+    R.ultLand = b0 ? { uid: b0.uid, hp: b0.hp, me: R.runner.hp, t: R.t } : null;
     const impl = abilityImpl(a);
     const ok = R.ability === a && impl && typeof impl.use === 'function' ? safe('ability.use:' + a.id, impl.use, impl, a, W) : false;
     if (!ok) {
@@ -934,6 +936,17 @@ window.G = window.G || {};
       const rest = q.filter(id => id !== w.final && own.indexOf(id) < 0);
       q = own.concat(rest).slice(0, n - 1).concat(bossDef(w.final) ? [w.final] : []);
     }
+    // the rival who holds a stage changes places with the one drawn there (no random number is used)
+    const H = R.cfg.holds || EMPTY;
+    R.holds = {};
+    for (let i = 0; i < q.length; i++) {
+      const h = H[i + 1], last = i === n - 1;
+      if (!h || (last ? h.id !== w.final : !canBeBoss(h.id) || h.id === R.startRunner || h.id === w.final)) continue;
+      const j = q.indexOf(h.id);
+      if (j >= 0) q[j] = q[i];
+      q[i] = h.id;
+      R.holds[i + 1] = { id: h.id, hp: clamp(num(h.hp, 1), 0.05, 1) };
+    }
     R.plan = q; R.planState = [];
     R.opener = q[0] || null;
     emit({ type: 'boss_order', opener: R.opener, first: !!R.firstRunEver, stages: n });
@@ -958,7 +971,8 @@ window.G = window.G || {};
     const n = stagesN(), out = [];
     for (let i = 0; i < n; i++) {
       const st = (R.planState && R.planState[i]) || (i === R.leg - 1 ? 'now' : 'ahead');
-      out.push({ state: st, bossId: st !== 'ahead' || i === n - 1 ? (R.plan && R.plan[i]) || null : null });
+      const hd = R.holds[i + 1] || null;   // known from the last run
+      out.push({ state: st, bossId: st !== 'ahead' || i === n - 1 || hd ? (R.plan && R.plan[i]) || null : null, held: hd ? hd.hp : 0 });
     }
     return out;
   }
@@ -1046,9 +1060,33 @@ window.G = window.G || {};
   function newRunner() {
     return { id: null, name: '', x: 0, y: 405, px: 0, py: 405, vx: 0, vy: 0, radius: num(dget('RUNNER_RULES.hitRadius', 16), 16), hp: 1, maxHp: 1, stats: {}, facing: 1, invuln: 0, blinkHz: 10, status: {}, shield: 0, shieldT: 0, freeMove: 0, pushX: 0, pushY: 0, anim: 'run', animT: 0, flashT: 0, zoneSlow: 0, isRunner: true };
   }
+  /** Is this part of ROAD_MEMORY switched on? */
+  function remembers(k) { return dget('ROAD_MEMORY.on.' + k, false) === true; }
+  /** What this run did, for the deeds and the records: plain counts, never read by the simulation. */
+  function newTally() { return { flying: 0, jumps: 0, dodges: 0, clashes: 0, breaks: 0, ults: 0, evos: 0, cleanM: 0, spent: 0, kinds: {} }; }
+  /** The unhurt stretch under way counts up to this moment. */
+  function tallyClean() { const m = R.distance - R.hurtDist; if (m > R.tally.cleanM) R.tally.cleanM = Math.floor(m); }
+  function tallyOut() {
+    if (R.prologue) return null;
+    tallyClean();
+    const o = Object.assign({}, R.tally, { cleared: num(R.jumpClears, 0), road: Math.floor(Math.min(roadPos(), R.distance)), streak: R.streak.best, surges: R.surge.felled });
+    delete o.kinds;
+    for (const k in R.tally.kinds) o['k_' + k] = R.tally.kinds[k];
+    return o;
+  }
+  /** Who beat the runner in this run, at which stage, with the health each had left; a finisher under way counts already. */
+  function lossOf(d, b) { return { id: d.bossId, stage: R.leg, hp: clamp01(b.hp / Math.max(1, b.maxHp)) }; }
+  function lossesOut() {
+    const L = R.losses.slice(), d = R.death;
+    if (d && d.kind === 'boss' && d.phase === 'kill' && R.boss) L.push(lossOf(d, R.boss));
+    return L;
+  }
   function startRun(cfg) {
     if (!G.DATA) { warn('startRun', 'G.DATA is missing; cannot start a run'); return false; }
     cfg = cfg || {};
+    // RESUME: a run picked up again keeps the config it started with; only the settings are today's
+    const rz = cfg.resume && !cfg.prologue ? cfg.resume : null;
+    if (rz) cfg = Object.assign({}, rz.cfg, { seed: rz.seed, startRunner: rz.startRunner, worldId: rz.worldId, settings: cfg.settings, autopilot: cfg.autopilot });
     if (!cfg.prologue) restoreProFlags();   // a run that starts over a prologue: its session flags go back first
     if (R && !R.ended) { cleanupLoops(); }
     // drop the art caches the last run built before this one builds its sprites (pairs with art's trimCaches)
@@ -1078,7 +1116,7 @@ window.G = window.G || {};
       // PLAYTEST2 item 12: the run's boss order (its own random stream), the opener, and the last boss beaten (§4.2 floors)
       startRunner, bossRng: DD.makeRng ? DD.makeRng((seed ^ num(dget('BOSS_BAG.rngSalt', 0xB055), 0xB055)) >>> 0) : Math.random, opener: null,
       // PLAYTEST3 C2: the world, its plan (one boss per stage, the final boss last) and what became of each
-      worldId: null, plan: null, planState: [], beaten: [],
+      worldId: null, plan: null, planState: [], beaten: [], holds: {}, losses: [],
       // PLAYTEST3 C1: three hearts; the death and victory sequences
       hearts: Math.max(1, Math.floor(num(dget('HEARTS.max', 3), 3))), heartsMax: Math.max(1, Math.floor(num(dget('HEARTS.max', 3), 3))), heartsLost: 0, heartsGained: 0,
       death: null, victory: null, boom: null, boomRampT: 99, flung: [], finalHpLeft: null,
@@ -1091,12 +1129,16 @@ window.G = window.G || {};
       dir: { budget: 0, pending: null, pendingCost: 0, pendingT: 0, roadTime: 0, surgeLeft: 0, rampT: 99, pauseT: 0, ambushLead: 0 },
       offers: [], urns: [], offerDelay: 0, choices: null, choiceOffer: null, levelEase: -1,
       modal: null, turning: null, nameCard: null,
+      cut: null, cutClock: 0, cutPrev: 0,   // BOSSES2 PA: the duel scene that is playing, and how long scenes have run so far (for drawing only)
       trauma: 0, killTrauma: 0, hitstop: 0, flash: 0, slow: 1, scroll: 0, scrollX: 0,
       runnerDead: false, killedBy: null, ended: false, result: null,
-      autopilot: !cfg.prologue && (!!cfg.autopilot || !!setting('autopilot', false)), ap: { frame: 0, tx: null, ty: null, safeY: null, abilityT: 0, pickT: 0 }, manualT: 0,
+      autopilot: !cfg.prologue && !!cfg.autopilot, ap: { frame: 0, tx: null, ty: null, safeY: null, abilityT: 0, pickT: 0 }, manualT: 0,
       storm: 0, stormT: 0, bridge: 0, bridgeT: 0, amphoraT: 0, ambushT: 0, oasisRegenT: 0, sirens: null, giftBearer: false,
       mercyUsed: 0, mercyT: 0, cheatDeathUsed: false, mercyMinHp: firstRunEver, milestoneNext: num(dget('ROAD.milestoneEvery', 500), 500),
-      coinsBy: { enemies: 0, bosses: 0, freeings: 0, milestones: 0, events: 0, chain: 0, other: 0 },
+      coinsBy: { enemies: 0, bosses: 0, freeings: 0, milestones: 0, events: 0, chain: 0, surge: 0, other: 0 },
+      // ONE MORE RUN: the surge's strength and the lines broken, the kill streak, the furthest place on this world's road
+      surge: { rank: 0, felled: 0, line: null, bearer: null, tipT: 0 },
+      streak: { n: 0, best: 0, left: 0, tier: 0, more: 0, word: 0, popT: -9 }, bestMark: { m: Math.max(0, num(cfg.bestRoad, 0)), passed: false, off: 0 },
       abilityUses: 0, statsDirty: true, musicTrack: null, bossIntroSeen: !!(cfg.seenBossIntro != null ? cfg.seenBossIntro : sv && sv.seenBossIntro),
       debugAuto: false, lastHurtT: -9, heartbeatT: 0, clewT: 0, prevPhase: null,
       // RESTYLE §5 juice, §3 buttons
@@ -1115,6 +1157,7 @@ window.G = window.G || {};
       // ECONOMY §1: Fate Thread pickups. Their own random stream (the main R.rng() stream is untouched by thread code);
       fateRng: DD.makeRng ? DD.makeRng((seed ^ num(dget('GACHA.drops.rngSalt', 0x5F17), 0x5F17)) >>> 0) : Math.random,
       fate: 0, fateBy: { enemies: 0, bosses: 0 }, fateLeg: {}, fateDry: 0, fateSpawned: 0, fateFlushed: 0, fatePickT: [], trainHp: 1,
+      tally: newTally(), hurtDist: 0, jumpClears: 0, forms: [],
       // TUTORIAL D.3: the prologue's own state (null in every normal run)
       prologue: cfg.prologue ? newPrologue(cfg.prologue) : null,
     };
@@ -1136,6 +1179,11 @@ window.G = window.G || {};
     W.rings = R.rings;
     W.boss = null;
     syncDuelWorld();
+    if (rz) {
+      let done = false;
+      try { restoreRun(rz); done = true; } finally { if (!done) { R = null; W.boss = null; } }   // half a run is no run: the title's idle road again
+      return true;
+    }
     takeReins(startRunner, null);
     // DUEL §4.6: the one-use offering (used up as the run starts; the UI decrements the copy on charm_used)
     const charm = cfg.charm ? String(cfg.charm).replace(/^c:/, '') : null;
@@ -1302,7 +1350,22 @@ window.G = window.G || {};
     m = num(m, 30);
     return e.x > -m - e.radius && e.x < vw + m + e.radius;
   }
-  function nearest(x, y, range, filter) {
+  /* BOSSES2 PB: ground and air are separate targets (B7.1), and nothing is aimed backwards (B2). data.js holds the rules. */
+  function aimRule(k, d) { return dget('AIM_RULES.' + k, d); }
+  function canHit(layer, e, follow) { const D = G.DATA; return D && D.canHit ? D.canHit(layer, e, follow) : true; }
+  function layerOf(e) { const D = G.DATA; return e && D && D.layerOf ? D.layerOf(e) : 'ground'; }
+  function isAhead(o, e) { const D = G.DATA; return D && D.isAhead ? D.isAhead(o, e) : true; }
+  /** 'aim' | 'ground' for a weapon of the run (B7.3); an Apotheosis follows its base weapon. */
+  function layerRule(w) { const T = dget('WEAPON_LAYERS', EMPTY) || EMPTY; return (w && T[w.id]) || 'aim'; }
+  /** The layer a hit, status, push or pig names. A call without one is let through and counted by its source: layerLog() must stay empty.
+   *  Poison and fire already on an enemy go on wherever it is, and a foe that is already beaten is only being finished off. */
+  function hitLayer(o, e) {
+    if (o && (o.layer === 'ground' || o.layer === 'air' || o.layer === 'both')) return o.layer;
+    if (!(o && o.dot) && !(e && e.hp <= 0)) { const L = R.layerLog || (R.layerLog = {}), k = String((o && o.source) || 'unknown'); L[k] = (L[k] || 0) + 1; }
+    return 'both';
+  }
+  /** by = {layer, follow, own}: only enemies that layer can hit, ahead of the runner or Shade who owns the attack. */
+  function nearest(x, y, range, filter, by) {
     if (!R) return null;
     const rr = num(range, Infinity);
     let best = null, bd = Infinity;
@@ -1310,6 +1373,7 @@ window.G = window.G || {};
     for (let i = 0; i < es.length; i++) {
       const e = es[i];
       if (!targetable(e) || !onScreen(e)) continue;
+      if (by && (!canHit(by.layer, e, by.follow) || (by.own && !isAhead(by.own, e)))) continue;
       if (filter && !filter(e)) continue;
       const d = dist(x, y, e.x, e.y) - (e.isBoss ? e.radius * 0.5 : 0);
       if (d <= rr && d < bd) { bd = d; best = e; }
@@ -1429,6 +1493,8 @@ window.G = window.G || {};
     p.source = p.source || sourceOfKind(p.kind);
     p._w = wrld || W;
     p.dead = false;
+    p.layer = hitLayer(p);   // BOSSES2 PB: its layer for good, also on the way home
+    { const o = p._w.runner || R.runner; p._ox = o.x; p._oy = o.y; p._x0 = p.x; p._y0 = p.y; }
     if (p.returns) {
       const sp = Math.hypot(p.vx, p.vy) || 400;
       p._outT = num(p.outTime, p.range ? num(p.range, 300) / sp : (p.life === Infinity ? 1 : p.life * 0.5));
@@ -1461,13 +1527,14 @@ window.G = window.G || {};
       if (typeof p.update === 'function') safe('proj.update:' + p.kind, p.update, p, p, dt, p._w);
       if (p.dead) continue;
       if (p.homing > 0 && !p.selfSteer) {
-        const tgt = nearest(p.x, p.y, num(p.homingRange, 600));
+        // BOSSES2 PB: only its own layer, only ahead; never turned past steerDeg, and a target it has passed is let go
+        const tgt = nearest(p.x, p.y, num(p.homingRange, 600), e => e.isBoss || e.x > p.x, { layer: p.layer, follow: p.follow, own: p._w.runner || R.runner });
         if (tgt) {
           const sp = Math.hypot(p.vx, p.vy);
           if (sp > 1) {
-            const cur = Math.atan2(p.vy, p.vx), want = Math.atan2(tgt.y - p.y, tgt.x - p.x);
+            const cur = Math.atan2(p.vy, p.vx), want = Math.atan2(tgt.y - p.y, tgt.x - p.x), sd = num(aimRule('steerDeg', 60), 60) * Math.PI / 180;
             const d = angNorm(want - cur), mx = p.homing * dt;
-            const na = cur + clamp(d, -mx, mx);
+            const na = clamp(cur + clamp(d, -mx, mx), -sd, sd);
             p.vx = Math.cos(na) * sp; p.vy = Math.sin(na) * sp;
           }
         }
@@ -1515,7 +1582,7 @@ window.G = window.G || {};
     const t = R.t;
     for (let i = 0; i < es.length && !p.dead; i++) {
       const e = es[i];
-      if (!targetable(e)) continue;
+      if (!targetable(e) || !canHit(p.layer, e, p.follow)) continue;   // BOSSES2 PB: a road shot passes under a flyer
       let hit = false, hx = p.x, hy = p.y, circle = null;
       if (p.len > 0) {
         const a = num(p.angle, 0), x2 = p.x + Math.cos(a) * p.len, y2 = p.y + Math.sin(a) * p.len;
@@ -1532,12 +1599,14 @@ window.G = window.G || {};
       p.hits[e.uid] = t;
       let dmg = p.damage;
       if (circle && circle.mult) dmg *= num(circle.mult, 1);
-      const opts = { crit: p.crit === undefined ? null : p.crit, knock: p.knock, status: p.status, source: p.source, type: p.type, bonusXp: p.bonusXp, dirX: p.vx > 20 ? 1 : p.vx < -20 ? -1 : 0, hitX: hx, hitY: hy, proj: p, noNumber: p.noNumber };
+      const opts = { crit: p.crit === undefined ? null : p.crit, knock: p.knock, status: p.status, source: p.source, type: p.type, bonusXp: p.bonusXp, dirX: p.vx > 20 ? 1 : p.vx < -20 ? -1 : 0, hitX: hx, hitY: hy, proj: p, noNumber: p.noNumber, layer: p.layer, follow: p.follow };
       if (dmg > 0 || p.status) p._w.damage(e, dmg, opts);
       if (typeof p.onHit === 'function') safe('proj.onHit:' + p.kind, p.onHit, p, p, e, p._w);
       if (p.dead) break;
       if (p.bounce > 0) {
-        const nx = nearest(p.x, p.y, num(p.bounceRange, 400), en => en !== e && p.hits[en.uid] === undefined);
+        // BOSSES2 PB: a bounce stays in its layer and goes on up the road
+        const sd = Math.tan(num(aimRule('steerDeg', 60), 60) * Math.PI / 180);
+        const nx = nearest(p.x, p.y, num(p.bounceRange, 400), en => en !== e && p.hits[en.uid] === undefined && en.x > p.x && Math.abs(en.y - p.y) <= (en.x - p.x) * sd, { layer: p.layer, own: p._w.runner || R.runner });
         if (nx) {
           p.bounce--;
           const sp = Math.hypot(p.vx, p.vy) || 500;
@@ -1582,6 +1651,7 @@ window.G = window.G || {};
   function dealDamage(e, amount, opts, rs, wrld) {
     if (!R || !e || e.dead || e.defeated) return 0;
     opts = opts || EMPTY;
+    if (!canHit(hitLayer(opts, e), e, opts.follow)) return 0;   // BOSSES2 PB: the layer gate
     wrld = wrld || W;
     if (busySeq() && !opts.internal) return 0;
     if (!opts.internal && !targetable(e)) return 0;
@@ -1642,6 +1712,7 @@ window.G = window.G || {};
       if (dmg > 0) {
         e.hp -= dmg;
         if (R.prologue && e.isBoss) e.hp = Math.max(e.hp, num(e.maxHp, 1) * num(PRO('bossFloor', 0.8), 0.8));   // TUTORIAL D.3: he cannot be beaten
+        else if (e.isBoss) e.hp = Math.max(e.hp, phaseFloor(e));   // BOSSES2 PA: a big hit stops at the next change, so no phase is skipped
         e.flashT = num(dget(e.isBoss ? 'JUICE.bossFlashSec' : 'JUICE.hitFlashSec', 0.06), 0.06);
         e.lastHit = { source: src, dot: dotKind, t: R.t, crit, summon: info.summon || !!opts.ally, btn: isSpecial ? 'special' : null };
         if (e.isBoss) (e.hitLog || (e.hitLog = [])).push(R.t);
@@ -1837,7 +1908,7 @@ window.G = window.G || {};
           o.acc -= 0.5;
           const amt = o.dps * 0.5 * (k === 'poison' ? Math.max(1, o.n) : 1);
           const wr = o.wrld || W;
-          dealDamage(e, amt, { source: o.src, dot: k, crit: false }, o.rs || R.runner.stats, wr);
+          dealDamage(e, amt, { source: o.src, dot: k, crit: false, layer: 'both' }, o.rs || R.runner.stats, wr);
           if (e.dead) return;
         }
       }
@@ -1856,6 +1927,113 @@ window.G = window.G || {};
     e.vx = -num(dget('STATUS.pig.fleeSpeed', 200), 200); e.vy = 0;
     return true;
   }
+  /* ================================================================== ONE MORE RUN: the kill streak, the best mark (no R.rng(), no R.uid in here) */
+  /* The streak: +1 for a credited kill; a hit or a lost heart ends it, and windowSec without a kill while a foe is in reach. */
+  function SK(k, d) { return dget('STREAK.' + k, d); }
+  function skRow(k, t, d) { const L = SK(k, EMPTY_LIST) || EMPTY_LIST; return L[t] === undefined ? d : L[t]; }
+  function streakTier(n) { const T = SK('tiers', EMPTY_LIST) || EMPTY_LIST; let t = 0; while (t < T.length && n >= T[t]) t++; return t; }
+  /** Past the last rank: how many further ranks n is worth (OLYMPIAN II = 1). */
+  function streakMore(n) { const T = SK('tiers', EMPTY_LIST) || EMPTY_LIST, ev = num(SK('more.every', 0), 0); return ev > 0 && T.length && n >= T[T.length - 1] ? Math.floor((n - T[T.length - 1]) / ev) : 0; }
+  function streakKill(info) {
+    const s = R.streak;
+    if (R.prologue || info.source === 'debug') return;
+    s.n++; s.left = num(SK('windowSec', 2.5), 2.5);
+    if (s.n > s.best) s.best = s.n;
+    const t = streakTier(s.n), x = streakMore(s.n);
+    if (t > s.tier || x > s.more) {
+      const add = num(x > s.more ? SK('more.ult', 0) : skRow('ult', t, 0), 0);
+      s.tier = t; s.more = x; s.popT = R.t;
+      if (add > 0 && R.ability) R.ability.charge = Math.min(1, R.ability.charge + add);
+      if (t >= num(SK('wordFrom', 2), 2)) { if (R.surge.line) s.word = t; else rankWord(); }      // one word at a time: a line that is breaking says its own first
+      sfx('streak_up', { pitch: num(skRow('pitch', t, 1), 1) });
+      emit({ type: 'streak_tier', tier: t, n: s.n });
+    }
+  }
+  function numeral(n) { const L = dget('SURGE.numerals', EMPTY_LIST) || EMPTY_LIST; return L[clamp(n - 1, 0, L.length - 1)] || String(n); }
+  function rankName() { const s = R.streak; return String(skRow('names', s.tier, '')) + (s.more > 0 ? ' ' + numeral(s.more + 1) : ''); }
+  function rankWord() { roadWord(rankName() + '!', R.runner.x, R.runner.y, skRow('colors', R.streak.tier, '#FFF4D6'), SK('wordSize', 1.8), SK('wordSec', 0.9), 92); }
+  function streakEnd(why) {
+    const s = R.streak, n = s.n;
+    if (n <= 0) return;
+    const drums = s.tier > 1;
+    s.n = 0; s.tier = 0; s.left = 0; s.more = 0; s.word = 0;
+    if (drums) musicState();                                                // now: a heart lost with it holds the road's own clock for seconds
+    if (n >= num(SK('showFrom', 10), 10)) emit({ type: 'streak_end', n, why });
+  }
+  function streakHit() {
+    const s = R.streak, rule = SK('onHit', 'break');
+    if (s.n <= 0 || rule === 'none' || bossOnly()) return;                 // a rival's blows never cost the streak
+    if (rule === 'halve') s.n = Math.floor(s.n / 2);
+    else if (rule === 'tier' && s.tier > 1) s.n = num(skRow('tiers', s.tier - 2, 0), 0);
+    else { streakEnd('hit'); return; }
+    s.tier = streakTier(s.n); s.more = streakMore(s.n);
+  }
+  function streakFoe(e) { return !e.prop && !e.isBoss && !e.charmed && !(e.def && e.def.heartRunner); }      // nothing can hit a charmed foe
+  function updateStreak(dt) {
+    const s = R.streak;
+    if (s.n <= 0) return;
+    if (bossOnly()) { s.left = num(SK('windowSec', 2.5), 2.5); return; }    // a duel, a scene or an arrival: frozen, and full again after it
+    if (!nearest(R.runner.x, R.runner.y, num(SK('foeRange', 400), 400), streakFoe, { layer: 'both', own: R.runner })) return;   // an empty road never ends it
+    s.left -= dt;
+    if (s.left <= 0) streakEnd('time');
+  }
+  /* The best mark: the furthest place reached on this world's road (cfg.bestRoad), drawn as an arch over a chequered line. */
+  /** Where the run is on this world's road, in metres from its start. Duels stand at the end of their stage: their metres do not count. */
+  function roadPos() {
+    const len = num(G.DATA.legLength(R.leg, false), R.legLen);
+    return num(G.DATA.roadStart(R.leg, false), 0) + (R.stage === 'road' ? Math.min(R.legRoad, len) : len);
+  }
+  function bestShown() { return R.bestMark.m >= num(dget('BEST_MARK.minMetres', 300), 300); }
+  /** World x of the line, for this frame (interpolated like the road). */
+  function bestX() { return V().w * 0.3 + R.bestMark.off + (R.bestMark.m - roadPos()) * 10 + (R.scrollX - num(R.scrollXDraw, R.scrollX)); }
+  /** The best was made at a stage's gate: a rival stopped it. The gate itself is the mark then; no arch. */
+  function bestAtGate() { for (let n = 1, N = stagesN() + 1; n <= N; n++) if (Math.abs(R.bestMark.m - num(G.DATA.roadStart(n, false), 0)) < 1) return true; return false; }
+  function bestOnRoad() { return bestShown() && !R.prologue && !R.turning && !R.death && !R.victory && !bossOnly() && !bestAtGate(); }
+  function checkBest(dt) {
+    const b = R.bestMark;
+    b.off += (R.runner.x - V().w * 0.3 - b.off) * (1 - Math.exp(-2 * num(dt, 0)));      // the line's place follows the hero's own, smoothly
+    if (b.passed || R.prologue || R.stage !== 'road' || !bestShown() || roadPos() <= b.m) return;
+    b.passed = true;
+    sfx('new_best');
+    fateEffect('fate_skein_burst', R.runner.x, R.runner.y, { life: 0.5, r: 60, h: 40 });
+    emit({ type: 'new_best', m: Math.floor(roadPos()), duel: bossOnly() });
+  }
+  const MK = {};
+  /** The painted line across the road (flat, under every shadow and warning). */
+  function drawBestLine(ctx) {
+    if (!bestOnRoad()) return;
+    const x = bestX();
+    if (x < -20 || x > 2700) return;
+    const c = CAM(), L = num(dget('BEST_MARK.lineLen', 2.2), 2.2) * 10, top = num(V().roadTop, 300), bot = num(V().roadBottom, 510), N = 8;
+    const F = dget('BEST_MARK.farFade', EMPTY_LIST) || EMPTY_LIST, dm = (x - R.runner.x) / 10;
+    ctx.save();
+    ctx.globalAlpha = dm > F[0] ? clamp01(1 - (dm - F[0]) / Math.max(1, F[1] - F[0])) : 1;
+    for (let r = 0; r < 2; r++) for (let i = 0; i < N; i++) {
+      const y0 = top + (bot - top) * i / N, y1 = top + (bot - top) * (i + 1) / N, x0 = x + (r - 1) * L / 2, x1 = x + r * L / 2;
+      ctx.fillStyle = (i + r) & 1 ? '#FFF4D6' : INK;
+      ctx.beginPath();
+      let p = c.project(x0, y0, 0, MK); ctx.moveTo(p.sx, p.sy); p = c.project(x0, y1, 0, MK); ctx.lineTo(p.sx, p.sy);
+      p = c.project(x1, y1, 0, MK); ctx.lineTo(p.sx, p.sy); p = c.project(x1, y0, 0, MK); ctx.lineTo(p.sx, p.sy);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  /** The arch over it: one DRAW item (K_MARK), drawn at (0, 0) = the road's centre at that depth, in world units. */
+  function drawBestArch(ctx, it) {
+    const M = dget('BEST_MARK', EMPTY), mul = num(S.lay && S.lay.latMul, 1.15), PL = M.postLat || [288, 522], H1 = num(M.postH, 236), H0 = num(M.clothBottom, 190);
+    const xl = (PL[0] - 405) * mul, xr = (PL[1] - 405) * mul;
+    ctx.lineJoin = 'round'; ctx.strokeStyle = INK; ctx.lineWidth = 5;
+    for (const x of [xl, xr]) {
+      ctx.fillStyle = '#E9DDC4'; ctx.fillRect(x - 9, -H1, 18, H1); ctx.strokeRect(x - 9, -H1, 18, H1);
+      ctx.fillStyle = '#FFC83D'; ctx.fillRect(x - 14, -H1 - 8, 28, 12); ctx.strokeRect(x - 14, -H1 - 8, 28, 12);
+      ctx.fillStyle = '#C9B48C'; ctx.fillRect(x - 13, -10, 26, 10); ctx.strokeRect(x - 13, -10, 26, 10);
+    }
+    ctx.beginPath(); ctx.moveTo(xl, -H1); ctx.lineTo(xr, -H1); ctx.lineTo(xr, -H0 - 6); ctx.quadraticCurveTo(0, -H0 + 10, xl, -H0 - 6); ctx.closePath();
+    ctx.fillStyle = R.bestMark.passed ? '#FFC83D' : '#8A3FD6'; ctx.fill(); ctx.stroke();
+    ctx.font = '26px "Lilita One", "Arial Black", Arial, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const t = String((R.bestMark.passed ? M.clothPast : M.cloth) || '');
+    ctx.lineWidth = 6; ctx.strokeText(t, 0, -(H0 + H1) / 2 + 2); ctx.fillStyle = '#FFF4D6'; ctx.fillText(t, 0, -(H0 + H1) / 2 + 2);
+  }
   function killEnemy(e, info) {
     if (!e || e.dead) return;
     info = info || EMPTY;
@@ -1865,6 +2043,9 @@ window.G = window.G || {};
     const def = e.def || {};
     if (!e.prop && !e.noCredit) {
       R.kills++;
+      if (e.flying) R.tally.flying++;
+      R.tally.kinds[e.id] = num(R.tally.kinds[e.id], 0) + 1;
+      streakKill(info);
       if (R.ability) R.ability.charge = Math.min(1, R.ability.charge + num(dget('RUNNER_RULES.abilityKillCharge', 0.004), 0.004));
       if (e.elite) {
         juice('eliteKill', { x: e.x, y: e.y, alt: num(e.radius, 16) });
@@ -1877,6 +2058,7 @@ window.G = window.G || {};
       }
     }
     if (e.def && e.def.heartRunner) heartRunnerCaught(e);
+    if (e.bearer) bearerFell(e);
     if (!e.noDrops) drops(e, info);
     if (!e.prop && !e.noCredit && !e.noDrops && !e.isBoss) { fateRoll(e); healthRoll(e); }
     if (!info.pig) {
@@ -1886,7 +2068,7 @@ window.G = window.G || {};
     if (info.bonusXp > 0) spawnShard(e.x, e.y, info.bonusXp);
     if (R.trait === 'venom_bloom' && !traitImpl() && e.status && e.status.poison && !info.pig) {
       const td = R.traitDef || {};
-      addPlayerProjectile({ kind: 'robe_of_nessus_cloud', x: e.x, y: e.y, vx: 0, vy: 0, radius: num(td.cloudR, 34), damage: num(td.dps, 6) * 0.5, pierce: Infinity, life: num(td.sec, 1), hitCooldown: 0.5, source: 'venom_bloom', noNumber: false, status: null }, W);
+      addPlayerProjectile({ layer: layerOf(e), kind: 'robe_of_nessus_cloud', x: e.x, y: e.y, vx: 0, vy: 0, radius: num(td.cloudR, 34), damage: num(td.dps, 6) * 0.5, pierce: Infinity, life: num(td.sec, 1), hitCooldown: 0.5, source: 'venom_bloom', noNumber: false, status: null }, W);
     }
     if (info.summon && (traitFx().summonKillXp > 0 || (R.trait === 'witchs_bargain' && !traitImpl()))) spawnShard(e.x, e.y, num(traitFx().summonKillXp, num(R.traitDef && R.traitDef.summonKillShards, 1)));
     const impl = foeImpl(e);
@@ -1931,7 +2113,7 @@ window.G = window.G || {};
     if (R.t - num(e._chipT, -9) < every) return;
     e._chipT = R.t;
     const amt = Math.max(1, num(e.maxHp, 1) * num(HR('immuneChipFrac', 0.035), 0.035));
-    try { W.damage(e, amt, { source: src || 'immune_chip', crit: false, noSfx: true }); } catch (err) { warn('fox chip', err); }
+    try { W.damage(e, amt, { source: src || 'immune_chip', crit: false, noSfx: true, layer: 'both' }); } catch (err) { warn('fox chip', err); }
   }
   function foxAlive() { const f = R && R.fox; return !!(f && !f.dead && R.enemies.indexOf(f) >= 0); }
   /** §4.3: rolled in every setupLeg. A stage without a fox while a heart was missing counts as a dry one; a fox sent off by the
@@ -2093,7 +2275,7 @@ window.G = window.G || {};
     if (info.bonusCoins > 0) coinBurst(e.x, e.y, info.bonusCoins * num(rs.coinMult, 1), 'enemies');
     const xp = num(e.xp, 0) * Math.max(0, num(tfx.xpMult, 1));   // GODS §1.5 xpMult: the shard value
     if (xp > 0) spawnXp(e.x, e.y, xp);
-    if (e.touched && R.rng() < num(dget('GRAVE_TOUCHED.urnChance', 0.1), 0.1)) spawnPickup('urn', e.x, e.y, 0, { urn: true, pop: true });
+    if (e.touched && !e.bearer && R.rng() < num(dget('GRAVE_TOUCHED.urnChance', 0.1), 0.1)) spawnPickup('urn', e.x, e.y, 0, { urn: true, pop: true });
   }
 
   /* ================================================================== pickups (DESIGN §10.1, §14.6) */
@@ -2219,7 +2401,7 @@ window.G = window.G || {};
   function HPICK() { return dget('HEALTH.pickup', EMPTY) || EMPTY; }
   /** A credited kill of a foe (never a boss, a prop or the fox) may drop ambrosia, on the run's own R.healthRng. */
   function healthRoll(e) {
-    if (!R || !e || e.heartRunner || (e.def && e.def.heartRunner) || typeof R.healthRng !== 'function') return null;
+    if (!R || !e || e.heartRunner || e.bearer || (e.def && e.def.heartRunner) || typeof R.healthRng !== 'function') return null;
     const P = HPICK(), r = R.runner, f = clamp01(num(r.hp, 1) / Math.max(1, num(r.maxHp, 1)));
     const py = P.pity || EMPTY;
     const low = f < num(py.hpBelow, 0.35);
@@ -2359,7 +2541,7 @@ window.G = window.G || {};
     return I[e.behaviour] || I[e.id] || null;
   }
   /** PLAYTEST3: a win, a death or the victory is playing: no input, no damage either way, no spawns. */
-  function busySeq() { return !!R && !!(R.turning || R.death || R.victory || arriving() || (R.prologue && R.prologue.scene)); }
+  function busySeq() { return !!R && !!(R.cut || R.turning || R.death || R.victory || arriving() || (R.prologue && R.prologue.scene)); }
   /** PLAYTEST2 item 9: from the boss's arrival to the next stage's first step nothing but the boss may be on the road. */
   function bossOnly() { return !!R && (R.stage === 'boss' || busySeq() || !!(R.duel && R.duel.phase !== 'off')); }
   /** Creates an enemy of type id at (x, y) with spawn-time scaling (DESIGN §6, §15.2). */
@@ -2456,7 +2638,7 @@ window.G = window.G || {};
       let vx = num(e.vx, 0), vy = num(e.vy, 0);
       if (frozen || (st.root && st.root.sec > 0)) { vx = 0; vy = 0; }
       if (e.charmed && st.charm) {
-        const tgt = nearest(e.x, e.y, 400, o => o !== e && !o.charmed && !o.isBoss && !o.prop);
+        const tgt = nearest(e.x, e.y, 400, o => o !== e && !o.charmed && !o.isBoss && !o.prop, { layer: layerOf(e) });
         if (tgt) { const dx = tgt.x - e.x, dy = tgt.y - e.y, d = Math.hypot(dx, dy) || 1; vx = dx / d * num(e.speed, 120); vy = dy / d * num(e.speed, 120); }
         else { vx = -num(e.speed, 120) * 0.5; vy = 0; }
       }
@@ -2490,8 +2672,8 @@ window.G = window.G || {};
       if (e.charmed) {
         e.charmHitT = num(e.charmHitT, 0) - dt;
         if (e.charmHitT <= 0) {
-          const o = nearest(e.x, e.y, e.radius + 30, q => q !== e && !q.charmed && !q.isBoss && !q.prop);
-          if (o && dist(o.x, o.y, e.x, e.y) <= e.radius + o.radius + 4) { e.charmHitT = 0.5; dealDamage(o, num(e.damage, 5) * 2, { source: 'charm', crit: false, noNumber: false }, R.runner.stats, W); }
+          const o = nearest(e.x, e.y, e.radius + 30, q => q !== e && !q.charmed && !q.isBoss && !q.prop, { layer: layerOf(e) });
+          if (o && dist(o.x, o.y, e.x, e.y) <= e.radius + o.radius + 4) { e.charmHitT = 0.5; dealDamage(o, num(e.damage, 5) * 2, { source: 'charm', crit: false, noNumber: false, layer: layerOf(e) }, R.runner.stats, W); }
         }
       }
     }
@@ -2599,10 +2781,15 @@ window.G = window.G || {};
     let vx = -num(p.vx, 0), vy = -num(p.vy, 0);
     let sp = Math.hypot(vx, vy);
     if (sp < 200) { vx = 600; vy = 0; sp = 600; }   // a slow or still shot goes straight forward
-    if (vx < 0 && Math.abs(vx) > Math.abs(vy)) vx = -vx;   // never back past the runner into the empty road behind
     p.dead = true;
     const dmg = Math.max(1, num(p.damage, 5)) * clamp(num(r.reflectMult, 1.5), 0.5, 4);
-    addPlayerProjectile({ kind: p.kind, x: p.x, y: p.y, vx, vy, radius: Math.max(6, num(p.radius, 6)), damage: dmg, pierce: 0, life: 1.6, hitCooldown: 0.5, source: 'mirror_shield', reflected: true }, W);
+    // BOSSES2 PB: back to the enemy that shot it, in that enemy's layer; shooter gone (or no longer ahead): straight up the road
+    const who = p.owner && typeof p.owner === 'object' && targetable(p.owner) && isAhead(r, p.owner) ? p.owner : null;
+    const lay = who ? layerOf(who) : 'ground', ld = num(aimRule('launchDeg', 55), 55) * Math.PI / 180;
+    const an = who ? clamp(Math.atan2(who.y - p.y, Math.max(1, who.x - p.x)), -ld, ld) : 0;
+    sp = Math.max(sp, 420); vx = Math.cos(an) * sp; vy = Math.sin(an) * sp;
+    const q = addPlayerProjectile({ kind: p.kind, x: p.x, y: p.y, vx, vy, radius: Math.max(6, num(p.radius, 6)), damage: dmg, pierce: 0, life: 1.6, hitCooldown: 0.5, source: 'mirror_shield', reflected: true, layer: lay }, W);
+    if (lay === 'air' && q && !q.dead) { const H = aimHelpers(); if (H && H.airFlight) H.airFlight(W, q, who, 'rise'); }
     addEffect('spark', p.x, p.y, { life: 0.25, r: 14 });
     if (R.t - num(R.reflectSfxT, -9) > 0.1) { R.reflectSfxT = R.t; sfx('block', panOpts(r.x, r.y)); }
     return true;
@@ -2984,8 +3171,11 @@ window.G = window.G || {};
     if (dmg <= 0) return 0;
     const hp0 = r.hp;
     r.hp -= dmg;
+    if (R.stage === 'boss' && dmg > 0) R.hurtSave = true;
     if (!dot && dmg >= num(dget('HEALTH.burst.bigHitFrac', 0.18), 0.18) * r.maxHp) R.safeT = R.t + num(dget('HEALTH.burst.bigInvulnSec', 0.9), 0.9);
     R.lastHurtT = R.t;
+    tallyClean(); R.hurtDist = R.distance;
+    if (!dot) streakHit();
     if (!dot || dmg >= 5) R.hurtT = 1;
     R.killedBy = killerOf(source) || R.killedBy;
     damageNumber(r.x + (R.rng() - 0.5) * 16, r.y, dmg, 'taken', null, 70);
@@ -3126,7 +3316,7 @@ window.G = window.G || {};
     if (!R) return null;
     const B = bossDef(id);
     const vw = V().w;
-    const dkm = diffDist() / 1000;
+    const dkm = R.resumeBoss && R.resumeBoss.id === id && R.resumeBoss.dkm > 0 ? R.resumeBoss.dkm : diffDist() / 1000;      // back in a fight that was left: as strong as he was
     clearRoad();   // PLAYTEST2 item 9
     let k = 1;
     try { k = G.DATA.bossDrawScale ? G.DATA.bossDrawScale(vw) : (vw < 700 ? 0.8 : 1); } catch (err) { k = 1; }
@@ -3172,10 +3362,23 @@ window.G = window.G || {};
     if (b.final) { R.gate = null; gateOf(); }
     R.bossMax = hp;
     b._lastPhase = 0;
+    if (R.prologue) b.scripted = true;   // BOSSES2 PA: before start(), so the prologue's Zeus keeps the form he always had
+    const hd = R.holds[R.leg];
+    if (hd && hd.id === id && hd.hp < 1) b.hp = Math.max(1, Math.round(hp * hd.hp));      // old wounds: he starts with the health he had left
     const impl = bossImpl(b);
+    // RESUME: he comes back as hurt as he was left and as far into his patience; his arrival does not heal the runner a second time
+    const rb = R.resumeBoss && R.resumeBoss.id === id ? R.resumeBoss : null, hp0 = R.runner.hp;
+    R.resumeBoss = null;
+    if (rb) R.runner.hp = R.runner.maxHp;
     if (impl && impl.start) safe('boss.start:' + id, impl.start, impl, b, W);
     else { b.mem.fbEnter = num(dget('BOSS_RULES.entranceSec', 2), 2); b.mem.fbX0 = b.x; }
     if (!impl) b.entering = true;
+    if (rb) { R.runner.hp = hp0; b.hp = clamp(Math.round(b.maxHp * num(rb.frac, 1)), 1, b.maxHp); b.fightT = num(rb.t, 0); }
+    if (!R.prologue && b.hp < b.maxHp) {   // hurt before the fight: he starts in the phase his health belongs to, without its scene
+      const P = bossPhaseList(b) || EMPTY_LIST, hp1 = b.hp; let n = 0;
+      while (n < P.length - 1 && hp1 <= num(P[n].until, 0) * b.maxHp + 1) n++;      // + 1: health is a whole number, the change came at the nearest one
+      if (n) { dbgPhase(b, n, false); b.hp = hp1; b._lastPhase = b.phase; }
+    }
     {
       // PLAYTEST2 §4.3: how this boss compares with the last one beaten (rounded to BOSS_ESCALATION.roundTo %)
       const L = R.lastBoss, q = Math.max(1, num(dget('BOSS_ESCALATION.roundTo', 5), 5));
@@ -3183,7 +3386,6 @@ window.G = window.G || {};
       b.escal = { n: R.leg, hpPct: pc(b.maxHp, L && L.hp), dmgPct: pc(num(b.damage, 1) / num(b.fairK, 1), L && L.dmg) };
     }
     music('boss');
-    sfx(B && B.mountVoice ? B.mountVoice : 'boss_warn');
     const duel = duelEnabled();
     if (!duel) {
       // RESTYLE §5 "Boss intro": slam, the held zoom toward the boss, and the push-in from far down the road (visual)
@@ -3194,12 +3396,31 @@ window.G = window.G || {};
     } else duelIntro(b);   // DUEL §2.1: the slam, trauma and held zoom move to the duel entrance's landing
     R.bossIntroT = 0; R.bossIntroB = b;
     // CONTRACT: boss_intro pauses core until UI resumes (auto-resumes after BOSS_RULES.introSec without a UI)
-    if (!S.silentBoss) {
+    const openIntro = () => {
       openModal('boss_intro', { bossId: id, runnerId: b.runnerId, mountId: b.mountId, escal: b.escal, final: b.final });
       emit({ type: 'boss_intro', bossId: id, runnerId: b.runnerId, mountId: b.mountId, escal: b.escal, duel: duel, final: b.final });
-    } else if (duel) { R.duel.phase = 'intro'; duelEnter(); }
+    };
+    if (!S.silentBoss) {
+      // BOSSES2 PA, A3: first he is seen running ahead, and you catch him up
+      if (rb || !startCut('catchup', id, { onEnd: openIntro })) { sfx(bossVoice(b)); openIntro(); }
+    } else { sfx(bossVoice(b)); if (duel) { R.duel.phase = 'intro'; duelEnter(); } }
     musicState();
     return b;
+  }
+  /** BOSSES2 PA, A5: his mount's (or companions') voice only when they are with him; alone, the sound of his own weapon. */
+  function bossVoice(b) {
+    const B = bossDef(b.id);
+    if (!B) return 'boss_warn';
+    const alone = b.final ? !b.mates && !b.mounted : b.mounted === false;
+    if (!alone) return B.mountVoice || 'boss_warn';
+    const def = runnerDef(b.runnerId || b.id), A = def && def.slots && def.slots.A;
+    return A ? 'fire_' + A : 'boss_warn';
+  }
+  /** BOSSES2 PA, A4: the health a boss cannot fall below in this phase (0 in his last one). */
+  function phaseFloor(b) {
+    if (!duelOnNow() || b.noFloor) return 0;
+    const P = bossPhaseList(b), i = Math.max(0, num(b.phase, 0));
+    return P && i < P.length - 1 ? num(P[i].until, 0) * num(b.maxHp, 0) * 0.999999 : 0;   // a hair under it, so the change always starts
   }
   function bossTitleOf(id) {
     try { if (G.DATA.bossTitle) return G.DATA.bossTitle(id); } catch (err) { warn('bossTitle', err); }
@@ -3252,6 +3473,7 @@ window.G = window.G || {};
     b.age += dt;
     if (b.flashT > 0) b.flashT -= dt;
     b.fightT += dt;
+    { const gap = b.fightT - num(b.savedT, 0); if ((gap >= 5 || (R.hurtSave && gap >= 1)) && !busySeq()) { b.savedT = b.fightT; R.hurtSave = false; checkpoint('fight'); } }
     if (!b.enraged && !R.prologue && b.fightT >= num(dget('BOSS_RULES.enrageAt', 75), 75)) { b.enraged = true; b.cdMult = num(dget('BOSS_RULES.enrageCdMult', 0.67), 0.67); b.enrageFlashT = 1; }
     if (b.enrageFlashT > 0) b.enrageFlashT -= dt;
     const n0 = { t: R.tgs.length, z: R.zones.length, r: R.rings.length, s: R.eshots.length };
@@ -3269,6 +3491,7 @@ window.G = window.G || {};
     while (b.hitLog.length && R.t - b.hitLog[0] > 1.5) b.hitLog.shift();
     b.recentHits = b.hitLog.length;
     if (b.phase !== prevPhase && b.phase != null) onPhaseChange(b, n0);
+    if (R.cut) { b.px = b.x; b.py = b.y; return; }   // BOSSES2 PA: the phase opens with a scene
     // touching the boss: 10 × Dm(D) and a knock 120 u left, never during a mount-moving attack (§4.0)
     const r = R.runner;
     b.contactT -= dt;
@@ -3282,12 +3505,13 @@ window.G = window.G || {};
   }
   /** Phase change: hitstop, flash, shake, mount voice; old boss shots turn to coins, old zones, rings and telegraphs clear (§7.1). */
   function onPhaseChange(b, n0) {
+    if (b.broken > 0 || b._dmgSave !== undefined) endBreak(b);   // BOSSES2 PA: a new phase never starts on his knees
+    if (R.cut) { b._wasAir = bossAirborne(b); musicState(); return; }   // BOSSES2 PA: the scene does all of this itself
     // RESTYLE §5 "Boss phase change"
     juice('phase', { x: b.x, y: b.y, alt: 60 });
     b.flashT = 0.25;
     addEffect('phase_change', b.x, b.y, { life: 0.6, r: 100, h: 60 });
-    const B = bossDef(b.id);
-    sfx(B && B.mountVoice ? B.mountVoice : 'boss_warn');
+    sfx(bossVoice(b));
     sfx('slam_land', panOpts(b.x, b.y));
     const oldShots = R.eshots.slice(0, n0.s).filter(p => p.boss || (p.owner && p.owner.isBoss));
     shotsToCoins(oldShots);
@@ -3300,6 +3524,235 @@ window.G = window.G || {};
     if (!bossAirborne(b) && b._wasAir) addTrauma(num(dget('JUICE.shake.crashLanding', 0.6), 0.6) - 0.5);
     b._wasAir = bossAirborne(b);
     musicState();
+  }
+
+  /* ================================================================== BOSSES2 PA: the duel scenes (A2; data SCENES) */
+  /* R.cut runs a short scene inside a duel: the rival caught up, his mount called at half health, a final boss's change. While it is set
+   * step() does nothing but stepCut: no fight, no clock, no distance; the road and the runners keep running. A beat (cutAt) is something
+   * that happens at a moment of the scene; those marked `show` are only seen or heard and a skip leaves them out, the others are done by
+   * a skip too. Positions are set by c.move(t) and by c.place() at the end, so a skipped scene leaves the same game. */
+  function SCN(k, d) { return dget('SCENES.' + k, d); }
+  function scenesOn() { return SCN('enabled', true) !== false && S.scenes !== false; }
+  function sceneName(id) { return upper((bossDef(id) || runnerDef(id) || {}).name || id); }
+  function sceneText(kind, id) {
+    const c = SCN('captions.' + kind, ''), B = bossDef(id) || EMPTY;
+    const mount = upper(String(B.mountName || '').replace(/^the /i, 'the '));
+    return fmt(typeof c === 'string' ? c : (c && c[id]) || '', { NAME: sceneName(id), MOUNT: mount });
+  }
+  function sceneCaption(text, sec, low) { if (!text) return; compact(R.banners, q => q.kind !== 'caption'); banner(text, 'caption', sec || 2); const q = R.banners[R.banners.length - 1]; if (q && low) q.low = true; }
+  function sceneEvent(on, o) { emit(Object.assign({ type: on ? 'scene_start' : 'scene_end' }, o)); }
+  function startCut(kind, id, opts) {
+    const b = R && R.boss, K = SCN(kind, null), d = R && R.duel;
+    if (!b || b.defeated || !K || typeof K !== 'object' || R.prologue || R.cut || R.death || R.turning || R.ended || !scenesOn() || !duelEnabled() || !d || d.phase === 'off') return false;
+    const r = R.runner, red = !!S.reducedMotion, full = num(K.sec, 2.6);
+    const sec = red ? Math.min(full, num(K.reducedSec, num(SCN('reducedSec', 1.2), 1.2))) : full;
+    const c = R.cut = { kind, id, bossId: b.id, runnerId: b.runnerId || b.id, t: 0, sec, full, skipAfter: Math.min(num(K.skipAfter, 0.4), 0.5 * sec), fired: {}, beats: [], data: {}, K,
+      onEnd: (opts && opts.onEnd) || null, reduced: red, inv: r.invuln, anim: r.anim, animT: r.animT, animHold: r.animHold };
+    // nothing hurts anyone: his shots turn to coins, warnings go, the player's own shots fade
+    shotsToCoins(R.eshots.filter(p => p.boss || (p.owner && p.owner.isBoss)));
+    R.eshots.length = 0; R.zones.length = 0; R.rings.length = 0; R.tgs.length = 0; R.delayed.length = 0;
+    const fade = num(dget('HANDOFF.fadeOutSec', 0.3), 0.3);
+    for (let i = 0; i < R.pshots.length; i++) R.pshots[i]._fade = fade;
+    for (let i = 0; i < R.allies.length; i++) R.allies[i]._fade = fade;
+    cleanupLoops();
+    b.untargetable = true;
+    if (r.invuln !== true) r.invuln = 99;
+    r.vx = r.vy = 0; r.pushX = r.pushY = 0; r.dashing = r.surging = false; r.flashT = 0;
+    if (R.jump.on) { const j = R.jump; j.on = false; j.z = 0; j.u = 0; j.fallT = 0; j.landT = R.t; }
+    if (S.drag) S.rest = { id: S.drag.id, x: S.drag.x, y: S.drag.y, sens: S.drag.sens };   // the steering thumb goes on after the scene
+    R.jump.buf = null; R.tapMove = null; R.aim = null; W.aim = null; S.drag = null; S.gest = null;
+    d.dash.from = null; d.dash.until = Math.min(num(d.dash.until, 0), R.t); d.lunge = null; d.combo.pending = null; d.bossKnock = null; d.cueDm = null;
+    // his half health often falls to the ultimate itself: its name band goes with the start of the scene (it would stand still through all of it)
+    if (R.ultSeq) { const q = R.ultSeq; if (!q.fired && R.ability) R.ability.charge = 1; R.ultSeq = null; emit({ type: 'ult_seq', phase: 'end', runnerId: q.rid }); }
+    clearButtons();
+    r.anim = 'run'; r.animT = 0; r.animHold = null;
+    if (b.broken > 0 || b._dmgSave !== undefined) endBreak(b);
+    if (num(b.poiseMax, 0) > 0) b.poise = Math.max(num(b.poise, 0), 0.4 * b.poiseMax);
+    b.opening = 0; b.grounded = 0; b.hitT = 0; b.duelMove = null; b.duelPose = 'idle'; b.attack = null; b.attackT = 0; b.telegraph = 0; b.vx = b.vy = 0; b.lowNow = null; b.veil01 = 0;
+    b.form01 = kind === 'catchup' ? 1 : 0;
+    (CUTS[kind] || CUTS.phase2)(c, b, r);
+    sceneEvent(true, { kind, bossId: b.id, runnerId: c.runnerId, sec, skipAfter: c.skipAfter });
+    if (c.move) c.move(0);
+    fireBeats(c, 0, false);
+    b.px = b.x; b.py = b.y;
+    return true;
+  }
+  function cutAt(key, sec, fn, show) { const c = R.cut; if (c) c.beats.push({ key, sec, fn, show: !!show }); }
+  function fireBeats(c, t, skipped) {
+    for (let i = 0; i < c.beats.length; i++) {
+      const q = c.beats[i];
+      if (c.fired[q.key] || !(skipped || t >= q.sec - 1e-9)) continue;
+      c.fired[q.key] = true;
+      if (!(skipped && q.show)) safe('scene:' + c.kind + '.' + q.key, q.fn, null);
+    }
+  }
+  function stepCut(dt) {
+    const c = R.cut, b = R.boss, r = R.runner;
+    if (!b || b.defeated) { endCut(true); return; }
+    c.t += dt; R.cutClock += dt;
+    const t = Math.min(c.full, c.t * c.full / c.sec);   // reduced motion: the same beats, closer together
+    const sc = scrollSpeedNow();
+    R.scroll = sc; R.scrollX += sc * dt;
+    r.runPhase = (num(r.runPhase, 0) + strideHz(sc) * dt) % 1;
+    r.px = r.x; r.py = r.y; r.animT += dt;
+    syncWorld(0);
+    sub('duelCam', updateDuelCam, dt);
+    sub('footsteps', runnerFootsteps, dt);
+    sub('banners', updateBanners, dt);
+    b.px = b.x; b.py = b.y; b.vx = b.vy = 0;
+    if (b.flashT > 0) b.flashT -= dt;
+    fireBeats(c, t, false);
+    if (c.move) safe('scene.move:' + c.kind, c.move, null, t);
+    b.mvx = b.mvy = 0;
+    sub('syncShades', syncShades, dt);
+    sub('playerprojectiles', updatePlayerProjectiles, dt);
+    sub('allies', updateAllies, dt);
+    sub('pickups', updatePickups, dt);
+    sub('effects', updateEffects, dt);
+    sub('numbers', updateNumbers, dt);
+    if (c.t >= c.sec - 1e-9) endCut(false);
+  }
+  /** The scene is over or was skipped: what it still had to do is done, everyone stands where it leaves them, and the fight goes on. */
+  function endCut(skipped) {
+    const c = R && R.cut, b = R && R.boss, r = R && R.runner, d = R && R.duel;
+    if (!c) return;
+    fireBeats(c, c.full, true);
+    R.cut = null;
+    if (skipped) compact(R.banners, q => q.kind !== 'caption');
+    if (r.invuln === 99) r.invuln = Math.max(num(c.inv, 0), 0.8);
+    if (R.ultSeq) { r.anim = c.anim; r.animT = c.animT; r.animHold = c.animHold; }
+    clearButtons();
+    if (d) { d.dash.cdUntil = 0; d.combo.recoverUntil = 0; }
+    if (b && !b.defeated) {
+      if (c.place) c.place();
+      b.form01 = 1; b.untargetable = false; b.alt = 0; b.entryT = 0; b.attack = null; b.attackT = 0; b.telegraph = 0; b.duelPose = 'idle'; b.anim = null; b.flashT = 0;
+      b.px = b.x; b.py = b.y; b.mvx = b.mvy = 0;
+    }
+    if (c.kind === 'mount' && G.ART && typeof G.ART.freeFoot === 'function') safe('ART.freeFoot', G.ART.freeFoot, G.ART, b && b.id);
+    syncWorld(0);
+    sceneEvent(false, { kind: c.kind, skipped: !!skipped });
+    if (c.onEnd) safe('scene.end:' + c.kind, c.onEnd, null);
+    if (R && !R.ended) musicState();
+    takeUpAgain();
+  }
+  /** The scene the player sees now, for the HUD: a cut, the betrayal or a beaten rival joining. */
+  function sceneHud() {
+    const c = R.cut, d = R.death, tr = R.turning;
+    if (c) return { kind: c.kind, runnerId: c.runnerId, t: c.t, sec: c.sec, pause: true };
+    if (d && d.kind === 'boss' && d.phase === 'kill') return { kind: 'betray', runnerId: (bossDef(d.bossId) || EMPTY).runner || d.bossId, t: d.t, sec: d.K.dur };
+    if (tr && !tr.final) return { kind: 'join', runnerId: tr.freed, t: tr.T, sec: winCfg('finishAt', 3.2) };
+    return null;
+  }
+  function strideHz(sc) {
+    const RA = dget('RUN_ANIM', EMPTY) || EMPTY, hz = Array.isArray(RA.strideHz) ? RA.strideHz : [2, 3.2];
+    return clamp(num(RA.strideRef, 2.6) * Math.max(150, num(sc, 0)) / num(RA.speedRef, 200), num(hz[0], 2), num(hz[1], 3.2));
+  }
+  function endBreak(b) { breakEnd(b); if (num(b.poiseMax, 0) > 0) b.poise = Math.min(num(b.poise, 0), 0.4 * b.poiseMax); }
+  function holdSpot(b) {
+    let hx = R.runner.x + num(DU('range', 150), 150);
+    try { if (G.DATA.duelHoldX) hx = G.DATA.duelHoldX(R.runner.x, V().w, b.id); } catch (err) { /* keep */ }
+    return hx;
+  }
+  function sceneShake(v) { if (!S.reducedMotion) addTrauma(v); }
+  function sceneDust(c, t, every, list) {
+    const n = Math.floor(t / every);
+    if (c.reduced || c.data.dustN === n) return;
+    c.data.dustN = n;
+    for (let i = 0; i < list.length; i++) addEffect('dust', list[i].x - 14, list[i].y + (n % 2 ? 7 : -7), { life: 0.4, r: 18, h: 4 });
+  }
+  /** What each kind of scene does. c.move(t) places him at a moment, c.place() at the end. */
+  const CUTS = {
+    /** A3: he runs ahead towards Olympus, back turned; you catch him up; he skids and turns to face you. */
+    catchup(c, b, r) {
+      const K = c.K, to = num(K.to, 230), turn = num(K.turnAt, 1.7), y = num(dget('CHARIOT.startY', 405), 405);
+      const from = b.final ? Math.max(to, Math.min(num(K.from, 620), gateX() - r.x - 60)) : num(K.from, 620);   // a final boss stands before the shut gate, not behind it
+      R.bossIntroB = null; R.bossIntroT = 99;   // he does not come riding in: he is already here
+      c.data.turnAt = turn;
+      c.move = t => {
+        const u = clamp01(t / turn);
+        b.x = r.x + (c.reduced ? to : lerp(from, to, 1 - (1 - u) * (1 - u)));
+        b.y = y; b.facing = 1;
+        if (t < turn) sceneDust(c, t, 0.24, [b, r]);
+      };
+      c.place = () => { b.x = r.x + to; b.y = y; b.facing = 1; const E0 = b.mem && b.mem.enter; if (E0) { E0.x0 = b.x; E0.y0 = b.y; E0.t = 0; } };
+      cutAt('ahead', 0, () => { sceneCaption(sceneText(b.final ? 'guards' : 'catchup', b.id), 2.2, b.final); if (!c.reduced) zoomHold(1.08, turn + 0.4, b); }, true);
+      cutAt('turn', turn, () => { sfx(bossVoice(b), panOpts(b.x, b.y)); addEffect('dust', b.x, b.y, { life: 0.5, r: 46, h: 6 }); sceneShake(0.15); }, true);
+    },
+    /** A6: the blow brings him to one knee, he calls his mount, it runs in under him and he leaps into the saddle. */
+    mount(c, b, r) {
+      const K = c.K, x0 = b.x, y0 = clamp(b.y, V().roadTop + 20, V().roadBottom - 20), back = Math.min(V().w - 60, x0 + 60);
+      const callAt = num(K.callAt, 0.4), comeAt = num(K.comeAt, 0.8), sad = num(K.saddleAt, 1.6), roar = num(K.roarAt, 2);
+      Object.assign(c.data, { comeAt, sad, from: 520 });
+      const voice = (bossDef(b.id) || EMPTY).mountVoice || 'boss_warn';
+      cutBlow(c, b);
+      c.move = t => {
+        const hx = holdSpot(b);
+        b.y = y0;
+        b.x = c.reduced ? hx : t < roar ? lerp(x0, back, smooth(clamp01(t / 0.3))) : lerp(back, hx, smooth(clamp01((t - roar) / (c.full - roar))));
+        b.form01 = clamp01((t - sad) / 0.3);
+        b.duelPose = t < callAt - 0.05 ? 'broken' : t >= roar && t < roar + 0.45 ? 'windup' : 'idle';
+        if (t >= comeAt && t < sad) sceneDust(c, t, 0.16, [{ x: b.x + mountGap(c, t) + 14, y: b.y }]);
+      };
+      c.place = () => { b.x = holdSpot(b); b.y = y0; };
+      cutAt('call', callAt, () => { sceneCaption(sceneText('mount', b.id), 2.1, true); sfx('mount_call', panOpts(b.x, b.y)); }, true);
+      cutAt('come', comeAt, () => sfx(voice, panOpts(b.x + 200, b.y, { vol: 0.7 })), true);
+      cutAt('near', sad, () => { if (G.ART && typeof G.ART.relockBucket === 'function') safe('ART.relockBucket', G.ART.relockBucket, G.ART, 'b:'); }, true);   // the mount has come close: draw it at the fight's size, not the size it had far up the road
+      cutAt('saddle', sad + 0.28, () => { sfx('slam_land', panOpts(b.x, b.y)); sceneShake(0.4); addEffect('slam', b.x, b.y, { life: 0.5, r: 80 }); }, true);
+      cutAt('roar', roar, () => { sfx(voice, panOpts(b.x, b.y)); addEffect('phase_change', b.x, b.y, { life: 0.6, r: 110, h: 70 }); if (!c.reduced) zoomHold(1.06, 0.6, b); }, true);
+      void r;
+    },
+    /** A6: a rival with no mount to call: he strikes the ground with his weapon and roars. */
+    enrage(c, b, r) {
+      const K = c.K, x0 = b.x, y0 = b.y, hitAt = num(K.hitAt, 0.8), roar = num(K.roarAt, 1.2), back = Math.min(V().w - 60, x0 + 40);
+      Object.assign(c.data, { hitAt, roar });
+      cutBlow(c, b);
+      c.move = t => {
+        const hx = holdSpot(b);
+        b.y = y0;
+        b.x = c.reduced ? hx : t < roar + 0.4 ? lerp(x0, back, smooth(clamp01(t / 0.3))) : lerp(back, hx, smooth(clamp01((t - roar - 0.4) / Math.max(0.1, c.full - roar - 0.4))));
+        b.form01 = clamp01((t - roar) / 0.3);
+        b.duelPose = t < 0.45 ? 'broken' : t < hitAt ? 'windup' : t < hitAt + 0.2 ? 'active' : 'idle';
+        b.attack = t >= 0.45 && t < hitAt + 0.2 ? killAttack(b) : null; b.telegraph = t < hitAt ? clamp01((t - 0.45) / (hitAt - 0.45)) : 0; b.attackT = t >= hitAt ? clamp01((t - hitAt) / 0.2) : 0;
+      };
+      c.place = () => { b.x = holdSpot(b); b.y = y0; };
+      cutAt('strike', hitAt, () => { sfx('slam_land', panOpts(b.x, b.y)); sceneShake(0.35); addEffect('slam', b.x - 30, b.y, { life: 0.5, r: 70 }); }, true);
+      cutAt('roar', roar, () => { sceneCaption(sceneText('enrage', b.id), 1.8, true); sfx('atk_war_shout', panOpts(b.x, b.y)); addEffect('phase_change', b.x, b.y, { life: 0.6, r: 110, h: 70, color: '#FF8A3A' }); }, true);
+      void r;
+    },
+    phase2(c, b, r) { finalScene(c, b); void r; },
+    phase3(c, b, r) { finalScene(c, b); void r; },
+  };
+  /** How far up the road his mount still is while it runs in. */
+  function mountGap(c, t) { const D0 = c.data; return num(D0.from, 520) * (1 - smooth(clamp01((t - D0.comeAt) / Math.max(0.1, D0.sad - D0.comeAt)))); }
+  /** The blow that ends the phase: a freeze, a flash, the numbers of RESTYLE's phase change. */
+  function cutBlow(c, b) {
+    cutAt('blow', 0, () => {
+      sfx('slam_land', panOpts(b.x, b.y));
+      if (c.reduced) return;
+      hitstopAdd(0.12, 'finisher');
+      juice('phase', { x: b.x, y: b.y, alt: 60, skipHitstop: true });
+      b.flashT = 0.25;
+      addEffect('impact', b.x, b.y, { life: 0.4, r: 80, h: 60 });
+    }, true);
+  }
+  const FINAL_SOUND = { ares: ['mount_war_hounds', 'shield_drop'], hades: ['mount_gate_hound', 'helm_vanish'], poseidon: ['mount_sea_steeds', 'sea_rise'], zeus: ['mount_sky_eagle', 'sky_black'] };
+  /** A8: a final boss's change: the blow, his call, and at hitAt something new is on the road (art draws it from the kind and the time). */
+  function finalScene(c, b) {
+    const K = c.K, x0 = b.x, y0 = b.y, hit = num(K.hitAt, 1.4), three = c.kind === 'phase3', back = Math.min(V().w - 60, x0 + 40);
+    const pose = SCN('poses.' + c.kind + '.' + b.id, null), snd = (FINAL_SOUND[b.id] || [])[three ? 1 : 0] || 'boss_warn';
+    c.data.hitAt = hit;
+    cutBlow(c, b);
+    c.move = t => {
+      const hx = holdSpot(b);
+      b.y = y0;
+      b.x = c.reduced ? hx : t < 1.9 ? lerp(x0, back, smooth(clamp01(t / 0.3))) : lerp(back, hx, smooth(clamp01((t - 1.9) / (c.full - 1.9))));
+      b.form01 = clamp01((t - hit) / 0.3);
+      b.duelPose = t < 0.4 ? 'broken' : 'idle';
+      b.attack = pose && t >= 0.4 && t < 2.3 ? pose : null; b.entryT = clamp01((t - 0.4) / 1.6); b.attackT = b.entryT;
+    };
+    c.place = () => { b.x = holdSpot(b); b.y = y0; };
+    cutAt('call', 0.45, () => { sceneCaption(sceneText(c.kind, b.id), 2.1, true); sfx(three ? 'boss_warn' : 'mount_call', panOpts(b.x, b.y)); if (pose) addEffect(weaponDef(pose) ? 'phase_change' : pose, b.x, b.y, { life: weaponDef(pose) ? 0.6 : 1.6, r: 160, h: 200, hostile: true }); }, true);   // Ares's pose is called like a weapon (war_cry): its art is a horn's cone, not his roar
+    cutAt('change', hit, () => { sfx(snd, panOpts(b.x, b.y)); sceneShake(0.4); if (!c.reduced) { flashSet(0.25, 0.3, '#FFFFFF'); zoomHold(1.06, 0.7, b); } addEffect('phase_change', b.x, b.y, { life: 0.6, r: 120, h: 80 }); }, true);
   }
 
   /* ================================================================== the duel (DUEL.md §3: R.duel, poise, dash, clash, combos) */
@@ -3548,7 +4001,7 @@ window.G = window.G || {};
     juice('clash', { x: mx, y: my, alt: 50 });
     sfx('clash', panOpts(mx, my));
     duelBanner('clash');
-    d.stats.clashes++;
+    d.stats.clashes++; R.tally.clashes++;
     emit({ type: 'clash' });
     const c = d.combo;
     c.step = 0; c.nextAt = R.t + num(C.comboDelay, 0.12); c.chainUntil = R.t + 1; c.recoverUntil = 0;
@@ -3591,7 +4044,7 @@ window.G = window.G || {};
     addEffect('burst', b.x, b.y, { life: 0.5, r: 90, h: 60 });
     sfx('poise_break', panOpts(b.x, b.y));
     duelBanner('break');
-    d.stats.breaks++;
+    d.stats.breaks++; R.tally.breaks++;
     emit({ type: 'boss_break', bossId: b.id });
   }
   function duelInterrupt(b) {
@@ -3761,7 +4214,7 @@ window.G = window.G || {};
       hitBoss = true;
       const armored = armoredNow(b);
       const before = b.hp;
-      dealDamage(b, dmg, { source: w.id, viaStrike: true, crit: sw.crit, duelPoise: poise, hitX: b.x - b.radius * 0.5, hitY: b.y, dirX: 1, noSfx: true, noEffect: true });
+      dealDamage(b, dmg, { source: w.id, viaStrike: true, layer: 'both', crit: sw.crit, duelPoise: poise, hitX: b.x - b.radius * 0.5, hitY: b.y, dirX: 1, noSfx: true, noEffect: true });
       const dealt = before - b.hp;
       if (!b.defeated) strikeFeedback(b, sw, armored, dealt);
       if (!b.defeated && ex.knockBoss && !armored && !(b.broken > 0) && !bossAirborne(b)) d.bossKnock = { t: 0, T: num(DU('combo.finalKnockSec', 0.12), 0.12), dx: num(ex.knockBoss, 0) };
@@ -3778,7 +4231,7 @@ window.G = window.G || {};
       if (dl - num(e.radius, 16) > sw.reach) continue;
       if (arc < TAU - 1e-3 && Math.abs(Math.atan2(dy, dx)) > arc / 2) continue;
       n++;
-      dealDamage(e, dmg, { source: w.id, viaStrike: true, crit: sw.crit, knock: { x: 120, y: 0 }, hitX: e.x, hitY: e.y, dirX: 1 });
+      dealDamage(e, dmg, { source: w.id, viaStrike: true, layer: 'both', crit: sw.crit, knock: { x: 120, y: 0 }, hitX: e.x, hitY: e.y, dirX: 1 });
     }
     if (ex.shockR) {
       const cx = hitBoss ? b.x - b.radius * 0.4 : r.x + sw.reach * 0.6, cy = hitBoss ? b.y : r.y;
@@ -3786,7 +4239,7 @@ window.G = window.G || {};
       for (let i = 0; i < R.enemies.length; i++) {
         const e = R.enemies[i];
         if (e === b || e.isBoss || e.dead || !targetable(e)) continue;
-        if (dist(e.x, e.y, cx, cy) <= num(ex.shockR, 90) + num(e.radius, 16)) dealDamage(e, dmg * num(ex.shockDmg, 0.4), { source: w.id, viaStrike: true, noSfx: true });
+        if (dist(e.x, e.y, cx, cy) <= num(ex.shockR, 90) + num(e.radius, 16)) dealDamage(e, dmg * num(ex.shockDmg, 0.4), { source: w.id, viaStrike: true, layer: 'both', noSfx: true });
       }
     }
     if (ex.backstep) { r.pushX -= num(ex.backstep, 80) * 8; }
@@ -3858,7 +4311,7 @@ window.G = window.G || {};
     if (!R || R.ended || R.modal || busySeq() || R.runnerDead) return false;
     const r = R.runner, j = R.jump;
     if (r.status.stun || r.status.root || r.status.bind || r.status.petrify || R.ultSeq) return false;
-    if (!proGate('jump')) return false;
+    if (!proGate('jump', null)) return false;
     if (!jumpReady()) { j.buf = { kind: 'jump', t: R.t }; return false; }
     j.on = true; j.t0 = R.t; j.z = 0; j.u = 0; j.fallT = 0; j.cdUntil = R.t + JC('cd', 0.95); j.buf = null; j.n++; j.keys = null;
     if (S.gest || S.keys.KeyI || !R.autopilot) S.jumpLearnt = true;
@@ -3867,6 +4320,7 @@ window.G = window.G || {};
     addEffect('jump_dust', r.x, r.y, { life: 0.3, r: 30, ground: true });
     sfx('jump', panOpts(r.x, r.y));
     markManualIfInput();
+    R.tally.jumps++;
     emit({ type: 'jump', x: r.x, y: r.y });
     return true;
   }
@@ -3930,7 +4384,7 @@ window.G = window.G || {};
     if (!R || R.ended || R.modal || busySeq() || R.runnerDead) return false;
     const d = R.duel, r = R.runner, D = DU('dash', EMPTY) || EMPTY;
     if (wx > 0) wx = 0;   // PLAYTEST2 item 13: no dash ever carries the runner forward
-    if (!proGate('dash')) return false;
+    if (!proGate('dash', { x: wx, y: wy })) return false;
     // no dash in the air or within dashAfterLand of landing: the swipe is kept for bufferSec
     if (!dashGrounded()) { R.jump.buf = { kind: 'dash', wx, wy, t: R.t }; return false; }
     if (R.t < d.dash.cdUntil) return false;
@@ -3941,6 +4395,7 @@ window.G = window.G || {};
     const ds = d.dash;
     ds.t = R.t; ds.until = R.t + num(D.dur, 0.2); ds.iUntil = R.t + num(D.iframes, 0.25); ds.cdUntil = R.t + num(D.cd, 0.7);
     ds.dx = wx * num(D.dist, 150); ds.dy = wy * num(D.dist, 150); ds.from = { x: r.x, y: r.y }; ds.trail = [];
+    ds.want = Math.abs(ds.dy); ds.got = 0; ds.y0 = r.y;   // BOSSES2 PC, item 9: how far aside it should go, and how far it went
     if (r.invuln !== true) r.invuln = Math.max(num(r.invuln, 0), num(D.iframes, 0.25));
     d.combo.recoverUntil = 0;
     d.lunge = null;
@@ -3967,6 +4422,7 @@ window.G = window.G || {};
     // a clamped axis stops there (the next frames start from the clamped point)
     if (r.x !== ds.from.x + ds.dx * e) { ds.from.x = r.x - ds.dx * e; }
     if (r.y !== ds.from.y + ds.dy * e) { ds.from.y = r.y - ds.dy * e; }
+    ds.got = Math.max(num(ds.got, 0), Math.abs(r.y - num(ds.y0, r.y)));   // BOSSES2 PC
     const tr = ds.trail;
     if (!tr.length || R.t - tr[tr.length - 1].t >= 0.05) { tr.push({ x: ox, y: oy, t: R.t }); if (tr.length > 3) tr.shift(); }
     if (u >= 1) ds.from = null;
@@ -4006,6 +4462,7 @@ window.G = window.G || {};
     addEffect('perfect', r.x, r.y, { life: 0.4, r: 50, h: 40 });
     sfx('perfect_dodge', panOpts(r.x, r.y));
     duelBanner('perfect');
+    R.tally.dodges++;
     emit({ type: 'perfect_dodge' });
     return true;
   }
@@ -4059,11 +4516,12 @@ window.G = window.G || {};
     } else {
       const rate = num((camCfg('duel', EMPTY) || EMPTY).blendRate, 3);
       const dk = R.death && (R.death.phase === 'kill' || R.death.phase === 'defeat');   // the kill keeps the duel's framing
-      const tgt = (d.on || dk || (R.prologue && R.prologue.scene === 'strike')) && b && !b.defeated ? 1 : 0;
+      const tgt = (d.on || dk || R.cut || (R.prologue && R.prologue.scene === 'strike')) && b && !b.defeated ? 1 : 0;
       d.camBlend += (tgt - d.camBlend) * (1 - Math.exp(-rate * dt));
       if (Math.abs(d.camBlend - tgt) < 1e-3) d.camBlend = tgt;
     }
-    R.duelCam = d.camBlend > 0 && b ? { blend: d.camBlend, bx: b.x, by: b.y } : null;
+    // BOSSES2 A3: far up the road in the catch-up he does not pull the camera off the runner
+    R.duelCam = d.camBlend > 0 && b ? { blend: d.camBlend, bx: R.cut && R.cut.kind === 'catchup' ? Math.min(b.x, R.runner.x + num(R.cut.K.to, 230)) : b.x, by: tr && tr.rival && tr.rival.y1 != null ? tr.rival.y1 : b.y } : null;   // a beaten rival: the picture is of the two beside each other, not of the mount that leaves
   }
 
   /** HudState.duel (§8.3). */
@@ -4272,6 +4730,7 @@ window.G = window.G || {};
     b.defeated = true; b.hp = 0; b.untargetable = true;
     const freed = b.runnerId || b.id;
     const fin = !!b.final;
+    if (R.cut) endCut(true);   // BOSSES2 PA (debug only: nothing can hurt him during a scene)
     R.turning = { T: 0, b, bossId: b.id, freed, victim: R.runnerId, final: fin, joined: false, skip: false, bonusLeft: 0, fountainLeft: 0, fountainT: 0 };
     R.stage = 'turning';
     // the runner dying on the frame the boss breaks: the win counts (DESIGN §8.5)
@@ -4353,7 +4812,26 @@ window.G = window.G || {};
     R.runner.vx = 0; R.runner.vy = 0;
     if (S.drag) S.drag = null;
     if (fin) startVictory(b);
+    else {
+      // BOSSES2 PA, A9: he comes off his mount and kneels on the road; joinBeaten takes him into the team
+      R.turning.rival = { id: freed, x0: b.x, y0: clamp(b.y, V().roadTop + 16, V().roadBottom - 16), alt0: b.mounted ? 70 * num(b.scale, 1) : 0, x: b.x, y: b.y, px: b.x, py: b.y, alt: 0, u: 0 };
+      poseBeaten(R.turning, 0);
+      sceneEvent(true, { kind: 'join', bossId: b.id, runnerId: freed, sec: winCfg('finishAt', 3.2), skipAfter: winCfg('skipAfter', 0.5) });
+    }
     musicState();
+  }
+  /** BOSSES2 PA, A9: where the beaten rival is: down from the saddle by kneelAt, on one knee, then up again as a Shade. */
+  function poseBeaten(tr, T) {
+    const q = tr.rival, r = R.runner;
+    if (!q) return;
+    const kn = Math.max(0.05, winCfg('kneelAt', 0.3)), u = clamp01(T / kn), tx = clamp(q.x0, r.x + 90, r.x + 130);
+    if (q.y1 == null) { const o = (dget('SHADES.offsets', null) || [])[Math.min(R.shades.length, 2)], sd = o && num(o.y, 46) < 0 ? -1 : 1, y1 = r.y + 68 * sd; q.y1 = clamp(y1 < V().roadTop + 8 || y1 > V().roadBottom - 8 ? r.y - 68 * sd : y1, V().roadTop + 8, V().roadBottom - 8); }   // beside the runner, on the side he will fight on
+    q.px = q.x; q.py = q.y;
+    { const w = smooth(clamp01(T / 0.7)); q.x = lerp(q.x0, tx, w); q.y = lerp(q.y0, q.y1, w); }
+    q.alt = q.alt0 * (1 - u * u) + (q.alt0 > 0 ? 18 * Math.sin(Math.PI * u) : 0);
+    q.rise = clamp01((T - winCfg('riseAt', 1)) / Math.max(0.1, winCfg('joinAt', 1.6) - winCfg('riseAt', 1)));
+    if (!q.down && T >= kn) { q.down = true; addEffect('dust', q.x, q.y, { life: 0.45, r: 34, h: 4 }); }
+    if (!q.up && T >= winCfg('riseAt', 1) && !tr.skip) { q.up = true; sfx('join_rise', panOpts(q.x, q.y)); }
   }
   function winCfg(k, d) { return num(dget('HANDOFF.win.' + k, d), d); }
   function updateTurning(dtReal) {
@@ -4378,8 +4856,21 @@ window.G = window.G || {};
     }
     if (tr.final) { updateVictory(dtReal); return; }
     mountLeaves(b, tr.T, dtReal);
+    poseBeaten(tr, tr.T);
     if (tr.T >= winCfg('joinAt', 1) && !tr.joined) joinBeaten(tr);
+    // BOSSES2 PA, A9: his portrait flies from him to the team row (the UI draws it), and lands
+    if (tr.T < end) {
+      const fly = winCfg('flyAt', 2), sec = winCfg('flySec', 0.7);
+      if (!tr.flew && tr.T >= fly) { tr.flew = true; joinFly(tr, sec); }
+      if (!tr.flyEnd && tr.T >= fly + sec) { tr.flyEnd = true; sfx('join_land'); }
+    }
     if (tr.T >= end) finishWin();
+  }
+  function joinFly(tr, sec) {   // until now the HUD's team row (shades) has left him out: he appears there when the portrait lands
+    const i = R.shades.findIndex(q => q.runnerId === tr.freed);
+    if (i < 0) return;
+    const sr = R.shades[i].runner, p = projW(sr.x, sr.y, 50, {});
+    emit({ type: 'join_fly', runnerId: tr.freed, x: Math.round(zx(p.sx)), y: Math.round(zy(p.sy)), slot: i, sec });
   }
   /** The mount runs off or crumbles once its rider has left it (a win, or a boss taking the runner's place). */
   function mountLeaves(b, T, dt) {
@@ -4401,13 +4892,13 @@ window.G = window.G || {};
   /** 1.0 s: the beaten boss becomes a Shade, with its own slot-A weapon at the live runner's slot-A level (PLAYTEST3 B §1). */
   function joinBeaten(tr) {
     tr.joined = true;
-    const b = tr.b, at = { x: b.x, y: b.y, alt: 70 * num(b.scale, 1) };
-    dropBoss(b);
+    const b = tr.b, q = tr.rival || { x: b.x, y: b.y }, at = { x: q.x, y: q.y, alt: 0 };   // BOSSES2 PA: from where he knelt
+    if (b.mountGone >= 1 || b.mounted === false) dropBoss(b);   // his mount may still be running off
     const def = runnerDef(tr.freed), wid = def && def.slots ? def.slots.A : null;
     const a = slotLevels().A;
     if (wid && weaponDef(wid)) {
       const sh = addShade(tr.freed, wid, a ? a.level : 1, !!(a && a.evolved));
-      sh.join = { t: 0, sec: 0.6, x: Math.min(at.x, V().w * 0.9), y: clamp(at.y, V().roadTop, V().roadBottom), alt: at.alt };
+      sh.join = { t: 0, sec: 0.6, x: Math.min(at.x, V().w * 0.9), y: clamp(at.y, V().roadTop, V().roadBottom), alt: at.alt, run: true };
       sh.riseT = 1;
     }
     tr.first = R.met.indexOf(tr.freed) < 0;
@@ -4445,6 +4936,9 @@ window.G = window.G || {};
     const tr = R.turning;
     if (!tr || tr.final) return;
     if (!tr.joined) joinBeaten(tr);
+    dropBoss(tr.b);
+    sceneEvent(false, { kind: 'join', skipped: !!tr.skip });
+    if (tr.skip) compact(R.banners, q => q.kind !== 'caption' || q.t < 0.05);
     noteBoss(tr.b);
     creditWin(tr);
     R.rerolls += winCfg('rerolls', 1);
@@ -4461,6 +4955,7 @@ window.G = window.G || {};
     for (let i = 0; i < R.urns.length; i++) R.offers.push(R.urns[i]);
     R.urns.length = 0;
     R.offerDelay = num(dget('HANDOFF.betrayersDueDelay', 0.5), 0.5);
+    checkpoint('stage');
   }
 
   /* ================================================================== the final boss falls (PLAYTEST3 C3.7) */
@@ -4507,6 +5002,7 @@ window.G = window.G || {};
   function finishVictory() {
     const tr = R.turning, w = worldRow(), sv = getSave();
     creditWin(tr);
+    { const g = onGround(); for (let i = 0; i < R.pickups.length; i++) R.pickups[i].dead = true; creditGround(g); }      // skipped: the loot still in the air is his all the same
     // cards that were never opened become coins (C3.7)
     const n = R.offers.length + R.urns.length;
     for (let i = 0; i < n; i++) addCoins(takeCoinsAmount(), 'other');
@@ -4523,6 +5019,7 @@ window.G = window.G || {};
   /* ================================================================== losing a life (PLAYTEST3 C1.1-C1.5) */
   /** kind: 'road' (rise again), 'boss' (the boss finishes the runner and takes the lead), 'final' (the run is over). */
   function startDeath() {
+    streakEnd('heart');
     const r = R.runner, b = R.stage === 'boss' && R.boss && !R.boss.defeated ? R.boss : null;
     clearButtons();
     if (S.drag) S.drag = null;
@@ -4542,6 +5039,7 @@ window.G = window.G || {};
     juice('runnerDeath', { x: r.x, y: r.y, alt: 40 });
     R.slowMult = num(dget('HEALTH.death.slowMult', 0.35), 0.35); R.slowT = num(dget('HEALTH.death.slowSec', 0.6), 0.6);
     addEffect('hurt', r.x, r.y, { life: 0.6, r: 70, h: 40 });
+    checkpoint('fall');
   }
   /** The boss stops fighting for the scene: no moves, no hazards; core poses it from here. */
   function stageBoss(b) {
@@ -4559,10 +5057,53 @@ window.G = window.G || {};
   /** C1.5: the boss's own finisher (G.DATA.BOSS_KILLS). */
   function startBossKill(b) {
     const K = (typeof G.DATA.bossKill === 'function' && safe('bossKill', G.DATA.bossKill, G.DATA, b.id)) || { id: 'kill_labrys', dur: 1.8, hitAt: 0.75, skipAfter: 0.4, trauma: 0.6 };
-    stageBoss(b);
-    R.death = { kind: 'boss', phase: 'kill', t: 0, bossId: b.id, fromId: R.runnerId, killId: K.id, final: false, skipped: false, K, hit: false, bx: b.x, by: b.y, bg: b.groundY };
-    sfx(K.sound || 'betrayal');
-    emit({ type: 'boss_kill', bossId: b.id, victimId: R.runnerId, killId: K.id, sec: K.dur });
+    startBetrayal(b, K, (bossDef(b.id) || EMPTY).runner || b.id, false);
+  }
+  /** BOSSES2 PA, A7: he comes down to you, holds out a hand, pulls it away and finishes you with his own weapon, then runs for Olympus.
+   *  st = the scene's own seconds (SCENES.betray); reduced motion plays them faster. test: any of the 20, over the present road. */
+  function startBetrayal(b, K, who, test) {
+    const B0 = SCN('betray', EMPTY) || EMPTY, r = R.runner, full = num(K.dur, 4.4);
+    if (S.reducedMotion) { const q = num(B0.reducedSec, 2) / full; K = Object.assign({}, K, { dur: full * q, hitAt: num(K.hitAt, 2.9) * q, skipAfter: num(K.skipAfter, 0.4) * q, hitstop: 0.001, trauma: 0 }); }
+    if (b) stageBoss(b);
+    const side = r.y < 352 ? 1 : -1;   // on the runner's left, where the free hand is
+    const x0 = b ? b.x : r.x + 230, y0 = clamp(b ? b.y : 405, V().roadTop + 16, V().roadBottom - 16);
+    R.death = { kind: 'boss', phase: 'kill', t: 0, bossId: b ? b.id : who, fromId: R.runnerId, killId: K.id, final: false, skipped: false, K, hit: false, bx: x0, by: y0, bg: b ? b.groundY : null, test: !!test, hp0: num(r.hp, 1), fired: {},
+      k: { id: who, x0, y0, side, alt0: b && b.mounted ? 70 * num(b.scale, 1) : 0, x: x0, y: y0, px: x0, py: y0, alt: 0, st: 0, full, scale: num((bossDef(who) || EMPTY).footScale, 1.7), hitAt: num(B0.hitAt, 2.9) } };
+    poseBetrayer(R.death);
+    R.death.k.px = R.death.k.x; R.death.k.py = R.death.k.y;
+    compact(R.banners, q => q.kind !== 'caption');
+    if (/^kill_/.test(K.sound || 'kill_')) sfx(K.sound || 'betrayal', { at: num(K.hitAt, 2.9) });   // the longer finisher sounds follow the scene (at: when the blow lands, sooner with reduced motion); a weapon's own sound comes with the blow
+    emit({ type: 'boss_kill', bossId: R.death.bossId, victimId: R.runnerId, killId: K.id, sec: K.dur });
+    sceneEvent(true, { kind: 'betray', bossId: R.death.bossId, runnerId: who, sec: K.dur, skipAfter: num(K.skipAfter, 0.4) });
+    if (!test) checkpoint('kill');
+  }
+  /** Where the betrayer stands at the scene's moment. */
+  function poseBetrayer(d) {
+    const k = d.k, r = R.runner, B0 = SCN('betray', EMPTY) || EMPTY;
+    const st = k.st = Math.min(k.full, d.t * k.full / Math.max(0.1, num(d.K.dur, k.full)));
+    const turn = num(B0.turnAt, 2), hit = k.hitAt, away = num(B0.awayAt, 3.4);
+    const nx = r.x + 64, ny = clamp(r.y + 58 * k.side, V().roadTop + 4, V().roadBottom - 6), bx = nx + num(dget('BETRAYALS.' + k.id + '.back', 26), 26);
+    k.px = k.x; k.py = k.y;
+    const j = clamp01(st / 0.45);
+    k.alt = k.alt0 > 0 ? k.alt0 * (1 - j * j) + 20 * Math.sin(Math.PI * j) : 0;
+    const w = smooth(clamp01((st - 0.2) / 1.0));
+    k.x = lerp(k.x0, nx, w); k.y = lerp(k.y0, ny, w);
+    if (st > turn) { const u = smooth(clamp01((st - turn - 0.05) / 0.45)); k.x = lerp(nx, bx, u); }
+    // the blow carries some of them past you
+    const past = dget('BETRAYALS.' + k.id + '.past', null);
+    if (past != null && st > hit - 0.08) k.x = lerp(bx, r.x + past, smooth(clamp01((st - hit + 0.08) / 0.12)));
+    if (st > away) { const u = clamp01((st - away) / Math.max(0.1, k.full - away)), x1 = k.x; k.x = lerp(x1, r.x + 470, u * u * (1.5 - 0.5 * u));
+      // his mount waits in the road: he runs past it on his own side, not through its legs
+      k.y = k.alt0 > 0 ? lerp(k.y, clamp(k.y0 + 118 * k.side, V().roadTop + 4, V().roadBottom - 6), smooth(clamp01(u * 2.2))) : lerp(k.y, 405, smooth(u)); }
+    k.kMul = st < 1.2 ? lerp(k.scale, 1.18, smooth(clamp01(st / 1.2))) : st > away ? lerp(1.18, 1, clamp01((st - away) / 0.5)) : 1.18;
+    if (S.reducedMotion && st < hit) { k.x = st < turn ? nx : bx; k.y = ny; k.alt = 0; k.kMul = 1.18; }
+  }
+  function betrayBeats(d) {
+    const k = d.k, B0 = SCN('betray', EMPTY) || EMPTY, f = d.fired, st = k.st;
+    if (d.skipped) return;   // a skip: no late caption, no late sound
+    if (!f.hand && st >= num(B0.handAt, 0.5)) { f.hand = true; sceneCaption(sceneText('hand', k.id), 1.45 * d.K.dur / k.full); }
+    if (!f.take && st >= num(B0.takeAt, 1.5)) { f.take = true; try { if (G.SFX && typeof G.SFX.duck === 'function') G.SFX.duck(0.3, 0.12, 1.5 * d.K.dur / k.full, 0.6); } catch (err) { warn('sfx.duck', err); } }   // you take the hand: a beat of quiet
+    if (!f.turn && st >= num(B0.turnAt, 2)) { f.turn = true; sceneCaption(sceneText('betray', k.id), 1.9 * d.K.dur / k.full); sfx('betray_turn'); }
   }
   /** C1.4: the final boss holds the road. No heart modal, no revive, no takeover. */
   function startFinalDefeat(b) {
@@ -4574,8 +5115,9 @@ window.G = window.G || {};
       K: { dur: num(F0.sec, 3.6), hitAt: num(F0.hitAt, 1.1), skipAfter: num(F0.skipAfter, 1), sound: K.sound || 'defeat_strike', trauma: num(F0.trauma, 0.7), hitstop: num(F0.hitstopSec, 0.12) } };
     R.slowMult = num(F0.slowMult, 0.25); R.slowT = num(F0.slowSec, 0.5);
     if (R.planState) R.planState[R.leg - 1] = 'lost';
-    sfx(bossDef(b.id) && bossDef(b.id).mountVoice ? bossDef(b.id).mountVoice : 'boss_warn');
+    bossVoice(b);   // BOSSES2 PA: the mount's own voice only once it is there
     emit({ type: 'final_defeat', bossId: b.id, sec: num(F0.sec, 3.6) });
+    checkpoint('over');
   }
   /** The boss's part in a kill: it steps in (60 u from the runner), winds up until hitAt, strikes, then stands. */
   function poseKiller(b, d) {
@@ -4596,13 +5138,14 @@ window.G = window.G || {};
     const d = R.death, r = R.runner, b = R.boss;
     if (!d) return;
     d.t += dt;
+    if (d.skipWant) requestSkip();
     if (d.phase === 'fall') {
       if (d.t < num(dget('HEARTS.deathHoldSec', 0.9), 0.9)) return;
       // debug killRunner (forceDeath) ends the run at once; a natural death costs a heart
       if (R.forceDeath) endRun('death'); else loseHeart();
     } else if (d.phase === 'kill' || d.phase === 'defeat') {
       const K = d.K;
-      if (b) poseKiller(b, d);
+      if (d.k) { poseBetrayer(d); betrayBeats(d); if (b) { b.px = b.x; b.py = b.y; } } else if (b) poseKiller(b, d);
       if (!d.hit && d.t >= K.hitAt) {
         d.hit = true;
         addTrauma(num(K.trauma, 0.5));
@@ -4610,9 +5153,18 @@ window.G = window.G || {};
         flashSet(d.final ? 0.45 : 0.3, 0.25, d.final ? '#E23B3B' : '#FFFFFF');
         addEffect('impact', r.x, r.y, { life: 0.4, r: 70, h: 40 });
         sfx(d.final ? K.sound : 'runner_die');
+        if (d.k && !d.skipped && !/^kill_/.test(K.sound || 'kill_')) sfx(K.sound);
+        if (d.k && d.skipped) sfxStop(K.sound);
       }
       if (d.phase === 'defeat') updateDefeat(d, b);
-      if (d.t >= K.dur) { if (d.final) { shatterRest(d); endRun('final_loss'); } else loseHeart(); }
+      if (d.t >= K.dur) {
+        if (d.k) {
+          if (d.skipped) { sfxStop(K.sound); compact(R.banners, q => q.kind !== 'caption'); }
+          sceneEvent(false, { kind: 'betray', skipped: !!d.skipped });
+          if (d.test) { R.death = null; R.runnerDead = false; r.hp = Math.max(1, d.hp0); r.anim = 'run'; r.animT = 0; return; }   // __GAME_DEBUG.forceScene('betray', id)
+        }
+        if (d.final) { shatterRest(d); endRun('final_loss'); } else loseHeart();
+      }
     } else if (d.phase === 'rise') {
       if (!d.boomed && d.t >= num(dget('BOOM.atSec', 0.8), 0.8)) { d.boomed = true; resurrectBoom(); }
       if (d.t >= num(dget('BOOM.controlAt', 1.1), 1.1)) {
@@ -4657,12 +5209,14 @@ window.G = window.G || {};
     const fin = R.hearts <= 0, short = d.kind !== 'road';
     d.phase = 'heart'; d.t = 0;
     if (short && fin && R.planState) R.planState[R.leg - 1] = 'lost';
+    if (d.kind === 'boss' && R.boss) R.losses.push(lossOf(d, R.boss));      // this rival holds this stage now (ROAD_MEMORY.hold)
     openModal('heart', { hearts: R.hearts, final: fin, kind: d.kind, short });
     const hook = S.hooks && S.hooks.onEvent;
     R.modal.autoT = typeof hook === 'function' ? num(dget('HEARTS.watchdogSec', 3.7), 3.7) : num(dget('HEARTS.autoResumeSec', 2.4), 2.4);
     const ev = { type: 'heart_lost', hearts: R.hearts, heartsMax: R.heartsMax, final: fin, kind: d.kind, killedBy: R.killedBy, leg: R.leg, runnerId: R.runnerId, short };
     if (d.bossId) ev.bossId = d.bossId;
     emit(ev);
+    checkpoint('heart');
   }
   function afterHeart() {
     const d = R.death;
@@ -4735,7 +5289,7 @@ window.G = window.G || {};
   function startTakeover() {
     const d = R.death, b = R.boss, id = d.bossId, to = (bossDef(id) || {}).runner || id;
     d.phase = 'takeover'; d.t = 0; d.toId = to; d.named = false; d.carry = { slots: slotLevels() };
-    if (b) { b.defeated = true; b.untargetable = true; b.attack = null; b.telegraph = 0; d.leap = { x: b.x, y: b.y, groundY: b.groundY, scale: num(b.scale, 1) }; noteBoss(b); }
+    if (b) { b.defeated = true; b.untargetable = true; b.attack = null; b.telegraph = 0; d.leap = d.k ? { x: d.k.x, y: d.k.y, run: true, scale: 1 } : { x: b.x, y: b.y, groundY: b.groundY, scale: num(b.scale, 1), run: b.mounted === false }; noteBoss(b); }   // BOSSES2 PA: after the betrayal he is on the road already
     if (R.duel) R.duel.phase = R.duel.phase === 'off' ? 'off' : 'finisher';
     lockBucket(false);
     warmRunnerSets(to);
@@ -4749,7 +5303,7 @@ window.G = window.G || {};
     const h = S.hooks && S.hooks.onHandoff;
     if (typeof h === 'function' && !R.debugAuto) safe('hooks.onHandoff', h, S.hooks, d.info);
     else R.modal.autoT = R.debugAuto ? 0.3 : num(dget('HANDOFF.autopilotConfirmSec', 2.5), 2.5);
-    if (R.autopilot && R.modal && R.modal.type === 'handoff' && R.modal.autoT == null) R.modal.autoT = num(dget('HANDOFF.autopilotConfirmSec', 2.5), 2.5);
+    autoCard();
   }
   function handoffInfo(from, to, carry, bossId) {
     const fdef = runnerDef(from) || {}, tdef = runnerDef(to) || {};
@@ -4796,6 +5350,7 @@ window.G = window.G || {};
     R.modal = null;
     nextStage();
     syncShades(0);
+    checkpoint('stage');
   }
   function addShade(rid, wid, level, evolved) {
     const mx = num(dget('SHADES.max', 3), 3);
@@ -4853,7 +5408,7 @@ window.G = window.G || {};
     const base = num(R.cfgStats.shadeMult, num(dget('SHADES.damageBase', 0.3), 0.3));
     for (let i = 0; i < R.shades.length; i++) {
       const sh = R.shades[i];
-      if (sh.join) { sh.join.t += dt; if (sh.join.t >= sh.join.sec) { sh.join = null; sh.riseT = 0; } }
+      if (sh.join) { sh.join.t += dt; if (sh.join.t >= sh.join.sec) { sh.riseT = sh.join.run ? 1 : 0; sh.join = null; } }
       sh.riseT = Math.min(1, sh.riseT + dt * 2);
       const sr = sh.runner;
       sr.px = sr.x; sr.py = sr.y;
@@ -4871,6 +5426,214 @@ window.G = window.G || {};
       sr.stats.cooldownMult = r.stats.cooldownMult * num(dget('SHADES.cdMult', 1.5), 1.5);
     }
   }
+  /* ================================================================== RESUME: a run that can be picked up again */
+  function RSM(k, d) { return num(dget('RESUME.' + k, d), d); }
+  /** A moment worth keeping: the UI stores a snapshot (stage start, every milestone, before a boss, a heart lost, the end). */
+  function checkpoint(why) { if (R && !R.prologue && !R.ended) emit({ type: 'checkpoint', why }); }
+  // plain numbers and flags of R that go over as they are
+  const RS_NUM = ['hurtDist', 'jumpClears', 'timeSec', 'distance', 'level', 'xp', 'coins', 'kills', 'turnings', 'rerolls', 'revives', 'revivesUsed', 'heartsGained', 'milestoneNext', 'mercyUsed', 'abilityUses', 'amphoraT', 'oasisRegenT',
+    'fate', 'fateDry', 'fateSpawned', 'fateFlushed', 'pickN', 'pickDry', 'pickSpawned', 'pickTaken', 'foxAt', 'foxEnd', 'foxDryLegs', 'foxDryKey', 'foxLegN', 'foxSpawns', 'foxCatches', 'foxEscapes'];
+  const RS_FLAG = ['cheatDeathUsed', 'mercyMinHp', 'firstLevelUpDone', 'bossIntroSeen', 'foxPending', 'foxCarry', 'roadJumpTip'];
+  const RS_OBJ = ['tally', 'blessings', 'coinsBy', 'fateBy', 'fateLeg', 'healed', 'holds'];
+  const RS_LIST = ['forms', 'losses', 'chain', 'chainSpans', 'met', 'plan', 'planState', 'beaten'];
+  const plain = (v) => JSON.parse(JSON.stringify(v === undefined ? null : v));
+  function packOffer(o, choices) {
+    const q = plain(Object.assign({}, o, { ready: null }));
+    if (choices) q.ready = { cards: plain(choices.slice()), x: { reason: choices.reason, due: !!choices.due, betrayersDue: !!choices.betrayersDue, blessingsOnly: !!choices.blessingsOnly, takeCoins: num(choices.takeCoins, 0) } };
+    else if (o.ready) q.ready = plain(o.ready);
+    return q;
+  }
+  /** The cards that were on the table when the run was cut short: the same ones, never new ones (new ones only if this build lost one). */
+  function readyCards(offer) {
+    const q = offer.ready;
+    offer.ready = null;
+    const known = (c) => c && (c.kind === 'heal' || c.kind === 'coins' || (c.kind === 'evolve' ? !!weaponDef(c.base) : c.kind === 'blessing' ? !!blessingDef(c.id) : !!weaponDef(c.id)));
+    if (!Array.isArray(q.cards) || !q.cards.length || !q.cards.every(known)) return genChoices(offer);
+    const out = Object.assign(q.cards.slice(), q.x);
+    out.rerolls = R.rerolls;
+    return out;
+  }
+  /** What is still lying on the road counts as picked up: it comes to the purse when the run goes on. */
+  function onGround() {
+    const g = { coins: {}, xp: 0, heal: 0, fate: 0, skeins: 0, urns: 0, bossUrns: 0 };
+    for (let i = 0; i < R.pickups.length; i++) {
+      const p = R.pickups[i], v = num(p.value, 0);
+      if (p.dead) continue;
+      if (p.fate) g[p.skein ? 'skeins' : 'fate'] += Math.max(0, Math.floor(v));
+      else if (p.coin) { const b = p.bucket || 'enemies'; g.coins[b] = num(g.coins[b], 0) + v * Math.max(0, num(traitFx().coinMult, 1)); }
+      else if (p.xp) g.xp += v;
+      else if (p.health) g.heal += v;
+      else if (p.urn) g[p.bossUrn ? 'bossUrns' : 'urns']++;
+    }
+    return g;
+  }
+  /** What the run has earned that is not in its purse yet, {coins, fate}: the loot on the road and what a win still counts up; with the last boss
+   *  down also the coins for the cards nobody opens any more (as finishVictory pays them; the prize of the clear itself is the bank's). Reads only. */
+  function owed() {
+    const o = { coins: 0, fate: 0 };
+    if (!R || R.prologue || R.ended) return o;
+    o.coins = R.coins - Math.floor(R.coins);      // the HUD shows whole ones
+    const g = onGround(), tr = R.turning;
+    for (const k in g.coins) o.coins += num(g.coins[k], 0);
+    o.fate = g.fate + g.skeins;
+    if (tr) o.coins += Math.max(0, num(tr.bonusLeft, 0)) + Math.max(0, num(tr.fountainLeft, 0));
+    if (tr && tr.final) {
+      let n = R.offers.length + R.urns.length + g.urns + g.bossUrns, L = R.level, xp = R.xp + g.xp * num(R.runner.stats.xpMult, 1);
+      for (let i = 0; i < 200 && xp >= xpToNext(L); i++) { xp -= xpToNext(L); L++; n++; }      // the levels in the loot are cards too
+      o.coins += n * takeCoinsAmount();
+    }
+    return o;
+  }
+  /** Thrown at a boss and not landed yet: the page may close in between, and then the charge is still his. */
+  function ultInAir() {
+    const q = R.ultLand, b = R.boss;
+    return !!(q && b && !b.defeated && b.uid === q.uid && R.t - q.t < 2 && b.hp >= q.hp && R.runner.hp <= q.me);
+  }
+  /**
+   * The run as plain data, at any moment. It only reads: no draw from a random stream, no event.
+   *   false: there is nothing to come back to (the run is over, or its last heart is going)
+   *   null:  a win is playing; the last snapshot stands (settle() ends the scene first when the page is closing)
+   * A boss fight is stored as the road just before him plus his health. A death under way has already cost its heart.
+   */
+  function snapshot() {
+    if (!R || R.prologue) return null;
+    if (R.ended || R.victory || R.forceDeath) return false;
+    if (R.turning) return R.turning.final ? false : null;
+    tallyClean();                                              // the unhurt stretch under way counts up to this moment
+    const d = R.death, b = R.boss, r = R.runner, m = R.modal;
+    let hearts = R.hearts, lost = R.heartsLost, hp = r.hp, after = null, boss = R.resumeBoss || null;
+    if (d) {
+      if (d.final) return false;
+      if (d.phase === 'fall' || d.phase === 'kill') { hearts--; lost++; }   // the heart that is about to break
+      if (hearts <= 0) return false;
+      hp = null;   // he rises, or the boss takes over: at full health
+      if (d.kind === 'boss') after = { boss: d.bossId, last: plain(b ? { id: b.id, hp: num(b.maxHp, 0), dmg: num(b.damage, 0) / num(b.fairK, 1) } : R.lastBoss) };
+    } else if (R.stage === 'boss' && b) boss = { id: b.id, frac: clamp01(b.hp / Math.max(1, b.maxHp)), t: num(b.fightT, 0), dkm: num(b.dkm, 0) };
+    const offers = R.offers.map((o) => packOffer(o)), open = m && m.type === 'levelup' && m.data ? m.data : null;
+    if (open) offers.unshift(packOffer(open.offer, open.choices));
+    const cfg = Object.assign({}, R.cfg);
+    ['settings', 'autopilot', 'arrive', 'charm', 'resume', 'prologue', 'seed'].forEach((k) => { delete cfg[k]; });
+    // relics as id and refinement only: cfgVariant() adds the rest from the data of the build the run goes on in
+    const rel = {};
+    for (const k in cfg.variants || EMPTY) { rel[k] = {}; ['attack', 'special'].forEach((q) => { const v = (cfg.variants[k] || EMPTY)[q]; if (v) rel[k][q] = typeof v === 'string' ? v : { id: v.id, refine: num(v.refine, 0) }; }); }
+    cfg.variants = rel;
+    const s = {
+      cfg: plain(cfg), seed: R.seed, worldId: R.worldId, startRunner: R.startRunner, runnerId: R.runnerId, leg: R.leg, hearts, heartsLost: lost, hp,
+      // never closer to the boss than bossLead: his warning, his face and the first dodge need the time
+      legRoad: Math.round(Math.max(0, Math.min(R.stage === 'road' ? R.legRoad : R.legLen, R.legLen - RSM('bossLead', 60))) * 100) / 100,
+      events: plain(R.events), lastEventType: R.lastEventType, offering: R.offering, oathSlotA: plain(R.oathSlotA), opener: R.opener, lastBoss: plain(R.lastBoss),
+      weapons: R.weapons.map((w) => ({ id: w.id, level: w.level, evolved: !!w.evolved })), charge: (R.ultSeq && !R.ultSeq.fired) || ultInAir() ? 1 : num(R.ability && R.ability.charge, 0),
+      shades: R.shades.map((q) => ({ runnerId: q.runnerId, id: q.w.id, level: q.w.level, evolved: !!q.w.evolved })),
+      offers, urns: R.urns.map((o) => packOffer(o)), offerDelay: num(R.offerDelay, 0), roadTime: num(R.dir.roadTime, 0), scrollX: num(R.scrollX, 0),
+      rng: [R.rng, R.healthRng, R.fateRng].map((f) => (typeof f.get === 'function' ? f.get() : 0)), ground: onGround(), boss: after ? null : boss, after, n: {}, f: {}, o: {}, l: {},
+    };
+    RS_NUM.forEach((k) => { s.n[k] = num(R[k], null); });
+    if (!after) s.n.distance = num(R.distance, 0) - Math.max(0, (R.stage === 'road' ? num(R.legRoad, 0) : R.legLen) - s.legRoad);      // the last metres up to a boss are run again: they count once (those of his fight stay)
+    RS_FLAG.forEach((k) => { s.f[k] = !!R[k]; });
+    RS_OBJ.forEach((k) => { s.o[k] = plain(R[k]); });
+    RS_LIST.forEach((k) => { s.l[k] = plain(R[k]); });
+    s.l.losses = plain(lossesOut());
+    // ONE MORE RUN: a streak goes on where it stood (as after a pause), a surge comes back under the same number, a best passed is not passed twice
+    s.o.streak = { n: d ? 0 : R.streak.n, best: R.streak.best }; s.o.surge = { rank: R.surge.rank, felled: R.surge.felled }; s.f.bestPassed = R.bestMark.passed;
+    if (foxAlive()) s.f.foxCarry = true;   // as when a boss sends it off: it comes again on the next stage
+    // a gift still ahead on the road, or held back by the bridge, was not had yet: it comes once more (a used one never does)
+    const again = (id) => { for (let i = s.events.length - 1; i >= 0; i--) if (s.events[i].id === id && s.events[i].fired) { s.events[i].fired = false; return; } };
+    if (R.heldEvent) again(R.heldEvent);
+    for (let i = 0; i < R.enemies.length; i++) { const e = R.enemies[i]; if (e.prop && HELD_EVENTS[e.id] && !e.dead && !e.used && !(e.life <= 0) && e.x > r.x) again(e.id); }
+    return s;
+  }
+  /** Can this build go on from that data? Every id must still exist and every count be in range. */
+  function snapOk(s) {
+    const obj = (o) => !!o && typeof o === 'object' && !Array.isArray(o), all = (L, f) => Array.isArray(L) && L.every(f), pos = (v) => num(v, -1) >= 0;
+    if (!obj(s) || ![s.cfg, s.n, s.f, s.o, s.l, s.ground].every(obj) || !(num(s.seed, 0) > 0)) return false;
+    const w = (dget('WORLDS', []) || []).find((x) => x.id === s.worldId);
+    const n = w ? Math.max(1, num(w.stages, 5)) : 0;
+    if (!n || !runnerDef(s.startRunner) || !runnerDef(s.runnerId)) return false;
+    if (!(s.leg >= 1 && s.leg <= n && s.leg === Math.floor(s.leg)) || !pos(s.legRoad) || !pos(s.n.distance) || !pos(s.n.timeSec) || !pos(s.n.coins) || !pos(s.n.kills) || !pos(s.n.fate) || !(s.n.level >= 1) || !(s.n.milestoneNext > 0)) return false;
+    if (!(s.hearts >= 1 && s.hearts <= num(dget('HEARTS.max', 3), 3)) || (s.hp !== null && !(num(s.hp, 0) > 0))) return false;
+    if (!all(s.l.plan, (id) => !!bossDef(id)) || s.l.plan.length < s.leg || !all(s.l.planState, () => true) || !all(s.l.beaten, (id) => !!bossDef(id))) return false;
+    if (!all(s.l.chain, (id) => !!runnerDef(id)) || !s.l.chain.length || !all(s.l.chainSpans, (q) => obj(q) && !!runnerDef(q.id)) || !all(s.l.met, (id) => typeof id === 'string')) return false;
+    if (!Object.values(s.cfg.variants || {}).every((v) => obj(v) && Object.values(v).every((q) => !!dget('VARIANTS.' + (q && q.id ? q.id : q), null)))) return false;
+    if (!all(s.weapons, (q) => obj(q) && !!weaponDef(q.id)) || !s.weapons.length || !all(s.shades, (q) => obj(q) && !!runnerDef(q.runnerId) && !!weaponDef(q.id))) return false;
+    if (!obj(s.o.blessings) || !Object.keys(s.o.blessings).every((id) => !!blessingDef(id)) || !all(s.offers, obj) || !all(s.urns, obj) || !all(s.events, (e) => obj(e) && !!dget('EVENTS.' + e.id, null)) || !all(s.rng, pos)) return false;
+    return !(s.boss && !bossDef(s.boss.id)) && !(s.after && (!bossDef(s.after.boss) || !runnerDef((bossDef(s.after.boss) || {}).runner || s.after.boss)));
+  }
+  /** The page is going away: a win that is playing ends now, so that what is stored starts at the next stage. */
+  function settle() {
+    if (!R || R.ended || R.prologue || !R.turning || R.turning.final) return false;
+    for (let i = 0; i < R.pickups.length; i++) R.pickups[i].mag = true;   // the victor's spoils fly to the runner
+    finishWin();
+    return true;
+  }
+  /** startRun({resume}): R is fresh from the literal in startRun; everything the snapshot holds goes back, then the road goes on. */
+  function restoreRun(s) {
+    if (!snapOk(s)) throw new Error('the snapshot does not fit this build');
+    const r = R.runner, copy = plain(s);
+    // what was earned and used (before takeReins: its stats read the stage, the blessings and the momentum)
+    RS_NUM.forEach((k) => { R[k] = num(copy.n[k], R[k]); });
+    RS_OBJ.forEach((k) => { if (copy.o[k]) R[k] = Object.assign(R[k] && typeof R[k] === 'object' ? R[k] : {}, copy.o[k]); });
+    RS_LIST.forEach((k) => { if (Array.isArray(copy.l[k])) R[k] = copy.l[k]; });
+    { const k = R.streak, q = copy.o.streak || EMPTY, g = copy.o.surge || EMPTY; k.n = Math.max(0, num(q.n, 0)); k.best = Math.max(k.n, num(q.best, 0)); k.tier = streakTier(k.n); k.more = streakMore(k.n); k.left = num(SK('windowSec', 2.5), 2.5);
+      R.surge.rank = Math.max(0, num(g.rank, 0)); R.surge.felled = Math.max(0, num(g.felled, 0)); R.bestMark.passed = !!copy.f.bestPassed; }
+    R.hearts = Math.min(copy.hearts, R.heartsMax); R.heartsLost = num(copy.heartsLost, 0);
+    R.leg = copy.leg; R.opener = copy.opener || null; R.lastBoss = copy.lastBoss || null; W.lastBoss = R.lastBoss;
+    // the road: the same stage, the same events, the same fox
+    R.biome = biomeFor(R.leg);
+    R.legLen = G.DATA.legLength ? G.DATA.legLength(R.leg, R.firstRunEver) : R.legLen;
+    R.legRoad = Math.min(num(copy.legRoad, 0), R.legLen); R.legStart = R.distance - R.legRoad;
+    R.events = copy.events; R.lastEventType = copy.lastEventType || null; R.foxLegKey = String(R.leg);
+    R.scrollX = R.scrollXPrev = R.scrollXDraw = num(copy.scrollX, 0);
+    // who runs, with what
+    takeReins(copy.runnerId, null);
+    R.allies.length = 0; R.pshots.length = 0; R.weapons.length = 0;
+    copy.weapons.forEach((w) => { R.weapons.push(makeWeapon(w.id, w.level, !!w.evolved)); });
+    equipVariants(copy.runnerId); sortWeapons(); markButtons();
+    for (let i = 0; i < R.weapons.length; i++) resetWeapon(R.weapons[i], W);
+    for (let i = copy.shades.length - 1; i >= 0; i--) { const q = copy.shades[i]; addShade(q.runnerId, q.id, q.level, !!q.evolved).riseT = 1; }
+    RS_FLAG.forEach((k) => { R[k] = !!copy.f[k]; });   // after takeReins, which clears firstLevelUpDone
+    R.oathSlotA = copy.oathSlotA; R.offering = copy.offering;
+    R.statsDirty = true; computeStats();
+    r.hp = copy.hp === null ? r.maxHp : clamp(copy.hp, 1, r.maxHp);
+    r.invuln = RSM('invulnSec', 3); r.blinkHz = num(dget('HANDOFF.blinkHz', 8), 8);
+    if (R.ability) R.ability.charge = clamp01(num(copy.charge, 0));
+    R.offers = copy.offers; R.urns = copy.urns; R.offerDelay = Math.max(0.6, num(copy.offerDelay, 0));
+    R.dir.rampT = 0; R.dir.roadTime = num(copy.roadTime, 0);
+    [R.rng, R.healthRng, R.fateRng].forEach((f, i) => { if (typeof f.set === 'function') f.set(copy.rng[i]); });   // last: building the kit draws from them
+    R.pickLastT = R.t;      // no ambrosia sooner than its usual gap, however often the run is cut
+    R.resumeBoss = copy.boss || null;
+    R.plannedBoss = R.plan[R.leg - 1] || null;
+    creditGround(copy.ground);
+    resetDuel();
+    syncShades(0);
+    syncWorld(0);
+    try { CAM().snap(R); } catch (err) { warn('CAM.snap', err); }
+    if (G.SFX && typeof G.SFX.setWorld === 'function') safe('SFX.setWorld', G.SFX.setWorld, G.SFX, R.worldId);
+    music('run');
+    musicState();
+    warmWorld();
+    if (HAS_DOM && G.ART && typeof G.ART.warmBiome === 'function') safe('ART.warmBiome', G.ART.warmBiome, G.ART, R.biome.id);
+    S.acc = 0;
+    emit({ type: 'biome', biomeId: R.biome.id });
+    emitBossPlanned();
+    // beaten by the boss as the page closed: the card that says who runs on comes first
+    if (copy.after) {
+      R.lastBoss = copy.after.last; W.lastBoss = R.lastBoss;
+      if (R.planState) R.planState[R.leg - 1] = 'lost';
+      const id = copy.after.boss, to = bossDef(id).runner || id, dd = R.death = { kind: 'boss', phase: 'card', t: 0, bossId: id, fromId: R.runnerId, toId: to, killId: null, final: false, skipped: false, carry: { slots: slotLevels() } };
+      r.hp = 0;
+      dd.info = handoffInfo(R.runnerId, to, dd.carry, id);
+      openTakeoverCard(dd);
+    }
+  }
+  function creditGround(g) {
+    for (const k in g.coins) addCoins(num(g.coins[k], 0), k);
+    if (g.xp > 0) addXp(g.xp);
+    if (g.heal > 0) { R.pickTaken++; healRunner(g.heal * R.runner.maxHp, { source: 'pickup' }); }
+    ['fate', 'skeins'].forEach((k) => { const v = Math.max(0, Math.floor(num(g[k], 0))); if (v) { R.fate += v; R.fateBy[k === 'skeins' ? 'bosses' : 'enemies'] += v; } });
+    for (let i = 0; i < num(g.bossUrns, 0); i++) queueOffer({ type: 'urn' });
+    for (let i = 0; i < num(g.urns, 0); i++) collect({ urn: true, value: 0 });
+  }
+
   /* ================================================================== modals (pause, level-up, boss intro, hand-off) */
   function openModal(type, data) {
     R.modal = { type, t: 0, data: data || null, autoT: null, lockT: num(dget('CONTROLS.cardInputLockSec', 0.35), 0.35) };
@@ -4887,13 +5650,13 @@ window.G = window.G || {};
     if (!R || !R.modal) return;
     const m = R.modal;
     if (m.type === 'pause') { closeModal(); refreshSettings(99); return; }
-    if (m.type === 'boss_intro') { closeModal(); R.bossIntroSeen = true; duelEnter(); return; }
-    if (m.type === 'handoff') { const id = m.data && m.data.bossId; closeModal(); becomeBoss(id); return; }
+    if (m.type === 'boss_intro') { closeModal(); R.bossIntroSeen = true; duelEnter(); takeUpAgain(); return; }
+    if (m.type === 'handoff') { const id = m.data && m.data.bossId; closeModal(); compact(R.banners, q => q.kind !== 'caption'); becomeBoss(id); return; }   // the card has said who runs on: the caption does not stay over the name and the region that come now
     if (m.type === 'heart') { closeModal(); afterHeart(); return; }   // rise, take over, or the run is over
     // a level-up is resolved by applyChoice, not by resume
   }
   function pause() {
-    if (!R || R.ended || R.modal || busySeq()) return false;
+    if (!R || R.ended || R.modal || (busySeq() && !R.cut)) return false;   // BOSSES2 PA: a duel scene can be paused
     openModal('pause');
     return true;
   }
@@ -4956,6 +5719,8 @@ window.G = window.G || {};
     }
     compact(R.nums, n => !n.dead);
   }
+  /** A word over the road (a rank reached, the line breaking): like floatText, but larger, in its own colour, and without a call to R.rng(). */
+  function roadWord(text, x, y, color, size, sec, h) { if (R && text) R.nums.push({ x, y, h: num(h, 60), rise: 0, t: 0, life: num(sec, 1), text: String(text), style: 'text', k: num(size, 1.6), color, seed: 0 }); }
   function floatText(text, x, y, style, h) { damageNumber(x, y, 0, style || 'text', String(text), h); }
   function addTrauma(a) { if (R) R.trauma = Math.min(1, R.trauma + Math.max(0, num(a, 0))); }
 
@@ -5128,6 +5893,7 @@ window.G = window.G || {};
     a.hp = num(a.hp, 1);
     a.kind = a.kind || 'ally';
     a.t = 0; a.dead = false;
+    a.layer = hitLayer(a);   // BOSSES2 PB
     a._w = wrld || W;
     R.allies.push(a);
     return a;
@@ -5170,15 +5936,15 @@ window.G = window.G || {};
     const o = w.origin || wrld.runner;
     const st = w.stats || EMPTY;
     const range = num(st.range, num(dget('TARGETING.nearest.range', 560), 560));
-    const tgt = nearest(o.x, o.y, range);
+    const tgt = nearest(o.x, o.y, range, null, { layer: layerRule(w) === 'ground' ? 'ground' : 'both', own: o });   // BOSSES2 PB
     if (!tgt) return false;
     w.fireN = num(w.fireN, 0) + 1;
     const n = Math.max(1, Math.floor(num(st.count, 1)) + Math.floor(num(wrld.runner.stats.countAdd, 0)));
-    const a0 = Math.atan2(tgt.y - 10 - (o.y - 20), tgt.x - o.x);
+    const ld = num(aimRule('launchDeg', 55), 55) * Math.PI / 180, a0 = clamp(Math.atan2(tgt.y - 10 - (o.y - 20), tgt.x - o.x), -ld, ld);
     const sp = num(st.speed, 600) * num(wrld.runner.stats.projSpeedMult, 1);
     for (let i = 0; i < n; i++) {
       const a = a0 + (i - (n - 1) / 2) * 0.12;
-      wrld.addProjectile({ kind: w.kind, x: o.x + 10, y: o.y - 20, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, radius: num(st.radius, 6), damage: num(st.damage, 10), pierce: num(st.pierce, 0) + num(wrld.runner.stats.pierceAdd, 0), life: Math.max(0.4, range / Math.max(50, sp) + 0.2), level: w.level, evolved: w.evolved, source: w.id, scale: 1 });
+      wrld.addProjectile({ kind: w.kind, x: o.x + 10, y: o.y - 20, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, radius: num(st.radius, 6), damage: num(st.damage, 10), pierce: num(st.pierce, 0) + num(wrld.runner.stats.pierceAdd, 0), life: Math.max(0.4, range / Math.max(50, sp) + 0.2), level: w.level, evolved: w.evolved, source: w.id, scale: 1, layer: layerOf(tgt) });
     }
     sfx('fire_' + w.id, { vol: wrld.isShade ? 0.45 : 1 });
     return true;
@@ -5202,21 +5968,65 @@ window.G = window.G || {};
   function autoFireOn() { return !!(!(R && R.prologue) && (S.autoFire || (R && (R.autopilot || R.debugAuto)))); }
   function clearButtons() {
     if (!R || !R.btn) return;
-    R.btn.attack.held = false; R.btn.attack.queued = -1; R.btn.special.queued = -1; R.btn.ultimate.queued = -1;
+    R.btn.attack.held = false; R.btn.attack.queued = -1; R.btn.special.queued = -1; R.btn.ultimate.queued = -1; R.spAim = null;
   }
-  function deny(button) { emit({ type: 'deny', button }); }
-  /** A target for a SPECIAL under autoFire: the boss when it is within range, else the nearest enemy. */
+  function deny(button, why) { emit(why ? { type: 'deny', button, why } : { type: 'deny', button }); }
+  /** A target for a SPECIAL under autoFire: the boss when it is within range, else the nearest enemy it can hit. */
   function specialTarget() {
-    const r = R.runner, rng = act('specialAutoRange', 520);
+    const r = R.runner, rng = act('specialAutoRange', 520), fixed = layerRule(btnWeapon('special')) === 'ground';
     const b = R.boss && !R.boss.defeated && targetable(R.boss) ? R.boss : null;
-    if (b && dist(r.x, r.y, b.x, b.y) - b.radius * 0.5 <= rng) return b;
-    return nearest(r.x, r.y, rng);
+    if (b && !(fixed && layerOf(b) === 'air') && dist(r.x, r.y, b.x, b.y) - b.radius * 0.5 <= rng) return b;
+    return nearest(r.x, r.y, rng, null, { layer: fixed ? 'ground' : 'both', own: r });
+  }
+  /* BOSSES2 PB: which target is next (B7.4). R.aimNext (ATTACK) and R.aimNextSp (SPECIAL) = {e, uid, layer, chosen, fixed, empty}: the mark,
+   * the badges and the throw itself (weapons.js reads world.aimNext) all use this one pick, so what is shown is what is thrown. */
+  function aimHelpers() { const I = G.WEAPONS_IMPL, H = I && I.helpers; return H && typeof H.pickTarget === 'function' ? H : null; }
+  function refreshAim(kind) {
+    const key = kind === 'attack' ? 'aimNext' : 'aimNextSp', H = aimHelpers(), w = btnWeapon(kind);
+    const n = R[key] || (R[key] = { e: null, uid: null, layer: null, chosen: false, fixed: false, empty: false });
+    const fixed = !!w && layerRule(w) === 'ground', b = duelBoss(), a = b ? null : aimChoice(kind);
+    let e = null, layer = w ? 'ground' : null, empty = false;
+    if (w && H) {
+      if (b) { if (!fixed) layer = layerOf(b); e = targetable(b) && canHit(layer, b) ? b : null; }
+      else if (a && !fixed) {
+        layer = a.layer;
+        const t = H.pickTarget(W, w, { layer, keep: n.uid });
+        e = kind === 'attack' ? a.lock : t && t.e;
+        empty = !t && !e;
+      } else {
+        const t = H.pickTarget(W, w, { layer: fixed ? 'ground' : null, keep: n.uid });
+        if (t) { e = t.e; layer = t.layer; }
+      }
+    }
+    n.e = e; n.uid = e ? e.uid : null; n.layer = layer; n.fixed = fixed; n.chosen = !!a && !fixed; n.empty = empty;
+    W[key] = n;
+    return n;
+  }
+  /** The layer the player has chosen for a button, {layer}, or null: SPECIAL's own slide up first, then the slide on ATTACK. */
+  function aimChoice(kind) {
+    if (kind === 'special' && R.spAim) return R.spAim;
+    return R.aim && R.aim.on && R.aim.layer ? R.aim : null;
+  }
+  /** Is the pick still good at the moment of the throw? If not, it is made again first. */
+  function settleAim(kind) {
+    const n = R[kind === 'attack' ? 'aimNext' : 'aimNextSp'], a = duelBoss() ? null : aimChoice(kind);
+    if (!n || !n.e || !targetable(n.e) || !canHit(n.layer, n.e) || !isAhead(R.runner, n.e) || n.fixed || n.chosen !== !!a || (a && n.layer !== a.layer) || (a && kind === 'attack' && n.e !== a.lock)) refreshAim(kind);
+  }
+  /** A road-only SPECIAL whose only target is in the sky is refused and keeps its charge (B7.6). */
+  function skyOnly() {
+    const w = btnWeapon('special');
+    if (!w || layerRule(w) !== 'ground') return false;
+    const r = R.runner, b = duelBoss();
+    if (b) return targetable(b) && layerOf(b) === 'air';
+    const rng = act('specialAutoRange', 520);
+    return !nearest(r.x, r.y, rng, null, { layer: 'ground', own: r }) && !!nearest(r.x, r.y, rng, e => !e.prop, { layer: 'air', own: r });
   }
   /** Fires a button weapon now. Returns true when it fired (then the button's cooldown and SPECIAL window start). */
   function fireNow(w, kind, wrld) {
     const impl = weaponImpl(w);
     const key = 'weapon:' + w.id;
     const n0 = R.pshots.length;
+    if (!wrld.isShade) { settleAim(kind); if (kind === 'special' && (skyOnly() || (R.spAim && R.aimNextSp.empty))) return false; }   // BOSSES2 PB (slid up and nobody there any more: the charge is kept)
     w.trigger = true;
     let ok;
     if (impl && impl.fire && !BROKEN[key + '.fire']) ok = safe(key + '.fire', impl.fire, impl, w, wrld);
@@ -5233,12 +6043,13 @@ window.G = window.G || {};
       w.cd0 = w.timer;
       R.special = { weaponId: w.id, until: R.t + act('specialWindowSec', 1.5), first: true };
       for (let i = n0; i < R.pshots.length; i++) { const p = R.pshots[i]; p.scale = num(p.scale, 1) * 1.25; p.btn = 'special'; }
-      R.btn.special.queued = -1;
+      R.btn.special.queued = -1; R.spAim = null;
       R.btn.special.fired++;
       emit({ type: 'special', runnerId: R.runnerId, weaponId: w.id });
     } else {
       w.timer = cd * act('attackCdMult', 0.7);
       w.cd0 = w.timer;
+      if (R.aim && R.aim.on) R.aim.thrown = R.aim.layer;   // BOSSES2 PB: the chosen layer has had its throw
       R.btn.attack.queued = -1;
       R.btn.attack.fired++;
     }
@@ -5250,7 +6061,7 @@ window.G = window.G || {};
     const auto = autoFireOn();
     let want;
     if (auto) want = kind === 'attack' ? true : !!specialTarget();
-    else want = kind === 'attack' ? (b.held || b.queued >= 0) : b.queued >= 0;
+    else want = kind === 'attack' ? (b.held || b.queued >= 0 || !!(R.aim && R.aim.owe != null)) : b.queued >= 0;
     if (want && kind === 'special' && b.queued < 0 && !auto) want = false;
     const ready = !(w.timer > 0);
     if (!want || !ready) {
@@ -5272,10 +6083,12 @@ window.G = window.G || {};
     const b = R.btn[kind];
     if (!(b.queued >= 0) || R.t <= num(b.expire, -1)) return;
     b.queued = -1;
+    if (kind === 'special') R.spAim = null;
     if (kind === 'attack' && b.held) return;   // a held ATTACK keeps trying without denying
-    deny(kind);
+    deny(kind, kind === 'special' && skyOnly() ? 'layer' : null);
   }
-  function buttonDown(name) {
+  /** layer 'air' (SPECIAL only): the thumb slid up on it, the throw is for the sky. */
+  function buttonDown(name, layer) {
     if (!R || R.ended) return false;
     name = name === 'ability' ? 'ultimate' : name;
     if (R.prologue && proLocked(name)) return false;   // not taught yet, a hold or the scene: a press does nothing
@@ -5289,26 +6102,26 @@ window.G = window.G || {};
     if (R.modal || busySeq() || R.runnerDead) return false;
     const w = btnWeapon(name);
     const b = R.btn[name];
-    if (name === 'attack') { b.held = true; duelPress(); }
+    if (name === 'attack') { b.held = true; if (R.aim) R.aim.fresh = true; duelPress(); }
     if (!w) { if (name === 'special') deny(name); return false; }
     const buf = act('bufferSec', 0.15);
     const wait = Math.max(0, num(w.timer, 0));
     if (name === 'special' && wait > buf) { deny(name); return false; }
     b.queued = R.t;
     b.expire = R.t + wait + buf;
+    if (name === 'special') R.spAim = layer === 'air' && layerRule(w) !== 'ground' && aimRule('slide', EMPTY).noSlide.indexOf(w.id) < 0 && !duelOnNow() && !R.prologue ? { layer: 'air' } : null;
     return true;
   }
   /* ---- PLAYTEST1 §6: hold ATTACK and drag to aim (ui.js sends the drag from the ATTACK button's captured pointer) */
   function AIMC(k, d) { return dget('CONTROLS.aim.' + k, d); }
-  function aimTarget(dxPx, dyPx) {
-    const fwd = -num(dyPx, 0) * num(AIMC('fwdMult', 1.6), 1.6), lat = num(dxPx, 0);
-    const cone = num(AIMC('coneDeg', 80), 80) * Math.PI / 180;
-    if (fwd <= 0) {
-      // a drag backward clamps to the nearer cone edge (or straight ahead when it is nearly straight down)
-      if (Math.abs(lat) < num(AIMC('backDeadPx', 6), 6)) return 0;
-      return lat > 0 ? cone : -cone;
-    }
-    return clamp(Math.atan2(lat, fwd), -cone, cone);
+  /** BOSSES2 PB, B7.5: one slide. Up chooses the sky (skyPx to go in, back under roadPx to leave), sideways or down the road; sideways alone
+   *  sets the angle, in both layers. Under the dead zone sideways there is no angle: auto-aim picks the best target of the chosen layer. */
+  function aimTarget(dxPx, dyPx, prev) {
+    const SL = aimRule('slide', EMPTY) || EMPTY, dead = num(AIMC('deadPx', 14), 14), dx = num(dxPx, 0), up = -num(dyPx, 0), side = Math.abs(dx) >= dead;
+    let layer = prev || null;
+    if (up >= (prev === 'air' ? num(SL.roadPx, 24) : num(SL.skyPx, 40))) layer = 'air';
+    else if (prev === 'air' || side || up <= -dead) layer = 'ground';
+    return { layer, side, ang: side ? clamp(dx / num(SL.fullPx, 96), -1, 1) * num(aimRule('launchDeg', 55), 55) * Math.PI / 180 : 0 };
   }
   function aimRangeOf(w) {
     w = w || btnWeapon('attack');
@@ -5317,29 +6130,43 @@ window.G = window.G || {};
   }
   function aimMove(dxPx, dyPx) {
     if (!R || R.ended || R.modal || busySeq() || R.runnerDead || proLocked('attack')) return false;
-    const tgt = aimTarget(dxPx, dyPx);
     let a = R.aim;
+    const live = a && a.on && !a.fresh ? a : null, q = aimTarget(dxPx, dyPx, live ? live.layer : null), tgt = q.ang;
+    if (!q.layer) return true;   // BOSSES2 PB: nothing chosen yet, a thumb that drifts a little keeps the auto-aim
     if (!a || !a.on) {
-      a = R.aim = { on: true, ang: tgt, target: tgt, lock: null, dirX: Math.cos(tgt), dirY: Math.sin(tgt), range: aimRangeOf(), endT: null, t0: R.t, drawAng: tgt };
+      a = R.aim = { on: true, ang: tgt, target: tgt, lock: null, dirX: Math.cos(tgt), dirY: Math.sin(tgt), range: aimRangeOf(), endT: null, t0: R.t, drawAng: tgt, layer: q.layer, side: q.side, thrown: null, owe: null, fresh: false };
       R.aimedEver = true;
       sfx('aim_on');
-      emit({ type: 'aim', on: true });
+      emit({ type: 'aim', on: true, layer: q.layer });
       aimLock(a);
-    } else { a.target = tgt; a.endT = null; }
+    } else {
+      if (a.fresh || a.layer !== q.layer) { a.thrown = null; a.lock = null; if (a.layer !== q.layer) emit({ type: 'aim', on: true, layer: q.layer }); }
+      a.fresh = false; a.layer = q.layer; a.side = q.side; a.target = tgt; a.endT = null; a.owe = null;
+    }
     return true;
   }
   function aimEnd() {
     const a = R && R.aim;
     if (!a || !a.on) return;
-    if (a.endT == null) a.endT = R.t + num(AIMC('graceSec', 0.12), 0.12);
+    if (a.endT != null || a.owe != null) return;
+    // BOSSES2 PB, B7.5: lifted before a throw went out in the chosen layer: one is owed (a quick flick up always sends one at the sky)
+    if (a.layer && a.thrown !== a.layer && R.btn && R.btn.attack.held && !duelOnNow() && !R.prologue) a.owe = R.t + num(aimRule('oweSec', 1.2), 1.2);
+    else a.endT = R.t + num(AIMC('graceSec', 0.12), 0.12);
   }
   /** Magnetism: the nearest enemy within ±lockDeg of the aim and within range becomes the lock (bosses and the fox too). */
   function aimLock(a) {
-    const r = R.runner, ld = num(AIMC('lockDeg', 14), 14) * Math.PI / 180, rng = a.range;
+    const b = duelBoss(), lay = b ? layerOf(b) : a.layer || 'ground', air = lay === 'air';   // BOSSES2 PB: only the chosen layer, only ahead
+    const r = R.runner, ld = num(air ? aimRule('skyLockDeg', 20) : AIMC('lockDeg', 14), air ? 20 : 14) * Math.PI / 180, rng = air ? Math.max(a.range, num(aimRule('skyReach', 420), 420)) : a.range;
     let best = null, bd = 1e9;
+    if (!a.side && !b) {
+      // no angle: the best target of the chosen layer
+      const H = aimHelpers(), w = btnWeapon('attack'), t = H && w ? H.pickTarget(W, w, { layer: lay, keep: a.lock && a.lock.uid }) : null;
+      best = t && t.e;
+    } else
     for (let i = 0; i < R.enemies.length; i++) {
       const e = R.enemies[i];
       if (e.dead || e.prop || e.charmed || e.pig || e.fleeing || e.passed || !targetable(e)) continue;
+      if (!canHit(lay, e) || !isAhead(r, e)) continue;
       const dx = e.x - r.x, dy = e.y - r.y, d = Math.hypot(dx, dy);
       if (d > rng + num(e.radius, 0) || d < 1) continue;
       if (Math.abs(angDiff(Math.atan2(dy, dx), a.ang)) > ld) continue;
@@ -5350,8 +6177,17 @@ window.G = window.G || {};
     if (best && best !== old) { sfx('aim_lock'); a.lockT = R.t; }
   }
   function updateAim(dt) {
+    if (S.held && S.held.length) keepHeld();
+    if (R.runner.aimUp > 0) R.runner.aimUp = Math.max(0, R.runner.aimUp - dt / 0.35);
+    updateAim0(dt);
+    // BOSSES2 PB, B7.4: the next targets, ten times a second (and at once when the slide changes)
+    const a = R.aim, tag = a && a.on ? a.layer : null;
+    if (!(R.t < num(R.aimNextAt, -1)) || R.aimNextTag !== tag) { R.aimNextAt = R.t + 0.1; R.aimNextTag = tag; refreshAim('attack'); refreshAim('special'); }
+  }
+  function updateAim0(dt) {
     const a = R.aim;
     if (!a) { W.aim = null; return; }
+    if (a.owe != null && (a.thrown === a.layer || R.t >= a.owe)) { a.owe = null; a.endT = R.t; }
     if (a.endT != null && R.t >= a.endT) { R.aim = null; W.aim = null; emit({ type: 'aim', on: false }); return; }
     a.ang += angNorm(a.target - a.ang) * (1 - Math.exp(-num(AIMC('smoothRate', 25), 25) * dt));
     a.range = aimRangeOf();
@@ -5361,8 +6197,16 @@ window.G = window.G || {};
     a.drawAng = a.lock ? Math.atan2(a.lock.y - r.y, a.lock.x - r.x) : a.ang;
     a.dirX = Math.cos(a.ang); a.dirY = Math.sin(a.ang);
     const w = W.aim || (W.aim = {});
-    w.on = true; w.ang = a.ang; w.lock = a.lock; w.dirX = a.dirX; w.dirY = a.dirY; w.range = a.range;
+    w.on = true; w.ang = a.ang; w.lock = a.lock; w.dirX = a.dirX; w.dirY = a.dirY; w.range = a.range; w.layer = a.layer; w.side = a.side;
     W.aim = w;
+  }
+  /** Test hook placeEnemy: enemies held still where they were put. */
+  function keepHeld() {
+    for (let i = 0; i < S.held.length; i++) {
+      const h = S.held[i], e = h.e;
+      e.x = e.px = h.x; e.y = e.py = h.y; e.vx = e.vy = e.kx = e.ky = 0; e.telegraph = 0; e.passed = false; e.fleeing = false;
+      if (h.alt != null) { e.alt = h.alt; e.diving = false; }
+    }
   }
   function buttonUp(name) {
     if (!R) return;
@@ -5422,7 +6266,7 @@ window.G = window.G || {};
       sh.fireN = n;
       if (isAlwaysOn(sh.w)) {
         sh.aoT = num(sh.aoT, 0) - dt;
-        hit = sh.aoT <= 0 && !!nearest(sh.runner.x, sh.runner.y, 220);
+        hit = sh.aoT <= 0 && !!nearest(sh.runner.x, sh.runner.y, 220, null, { layer: layerRule(sh.w) === 'ground' ? 'ground' : 'both' });
         if (hit) sh.aoT = num(dget('SHADES.alwaysOnReplaySec', 0.6), 0.6);
       }
       if (hit) shadeAttack(sh);
@@ -5442,7 +6286,7 @@ window.G = window.G || {};
   function updateAbility(dt) {
     const a = R.ability;
     if (a) {
-      if (a.charge < 1 && !a.active) a.charge = Math.min(1, a.charge + dt / chargeTime());
+      if (a.charge < 1 && !a.active && !R.resumeBoss) a.charge = Math.min(1, a.charge + dt / chargeTime());      // on the way back into a fight that was left, nothing refills: leaving never pays
       const impl = abilityImpl(a);
       if (impl && impl.update && !BROKEN['ability.update:' + a.id]) safe('ability.update:' + a.id, impl.update, impl, a, dt, W);
       if (a.active && a.timeLeft > 0) { a.timeLeft -= dt; if (a.timeLeft <= 0 && !impl) { a.active = false; a.timeLeft = 0; } }
@@ -5519,6 +6363,15 @@ window.G = window.G || {};
     for (let i = 0; i < R.incoming.length; i++) if (R.incoming[i].id === id) n += R.incoming[i].n;
     return n;
   }
+  /** BOSSES2 PB, B7.9: the groups of flyers in play. A group is what one spawn brings, from the moment it is queued until every member is
+   *  dead, fleeing, or left behind. The Sirens (props of an event) do not count. */
+  function flyerGroups() {
+    const seen = [], behind = R.runner.x - num(dget('SPAWN.flyers.behind', 20), 20);
+    for (let i = 0; i < R.enemies.length; i++) { const e = R.enemies[i]; if (e.flyGroup && !e.dead && !e.fleeing && !e.pig && e.x >= behind && seen.indexOf(e.flyGroup) < 0) seen.push(e.flyGroup); }
+    let n = seen.length;
+    for (let i = 0; i < R.incoming.length; i++) if (R.incoming[i].flying && !R.incoming[i].done) n++;
+    return n;
+  }
   function heavyElitesAlive() {
     const list = dget('SPAWN.heavyElites', []);
     let n = 0;
@@ -5529,6 +6382,7 @@ window.G = window.G || {};
   function typeAllowed(id) {
     const def = enemyDef(id);
     if (!def) return false;
+    if (def.flying) { const mx = dget('SPAWN.flyers.groups.' + R.worldId, null); if (mx != null && flyerGroups() >= mx) return false; }   // BOSSES2 PB, B7.9
     const heavyCost = num(dget('CAPS.heavyCost', 10), 10);
     if (num(def.cost, 1) >= heavyCost && aliveOf(id) >= num(dget('CAPS.heavyTypeAlive', 2), 2)) return false;
     if (dget('SPAWN.heavyElites', []).indexOf(id) >= 0) {
@@ -5566,7 +6420,7 @@ window.G = window.G || {};
     if (R.dir.rampT < rampSec) m *= lerp(num(SP.turningRampFrom, 0.3), 1, clamp01(R.dir.rampT / rampSec));
     const bmS = num(dget('BOOM.rampSec', 5), 5);
     if (R.boomRampT < bmS) { m *= lerp(num(dget('BOOM.rampFrom', 0.3), 0.3), 1, clamp01(R.boomRampT / bmS)); R.boomRampT += dt; }
-    if (R.dir.surgeLeft > 0) m *= num(SP.surgeMult, 2);
+    if (R.dir.surgeLeft > 0) m *= sgRow('mult', num(SP.surgeMult, 2));
     const EM = SP.eventMult || EMPTY;
     if (R.storm > 0) m *= num(EM.dust_storm, 1.3);
     if (R.ambushT > 0) m *= num(EM.grave_ambush, 2.5);
@@ -5592,6 +6446,57 @@ window.G = window.G || {};
     for (let i = 0; i < ids.length; i++) if ((enemyDef(ids[i]) || EMPTY).behaviour === id) return ids[i];
     return ids[0] || id;
   }
+  /* ONE MORE RUN: the standard-bearer, one tough foe a surge. Fell him and every common foe on the road falls with him. */
+  function SG(k, d) { return dget('SURGE.' + k, d); }
+  function sgRow(k, d) { const L = SG(k, EMPTY_LIST) || EMPTY_LIST; return num(L[clamp(R.surge.rank, 0, L.length - 1)], d); }
+  /** A surge begins: the horn, its name with its number (from the second on), and the man who carries the flag. */
+  function startSurge() {
+    const q = R.surge, name = (typeof G.DATA.surgeCaption === 'function' && G.DATA.surgeCaption(R.worldId)) || dget('SPAWN.surgeCaption', 'THE DEAD SURGE');
+    banner(name + (q.felled > 0 ? ' ' + numeral(q.felled + 1) : ''), 'whisper', 2.2);
+    if (!SG('bearer', true)) return;
+    sfx('surge_horn');
+    if (q.bearer && !q.bearer.dead && !q.bearer.passed && R.enemies.indexOf(q.bearer) >= 0) return;      // the last one still stands: he will do
+    queueSideSpawn(worldForm(String(SG('foe', 'spartos'))), 1, true, { noBudget: true, y: clamp(R.runner.y, V().roadTop + 30, V().roadBottom - 30), lead: num(SG('lead', 1.2), 1.2), bearer: true });
+    q.tipT = num(SG('tipAt', 2.2), 2.2);
+  }
+  function makeBearer(e) {
+    e.bearer = R.surge.felled + 1;
+    e.hp = e.maxHp = e.maxHp * sgRow('hpMult', 1); e.speed *= num(SG('speedMult', 0.6), 0.6); e.size *= num(SG('sizeMult', 1.15), 1.15); e.mass = 0.8;
+    e.xp *= num(SG('xpMult', 1), 1);
+    R.surge.bearer = e;
+  }
+  function bearerFell(e) {
+    const q = R.surge;
+    if (q.bearer === e) q.bearer = null;
+    addCoins(sgRow('purse', 0) * (G.DATA.coinScale ? G.DATA.coinScale(dkmNow()) : 1) * worldDiff('pay'), 'surge');
+    roadWord(worldRow().surgeBreak || SG('breakText', 'THE LINE BREAKS!'), e.x, e.y, SG('wordColor', '#FFC83D'), SG('wordSize', 1.7), SG('wordSec', 1.2), 60);
+    sfx('surge_break');
+    q.line = { x: e.x, y: e.y, r: 0 };
+    q.felled++;
+    q.rank = Math.min(q.rank + 1, (SG('mult', EMPTY_LIST) || EMPTY_LIST).length - 1);
+    q.tipT = 0;
+    R.dir.surgeLeft = 0;
+    emit({ type: 'surge_broken', n: q.felled });
+  }
+  /** The wave from where he fell: every common foe it reaches falls (kills and gems, no drachmae). */
+  function updateSurge(dt) {
+    const q = R.surge, w = q.line;
+    if (q.tipT > 0) { q.tipT -= dt; if (q.tipT <= 0 && !bossOnly()) emit({ type: 'surge_tip' }); }
+    if (!w) return;
+    w.r += num(SG('line.speed', 1400), 1400) * dt;
+    const list = R.enemies.slice();
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (e.dead || e.isBoss || e.prop || e.elite || e.heartRunner || e.pig || e.fleeing || e.charmed || e.passed || e.untargetable) continue;
+      if (dist(e.x, e.y, w.x, w.y) > w.r) continue;
+      e.coinChance = 0;
+      killEnemy(e, { source: 'surge_line' });
+    }
+    if (w.r < num(SG('line.r', 900), 900)) return;
+    q.line = null;
+    if (R.streak.word && R.streak.tier >= R.streak.word) rankWord();      // the rank reached meanwhile, now that the ring has run out
+    R.streak.word = 0;
+  }
   function updateDirector(dt) {
     if (bossOnly()) return;   // PLAYTEST2 item 9
     const d = R.dir;
@@ -5604,7 +6509,7 @@ window.G = window.G || {};
       else if (d.roadTime >= every && !R.warned) {
         d.roadTime -= every;
         d.surgeLeft = num(dget('SPAWN.surgeSec', 8), 8);
-        banner((typeof G.DATA.surgeCaption === 'function' && G.DATA.surgeCaption(R.worldId)) || dget('SPAWN.surgeCaption', 'THE DEAD SURGE'), 'whisper', 2.2);
+        startSurge();
       }
     } else if (d.surgeLeft > 0) d.surgeLeft = 0;
     let rate = 1;
@@ -5687,6 +6592,7 @@ window.G = window.G || {};
     }
     const inc = { id, n, touched: !!touched, side, x, y, t: num(opts.lead, num(dget('SPAWN.rules.chevronSec', 0.8), 0.8)), life: 0, left, opts, flying: !!def.flying, director: !opts.noBudget };
     inc.life = inc.t;
+    if (inc.director && R.dir.surgeLeft > 0) inc.xp = num(dget('SPAWN.surgeMult', 2), 2) / sgRow('mult', 2);      // a bigger horde is worth what a small one is
     R.incoming.push(inc);
     // §4.3: the type's front-view walk frames are built before the pack is near (art_world, one sprite per >= 8 ms)
     warmEnemyType(id);
@@ -5731,7 +6637,10 @@ window.G = window.G || {};
       const e = spawnEnemyAt(inc.id, x, y, o);
       if (e) {
         e.entrySide = inc.side; out.push(e);
+        if (inc.flying) e.flyGroup = inc;   // BOSSES2 PB, B7.9
         if (!inc.left) e.fadeSec = num(AP('fadeInSec', 0.6), 0.6);
+        if (o.bearer) makeBearer(e);
+        if (inc.xp > 0 && inc.xp < 1) e.xp *= inc.xp;
         if (inc.director) countSpawn(x, false);
       }
     }
@@ -5778,6 +6687,7 @@ window.G = window.G || {};
       sfx('coin', { pitch: 1.3 });
       R.milestoneNext += every;
     }
+    if (guard > 0) checkpoint('mile');
   }
   function updateLeg(dt) {
     if (R.stage === 'road') {
@@ -5794,7 +6704,7 @@ window.G = window.G || {};
           if (!R.warned) startEvent(ev.id);
         }
       }
-      if (R.legRoad >= R.legLen && R.plannedBoss) spawnBoss(R.plannedBoss);
+      if (R.legRoad >= R.legLen && R.plannedBoss) { checkpoint('boss'); spawnBoss(R.plannedBoss); }
       else if (R.legRoad >= R.legLen && !R.plannedBoss) { planBoss(); if (!R.plannedBoss) { setupLeg(R.leg + 1, true); planBoss(); } }
     }
   }
@@ -5804,7 +6714,8 @@ window.G = window.G || {};
     const B = bossDef(R.plannedBoss);
     const name = B ? upper(B.name) : upper(R.plannedBoss || '');
     const fin = !!(B && B.final), w = worldRow();
-    banner(fin && w.gateBanner ? w.gateBanner : fmt(dget('BOSS_RULES.warnBanner', 'RIVAL AHEAD: {NAME}'), { NAME: name }), fin ? 'warn' : 'thrall', 3);
+    const held = !fin && R.holds && R.holds[R.leg] && R.holds[R.leg].id === R.plannedBoss;
+    banner(fin && w.gateBanner ? w.gateBanner : held ? fmt(dget('ROAD_MEMORY.text.ahead', '{NAME} IS WAITING ON STAGE {n}'), { NAME: name, n: R.leg }) : fmt(dget('BOSS_RULES.warnBanner', 'RIVAL AHEAD: {NAME}'), { NAME: name }), fin ? 'warn' : 'thrall', 3);
     sfx('boss_warn');
     if (fin) { sfx(B.mountVoice || 'boss_warn'); for (let i = 0; i < R.events.length; i++) R.events[i].fired = true; }
     // PLAYTEST1 §4.2: the next leg's biome props are built now, before its crossfade shows them
@@ -5959,21 +6870,22 @@ window.G = window.G || {};
         const p = addProp('hermes_cart', VV.w + 60, ly, { noTarget: true, radius: 30, scroll: false, used: false, life: num(E.durationSec, 10), cost });
         p.tick = (e, dt) => {
           e.life -= dt;
-          const hold = V().w * 0.66;
+          const hold = V().w * num(E.stopAt, 0.5);
           e.vx = e.life > 0 ? clamp((hold - e.x) * 1.5, -160, 160) : 260;
-          if (e.used || R.turning) return;
+          if (e.used || R.turning || R.death) return;      // only a living runner pays
           if (dist(R.runner.x, R.runner.y, e.x, e.y) <= e.radius + R.runner.radius) {
             if (R.coins >= e.cost) {
               e.used = true;
               R.coins -= e.cost;
               R.coinsBy.events -= e.cost;
+              R.tally.spent = num(R.tally.spent, 0) + e.cost;      // spent, but earned all the same (the drachmae deeds)
               floatText('\u2212' + Math.round(e.cost), e.x, e.y, 'coin', 40);
               queueOffer({ type: 'level', floor: E.floor || 'rare', free: true });
               sfx('coin', { pitch: 0.8 });
             } else if (!e.toldPoor) { e.toldPoor = true; floatText('NOT ENOUGH DRACHMAE', e.x, e.y, 'text', 40); }
           }
         };
-        banner('HERMES\u2019 CART: ' + Math.round(cost) + ' DRACHMAE', 'whisper', 2);
+        banner(String(E.caption || 'HERMES\u2019 CART: {n} DRACHMAE').replace('{n}', Math.round(cost)), 'whisper', 2);
         break;
       }
       case 'golden_ram': {
@@ -6095,14 +7007,21 @@ window.G = window.G || {};
     const b = w.def.evolution.blessing;
     return !b || num(R.blessings[b], 0) > 0;
   }
+  /** The blessing slot A's Apotheosis still waits for (null: none, held already, or evolved). */
+  function pairWanted() {
+    const w = slotAWeapon(), b = w && !w.evolved && w.def && w.def.evolution ? w.def.evolution.blessing : null;
+    return b && num(w.level, 1) >= num(dget('ROAD_MEMORY.form.hintFrom', 3), 3) && !(num(R.blessings[b], 0) > 0) ? b : null;
+  }
   function evolveSlotA() {
     const w = slotAWeapon();
     if (!w || w.evolved || !w.evoId) return false;
     w.level = num(w.def && w.def.maxLevel, 5);
     w.evolved = true;
+    R.tally.evos++;
+    if (R.forms.indexOf(w.evoId) < 0) R.forms.push(w.evoId);
     refreshWeaponStats(w);
     resetWeapon(w, W);
-    banner('APOTHEOSIS: ' + upper((w.def.evolution && w.def.evolution.name) || w.evoId), 'banner', 2.4);
+    banner('BEST FORM: ' + upper((w.def.evolution && w.def.evolution.name) || w.evoId), 'banner', 2.4);
     sfx('level_up', { pitch: 1.25 });
     if (flashesOn()) R.flash = Math.max(R.flash, 0.5);
     addEffect('betray_flash', R.runner.x, R.runner.y, { life: 0.5, r: 80, color: '#FFD54A', h: 30 });
@@ -6199,7 +7118,7 @@ window.G = window.G || {};
       if (p.kind === 'weapon_new' || p.kind === 'weapon_up') {
         c.level = Math.min(p.max, p.cur + num(rd.levels, 1));
         c.title = weaponTitle(p.id);
-        c.desc = weaponDesc(p.id, c.level);
+        c.desc = weaponDesc(p.id, p.kind === 'weapon_new' ? 1 : c.level);   // BOSSES2 PC: a new weapon says what it does, whatever its level
         c.slot = p.slot;
       } else if (p.kind === 'blessing_new' || p.kind === 'blessing_up') {
         c.kind = 'blessing';
@@ -6207,7 +7126,8 @@ window.G = window.G || {};
         c.level = Math.min(p.max, p.cur + num(rd.levels, 1));
         const bd = blessingDef(p.id) || {};
         c.title = bd.name || p.id;
-        c.desc = bd.desc || '';
+        // BOSSES2 PC: the words of the level it lands on; a new one above level 1 says what it is
+        c.desc = (!(c.isNew && c.level > 1) && Array.isArray(bd.levelText) && bd.levelText[c.level - 1]) || bd.desc || '';
         if (p.offering) c.offering = true;
       } else if (p.kind === 'evolve') {
         const wd = weaponDef(p.base) || {};
@@ -6216,7 +7136,7 @@ window.G = window.G || {};
         c.desc = (wd.evolution && wd.evolution.desc) || '';
       } else if (p.kind === 'heal') {
         const F = (L.fillers && L.fillers.heal) || {};
-        c.title = F.name || 'Honey Cake'; c.desc = F.desc || 'Heal 30% of max HP';
+        c.title = F.name || 'Honey Cake'; c.desc = F.desc || 'Get back 30% of your health.';
         c.amount = num(F.amount, 0.3);
       } else if (p.kind === 'coins') {
         const F = (L.fillers && L.fillers.coins) || {};
@@ -6246,7 +7166,7 @@ window.G = window.G || {};
     openOffer(R.offers.shift());
   }
   function openOffer(offer) {
-    const choices = genChoices(offer);
+    const choices = offer.ready ? readyCards(offer) : genChoices(offer);
     R.choiceOffer = offer;
     R.choices = choices;
     if (offer.type !== 'oracle') R.firstLevelUpDone = true;
@@ -6256,11 +7176,21 @@ window.G = window.G || {};
     if (R.debugAuto) R.modal.autoT = 0.25;
     else if (typeof h === 'function') {
       safe('hooks.onLevelUp', h, S.hooks, choices);
+      autoCard();
     } else R.modal.autoT = num(dget('LEVELUP.autopilotPickSec', 2.5), 2.5);
+  }
+  /** BOSSES2 PC, item 8: the test autopilot (no button, row or key turns it on) answers an open card itself after a moment. The UI only
+   *  shows the card; `auto_card` tells it to close. */
+  function autoCard() {
+    const m = R && R.modal;
+    if (!m || !R.autopilot || m.autoT != null) return;
+    if (m.type === 'levelup') m.autoT = num(dget('LEVELUP.autopilotPickSec', 2.5), 2.5);
+    else if (m.type === 'handoff') m.autoT = num(dget('HANDOFF.autopilotConfirmSec', 2.5), 2.5);
   }
   /** Autopilot card priority (DESIGN §3.7). */
   function autoPickIndex(choices) {
     const pr = dget('LEVELUP.autopilotPriority', ['evolve', 'weapon_up_slotA', 'weapon_up', 'weapon_new', 'blessing_up', 'blessing_new', 'filler']);
+    const pair = remembers('forms') ? pairWanted() : null;      // half of the Apotheosis: right after the Apotheosis itself
     let best = 0, br = 99;
     for (let i = 0; i < choices.length; i++) {
       const c = choices[i];
@@ -6270,6 +7200,7 @@ window.G = window.G || {};
       else if (c.kind === 'heal' || c.kind === 'coins') key = 'filler';
       let rk = pr.indexOf(key);
       if (rk < 0) rk = pr.length;
+      if (pair && c.kind === 'blessing' && c.id === pair) rk = 0.5;
       if (rk < br) { br = rk; best = i; }
     }
     return best;
@@ -6349,7 +7280,7 @@ window.G = window.G || {};
   function updateRegen(dt) {
     const r = R.runner;
     const rg = num(r.stats.regen, 0) + Math.max(0, num(traitFx().regenAdd, 0));   // GODS §1.5 regenAdd (HP/s while alive)
-    if (rg > 0 && r.hp > 0 && r.hp < r.maxHp && !R.runnerDead) r.hp = Math.min(r.maxHp, r.hp + rg * dt);
+    if (rg > 0 && r.hp > 0 && r.hp < r.maxHp && !R.runnerDead && !R.resumeBoss) r.hp = Math.min(r.maxHp, r.hp + rg * dt);
     if (r.shieldT > 0) { r.shieldT -= dt; if (r.shieldT <= 0) r.shield = 0; }
     for (const k in r.status) { const o = r.status[k]; o.sec = num(o.sec, 0) - dt; if (o.sec <= 0) delete r.status[k]; }
     if (r.vulns) for (const k in r.vulns) { const v = r.vulns[k]; v.sec -= dt; if (v.sec <= 0) delete r.vulns[k]; }
@@ -6390,7 +7321,7 @@ window.G = window.G || {};
     const dk = R.death ? R.death.kind : null;
     const end = reason === 'quit' || reason === 'world_clear' || reason === 'final_loss' ? reason : dk === 'boss' ? 'boss_out' : 'road_out';
     R.modal = null;
-    R.turning = null; R.death = null; R.victory = null; R.boom = null; R.rise = null; R.flung.length = 0;
+    R.cut = null; R.turning = null; R.death = null; R.victory = null; R.boom = null; R.rise = null; R.flung.length = 0;
     resetDuel();
     R.duel.camBlend = 0; R.duelCam = null;
     R.jump = newJump(); R.tapMove = null; S.drag = null; S.gest = null; clearButtons();
@@ -6411,8 +7342,8 @@ window.G = window.G || {};
       seenBetrayal: Object.assign({}, R.seenBetrayal), met: R.met.slice(), seed: R.seed,
       // PLAYTEST3 D: how it ended, the world, the hearts, the bosses beaten (chain = who the player ran as)
       end, worldId: R.worldId, first: end === 'world_clear' && !!R.firstClear, stage: R.leg, hearts: R.hearts, heartsMax: R.heartsMax, heartsLost: R.heartsLost, heartsGained: R.heartsGained,
-      beaten: R.beaten.slice(), finalHpLeft: end === 'final_loss' ? num(R.finalHpLeft, 1) : null,
-      bossesBeaten: R.beaten.length, healed: healedOut(), foxCatches: num(R.foxCatches, 0), revivesUsed: num(R.revivesUsed, 0),
+      forms: R.forms.slice(), losses: R.losses.slice(), beaten: R.beaten.slice(), finalHpLeft: end === 'final_loss' ? num(R.finalHpLeft, 1) : null,
+      bossesBeaten: R.beaten.length, healed: healedOut(), foxCatches: num(R.foxCatches, 0), revivesUsed: num(R.revivesUsed, 0), tally: tallyOut(),
       // ECONOMY §1.5: Fate Threads picked up this run (after the flush), by source
       fate: Math.max(0, Math.floor(num(R.fate, 0))), fateBy: { enemies: Math.max(0, Math.floor(num(R.fateBy.enemies, 0))), bosses: Math.max(0, Math.floor(num(R.fateBy.bosses, 0))) },
     };
@@ -6437,8 +7368,9 @@ window.G = window.G || {};
   /* ================================================================== input (DESIGN §3.5; core owns it on the canvas and window) */
   const KEYS = {
     up: ['KeyW', 'ArrowUp'], down: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'],
-    attack: ['KeyJ'], special: ['KeyK'], ability: ['KeyL', 'Space', 'KeyE'], pause: ['KeyP', 'Escape'], autopilot: ['KeyT'],
+    attack: ['KeyJ'], special: ['KeyK'], ability: ['KeyL', 'Space', 'KeyE'], pause: ['KeyP', 'Escape'],
     jump: ['KeyI'],   // PLAYTEST2 item 13
+    sky: ['KeyU'], road: ['KeyH'],   // BOSSES2 PC, B7.5
     pick: ['Digit1', 'Digit2', 'Digit3', 'Digit4'], reroll: ['KeyR'], skip: ['KeyX'],
   };
   function keyList(name) { const k = dget('CONTROLS.keys.' + name, null); return Array.isArray(k) ? k : KEYS[name]; }
@@ -6483,13 +7415,14 @@ window.G = window.G || {};
     if (!R || R.ended || ev.repeat) return;
     const m = R.modal;
     // RESTYLE §3.3: J = ATTACK (held: keyup releases it), K = SPECIAL (tap)
-    if (isKey('attack', code)) { if (!m && !R.turning) { ev.preventDefault(); buttonDown('attack'); } return; }
-    if (isKey('special', code)) { if (!m && !R.turning) { ev.preventDefault(); buttonDown('special'); } return; }
+    if (isKey('attack', code)) { if (!m && !R.turning) { ev.preventDefault(); buttonDown('attack'); S.atkKey = true; layerKey(); } return; }
+    if (isKey('sky', code) || isKey('road', code)) { S.layKey = isKey('sky', code) ? 'sky' : 'road'; layerKey(); return; }   // BOSSES2 PC, B7.5
+    if (isKey('special', code)) { if (!m && !R.turning) { ev.preventDefault(); buttonDown('special', S.layKey === 'sky' ? 'air' : null); } return; }
     if (isKey('jump', code)) { if (!m && !R.turning) { ev.preventDefault(); markManual(); jump(); } return; }
     if (isKey('ability', code)) {
       if (ev.target && ev.target.tagName === 'BUTTON' && code === 'Space') return;
       ev.preventDefault();
-      if (busySeq() && !m) { requestSkip(); return; }
+      if (busySeq() && !m) { requestSkip(true); return; }
       if (m && m.type === 'handoff' && !hasHook('onHandoff')) { resume(); return; }
       if (m && m.type === 'boss_intro' && !hasHook('onEvent')) { resume(); return; }
       if (!m) buttonDown('ultimate');
@@ -6501,7 +7434,6 @@ window.G = window.G || {};
       if (!m && !R.turning && pause()) { ev.preventDefault(); emit({ type: 'pause' }); }
       return;
     }
-    if (isKey('autopilot', code)) { setAutopilot(!R.autopilot); return; }
     // card keys are the UI's; core answers them only when no UI is listening (headless harness)
     if (m && m.type === 'levelup' && !hasHook('onLevelUp') && m.t >= m.lockT) {
       const i = keyList('pick').indexOf(code);
@@ -6520,9 +7452,12 @@ window.G = window.G || {};
   }
   function onKeyUp(ev) {
     if (ev.code) S.keys[ev.code] = false;
-    if (ev.code && isKey('attack', ev.code)) buttonUp('attack');
+    if (ev.code && S.layKey && isKey(S.layKey, ev.code)) { S.layKey = null; if (S.atkKey) aimEnd(); }   // BOSSES2 PC, B7.5
+    if (ev.code && isKey('attack', ev.code)) { if (S.atkKey && S.layKey) aimEnd(); S.atkKey = false; buttonUp('attack'); }
   }
-  function onBlur() { S.keys = {}; S.drag = null; S.touches = {}; S.touchCount = 0; clearButtons(); }
+  /** BOSSES2 PC, B7.5: J held with U = the slide up on ATTACK (the sky), with H = the slide down (the road). */
+  function layerKey() { if (S.atkKey && S.layKey) aimMove(0, S.layKey === 'sky' ? -60 : 20); }
+  function onBlur() { S.keys = {}; S.atkKey = false; S.layKey = null; S.drag = null; S.rest = null; S.touches = {}; S.touchCount = 0; clearButtons(); }
   function markManual() { if (R) R.manualT = num(dget('AUTOPILOT.manualHoldSec', 1.5), 1.5); }
   // a press that lands on the DOM over or around the canvas (the HUD strips) steers too, unless it is on a control
   // or an open screen; the canvas's own presses bubble here as well, so this is the one pointerdown listener
@@ -6533,12 +7468,29 @@ window.G = window.G || {};
     try { if (t.closest && t.closest(NO_DRAG_SEL)) return false; } catch (err) { return false; }
     return true;
   }
+  function dragSens(touch) { return touch ? clamp(num(setting('touchSens', num(dget('CONTROLS.touchSens.default', 1.25), 1.25)), 1.25), 0.5, 3) : num(dget('CONTROLS.dragMult', 1.25), 1.25); }
+  /** After a scene: J still held goes on attacking (the ATTACK button's thumb: js/ui.js), a thumb still on the road goes on steering. */
+  function takeUpAgain() {
+    if (!R || R.ended || R.modal || busySeq()) return;
+    if (S.atkKey && !R.btn.attack.held) buttonDown('attack');
+    const q = S.rest, r = R.runner;
+    S.rest = null;
+    if (!q || S.drag) return;
+    S.drag = { id: q.id, cx: q.x, cy: q.y, x: q.x, y: q.y, rx: r.x, ry: r.y, sens: q.sens, tx: r.x, ty: r.y };
+    S.gest = { id: q.id, t0: nowMs(), x0: q.x, y0: q.y, pts: [{ t: nowMs(), x: q.x, y: q.y }], fired: true, moved: 0, skip: true };   // steering only: a dash or a jump takes a new swipe
+  }
   function onPointerDown(ev) {
     if (!R || R.ended) return;
     if (!pointerTargetOk(ev)) return;
     const touch = ev.pointerType === 'touch' || ev.pointerType === 'pen';
     const m = R.modal;
-    if (busySeq() && !m) { requestSkip(); return; }
+    /* A scene ends early only by its SKIP pill (Game.skip) or the ability key, never by a tap, a hold or a swipe on the road: the thumbs of
+     * the fight are still at work when it starts. A thumb put down now steers again when the scene is over (takeUpAgain). */
+    if (busySeq() && !m) {
+      if (R.prologue) proTap();
+      else if (!ev.onAttack && (touch || ev.button === 0)) S.rest = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, sens: dragSens(touch) };
+      return;
+    }
     if (R.prologue && !m) proTap();
     if (m) {
       if (m.type === 'handoff' && !hasHook('onHandoff') && m.t > 0.35) resume();
@@ -6558,8 +7510,8 @@ window.G = window.G || {};
       if (S.touchCount > 1 && S.drag) return;
     }
     const r = R.runner;
-    const sens = touch ? clamp(num(setting('touchSens', num(dget('CONTROLS.touchSens.default', 1.25), 1.25)), 1.25), 0.5, 3) : num(dget('CONTROLS.dragMult', 1.25), 1.25);
-    S.drag = { id: ev.pointerId, cx: ev.clientX, cy: ev.clientY, rx: r.x, ry: r.y, sens, tx: r.x, ty: r.y };
+    S.rest = null;
+    S.drag = { id: ev.pointerId, cx: ev.clientX, cy: ev.clientY, x: ev.clientX, y: ev.clientY, rx: r.x, ry: r.y, sens: dragSens(touch), tx: r.x, ty: r.y };
     // DUEL §3.5: a new touch may flick (dash); the history is for the flick and double-tap rules
     S.gest = { id: ev.pointerId, t0: nowMs(), x0: ev.clientX, y0: ev.clientY, pts: [{ t: nowMs(), x: ev.clientX, y: ev.clientY }], fired: false, moved: 0, skip: skipped };
     try { if (S.canvas.setPointerCapture) S.canvas.setPointerCapture(ev.pointerId); } catch (err) { /* ignore */ }
@@ -6567,8 +7519,10 @@ window.G = window.G || {};
     if (ev.cancelable) ev.preventDefault();
   }
   function onPointerMove(ev) {
-    const d = S.drag;
+    const d = S.drag, q = S.rest;
+    if (q && q.id === ev.pointerId) { q.x = ev.clientX; q.y = ev.clientY; }
     if (!d || d.id !== ev.pointerId || !R) return;
+    d.x = ev.clientX; d.y = ev.clientY;
     if (gestureMove(ev)) return;
     const g0 = S.gest && S.gest.id === ev.pointerId ? S.gest : null;
     // PLAYTEST2 item 13: the rest of an upward flick does not also steer forward: the drag starts again from here
@@ -6704,22 +7658,37 @@ window.G = window.G || {};
   function markTap() { if (R) R.manualT = Math.max(num(R.manualT, 0), num(dget('CONTROLS.tapMove.manualHold', 0.25), 0.25)); }
   function onPointerUp(ev) {
     gestureUp(ev);
+    if (S.rest && S.rest.id === ev.pointerId) S.rest = null;
     if (S.touches[ev.pointerId]) { delete S.touches[ev.pointerId]; S.touchCount = Object.keys(S.touches).length; if (!S.touchCount) S.twoFinger = false; }
     if (S.drag && S.drag.id === ev.pointerId) S.drag = null;
     try { if (S.canvas.releasePointerCapture) S.canvas.releasePointerCapture(ev.pointerId); } catch (err) { /* ignore */ }
   }
-  /** A tap, the ability key or the UI's skip(): the kill after 0.4 s, the takeover, the final defeat, a win and the victory after 1 s. */
-  function requestSkip() {
+  /** Is there a scene the SKIP pill can end now? The HUD shows the pill for as long as this is true, from the scene's first moment. */
+  function canSkipNow() {
+    if (!R || R.ended || R.prologue || R.modal) return false;
+    const d = R.death, tr = R.turning;
+    if (R.cut) return true;
+    if (d) return (d.phase === 'kill' || d.phase === 'defeat' || d.phase === 'takeover') && !d.skipped && !d.skipWant;
+    if (tr) return !tr.skip && (tr.final ? tr.T < VC('skipTo', 4.7) : tr.T < winCfg('finishAt', 3.2) - 0.2 && setting('shortTurnings', false) !== true);
+    return false;
+  }
+  /** Ends the scene that is playing: the SKIP pill (Game.skip) at once, or key = true, the ability key, which is also the ULTIMATE's and so
+   *  does nothing before skipAfter. The final defeat, the takeover, a win and the victory keep their first moment: a press of the pill in it
+   *  is remembered. */
+  function requestSkip(key) {
     if (!R || R.ended || R.modal) return false;
     if (R.prologue) return proTap();
     const d = R.death, tr = R.turning;
+    if (R.cut) { if (key && R.cut.t < R.cut.skipAfter) return false; endCut(true); return true; }   // BOSSES2 PA
     if (d) {
-      if (d.phase === 'kill' || d.phase === 'defeat') { if (d.t < num(d.K.skipAfter, 0.4)) return false; d.skipped = true; d.t = Math.max(d.t, d.K.dur); return true; }
-      if (d.phase === 'takeover') { if (d.t < 0.25) return false; d.skipped = true; d.t = 99; return true; }
-      return false;
+      const T = d.phase === 'takeover', min = T ? 0.25 : num(d.K && d.K.skipAfter, 0.4);
+      if (!T && d.phase !== 'kill' && d.phase !== 'defeat') return false;
+      if (d.t < min && (key || d.phase !== 'kill')) { if (key) return false; d.skipWant = true; return true; }
+      d.skipWant = false; d.skipped = true; d.t = T ? 99 : Math.max(d.t, d.K.dur);
+      return true;
     }
-    if (!tr || tr.T < (tr.final ? VC('skipAfter', 1) : winCfg('skipAfter', 1))) return false;
-    tr.skip = true;
+    if (!tr || (key && tr.T < (tr.final ? VC('skipAfter', 1) : winCfg('skipAfter', 1)))) return false;
+    tr.skip = true;   // updateTurning and updateVictory act on it from skipAfter on
     return true;
   }
   let inputBound = false;
@@ -6731,7 +7700,7 @@ window.G = window.G || {};
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
-    try { document.addEventListener('visibilitychange', () => { if (document.hidden) { clearButtons(); S.keys = {}; S.drag = null; } }); } catch (err) { /* ignore */ }
+    try { document.addEventListener('visibilitychange', () => { if (document.hidden) { clearButtons(); S.keys = {}; S.drag = null; S.rest = null; } }); } catch (err) { /* ignore */ }
     // listen on the canvas's container (#app), so a drag from the HUD's empty strip background steers as well
     const host = cv.parentElement || cv;
     host.addEventListener('pointerdown', onPointerDown);
@@ -7056,6 +8025,9 @@ window.G = window.G || {};
     if (R.prologue) return;   // off for the whole prologue; the stored preference stays as it is
     R.autopilot = !!on;
     R.ap.tx = null;
+    // BOSSES2 PC: a card that is already open is answered too, or left to the player again
+    if (on) autoCard();
+    else if (R.modal && (R.modal.type === 'levelup' ? hasHook('onLevelUp') : R.modal.type === 'handoff' && hasHook('onHandoff'))) R.modal.autoT = null;
   }
 
   /* ================================================================== the prologue (TUTORIAL.md): its own run mode, R.prologue */
@@ -7133,7 +8105,7 @@ window.G = window.G || {};
     const from = R.prologue.from;
     R.ended = true;
     R.modal = null;
-    R.turning = null; R.death = null; R.victory = null; R.boom = null; R.rise = null; R.flung.length = 0;
+    R.cut = null; R.turning = null; R.death = null; R.victory = null; R.boom = null; R.rise = null; R.flung.length = 0;
     resetDuel();
     R.duel.camBlend = 0; R.duelCam = null;
     R.jump = newJump(); R.tapMove = null; R.aim = null; W.aim = null; R.ultSeq = null; S.drag = null; S.gest = null; clearButtons();
@@ -7378,7 +8350,12 @@ window.G = window.G || {};
   /** Which mistake it was: the right answer at the wrong moment, a swipe too slow to count, or the wrong answer (or none). */
   function proFailCard(m) {
     if (m.c === 'blue' && R.jump.n > m.n0) return m.early ? 'blue_early' : 'blue_behind';
-    if (m.c === 'red' && R.duel.stats.dashes > m.d0) return 'red_edge';   // he dashed and was still hit: only a dash into the road's edge does that
+    // BOSSES2 PC, item 9: he dashed and was still hit. Only a sideways dash that the road's edge cut short says "no room there"
+    if (m.c === 'red' && R.duel.stats.dashes > m.d0) {
+      const ds = R.duel.dash, want = num(ds.want, 0), L = V().lanes || [335, 405, 475];
+      // from the middle of the road every full dash ends at the edge after more than a lane: that was room enough
+      return want >= 0.35 * num(DU('dash.dist', 150), 150) && num(ds.got, 0) < Math.min(0.6 * want, Math.abs(L[1] - L[0])) ? 'red_edge' : 'red_fail';
+    }
     // a swipe still on its way when the blow fell
     const g = S.gest, q = g && !g.fired && g.t0 < num(m.hitMs, 0) && g.pts[g.pts.length - 1];
     if (q && Math.hypot(q.x - g.x0, q.y - g.y0) >= num(dget('CONTROLS.dash.doubleTapPx', 24), 24) && (g.y0 - q.y > Math.abs(q.x - g.x0)) === (m.c === 'blue')) m.slow = true;
@@ -7418,11 +8395,13 @@ window.G = window.G || {};
     [R.enemies, R.eshots, R.pshots, R.allies].forEach((L) => { for (let i = 0; i < L.length; i++) { L[i].px = L[i].x; L[i].py = L[i].y; } });
     R.scrollXPrev = R.scrollX; R.tPrev = R.t; R.runner.px = R.runner.x; R.runner.py = R.runner.y; R.runner.phasePrev = num(R.runner.runPhase, 0);
   }
-  /** Asked by every jump and dash. Outside a hold: always yes. In a hold only its own answer passes, and it ends the hold. */
-  function proGate(kind) {
+  /** Asked by every jump and dash (dir = the dash in sim terms, y across the road). Outside a hold: always yes. In a hold only its
+   *  own answer passes, and it ends the hold. BOSSES2 PC, item 9: for red a dash must go aside; straight back is a wrong answer. */
+  function proGate(kind, dir) {
     const P = R && R.prologue;
     if (!P || !P.hold) return true;
-    if ((P.hold === 'red') === (kind === 'dash')) { proRelease(kind); return true; }
+    const aside = kind !== 'dash' || !dir || Math.abs(num(dir.y, 0)) >= 0.35 * Math.hypot(num(dir.x, 0), num(dir.y, 0));
+    if ((P.hold === 'red') === (kind === 'dash') && (kind === 'jump' || aside)) { proRelease(kind); return true; }
     P.wrongs++; P.wrongT = 1.8; P.slowT = -1;
     proUseful();
     sfx('pro_retry');
@@ -7826,7 +8805,7 @@ window.G = window.G || {};
   function step(dt) {
     R.stepId++;
     // PLAYTEST1 §4.2: the render interpolates from the state at the start of this step (scroll, clock, run phase)
-    R.scrollXPrev = R.scrollX; R.tPrev = R.t;
+    R.scrollXPrev = R.scrollX; R.tPrev = R.t; R.cutPrev = R.cutClock;
     { const r0 = R.runner; r0.phasePrev = num(r0.runPhase, 0); }
     const m = R.modal;
     if (m) {
@@ -7837,6 +8816,7 @@ window.G = window.G || {};
           m.autoT = null;
           if (m.type === 'levelup') { const ch = R.choices || []; applyChoice(ch.length ? ch[autoPickIndex(ch)] : null); }
           else if (m.type === 'handoff' || m.type === 'boss_intro' || m.type === 'heart') resume();
+          if (R && R.autopilot && (m.type === 'levelup' || m.type === 'handoff')) emit({ type: 'auto_card', card: m.type });   // BOSSES2 PC
         }
       }
       if (m.type === 'handoff' || m.type === 'boss_intro') { sub('effects', updateEffects, dt * 0.5); }
@@ -7848,6 +8828,7 @@ window.G = window.G || {};
       if (R.prologue.hold) { stepHold(dt); return; }
       if (R.prologue.scene) { stepScene(dt); return; }
     }
+    if (R.cut) { stepCut(dt); return; }   // BOSSES2 PA: a duel scene: the fight and its clocks stand still
     // PLAYTEST1 §5.1: the ultimate sequence runs on unslowed step time (deterministic at any setSpeed)
     if (R.ultSeq) sub('ultSeq', updateUltSeq, dt);
     const tr = R.turning, dth = R.death;
@@ -7866,10 +8847,7 @@ window.G = window.G || {};
     R.scroll = sc;
     R.scrollX += sc * sdt;
     // §4.1: the run cycle's continuous phase (art draws frame floor(runPhase x 16) plus continuous body offsets)
-    { const r0 = R.runner, RA = dget('RUN_ANIM', EMPTY) || EMPTY, hz = Array.isArray(RA.strideHz) ? RA.strideHz : [2, 3.2];
-      const v = Math.max(150, num(sc, 0));
-      const f = clamp(num(RA.strideRef, 2.6) * v / num(RA.speedRef, 200), num(hz[0], 2), num(hz[1], 3.2));
-      r0.runPhase = (num(r0.runPhase, 0) + f * sdt) % 1; }
+    { const r0 = R.runner; r0.runPhase = (num(r0.runPhase, 0) + strideHz(sc) * sdt) % 1; }
     if (!tr && !dth) advanceDistance(roadSpeedNow() * sdt);
     syncWorld(sdt);
     sub('duelCam', updateDuelCam, dt);
@@ -7911,6 +8889,9 @@ window.G = window.G || {};
     sub('aim', updateAim, sdt);
     if (!R.prologue) {
       sub('leg', updateLeg, sdt);
+      sub('streak', updateStreak, sdt);
+      sub('surge', updateSurge, sdt);
+      sub('best', checkBest, sdt);
       sub('heartRunner', updateHeartRunner, sdt);
       if (R.stage === 'road' || R.stage === 'boss') sub('director', updateDirector, sdt);
     }
@@ -7922,7 +8903,7 @@ window.G = window.G || {};
     sub('playerprojectiles', updatePlayerProjectiles, sdt);
     sub('allies', updateAllies, sdt);
     sub('boss', updateBoss, sdt);
-    if (R.turning) return;
+    if (R.turning || R.cut) return;
     sub('duel', updateDuel, sdt);
     sub('enemies', updateEnemies, sdt);
     sub('enemyshots', updateEnemyShots, sdt);
@@ -7973,11 +8954,17 @@ window.G = window.G || {};
     const pb = R.plannedBoss ? bossDef(R.plannedBoss) : null;
     return {
       runner: { id: R.runnerId, name: r.name }, hp: Math.max(0, r.hp), maxHp: r.maxHp, level: R.level, xp: R.xp, xpNext: xpToNext(R.level),
+      // ONE MORE RUN: the streak and its clock, the way to the best mark (null: none on this road)
+      streak: { n: R.streak.n, tier: R.streak.tier, more: R.streak.more, name: rankName(), t01: clamp01(R.streak.left / Math.max(0.1, num(SK('windowSec', 2.5), 2.5))), best: R.streak.best, frozen: bossOnly() },
+      best: bestShown() && !R.prologue ? { m: R.bestMark.m, left: Math.max(0, R.bestMark.m - roadPos()), past: Math.max(0, roadPos() - R.bestMark.m), passed: R.bestMark.passed, duel: R.stage === 'boss' } : null,
       coins: Math.floor(R.coins), distance: R.distance, leg: R.leg, legProgress, biomeName: bn, biomeId: R.biome ? R.biome.id : null, timeSec: R.timeSec,
       weapons: R.weapons.map(w => ({ id: w.evolved && w.evoId ? w.evoId : w.id, base: w.id, level: w.level, evolved: !!w.evolved, slot: w.slot })),
       blessings: Object.keys(R.blessings).filter(k => R.blessings[k] > 0).map(k => ({ id: k, level: R.blessings[k] })),
       ability: a ? { id: a.id, name: a.name, charge: clamp01(a.charge), ready: a.charge >= 1 && !busySeq() && !R.modal, active: !!a.active } : null,
-      boss: b ? { id: b.id, runnerId: b.runnerId, name: B ? B.name : b.name, mount: B ? B.mountName : '', title: b.name, hp: Math.max(0, b.hp), maxHp: b.maxHp, phase: b.phase, airborne: bossAirborne(b), enraged: !!b.enraged,
+      scene: sceneHud(),   // BOSSES2 PA: null, or the scene that is playing (pause: it can be paused)
+      skip: canSkipNow(),   // the SKIP pill is on
+      boss: b ? { id: b.id, runnerId: b.runnerId, name: b.name, mount: B ? B.mountName : '', title: b.name,
+        mounted: !!b.mounted && !b.defeated && !(R.cut && R.cut.kind === 'mount'), phases: (bossPhaseList(b) || EMPTY_LIST).length, form: b.final ? 'lord' : b.mounted ? 'mount' : 'foot', hp: Math.max(0, b.hp), maxHp: b.maxHp, phase: b.phase, airborne: bossAirborne(b), enraged: !!b.enraged,
         // DUEL §3.11 poise bar
         duel: !!(R.duel && R.duel.on), poise01: b.poiseMax > 0 ? clamp01(num(b.poise, 0) / b.poiseMax) : 0, broken: num(b.broken, 0) > 0, opening: num(b.opening, 0) > 0, pos: num(b.pos, R.leg), escal: b.escal || null, final: !!b.final } : null,
       duel: duelHud(),
@@ -7987,7 +8974,7 @@ window.G = window.G || {};
       hearts: R.hearts, heartsMax: R.heartsMax, heartsLost: R.heartsLost, worldId: R.worldId, worldName: worldRow().name || '', stages: stagesN(), plan: planHud(), finalBoss: R.plan ? R.plan[R.plan.length - 1] || null : null,
       death: R.death ? { kind: R.death.kind, phase: R.death.phase, t01: clamp01(R.death.t / deathSec(R.death)) } : null, victory: R.victory ? { t01: clamp01(R.victory.t / VC('sec', 5.2)) } : null,
       plannedBoss: R.plannedBoss, plannedBossName: pb ? pb.name : null, warned: !!R.warned, stage: R.stage, inHandoff: busySeq() || !!(R.modal && R.modal.type === 'handoff'),
-      shades: R.shades.map(s2 => s2.runnerId), lowHp: !R.prologue && r.hp < r.maxHp * num(dget('HEALTH.lowFrac', 0.3), 0.3), surge: R.dir.surgeLeft > 0, ended: !!R.ended,
+      shades: (R.turning && R.turning.joined && !R.turning.flew && !R.turning.final ? R.shades.filter(s2 => s2.runnerId !== R.turning.freed) : R.shades).map(s2 => s2.runnerId), lowHp: !R.prologue && r.hp < r.maxHp * num(dget('HEALTH.lowFrac', 0.3), 0.3), surge: R.dir.surgeLeft > 0, ended: !!R.ended,
       // RESTYLE §6.6
       buttons: buttonsHud(), runLabel: 'STAGE ' + R.leg, autoFire: !!S.autoFire,
       // PLAYTEST2: the health bar's timers (1 to 0 in 0.6 s), the jump, the tap target
@@ -7995,12 +8982,29 @@ window.G = window.G || {};
       jump: R.jump ? { on: !!R.jump.on, z01: clamp01(R.jump.z / Math.max(1, JC('height', 58))), ready: jumpReady() && !R.modal && !busySeq() } : { on: false, z01: 0, ready: false },
       tapMove: R.tapMove ? { x: R.tapMove.x, y: R.tapMove.y } : null,
       // ECONOMY §1.4, §6.2: this run's Fate Threads and the live runner's training
-      fate: Math.max(0, Math.floor(num(R.fate, 0))), train: Object.assign({}, trainOf(R.runnerId)),
+      fate: Math.max(0, Math.floor(num(R.fate, 0))), train: Object.assign({}, trainOf(R.runnerId)), tally: tallyOut(), forms: R.forms.slice(), losses: lossesOut(), finalHpLeft: R.death && R.death.final ? num(R.finalHpLeft, 1) : null,
       // PLAYTEST1 §7.2
       ultSeq: R.ultSeq ? { t01: clamp01(R.ultSeq.t / R.ultSeq.T), k: R.ultSeq.k } : null, aiming: !!(R.aim && R.aim.on),
+      // BOSSES2 PB, B7.7: the enemies in the sky that are in sight ahead
+      flyers: flyersAhead(),
       // TUTORIAL D.3 (null in a normal run)
       prologue: prologueHud(),
     };
+  }
+  function flyersAhead() {
+    let n = 0;
+    for (let i = 0; i < R.enemies.length; i++) { const e = R.enemies[i]; if (e.flying && !e.prop && !e.isBoss && targetable(e) && !e.passed && e.x > R.runner.x && onScreen(e, 0)) n++; }
+    return n;
+  }
+  /** BOSSES2 PB, B7.6: the ROAD or SKY badge of a button (layer null = no badge). */
+  function badge(kind) {
+    const n = R.prologue || R.modal || R.ended || R.runnerDead || busySeq() ? null : R[kind === 'attack' ? 'aimNext' : 'aimNextSp'];
+    return n && n.layer ? { layer: n.layer, chosen: !!n.chosen, empty: !!n.empty, fixed: !!n.fixed } : { layer: null, chosen: false, empty: false, fixed: false };
+  }
+  /** Can SPECIAL be sent up now? It can choose, no fight is on, and a flyer is within its reach (js/ui.js then waits for the slide). */
+  function specialSky() {
+    const w = btnWeapon('special'), H = aimHelpers();
+    return !!(w && H && !R.prologue && !duelBoss() && layerRule(w) !== 'ground' && aimRule('slide', EMPTY).noSlide.indexOf(w.id) < 0 && H.pickTarget(W, w, { layer: 'air', keep: null }));
   }
   /** HudState.buttons (RESTYLE §6.6): cd01 0 = ready, 1 = just fired. */
   function buttonsHud() {
@@ -8013,10 +9017,10 @@ window.G = window.G || {};
     };
     const at = one('attack'), sp = one('special');
     const a = R.ability;
-    const tl = trainOf(R.runnerId);
+    const tl = trainOf(R.runnerId), ba = badge('attack'), bs = badge('special');
     return {
-      attack: { id: at.id, ready: at.ready, cd01: at.cd01, held: !!(R.btn && R.btn.attack.held), trainLv: tl.atk, aiming: !!(R.aim && R.aim.on && R.aim.endT == null) },
-      special: { id: sp.id, ready: sp.ready, cd01: sp.cd01, cdSec: sp.cdSec, trainLv: tl.spc },
+      attack: { id: at.id, ready: at.ready, cd01: at.cd01, held: !!(R.btn && R.btn.attack.held), trainLv: tl.atk, aiming: !!(R.aim && R.aim.on && R.aim.endT == null), layer: ba.layer, chosen: ba.chosen, empty: ba.empty },
+      special: { id: sp.id, ready: sp.ready, cd01: sp.cd01, cdSec: sp.cdSec, trainLv: tl.spc, layer: bs.layer, chosen: bs.chosen, fixed: bs.fixed, sky: sp.ready && specialSky() },
       ultimate: { id: a ? a.id : null, charge: a ? clamp01(a.charge) : 0, ready: !!a && a.charge >= 1 && !busySeq() && !R.modal && !R.runnerDead, active: !!(a && a.active), trainLv: tl.ult },
     };
   }
@@ -8080,7 +9084,7 @@ window.G = window.G || {};
     const bmin = lerp(num(ccfg('bossBoostMin', 1.3), 1.3), num(CD.bossBoostMin, 1.0), bl);
     let k = boost;
     const hb = hudBand();
-    const hpx = num(e.size, 200) * num(ccfg('bossTopFrac', 0.62), 0.62) * it.k;
+    const hpx = num(e.size, 200) * bossTopFrac(e, land) * it.k;
     if (hb > 0 && hpx > 0) {
       const maxK = (it.sy - hb - num(ccfg('bossHudGapPx', 10), 10)) / hpx;
       k = clamp(Math.min(boost, maxK), Math.min(boost, bmin), boost);
@@ -8093,6 +9097,18 @@ window.G = window.G || {};
     }
     return k;
   }
+  /** How high he stands, as a share of his size. On a phone held sideways a final boss's own number for his phase (crown, helm, flames, on the
+   *  sea-horses' backs), so that his face never stands behind the boss card; in the scene of the change it grows with his new look. */
+  function bossTopFrac(e, land) {
+    const f0 = num(ccfg('bossTopFrac', 0.62), 0.62), L = land && e.final ? (bossDef(e.id) || EMPTY).topFrac : null;
+    if (!L) return f0;
+    const i = clamp(num(e.phase, 0), 0, L.length - 1), u = R.cut && R.cut.kind !== 'catchup' ? clamp01(num(e.form01, 1)) : 1;
+    return lerp(num(L[Math.max(0, i - 1)], f0), num(L[i], f0), u);
+  }
+  /** BOSSES2 A3: while he is caught up he keeps the one boost he has at the end of the catch-up. The boost of the open road (bossKMul) grows a far
+   *  boss to nearly his size close by: he popped up as a giant instead of being a small runner far ahead who comes nearer. */
+  const AHP = {};
+  function aheadMul(e, y) { projW(R.runner.x + num(R.cut.K.to, 230), y, 0, AHP, e.groundY); return bossKMul(AHP, e); }
   const HKP = {};
   /** The boss's projected scale k at its duel hold point (same lane). */
   function bossHoldScale(e) {
@@ -8113,6 +9129,29 @@ window.G = window.G || {};
     out.lat = lat; out.alt = alt; out.wx = wp.x;
     return out;
   }
+  /**
+   * BOSSES2 PB: projW for what flies (flyers, the shots at them, their marks, numbers and effects). A bird 250 to 390 u up was drawn behind the
+   * stage panel on a short or wide screen, so a throw at it seemed to go into an empty sky. Over half the free height between the road and the
+   * panel the lift is squeezed, the same for all of them, so that a shot still meets its bird. Only the drawing: the run knows nothing of it.
+   */
+  const SKY_GAP = 44;   // px kept free under the panel, for the target mark over the bird
+  function projS(x, y, extraAlt, out, groundY, ownAlt) {
+    projW(x, y, extraAlt, out, groundY, ownAlt);
+    const up = out.alt * out.k;
+    if (S.bossAir) {
+      // the flying boss (Medea's Drakon) and all that goes at it: his feet no higher than leaves his head under the panel (upright, under his mount's
+      // name too). On a wide screen he flies low over the road; before, only his tail showed under the panel.
+      const L = Math.max(14, out.sy + up - hudBand() - (S.lay && S.lay.portrait ? 26 : 6) - num(ccfg('bossAirHead', 135), 135) * num(S.bossAirK, 1) * out.k), kn = 0.7 * L;
+      if (up > kn) out.sy += up - kn - 0.3 * L * (1 - Math.exp((kn - up) / (0.3 * L)));
+    } else if (out.alt > 80) {
+      const hb = hudBand(); if (hb > 0) S.skyBand = hb;   // the panel may be hidden for a moment: the birds do not jump then
+      const half = (out.sy + up - num(S.skyBand, 0) - SKY_GAP) / 2;
+      if (half > 8 && up > half) out.sy += up - half * (2 - Math.exp(1 - up / half));
+    }
+    return out;
+  }
+  /** The place of a boss and of what belongs to him: projW, or projS while he flies. */
+  function projB(x, y, extraAlt, out, groundY, ownAlt) { return (S.bossAir ? projS : projW)(x, y, extraAlt, out, groundY, ownAlt); }
   /* the render transform: dpr x Z about the zoom focus, plus the shake offset for everything but the backdrop */
   const XF = { a: 1, e: 0, f: 0, shx: 0, shy: 0, Z: 1, fx: 0, fy: 0 };
   function setXf(ctx, shaken) {
@@ -8142,6 +9181,7 @@ window.G = window.G || {};
     const lay = S.lay;
     if (!lay || Math.abs(num(lay.W, 0) - W0) > 0.5 || Math.abs(num(lay.H, 0) - H0) > 0.5) { try { S.lay = CAM().layout(W0, H0); } catch (err) { warn('CAM.layout', err); } }
     const running = R && !R.ended;
+    S.bossAir = running && R.boss && !R.boss.defeated && num(R.boss.alt, 0) > 4 ? R.boss : null;
     if (running) zoomNow(ZN); else { ZN.Z = 1; ZN.fx = W0 / 2; ZN.fy = H0 / 2; }
     const Z = Math.max(1, ZN.Z);
     XF.Z = Z; XF.fx = ZN.fx; XF.fy = ZN.fy;
@@ -8322,6 +9362,7 @@ window.G = window.G || {};
     return VV.roadTop + 20 + k * (VV.roadBottom - VV.roadTop - 40);
   }
   /* ---- the DRAW list (RESTYLE §1.5 step 3): reused items, sorted by z descending */
+  const K_MOUNT = 11, K_RIVAL = 12, K_MARK = 13;   // BOSSES2 PA: a mount without its rider (running in, or left behind); a rival on his own feet in a scene
   const K_PICKUP = 1, K_ENEMY = 2, K_BOSS = 3, K_CHARIOT = 4, K_ALLY = 5, K_PSHOT = 6, K_ESHOT = 7, K_FX = 8, K_LEAP = 9, K_SHADE = 10;
   const POOL = [], DRAW = [];
   let POOL_N = 0;
@@ -8375,7 +9416,7 @@ window.G = window.G || {};
       if (sh.join) {
         // PLAYTEST3 C1.6: the beaten boss's own figure leaps from the mount and slides into its Shade slot
         const j = sh.join, u = clamp01(j.t / j.sec), it = item(K_LEAP, sh), w = wpt(j.x, j.y);
-        leapItem(it, w.x, w.lat, w.alt + j.alt, ip(sr, a, 'x'), ip(sr, a, 'y'), u, 45);
+        leapItem(it, w.x, w.lat, w.alt + j.alt, ip(sr, a, 'x'), ip(sr, a, 'y'), u, j.run ? 0 : 45);
         it.kMul = lerp(1, num(dget('SHADES.scale', 0.9), 0.9), u); it.vis *= lerp(1, num(dget('SHADES.alpha', 0.55), 0.55), smooth(u));
         DRAW.push(it);
         continue;
@@ -8388,6 +9429,17 @@ window.G = window.G || {};
       sh.drawn = { sx: it.sx, sy: it.sy };
       if (cullOut(it, W0)) { POOL_N--; continue; }
       DRAW.push(it);
+    }
+    // the best-distance arch
+    if (bestOnRoad()) {
+      const bx = bestX(), F = dget('BEST_MARK.farFade', EMPTY_LIST) || EMPTY_LIST, dm = (bx - R.runner.x) / 10;
+      if (bx > -20 && dm < num(F[1], 240)) {
+        const it = item(K_MARK, R.bestMark);
+        projW(bx, 405, 0, it);
+        if (dm > F[0]) it.vis *= clamp01(1 - (dm - F[0]) / Math.max(1, F[1] - F[0]));
+        else it.vis *= clamp01((dm - 6) / 14);
+        if (it.vis <= 0) POOL_N--; else DRAW.push(it);
+      }
     }
     // pickups
     for (let i = 0; i < R.pickups.length; i++) {
@@ -8413,19 +9465,33 @@ window.G = window.G || {};
           const u = clamp01(R.bossIntroT / pushSec);
           x += num(ccfg('bossIntroPush', 600), 600) * (1 - (1 - (1 - u) * (1 - u)));
         }
+        // BOSSES2 PA: in the betrayal and after a win the rival is an item of his own; what is left here is his mount
+        if (riderOff() && e.mounted === false) continue;
         const it = item(K_BOSS, e);
-        projW(x, y, 0, it, e.groundY, typeof e.alt === 'number' && e.alt > 0 ? e.alt : null);
-        it.kMul = bossKMul(it, e);
+        projB(x, y, 0, it, e.groundY, typeof e.alt === 'number' && e.alt > 0 ? e.alt : null);
+        it.kMul = R.cut && R.cut.kind === 'catchup' && !R.cut.reduced ? aheadMul(e, y) : bossKMul(it, e); if (S.bossAir) S.bossAirK = it.kMul;
         it.r = num(e.radius, 40);
         it.sqx = 1 + num(e.sqv, 0); it.sqy = 1 - num(e.sqv, 0);
         it.shadow = it.alt > 4 ? 2 : 1;
         if (it.vis <= 0) { POOL_N--; continue; }
+        if (R.death && R.death.k) it.alpha = 0.72;   // the mount waits behind, dimmed
+        if (R.cut && R.cut.kind === 'catchup') it.alpha = clamp01(cutTime(R.cut, a) / 0.2);   // he comes into view far up the road
         DRAW.push(it);
+        // BOSSES2 PA, A6: his mount comes down the road to him
+        const cm = R.cut && R.cut.kind === 'mount' && !R.cut.reduced ? R.cut : null, ct = cm ? cutTime(cm, a) : 0;
+        if (cm && ct >= cm.data.comeAt && ct < cm.data.sad) {
+          const m = item(K_MOUNT, e), air = e.id === 'medea', u = clamp01((ct - cm.data.comeAt) / Math.max(0.1, cm.data.sad - cm.data.comeAt));
+          const jar = e.id === 'pandora';
+          const side = y > 400 ? -1 : 1;   // it comes past his shoulder, where it is seen, and slips in under him at the end
+          projW(x + (jar ? 30 : air ? mountGap(cm, ct) * 0.55 : mountGap(cm, ct)) + 6, y + side * (jar ? 96 : 104) * (1 - u * u * u * u), air ? 330 * (1 - u) * (1 - u) : 0, m);
+          m.kMul = it.kMul; m.r = it.r; m.ang = jar ? u : 1; m.shadow = m.alt > 4 ? 2 : 1; m.alpha = clamp01(u * 5);
+          DRAW.push(m);
+        }
         continue;
       }
       const it = item(K_ENEMY, e);
       const own = typeof e.alt === 'number' && e.alt > 0 ? e.alt : null;
-      projW(x, y, 0, it, e.groundY, own);
+      projS(x, y, 0, it, e.groundY, own);
       // portrait phones: a pursuer in the rear band is drawn no bigger than rearKCap (1.2) x the runner's scale, so the
       // nearest ones do not fill the lower third under the buttons (it stays anchored at its ground point)
       if (!e.prop && S.lay && S.lay.portrait && it.zr < num(S.lay.back, 260)) {
@@ -8465,7 +9531,7 @@ window.G = window.G || {};
       const al = R.allies[i];
       if (al.dead) continue;
       const it = item(K_ALLY, al);
-      projW(ip(al, a, 'x'), ip(al, a, 'y'), 0, it, al.groundY, typeof al.alt === 'number' && al.alt > 0 ? al.alt : null);
+      projS(ip(al, a, 'x'), ip(al, a, 'y'), 0, it, al.groundY, typeof al.alt === 'number' && al.alt > 0 ? al.alt : null);
       it.r = num(al.radius, 12);
       it.shadow = al.flying || it.alt > 4 ? 2 : 1;
       if (al._fade != null) it.vis *= clamp01(al._fade / 0.3);
@@ -8476,7 +9542,7 @@ window.G = window.G || {};
     const shotAlt = num(ccfg('shotAlt', 22), 22), lobPeak = num(ccfg('lobPeak', 60), 60), band = Math.max(1, num(ccfg('shotFadeBand', 100), 100));
     for (let i = 0; i < R.pshots.length; i++) {
       const p = R.pshots[i];
-      if (p.dead || p.hidden || p.noDraw || p.phase === 'zone') continue;
+      if (p.dead || p.hidden || p.noDraw || ((p.phase === 'zone' || p.ground) && !p.air)) continue;   // BOSSES2 PB: what lies on the road is drawn with the ground
       const it = item(K_PSHOT, p);
       shotItem(it, p, a, shotAlt, lobPeak);
       it.vis *= clamp01((vw + 300 - p.x) / band);
@@ -8495,25 +9561,40 @@ window.G = window.G || {};
     // point effects
     for (let i = 0; i < R.fx.length; i++) {
       const e = R.fx[i];
+      if (flatFx(e)) continue;
       const it = item(K_FX, e);
-      projW(e.x, e.y, num(e.s.h, 0), it);
+      const fw = e.follow;
+      (e.s.hostile || (fw && fw.isBoss) ? projB : projS)(e.x, e.y, fw && fw.flying && !fw.isBoss && num(fw.alt, 0) > 0 ? fw.alt + 8 : num(e.s.h, 0), it);   // BOSSES2 PB: a status on a flyer rides on its body, not on its shadow
       if (it.vis <= 0) it.vis = 0.0001;   // an effect behind the near plane still plays (clamped to zMin)
       // fixer (verify6): the ultimate's rays and release flash sit just behind the runner, so the release and
       // follow-through poses stay readable instead of washed out under the glow
       if (e.kind === 'ult_burst' || e.kind === 'ult_release') it.z += 2;
       DRAW.push(it);
     }
+    // BOSSES2 PA: the betrayer beside the runner (A7), the beaten rival on his knee (A9)
+    {
+      const dk = R.death && R.death.k && (R.death.phase === 'kill' || R.death.phase === 'heart') ? R.death.k : null, tq = R.turning && R.turning.rival && !R.turning.joined ? R.turning.rival : null, q = dk || tq;
+      if (q) {
+        const it = item(K_RIVAL, q);
+        projW(ip(q, a, 'x'), ip(q, a, 'y'), num(q.alt, 0), it);
+        it.kMul = dk ? num(q.kMul, 1.2) : lerp(1.45, 1.05, smooth(clamp01(R.turning.T / 1.4)));
+        it.r = 18; it.shadow = it.alt > 4 ? 2 : 1;
+        // a narrow phone: all of the kneeling rival stays on the screen (the last blow's zoom takes some of its width away)
+        if (tq && !dk) { const Z = Math.max(1, num(XF.Z, 1)), l = num(XF.fx, 0) * (1 - 1 / Z), hw = 46 * it.k * it.kMul + 4; it.sx = clamp(it.sx, l + hw, Math.max(l + hw, l + (S.cssW || 960) / Z - hw)); }
+        if (it.vis > 0) DRAW.push(it); else POOL_N--;
+      }
+    }
     // PLAYTEST3 C1.3: the boss's rider jumps from the mount into the runner's place
     const dl = R.death && R.death.phase === 'takeover' ? R.death : null;
     if (dl && dl.leap && dl.t < LEAP_SEC) {
       const r = R.runner, L = dl.leap, w = wpt(L.x, L.y, L.groundY), it = item(K_LEAP, dl);
-      leapItem(it, w.x, w.lat, w.alt + 70 * L.scale, ip(r, a, 'x'), ip(r, a, 'y'), clamp01(dl.t / LEAP_SEC), 55);
+      leapItem(it, w.x, w.lat, w.alt + (L.run ? 0 : 70 * L.scale), ip(r, a, 'x'), ip(r, a, 'y'), clamp01(dl.t / LEAP_SEC), L.run ? 0 : 55);
       DRAW.push(it);
     }
     for (let i = 0; i < R.flung.length; i++) {
       // the boom's foes, flying off
       const e = R.flung[i], it = item(K_ENEMY, e);
-      projW(ip(e, a, 'x'), clamp(ip(e, a, 'y'), 300, 510), 0, it, null, Math.max(0.1, num(e.alt, 0)));
+      projS(ip(e, a, 'x'), clamp(ip(e, a, 'y'), 300, 510), 0, it, null, Math.max(0.1, num(e.alt, 0)));
       it.r = num(e.radius, 14); it.vis *= clamp01(1 - e._ft / 0.55); it.kMul = 1;
       if (cullOut(it, W0)) { POOL_N--; continue; }
       DRAW.push(it);
@@ -8543,20 +9624,61 @@ window.G = window.G || {};
     for (let i = 0; i < DRAW.length; i++) { const it = DRAW[i]; if (it.kind === K_BOSS && bi < 0) bi = i; else if (it.kind === K_CHARIOT && !it.shade && ci < 0) ci = i; }
     S.drawOrder = { boss: bi, runner: ci };
   }
+  /* BOSSES2 PB, B2 rule 6: a player's shot never reads its height out of y. On the road it keeps to the road (gy) at hand height, sinking to
+   * shotAlt, or on its low lob arc; in the sky (p.air) its place across the road and its height are its own (weapons.js airFlight). */
+  const SPL = { x: 0, gy: 0, alt: 0 }, ROAD_ALT_MAX = 78;
+  function roadShotAlt(p, age) {
+    if (typeof p.alt === 'number') return p.alt;
+    const sa = num(ccfg('shotAlt', 22), 22), T = num(p.fl, 0) > 0 ? p.fl : num(p._life0, 0);
+    let h = p.alt0 > 0 && age < 0.25 ? lerp(p.alt0, sa, smooth(age / 0.25)) : sa;
+    if ((p.arc || num(p.ay, 0) > 0) && T > 0) { const u = clamp01(age / T); h += Math.min(ROAD_ALT_MAX - sa, num(ccfg('lobPeak', 60), 60) * num(p.scale, 1)) * 4 * u * (1 - u); }
+    return h > ROAD_ALT_MAX && !(R.jump && R.jump.on) ? ROAD_ALT_MAX : h;
+  }
+  function shotPlace(p, a, o) {
+    o.x = ip(p, a, 'x');
+    if (p.air) { o.gy = lerp(num(p._pgy, p.groundY), num(p.groundY, p.y), a); o.alt = lerp(num(p._palt, p.alt), num(p.alt, 0), a); }
+    else { o.gy = clamp(num(p.groundY, ip(p, a, 'y')), 306, 504); o.alt = roadShotAlt(p, num(p.t, 0)); }
+    return o;
+  }
+  /** World points [x, y across the road, height] as an item's own local units (rule 11): art never reads raw sim points. */
+  function localPts(it, w, out) {
+    const k = Math.max(1e-4, it.k * it.kMul);
+    out.length = w.length;
+    for (let i = 0; i < w.length; i++) {
+      projS(w[i][0], w[i][1], num(w[i][2], 0), PJ2, w[i][1]);
+      const q = out[i] || (out[i] = [0, 0]);
+      q[0] = (PJ2.sx - it.sx) / k; q[1] = (PJ2.sy - it.sy) / k;
+    }
+    return out;
+  }
   function shotItem(it, p, a, shotAlt, lobPeak) {
+    if (!p.hostile) {
+      const q = shotPlace(p, a, SPL), dt = 0.05, vx = num(p.vx, 0), vy = num(p.vy, 0), x = q.x, gy = q.gy, alt = q.alt, pr = p.air ? (p.af && p.af.e && p.af.e.isBoss ? projB : projS) : projW;
+      pr(x, gy, alt, it, gy);
+      if (vx * vx + vy * vy > 1) {
+        const g2 = p.air ? gy + vy * dt : clamp(gy + vy * dt, 306, 504);
+        pr(x + vx * dt, g2, p.air ? alt + num(p.valt, 0) * dt : roadShotAlt(p, num(p.t, 0) + dt), PJ2, g2);
+        const dx = PJ2.sx - it.sx, dy = PJ2.sy - it.sy;
+        it.ang = dx * dx + dy * dy > 1e-6 ? Math.atan2(dy, dx) : num(p.angle, 0);
+      } else it.ang = num(p.angle, 0);
+      it.r = Math.max(2, num(p.radius, 4));
+      it.shadow = it.alt > num(ccfg('shadowAltMin', 4), 4) ? 3 : 0;
+      return;
+    }
     const x = ip(p, a, 'x'), y = ip(p, a, 'y');
     let extra = shotAlt;
     const life0 = num(p._life0, 0), age = num(p.t, num(p._age, 0));
     let u = 0;
     if (num(p.ay, 0) > 0 && life0 > 0) { u = clamp01(age / life0); extra += 4 * lobPeak * num(p.scale, 1) * u * (1 - u); }
-    projW(x, y, extra, it);
+    const pr = p.owner && p.owner.isBoss ? projB : p.owner && p.owner.flying ? projS : projW;   // BOSSES2 PB: a feather leaves the bird where it is drawn
+    pr(x, y, extra, it);
     // screen angle from two projections a moment apart
     const dtA = 0.05, vx = num(p.vx, 0), vy = num(p.vy, 0);
     if (vx * vx + vy * vy > 1) {
       let extra2 = shotAlt;
       if (num(p.ay, 0) > 0 && life0 > 0) { const u2 = clamp01((age + dtA) / life0); extra2 += 4 * lobPeak * num(p.scale, 1) * u2 * (1 - u2); }
       const sx = it.sx, sy = it.sy, k = it.k, z = it.z, zr = it.zr, vis = it.vis, lat = it.lat, alt = it.alt, wx = it.wx;
-      projW(x + vx * dtA, y + vy * dtA, extra2, PJ2);
+      pr(x + vx * dtA, y + vy * dtA, extra2, PJ2);
       it.sx = sx; it.sy = sy; it.k = k; it.z = z; it.zr = zr; it.vis = vis; it.lat = lat; it.alt = alt; it.wx = wx;
       const dx = PJ2.sx - sx, dy = PJ2.sy - sy;
       it.ang = dx * dx + dy * dy > 1e-6 ? Math.atan2(dy, dx) : num(p.angle, 0);
@@ -8564,6 +9686,9 @@ window.G = window.G || {};
     it.r = Math.max(2, num(p.radius, 4));
     it.shadow = it.alt > num(ccfg('shadowAltMin', 4), 4) ? 3 : 0;
   }
+  /** An effect with ground: true lies on the road (these few were drawn for the upright pass and stay there). */
+  const UPRIGHT_FX = { jump_dust: 1, land_dust: 1, jump_clear: 1, tap_mark: 1, ult_release: 1 };
+  function flatFx(e) { return !!(e.s && e.s.ground) && !UPRIGHT_FX[e.kind]; }
   /** Step 2: the ground layer (zones, landed player zones, rings, telegraphs) and the batched contact shadows. */
   function drawGround(ctx, a) {
     const c = CAM();
@@ -8580,10 +9705,17 @@ window.G = window.G || {};
     }
     for (let i = 0; i < R.pshots.length; i++) {
       const p = R.pshots[i];
-      if (p.phase !== 'zone' || p.hidden || p.noDraw || p.dead) continue;
+      if (!(p.phase === 'zone' || p.ground) || p.air || p.hidden || p.noDraw || p.dead) continue;
       const s = p._ds || (p._ds = Object.create(p));
       s.view = 'back'; s.ground = true; s.depth = 1; s.alt = 0; s.alpha = p._fade != null ? clamp01(p._fade / 0.3) : 1;
-      groundCall(ctx, c, latMul, ip(p, a, 'x'), ip(p, a, 'y'), s, 'drawProjectile', p.kind, num(p.angle, 0));
+      groundCall(ctx, c, latMul, ip(p, a, 'x'), clamp(ip(p, a, 'y'), 306, 504), s, 'drawProjectile', p.kind, num(p.angle, 0));
+    }
+    // BOSSES2 PB, B2 rule 10: effects that lie on the road
+    for (let i = 0; i < R.fx.length; i++) {
+      const e = R.fx[i], s = e.s;
+      if (!flatFx(e)) continue;
+      s.t = clamp01(e.age / e.life); s.life = e.life; s.view = 'back'; s.depth = 1; s.alt = 0; s.alpha = 1;
+      groundCall(ctx, c, latMul, e.x, e.y, s, 'drawEffect', e.kind);
     }
     for (let i = 0; i < R.rings.length; i++) {
       const rg = R.rings[i];
@@ -8612,8 +9744,10 @@ window.G = window.G || {};
       const it = DRAW[i];
       if (!it.shadow || it.vis <= 0.02 || (it.kind === K_CHARIOT && jz > 0)) continue;
       let rr = it.shadow === 3 ? clamp(it.r * 0.8, 3, 18) : it.r * ra * (it.kind === K_BOSS ? it.kMul : 1);
+      if (it.kind === K_CHARIOT && R.death && R.death.kind !== 'road') { rr *= num(R.death.shadowK, 1); if (rr < 1) continue; }
       // (a shot's shadow is capped: a swing's or a slam's radius is its reach, not its size)
       // a beaten boss's mount runs off or crumbles: its shadow goes with it (what is left is the rider's own)
+      if (it.kind === K_BOSS && R.boss && !R.boss.final && (R.boss.mounted === false || (R.cut && R.cut.kind !== 'catchup' && num(R.boss.form01, 1) <= 0))) rr = Math.min(rr, 30);   // BOSSES2 PA: on his own feet
       if (it.kind === K_BOSS && R.boss && num(R.boss.mountGone, 0) > 0) rr = lerp(rr, Math.min(rr, R.boss.final ? 60 : 24), clamp01(R.boss.mountGone));
       const ge = c.groundEllipse(it.wx, it.lat, rr * (it.shadow === 2 ? 0.8 : 1), GE);
       if (ge.vis <= 0 || ge.rx < 0.3) continue;
@@ -8640,13 +9774,32 @@ window.G = window.G || {};
         ctx.lineWidth = Math.max(2, 0.09 * ge.rx);
         ctx.strokeStyle = 'rgba(26,16,32,0.35)';
         ctx.beginPath(); ctx.ellipse(ge.cx, ge.cy, ge.rx + 1.5, ry + 1, 0, 0, TAU); ctx.stroke();
+        const q = R.streak, on = !!q && q.n >= num(SK('showFrom', 10), 10) && !bossOnly();
         ctx.lineWidth = Math.max(1.4, 0.06 * ge.rx);
-        ctx.strokeStyle = 'rgba(255,244,200,0.85)';
+        ctx.strokeStyle = on ? 'rgba(26,16,32,0.55)' : 'rgba(255,244,200,0.85)';
+        if (on) ctx.lineWidth = Math.max(3, 0.15 * ge.rx);
         ctx.beginPath(); ctx.ellipse(ge.cx, ge.cy, ge.rx, ry, 0, 0, TAU); ctx.stroke();
+        if (on) {
+          // the streak's clock: the ring takes the rank's colour and closes toward the camera (its front stays in sight longest)
+          const f = clamp01(q.left / Math.max(0.1, num(SK('windowSec', 2.5), 2.5))), col = (SK('colors', EMPTY_LIST) || EMPTY_LIST)[q.tier] || '#FFF4D6';
+          ctx.lineWidth = Math.max(2.4, 0.11 * ge.rx); ctx.lineCap = 'round'; ctx.strokeStyle = col;
+          ctx.beginPath(); ctx.ellipse(ge.cx, ge.cy, ge.rx, ry, 0, Math.PI / 2 - Math.PI * f, Math.PI / 2 + Math.PI * f); ctx.stroke();
+          const u = q.popT != null ? (R.t - q.popT) / 0.35 : 1;
+          if (u >= 0 && u < 1 && !S.reducedMotion) { ctx.globalAlpha = 1 - u; ctx.lineWidth = Math.max(2, 0.14 * ge.rx * (1 - u)); ctx.beginPath(); ctx.ellipse(ge.cx, ge.cy, ge.rx * (1 + 2.2 * u), ry * (1 + 2.2 * u), 0, 0, TAU); ctx.stroke(); ctx.globalAlpha = 1; }
+          ctx.lineCap = 'butt';
+        }
       }
     }
   }
   /** Draws a flat ground thing: translate to the projected centre, flat-squash, and turn the art's x (along the road) to screen up. */
+  /* BOSSES2 PB: the flat drawing above is one straight scale, true only near its middle. warp() gives the art the place inside that drawing where a
+   * road point lx ahead, ly across really lies (out[2] = its size against the middle), so a wide ring or a long cone ends where it reaches. */
+  const GW = { x: 0, y: 0, sx: 0, sy: 0, k: 1, sc: 1, sf: 1, c: null, q: {} };
+  function groundWarp(lx, ly, out) {
+    const q = GW.c.project(GW.x + lx, GW.y + ly, 0, GW.q);
+    out[0] = (GW.sy - q.sy) / GW.sf; out[1] = (q.sx - GW.sx) / GW.sc; out[2] = q.k / GW.k;
+    return out;
+  }
   function groundCall(ctx, c, latMul, x, y, s, fn, kind, ang) {
     const p = c.project(x, y, 0, PJ);
     if (p.vis <= 0) return true;
@@ -8656,6 +9809,8 @@ window.G = window.G || {};
     ctx.scale(sc, sc * c.flat(p.z));
     ctx.rotate(-Math.PI / 2);
     s.px = p.k * S.dpr * XF.Z;
+    s.flat = c.flat(p.z);   // BOSSES2 PB: lets the art stand a note or an eye upright inside a flat drawing
+    GW.c = c; GW.x = x; GW.y = y; GW.sx = p.sx; GW.sy = p.sy; GW.k = p.k; GW.sc = sc; GW.sf = Math.max(1e-6, sc * s.flat); s.warp = groundWarp;
     let ok;
     if (fn === 'drawProjectile') ok = drawCall(fn, ctx, kind, 0, 0, ang, s);
     else ok = drawCall(fn, ctx, kind, 0, 0, s);
@@ -8685,7 +9840,9 @@ window.G = window.G || {};
     a = clamp(num(a, 1), 0, 2);
     const sp = num(R.scrollXPrev, R.scrollX), tp = num(R.tPrev, R.t);
     R.scrollXDraw = sp + (R.scrollX - sp) * a;
-    R.tDraw = tp + (R.t - tp) * a;
+    const cp = num(R.cutPrev, R.cutClock);
+    R.tSim = tp + (R.t - tp) * a;   // the fight's own clock, for things timed with R.t
+    R.tDraw = R.tSim + cp + (num(R.cutClock, 0) - cp) * a;   // BOSSES2 PA: pictures go on moving during a duel scene and never jump back after it
     const r = R.runner, p0 = num(r.phasePrev, num(r.runPhase, 0)), p1 = num(r.runPhase, 0);
     let d = p1 - p0; if (d < -0.5) d += 1; else if (d > 0.5) d -= 1;
     let ph = p0 + d * a; ph -= Math.floor(ph);
@@ -8708,7 +9865,9 @@ window.G = window.G || {};
     setXf(ctx, true);
     buildDraw(a);
     try { drawGate(ctx); drawDrain(ctx); } catch (err) { warn('draw.gate', err); }
+    try { drawBestLine(ctx); } catch (err) { warn('draw.bestLine', err); }
     drawGround(ctx, a);
+    try { drawSurgeLine(ctx); } catch (err) { warn('draw.surgeLine', err); }
     if (R.prologue) { try { proDrawGround(ctx); } catch (err) { warn('draw.prologue', err); } }
     if (R.boom) { try { drawBoomRing(ctx); } catch (err) { warn('draw.boom', err); } }
     drawAimLine(ctx, a);
@@ -8721,7 +9880,7 @@ window.G = window.G || {};
     // something nearer the camera overlaps the chariot: draw the hero again over it, part-transparent (an x-ray), so the
     // player always reads through a crowd of pursuers
     if (R._heroOcc && CHAR_IT) { try { drawHeroXray(ctx, CHAR_IT, a); } catch (err) { warn('draw.heroXray', err); } }
-    drawAimOver(ctx);
+    drawAimOver(ctx, a);
     drawCall('drawForeground', ctx, R.scrollXDraw, R.tDraw, biomeId, wx);
     drawNumbers(ctx, a);
     // screen-space overlays: plain CSS px, no zoom, no shake
@@ -8745,9 +9904,75 @@ window.G = window.G || {};
   }
   /** PLAYTEST1 §6.3: the aim ray projected on the ground (N points runner -> range or the lock) and its end ring. */
   const AIM_PTS = [], AIM_O = { pts: AIM_PTS, end: { cx: 0, cy: 0, rx: 0, ry: 0 }, lock: false, color: '#FF7A2E', t: 0, alpha: 1 };
+  /* BOSSES2 PB, B7.6: the mark on the next target, and the aim line into the sky. Shape first, colour second; no blur, no shadow. */
+  const MARK_COL = { ground: '#FFC83D', air: '#9FE3FF' };
+  /** The enemy the mark stands on now, or null (duels, scenes, the prologue, the hand-off and open cards show none). */
+  function markTarget() {
+    const n = R.aimNext, e = n && n.e;
+    return e && !R.modal && !R.prologue && !busySeq() && !R.runnerDead && !(R.duel && R.duel.phase !== 'off') && !e.isBoss && targetable(e) && canHit(n.layer, e) ? e : null;
+  }
+  function strokeMark(ctx, col, w) { ctx.strokeStyle = INK; ctx.lineWidth = w + 2.6; ctx.stroke(); ctx.strokeStyle = col; ctx.lineWidth = w; ctx.stroke(); }
+  /** over = false: the ring on the road (under the figures); true: the brackets round a flyer (over them). */
+  function drawTargetMark(ctx, a, over) {
+    const e = markTarget();
+    if (!e) return;
+    const n = R.aimNext, air = n.layer === 'air';
+    if (air !== over) return;
+    ctx.save();
+    ctx.globalAlpha = n.chosen ? 0.95 : 0.55; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const rad = num(e.radius, 16), ex = ip(e, a, 'x'), ey = ip(e, a, 'y');
+    if (!air) {
+      const ge = CAM().groundEllipse(ex, clamp(groundYOf(e), 300, 510), Math.max(13, rad) * 1.3, GE), rx = Math.max(9, ge.rx), ry = Math.max(4, ge.ry);
+      if (ge.vis > 0.05) {
+        ctx.beginPath(); ctx.ellipse(ge.cx, ge.cy, rx, ry, 0, 0, TAU);
+        ctx.moveTo(ge.cx - rx * 0.55, ge.cy + ry + 5); ctx.lineTo(ge.cx + rx * 0.55, ge.cy + ry + 5);
+        strokeMark(ctx, MARK_COL.ground, 2.6);
+      }
+    } else {
+      (e.isBoss ? projB : projS)(ex, ey, 0, PJ2, e.groundY, typeof e.alt === 'number' ? e.alt : null);
+      if (PJ2.vis > 0.05) {
+        const k = PJ2.k, q = Math.max(13, rad * 1.35 * k), cx = PJ2.sx, cy = PJ2.sy - rad * 0.8 * k, c = q * 0.42;
+        // down to its shadow: how high it is, and where it stands over the road
+        const ge = CAM().groundEllipse(ex, PJ2.lat, rad, GE);
+        ctx.setLineDash([2, 6]); ctx.beginPath(); ctx.moveTo(cx, cy + q + 4); ctx.lineTo(ge.cx, Math.max(cy + q + 5, ge.cy)); ctx.strokeStyle = MARK_COL.air; ctx.lineWidth = 2.6; ctx.stroke(); ctx.setLineDash([]);
+        ctx.beginPath();
+        for (let i = 0; i < 4; i++) { const sx = i & 1 ? 1 : -1, sy = i & 2 ? 1 : -1; ctx.moveTo(cx + sx * q, cy + sy * (q - c)); ctx.lineTo(cx + sx * q, cy + sy * q); ctx.lineTo(cx + sx * (q - c), cy + sy * q); }
+        const ty = cy - q - 15;
+        ctx.moveTo(cx - 6, ty + 6); ctx.lineTo(cx, ty); ctx.lineTo(cx + 6, ty + 6); ctx.moveTo(cx, ty); ctx.lineTo(cx, ty + 11);
+        strokeMark(ctx, MARK_COL.air, 2.6);
+      }
+    }
+    S.markDraws = num(S.markDraws, 0) + 1;
+    ctx.restore();
+  }
+  /** Sliding up: eight dots in an arc from the hand to the flyer, or to the point in the empty sky the throw will go to. */
+  function drawSkyLine(ctx, a) {
+    const am = R.aim, r = R.runner, H = aimHelpers(), rx = ip(r, a, 'x'), ry = ip(r, a, 'y'), lk = am.lock && !am.lock.dead ? am.lock : null;
+    const HD = aimRule('hand', EMPTY) || EMPTY, x0 = rx + num(HD.x, 14), y0 = ry + num(HD.side, 10), h0 = num(HD.alt, 46);
+    let x1, y1, h1;
+    if (lk) { const q = W.airOf(lk); x1 = ip(lk, a, 'x'); y1 = q.lat; h1 = q.alt; }
+    else { const q = H && H.emptySky ? H.emptySky(W, r, am.ang) : { x: rx + 300, lat: ry, alt: 110 }; x1 = q.x; y1 = q.lat; h1 = q.alt; }
+    const pk = num(aimRule('lob.peak', 70), 70);
+    ctx.save();
+    ctx.globalAlpha = am.endT != null ? clamp01((am.endT - R.t) / 0.12) : 1;
+    ctx.fillStyle = MARK_COL.air; ctx.strokeStyle = INK; ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 1; i <= 8; i++) {
+      const u = i / 8.6, gy = lerp(y0, y1, u);
+      (lk && lk.isBoss ? projB : projS)(lerp(x0, x1, u), gy, lerp(h0, h1, u) + 4 * pk * u * (1 - u), PJ2, gy);
+      if (PJ2.vis <= 0) continue;
+      const q = clamp(4.6 * PJ2.k, 2.6, 5);
+      ctx.moveTo(PJ2.sx + q, PJ2.sy); ctx.arc(PJ2.sx, PJ2.sy, q, 0, TAU);
+    }
+    ctx.stroke(); ctx.fill();
+    ctx.restore();
+    S.aimDraws = num(S.aimDraws, 0) + 1;
+  }
   function drawAimLine(ctx, a) {
     const am = R.aim;
+    drawTargetMark(ctx, a, false);
     if (!am || R.modal) return;
+    if (am.layer === 'air' && !duelOnNow()) return;   // BOSSES2 PB: the sky line is drawn over the figures
     const fn = art('drawAimReticle');
     const c = CAM(), r = R.runner;
     const rx = ip(r, a, 'x'), ry = ip(r, a, 'y');
@@ -8783,7 +10008,9 @@ window.G = window.G || {};
   /** verify6: the far part of the aim line and its end ring again, part-transparent, over the runner and the foes, so the
    *  aim still reads when it points up the road into the crowd (the ground pass alone is hidden behind them). */
   const AIM_O2 = { pts: [], end: null, lock: false, color: '#FF7A2E', t: 0, alpha: 1, over: true };
-  function drawAimOver(ctx) {
+  function drawAimOver(ctx, a) {
+    drawTargetMark(ctx, a, true);
+    if (R.aim && R.aim.layer === 'air' && !R.modal && !duelOnNow()) { drawSkyLine(ctx, a); return; }
     if (!AIM_O.ok) return;
     AIM_O.ok = false;
     const fn = art('drawAimReticle');
@@ -8816,6 +10043,36 @@ window.G = window.G || {};
     o.reduced = !!q.reduced;
     try { fn.call(G.ART, ctx, S.cssW || 960, S.cssH || 540, u, o); S.cutInDraws = num(S.cutInDraws, 0) + 1; } catch (err) { warn('art.drawUltCutIn', err); }
   }
+  /** The surge's standard: a tall pole with a swallow-tailed cloth and the surge's number, over the foe who carries it (art units, feet at 0, 0). */
+  function drawStandard(ctx, e) {
+    const q = dget('SURGE.flag', EMPTY), H = num(q.h, 150), W1 = num(q.w, 62), CH = num(q.clothH, 48), t = R.tDraw, hx = num(q.x, 12);
+    const wv = (u) => Math.sin(t * 7 - u * 3.2) * 4 * u;
+    ctx.save();
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.strokeStyle = INK; ctx.lineWidth = 9; ctx.beginPath(); ctx.moveTo(hx, -4); ctx.lineTo(hx, -H); ctx.stroke();
+    ctx.strokeStyle = '#C98F4E'; ctx.lineWidth = 4.5; ctx.beginPath(); ctx.moveTo(hx, -4); ctx.lineTo(hx, -H); ctx.stroke();
+    const y0 = -H + 6, N = 6, col = (worldRow().portal || EMPTY).color2 || '#7B3FF2';
+    ctx.beginPath(); ctx.moveTo(hx, y0);
+    for (let i = 1; i <= N; i++) ctx.lineTo(hx + W1 * i / N, y0 + wv(i / N));
+    ctx.lineTo(hx + W1 * 0.74, y0 + CH / 2 + wv(0.74));
+    for (let i = N; i >= 1; i--) ctx.lineTo(hx + W1 * i / N, y0 + CH + wv(i / N));
+    ctx.lineTo(hx, y0 + CH); ctx.closePath();
+    ctx.fillStyle = col; ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 4.5; ctx.stroke();
+    ctx.fillStyle = '#FFC83D'; ctx.lineWidth = 3.5; ctx.beginPath(); ctx.arc(hx, -H - 4, 6.5, 0, TAU); ctx.fill(); ctx.stroke();
+    const nm = numeral(e.bearer);
+    ctx.font = '30px "Lilita One", "Arial Black", Arial, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = 6; ctx.strokeText(nm, hx + W1 * 0.38, y0 + CH / 2 + wv(0.38) + 1); ctx.fillStyle = '#FFF4D6'; ctx.fillText(nm, hx + W1 * 0.38, y0 + CH / 2 + wv(0.38) + 1);
+    ctx.restore();
+  }
+  /** The line breaking: a gold ring runs out from where the bearer fell (ground layer). */
+  function drawSurgeLine(ctx) {
+    const w = R.surge.line;
+    if (!w || w.r < 5 || S.reducedMotion) return;
+    const ge = CAM().groundEllipse(w.x, clamp(w.y, V().roadTop, V().roadBottom), w.r, GE), a = clamp01(1 - w.r / num(SG('line.r', 900), 900));
+    if (!(ge.rx > 2)) return;
+    ctx.save(); ctx.globalAlpha = 0.9 * a; ctx.strokeStyle = INK; ctx.lineWidth = 12; ctx.beginPath(); ctx.ellipse(ge.cx, ge.cy, ge.rx, Math.max(1, ge.ry), 0, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = '#FFC83D'; ctx.lineWidth = 6; ctx.beginPath(); ctx.ellipse(ge.cx, ge.cy, ge.rx, Math.max(1, ge.ry), 0, 0, TAU); ctx.stroke(); ctx.restore();
+  }
   /** One DRAW item: save, alpha, translate to the projected ground point, scale by k (x squash), art at (0, 0), restore. */
   function drawItem(ctx, it, a) {
     const vis = clamp01(it.vis);
@@ -8828,8 +10085,8 @@ window.G = window.G || {};
     ctx.translate(it.sx, it.sy);
     ctx.scale(k * it.sqx, k * it.sqy);
     switch (it.kind) {
-      case K_CHARIOT: drawChariotItem(ctx, it, a, px); break;
-      case K_SHADE: drawShadeItem(ctx, it, px); break;
+      case K_CHARIOT: drawChariotItem(ctx, it, a, px); if (jumpZDraw() <= 1) drawWade(ctx, 24, num(R.phaseDraw, 0)); break;
+      case K_SHADE: drawShadeItem(ctx, it, px); drawWade(ctx, 20, num(R.phaseDraw, 0) + 0.5); break;
       case K_ENEMY: {
         const e = it.ref, s = enemyS(e);
         s.view = enemyView(e);
@@ -8843,9 +10100,17 @@ window.G = window.G || {};
           ctx.fillStyle = e.touched ? '#5CF2D6' : e.prop ? '#9A8A70' : '#C0567A'; ctx.strokeStyle = INK; ctx.lineWidth = 2.6;
           ctx.beginPath(); ctx.arc(0, -e.radius, e.radius, 0, TAU); ctx.fill(); ctx.stroke();
         }
+        if (e.bearer) drawStandard(ctx, e);
         break;
       }
-      case K_BOSS: drawBossItem(ctx, it.ref, px); break;
+      case K_BOSS: {
+        // how far the screen reaches on each side of him, in his own units: his companions stay inside it (js/art_chars.js)
+        const Z = Math.max(1, XF.Z), l = XF.fx - XF.fx / Z, kx = Math.max(1e-3, k * it.sqx);
+        it.ref._roomL = (it.sx - l) / kx; it.ref._roomR = (l + (S.cssW || 960) / Z - it.sx) / kx;
+        drawBossItem(ctx, it.ref, px, a); break;
+      }
+      case K_MOUNT: drawMountItem(ctx, it, px); break;
+      case K_RIVAL: drawRivalItem(ctx, it, px); break;
       case K_ALLY: {
         const al = it.ref;
         const s = al._ds || (al._ds = Object.create(al));
@@ -8853,10 +10118,12 @@ window.G = window.G || {};
         if (!drawCall('drawAlly', ctx, al.kind, 0, 0, s)) { ctx.fillStyle = '#FFE9A8'; ctx.beginPath(); ctx.arc(0, -10, 8, 0, TAU); ctx.fill(); }
         break;
       }
+      case K_MARK: drawBestArch(ctx, it); break;
       case K_PSHOT: case K_ESHOT: {
         const p = it.ref;
         const s = p._ds || (p._ds = Object.create(p));
         s.view = it.kind === K_PSHOT ? 'back' : 'front'; s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1; s.ground = false;
+        if (p.wpts) { s.lp = localPts(it, p.wpts, p._lp || (p._lp = [])); s.u1 = 1 / Math.max(1e-4, it.k); }   // BOSSES2 PB, rule 11: the points in this item's units; u1 = one screen px
         if (!drawCall('drawProjectile', ctx, p.kind, 0, 0, it.ang, s)) {
           ctx.fillStyle = it.kind === K_PSHOT ? '#FFE9A8' : '#FF2E88'; ctx.strokeStyle = INK; ctx.lineWidth = 2;
           ctx.beginPath(); ctx.arc(0, 0, Math.max(2, num(p.radius, 3)), 0, TAU); ctx.fill(); ctx.stroke();
@@ -8878,13 +10145,19 @@ window.G = window.G || {};
         const q = it.ref, id = q.join ? q.runnerId : q.toId;
         const fs = R._ls || (R._ls = {});
         fs.t = R.tDraw; fs.flash = 0; fs.anim = 'freed'; fs.animT = it.ang < 1 ? 0.25 : 1; fs.facing = 1; fs.onFoot = true; fs.speed = Math.max(150, num(R.scroll, 0));
-        fs.view = it.ang < 0.5 ? 'front' : 'back'; fs.depth = 1; fs.alt = 0; fs.px = px; fs.alpha = 1; fs.lean = 0;
+        fs.view = it.ang < 0.5 ? 'front' : 'back'; if ((q.join || q.leap || EMPTY).run) { fs.view = 'back'; fs.anim = 'run'; fs.animT = 1; } fs.ghost = !!(q.join && q.join.run); fs.depth = 1; fs.alt = 0; fs.px = px; fs.alpha = 1; fs.lean = 0;
         if (!drawCall('drawRunner', ctx, id, 0, 0, fs)) { ctx.fillStyle = '#E0A040'; ctx.fillRect(-6, -56, 12, 30); }
         break;
       }
       default: break;
     }
     ctx.restore();
+  }
+  /** The flooded road of Poseidon's last third: water round the feet of whoever runs on it (js/art_world.js). */
+  function drawWade(ctx, w, ph) {
+    const A = G.ART, f = R.boss && R.boss.final && !R.death && A && typeof A.floodNow === 'function' ? A.floodNow() : 0;
+    if (f <= 0) return;
+    ctx.save(); ctx.globalAlpha *= f; safe('ART.drawWade', A.drawWade, A, ctx, R.tDraw, ph, w); ctx.restore();
   }
   function drawHeroXray(ctx, it, a) {
     const k = it.k * it.kMul;
@@ -8922,9 +10195,30 @@ window.G = window.G || {};
       const cs = [[Q.x0, Q.y0], [Q.x1, Q.y0], [Q.x1, Q.y1], [Q.x0, Q.y1]];
       for (let i = 0; i < 4; i++) { projW(num(cs[i][0], e.x), num(cs[i][1], e.y), 0, PJ2); out[i * 2] = (PJ2.sx - it.sx) / k; out[i * 2 + 1] = (PJ2.sy - it.sy) / k; }
     }
+    if (Array.isArray(s.wpts)) { s.lp = localPts(it, s.wpts, e._lp || (e._lp = [])); s.u1 = 1 / Math.max(1e-4, it.k); }   // BOSSES2 PB, rule 11
     drawCall('drawEffect', ctx, e.kind, 0, 0, s);
   }
-  function drawBossItem(ctx, b, px) {
+  /** BOSSES2 PA: the scene's own time at the drawn moment (as fireBeats and c.move see it). */
+  function cutTime(c, a) { return Math.min(c.full, Math.max(0, c.t - STEP * (1 - clamp(num(a, 1), 0, 1))) * c.full / c.sec); }
+  /** The rider is not in the saddle: he is drawn on his own (the betrayal, the takeover, a win). */
+  function riderOff() { const d = R.death, tr = R.turning; return !!((d && d.kind === 'boss' && (d.k || d.phase === 'takeover')) || (tr && !tr.final && tr.rival)); }
+  /** His mount alone (A6): the boss's own art without the rider; ang = how far the Jar has risen out of the road. */
+  function drawMountItem(ctx, it, px) {
+    const b = it.ref, s = b._ms || (b._ms = {});
+    Object.assign(s, b._s || EMPTY, { uid: b.uid + 0.5, t: R.tDraw, rider: false, mounted: true, form01: 1, scene: null, mountGone: 0, flash: 0, telegraph: 0, attack: null, duelPose: 'run', anim: null, rise01: it.ang, px: px, alpha: it.alpha,
+      airborne: b.id === 'medea' && it.alt > 12 ? 1 : 0, alt: 0, facing: 1, thrall: 1 });
+    if (b.id === 'medea') s.bodyY = null;
+    drawCall('drawBoss', ctx, b.id, 0, 0, s);
+  }
+  /** A rival on his own feet in a scene (A7, A9): art's drawRival poses him from the scene's time. */
+  function drawRivalItem(ctx, it, px) {
+    const q = it.ref, d = R.death, tr = R.turning, s = R._rv || (R._rv = {});
+    s.t = R.tDraw; s.px = px; s.alt = num(q.alt, 0); s.reduced = !!S.reducedMotion; s.facing = 1; s.speed = Math.max(150, num(R.scroll, 0)); s.flash = 0;
+    if (d) { s.scene = 'betray'; s.sceneT = q.st; s.hitAt = q.hitAt; s.full = q.full; s.dirX = projW(q.x, q.y, 0, PJ).sx - projW(R.runner.x, R.runner.y, 0, PJ2).sx; s.killId = d.killId; s.rise = 0; }
+    else { s.scene = 'join'; s.sceneT = tr ? tr.T : 0; s.kneelAt = winCfg('kneelAt', 0.3); s.riseAt = winCfg('riseAt', 1); s.joinAt = winCfg('joinAt', 1.6); s.rise = num(q.rise, 0); s.side = 1; s.killId = null; }
+    if (!drawCall('drawRival', ctx, q.id, 0, 0, s)) { ctx.fillStyle = '#E0A040'; ctx.fillRect(-6, -56, 12, 56); }
+  }
+  function drawBossItem(ctx, b, px, a) {
     const s = b._s || (b._s = { uid: b.uid, seed: b.uid });
     // a hit flashes the boss at 55% so a stream of hits never strobes; phase changes and the defeat flash fully
     s.t = R.tDraw; s.flash = b.flashT > 0.1 ? 1 : b.flashT > 0 ? 0.55 * clamp01(b.flashT / num(dget('JUICE.hitFlashSec', 0.06), 0.06)) : 0; s.hp = clamp01(b.hp / b.maxHp); s.anim = b.anim || null; s.facing = b.facing; s.telegraph = num(b.telegraph, 0);
@@ -8933,7 +10227,12 @@ window.G = window.G || {};
     s.enraged = !!b.enraged; s.vx = b.vx; s.escal = b.escal || null; s.pos = num(b.pos, R.leg); s.heads = b.heads; s.state = b.state; s.status = b.status;
     s.view = 'front'; s.lean = clamp(num(b.mvy, num(b.vy, 0)) / 300, -1, 1); s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1;
     // the freed rider leaves the mount (drawn as its own leap item from then on)
-    s.rider = R.death && R.death.phase === 'takeover' ? false : undefined;
+    s.rider = riderOff() ? false : undefined;
+    // BOSSES2 PA, A5: his form in this phase, and the scene that changes it (art draws the change from the kind and its time)
+    s.mounted = b.mounted; s.mates = b.mates; s.shield = b.shield; s.helm = b.helm; s.fury = b.fury; s.liftK = S.lay && !S.lay.portrait ? 0.3 : 1; s.form01 = num(b.form01, 1);
+    { const c = R.cut; s.scene = c ? c.kind : null; s.sceneT = c ? cutTime(c, a) : 0; s.sceneCfg = c ? c.K : null; s.sceneCalm = !!(c && c.reduced); if (c && c.kind !== 'catchup' && s.sceneT > 0 && !c.reduced) s.form01 = clamp01((s.sceneT - num(c.data.sad, num(c.data.roar, num(c.data.hitAt, 0)))) / 0.3); }
+    if (R.cut && R.cut.kind === 'catchup' && !R.cut.reduced && s.sceneT < num(R.cut.data.turnAt, 1.7)) { drawAheadItem(ctx, b, px, s); return; }
+    s.roomL = num(b._roomL, 0); s.roomR = num(b._roomR, 0);
     s.final = !!b.final; { const P = bossPhaseList(b), p = P && P[clamp(num(b.phase, 0), 0, P.length - 1)]; s.look = (p && p.look) || null; s.entryT = num(b.entryT, 0); }
     // DUEL §1.2 / §3.10: the duel pose (core's 'hit' timer over foes's pose, never during armour) and the break
     const du = R.duel;
@@ -8954,12 +10253,22 @@ window.G = window.G || {};
       ctx.fillStyle = '#5CF2D6'; ctx.beginPath(); ctx.arc(-b.radius * 0.35, -b.radius * 1.3, 5, 0, TAU); ctx.arc(b.radius * 0.35, -b.radius * 1.3, 5, 0, TAU); ctx.fill();
     }
   }
+  /** BOSSES2 PA, A3: the rival far ahead, seen from behind, running for Olympus. */
+  function drawAheadItem(ctx, b, px, s0) {
+    const s = b._as || (b._as = {}), k = num((bossDef(b.id) || EMPTY).footScale, 1.7);
+    s.t = R.tDraw; s.flash = 0; s.facing = 1; s.onFoot = true; s.speed = Math.max(200, num(R.scroll, 0)); s.view = 'back'; s.lean = 0; s.depth = 1; s.alt = 0; s.alpha = 1; s.rim = 0; s.anim = 'run'; s.animT = 0; s.guard = false;
+    s.runPhase = (num(R.phaseDraw, 0) + 0.4) % 1; s.px = px * k; void s0;
+    ctx.save(); ctx.scale(k, k);
+    s.scene = 'ahead';
+    if (!drawCall('drawRival', ctx, b.runnerId || b.id, 0, 0, s)) { ctx.fillStyle = '#5CF2D6'; ctx.fillRect(-8, -70, 16, 70); }
+    ctx.restore();
+  }
   /** The jump's height at the drawn moment. */
   function jumpZDraw() {
     const j = R && R.jump;
     if (!j || !j.on) return 0;
     if (j.fallT > 0) return j.z;
-    const u = clamp01((num(R.tDraw, R.t) - j.t0) / Math.max(0.05, JC('airSec', 0.5)));
+    const u = clamp01((num(R.tSim, R.t) - j.t0) / Math.max(0.05, JC('airSec', 0.5)));
     return 4 * JC('height', 58) * u * (1 - u);
   }
   /** One Shade: the ghost run, or its strike / cast while it attacks (PLAYTEST2 §1.3). */
@@ -8968,6 +10277,9 @@ window.G = window.G || {};
     const ss = sh._ds || (sh._ds = {});
     ss.t = R.tDraw; ss.flash = 0; ss.facing = 1; ss.onFoot = true; ss.speed = Math.max(150, num(R.scroll, 0)); ss.view = 'back'; ss.lean = clamp(num(R.runner.vy, 0) / 300, -1, 1) * 0.6;
     ss.depth = 1; ss.alt = 0; ss.px = px; ss.alpha = 1; ss.rim = 0; ss.runPhase = (num(R.phaseDraw, 0) + 0.5 + 0.17 * i) % 1;
+    // BOSSES2 A9: the one who has just joined is drawn nearly solid while the scene plays, then fades to a Shade's usual 0.55
+    if (R.turning && !R.turning.final && R.turning.freed === sh.runnerId) sh.freshT = R.tDraw;
+    if (sh.freshT != null) ss.alpha = 1 + 0.62 * clamp01(1 - (R.tDraw - sh.freshT) / 1.5);
     if (sh.atkT > 0) {
       ss.ghost = true; ss.anim = dget('REVEAL.runners.' + sh.runnerId + '.style', 'strike') === 'cast' ? 'cast' : 'strike';
       ss.animT = clamp01(1 - sh.atkT / Math.max(0.05, num(dget('SHADES.attackSec', 0.32), 0.32))); ss.step = num(sh.atkStep, 1);
@@ -8994,6 +10306,7 @@ window.G = window.G || {};
     rs.t = R.tDraw; rs.flash = hitFl; rs.facing = 1; rs.onFoot = true; rs.speed = speed; rs.guard = false; rs.step = 1; rs.dashDir = 0;
     rs.view = 'back'; rs.lean = lean; rs.depth = 1; rs.alt = 0; rs.px = px; rs.alpha = 1; rs.rim = rim;
     rs.tint = null; rs.relic = null; rs.gear = false;
+    rs.aimUp = clamp01(num(r.aimUp, 0));   // BOSSES2 PB: 1 as a throw goes up at a flyer, back to 0 in 0.35 s
     // PLAYTEST1 §4.1: the interpolated run phase (16 frames + continuous body offsets in art)
     const ph = num(R.phaseDraw, 0);
     rs.runPhase = ph; rs.ultK = undefined; rs.ultU = undefined;
@@ -9024,10 +10337,10 @@ window.G = window.G || {};
       let mirror = false, lift = 0;
       if (anim === 'dash') { rs.dashDir = num(r.dashDir, 0); mirror = rs.dashDir < 0; }
       if (anim === 'guard') rs.guard = true;
-      if (anim === 'leap' && r.leapT) { const u = clamp01((R.tDraw - r.leapT.t0) / r.leapT.T); lift = num(r.leapT.alt, 60) * Math.sin(Math.PI * u); }
+      if (anim === 'leap' && r.leapT) { const u = clamp01((num(R.tSim, R.t) - r.leapT.t0) / r.leapT.T); lift = num(r.leapT.alt, 60) * Math.sin(Math.PI * u); }
       // PLAYTEST2 item 13: the jump's height; hit tests never read it from here
       const jz = jumpZDraw();
-      if (jz > 0) { lift = Math.max(lift, jz); if (rs.anim === 'jump') rs.animT = clamp01((R.tDraw - R.jump.t0) / Math.max(0.05, JC('airSec', 0.5))); }
+      if (jz > 0) { lift = Math.max(lift, jz); if (rs.anim === 'jump') rs.animT = clamp01((num(R.tSim, R.t) - R.jump.t0) / Math.max(0.05, JC('airSec', 0.5))); }
       // dash afterimages: the runner's current frame at 60/40/20% at the last 3 positions, 50 ms apart (no new sprite)
       const ds = R.duel && R.duel.dash;
       if (dashing && ds && ds.trail && ds.trail.length && !xray) {
@@ -9085,13 +10398,23 @@ window.G = window.G || {};
       return;
     }
     if (p === 'takeover') {
-      if (d.t >= LEAP_SEC) { rs.anim = 'run'; rs.animT = 0; drawCall('drawRunner', ctx, d.toId, 0, 0, rs); }
+      if (d.t >= LEAP_SEC) { rs.anim = 'run'; rs.animT = 0; d.shadowK = 1; drawCall('drawRunner', ctx, d.toId, 0, 0, rs); }
+      else if (d.t >= 0.3) d.shadowK = 0;
       if (d.t >= 0.3) return;
       rs.alpha = 1 - d.t / 0.3;
     }
     const K = d.K || EMPTY, live = p === 'kill' || p === 'defeat', t = live ? d.t : num(K.dur, 2), t01 = clamp01(t / Math.max(0.1, num(K.dur, 2)));
     const s = R._ks || (R._ks = {});
     s.px = px; s.view = 'back'; s.t = R.tDraw; s.victim = s.victimId = s.runnerId = d.fromId; s.bossId = d.bossId; s.hit01 = num(K.hitAt, 0.8) / Math.max(0.1, num(K.dur, 2)); s.reduced = !!S.reducedMotion; s.depth = 1; s.alpha = num(rs.alpha, 1);
+    s.betray = false;
+    if (d.k) {   // BOSSES2 PA, A7: where he stands beside the runner, in the runner's own units
+      const q = d.k, a = projW(R.runner.x, R.runner.y, 0, PJ), ax = a.sx, ay = a.sy, ak = a.k || 1, p2 = projW(q.x, q.y, 0, PJ2);
+      s.betray = true; s.side = q.side; s.full = q.full; s.hitSec = q.hitAt; q.rx = s.rx = (p2.sx - ax) / ak; s.ry = (p2.sy - ay) / ak; s.rk = num(q.kMul, 1.2) * (p2.k || 1) / ak;
+      // the side he falls to is settled at the blow: the betrayer runs across the road after it. And how much picture there is on either side of him
+      if (!q.away || (live && t < q.hitAt)) q.away = q.rx < 0 ? 1 : -1;
+      const Z = Math.max(1, num(XF.Z, 1)), l = num(XF.fx, 0) * (1 - 1 / Z);
+      s.away = q.away; s.roomL = (ax - l) / ak; s.roomR = (l + (S.cssW || 960) / Z - ax) / ak; s.roomB = (num(XF.fy, 0) * (1 - 1 / Z) + (S.cssH || 540) / Z - ay) / ak;
+    } else { s.away = 0; s.roomL = s.roomR = s.roomB = 0; }
     if (!xray) drawCall('drawBossKill', ctx, d.killId, 'back', 0, 0, t01, s);
     const kv = artOf('killVictim');
     let v = null;
@@ -9102,6 +10425,8 @@ window.G = window.G || {};
       Object.assign(VICTIM, { dx: 0, dy: 0, rot: 0, sx: 1, sy: 1, alpha: 1, sil: null, silColor: null, anim: null, animT: 0, hide: false });
       if (w > 0) { rs.anim = 'killed'; rs.animT = Math.min(d.final ? 0.72 : 1, w / 1.1); }
     }
+    // his shadow goes with him: thrown off, sunk or faded away, he leaves no dark spot on the empty road
+    d.shadowK = VICTIM.hide ? 0 : clamp01(num(VICTIM.alpha, 1)) * clamp01(1 - (Math.hypot(num(VICTIM.dx, 0), num(VICTIM.dy, 0)) - 24) / 46) * (p === 'takeover' ? num(rs.alpha, 1) : 1);
     if (!VICTIM.hide && VICTIM.alpha > 0.01) {
       ctx.save();
       ctx.globalAlpha *= clamp01(num(VICTIM.alpha, 1));
@@ -9270,11 +10595,11 @@ window.G = window.G || {};
       const n = R.nums[i];
       const st = NUM_STYLE[n.style] || NUM_STYLE.hit;
       const k = n.t / n.life;
-      const p = projW(n.x, n.y, 46 + num(n.h, 0) + num(n.rise, 0), PJ);
+      const p = projS(n.x, n.y, 46 + num(n.h, 0) + num(n.rise, 0), PJ);
       if (p.vis <= 0) continue;
       ctx.globalAlpha = k > 0.7 ? (1 - k) / 0.3 : 1;
       const pop = (n.style === 'crit' ? 1 + 0.35 * Math.max(0, 1 - k * 5) : 1) * num(n.k, 1);
-      ctx.font = '800 ' + Math.round(st[1] * pop * big) + 'px "Trebuchet MS", "Arial Rounded MT Bold", Arial, sans-serif';
+      ctx.font = n.color ? Math.round(st[1] * pop * big) + 'px "Lilita One", "Arial Black", Arial, sans-serif' : '800 ' + Math.round(st[1] * pop * big) + 'px "Trebuchet MS", "Arial Rounded MT Bold", Arial, sans-serif';
       ctx.lineWidth = 4; ctx.strokeStyle = INK;
       // FIX round: a text label (HEART RESTORED!, IT GOT AWAY..., IMMUNE) is kept wholly on screen in screen space
       let tx = p.sx;
@@ -9297,7 +10622,7 @@ window.G = window.G || {};
         } catch (err) { tx = Math.max(hw, Math.min(W0 - hw, tx)); }
       }
       ctx.strokeText(n.text, tx, p.sy);
-      ctx.fillStyle = st[0];
+      ctx.fillStyle = n.color || st[0];
       ctx.fillText(n.text, tx, p.sy);
     }
     ctx.restore();
@@ -9371,7 +10696,8 @@ window.G = window.G || {};
       ctx.font = (b.kind === 'whisper' ? 'italic ' : '') + size + CAPFONT;
       const tw = ctx.measureText(b.text).width;
       if (tw > W0 - 24) { size = Math.max(11, Math.floor(size * (W0 - 24) / tw)); ctx.font = (b.kind === 'whisper' ? 'italic ' : '') + size + CAPFONT; }
-      const y = b.kind === 'caption' ? H0 * 0.27 : top + row * 34;
+      // BOSSES2 PA: on a phone held sideways under the runner, so the words never cover a face; upright too for a final boss and for a rival who calls his mount or flies into a rage (b.low): he fills the upper half
+      const y = b.kind === 'caption' ? (W0 > H0 && H0 < 500 ? H0 * 0.91 : b.low && H0 > W0 ? Math.min(H0 * 0.845, H0 - 128) : H0 * 0.27) : top + row * 34;
       if (b.kind !== 'caption') row++;
       ctx.lineWidth = 5; ctx.strokeStyle = INK; ctx.strokeText(b.text, W0 / 2, y);
       ctx.fillStyle = b.kind === 'thrall' ? '#5CF2D6' : b.kind === 'warn' ? '#FF2E88' : b.kind === 'whisper' ? '#FFF4D6' : '#FFD23F';
@@ -9590,8 +10916,13 @@ window.G = window.G || {};
     W.dangerAt = function (x, y) { return R ? dangerScore(num(x, R.runner.x), num(y, R.runner.y), dget('AUTOPILOT.danger', EMPTY) || EMPTY, null) : 0; };
     // actions
     W.addProjectile = function (p) { if (!p || !R) return p; if (p.hostile) return enemyShot(p); return addPlayerProjectile(p, W); };
+    W.startCut = function (b, sc) { const impl = bossImpl(b); return !!(R && b && sc) && startCut(sc.kind, b.id, { onEnd: () => { if (impl && impl.afterCut) impl.afterCut(b, W); } }); };   // BOSSES2 PA, A2
     W.damage = function (e, amount, opts) { return R ? dealDamage(e, amount, opts, R.runner.stats, W) : 0; };
-    W.heal = function (amount) { return R ? healRunner(amount) : 0; };
+    W.heal = function (amount, src) {   // BOSSES2 PB: healLog() says where health came from
+      const got = R ? healRunner(amount) : 0;
+      if (got > 0) { const L = R.healBy || (R.healBy = {}), k = String(src || 'other'); L[k] = (L[k] || 0) + got; }
+      return got;
+    };
     W.shield = function (amount, sec) { if (R) shieldRunner(amount, sec); };
     W.addEffect = function (kind, x, y, s) { return R ? addEffect(kind, x, y, s) : null; };
     W.addAlly = function (a) { return R ? addAlly(a, W) : a; };
@@ -9603,9 +10934,18 @@ window.G = window.G || {};
       if (v >= 0.3 && R.boss && !R.boss.dead) bossSlam(v);
       else addTrauma(v);
     };
-    W.applyStatus = function (e, st, o) { if (R && e && !e.dead) applyStatus(e, st, (o && o.source) || 'weapon', R.runner.stats, W); };
-    W.push = function (e, kx, ky) { if (R && e && !e.dead && !e.isBoss) applyKnock(e, { x: num(kx, 0), y: num(ky, 0) }, R.runner.stats); };
-    W.pig = function (e, o) { return R ? pigify(e, (o && o.source) || 'swine_wand', o) : false; };
+    // BOSSES2 PB, B7.1: the layer gate of dealDamage, for the three things that touch an enemy without damage
+    W.applyStatus = function (e, st, o) { if (!R || !e || e.dead || !canHit(hitLayer(o, e), e, o && o.follow)) return 0; applyStatus(e, st, (o && o.source) || 'weapon', R.runner.stats, W); return 1; };
+    W.push = function (e, kx, ky, o) { if (!R || !e || e.dead || e.isBoss || !canHit(hitLayer(o, e), e, o && o.follow)) return 0; applyKnock(e, { x: num(kx, 0), y: num(ky, 0) }, R.runner.stats); return 1; };
+    W.pig = function (e, o) { return R && e && canHit(hitLayer(o, e), e, o && o.follow) ? pigify(e, (o && o.source) || 'swine_wand', o) : false; };
+    /** Where a flyer's body is: its place across the road and its height over it. */
+    W.airOf = function (e) {
+      if (!e) return null;
+      const w = wpt(num(e.x, 0), num(e.y, 405), e.groundY == null ? undefined : e.groundY);
+      return { lat: w.lat, alt: (w.alt > 0 ? w.alt : num(e.alt, 0)) + num(e.radius, 16) * 0.8 };
+    };
+    W.aimNext = null; W.aimNextSp = null;
+    W.jumpZ = function () { return R && R.jump && R.jump.on ? num(R.jump.z, 0) : 0; };
     W.dropCoins = function (x, y, n) { if (R && n > 0) coinBurst(num(x, R.runner.x), num(y, R.runner.y), n, 'other'); };
     W.spawnPickup = function (kind, x, y, value, o) { return R ? spawnPickup(kind, x, y, value, o) : null; };
     W.dropPickup = W.spawnPickup;
@@ -9747,12 +11087,38 @@ window.G = window.G || {};
     return pick;
   }
   function dbgRemoveBoss() {
+    R.cut = null;   // BOSSES2 PA
     const b = R.boss;
     if (!b) return;
     b.dead = true;
     compact(R.enemies, e => e !== b);
     R.boss = null; W.boss = null;
     R.eshots.length = 0; R.tgs.length = 0; R.zones.length = 0; R.rings.length = 0;
+  }
+  /* BOSSES2 PA: helpers of the hooks below */
+  function dbgCut() { if (R && R.cut) endCut(true); }
+  function dbgFight(b) {
+    const d = R.duel;
+    if (!d || d.phase === 'off' || d.phase === 'fight') return;
+    if (d.phase === 'intro') duelEnter();
+    d.phase = 'fight'; d.landed = true; d.enterT = 99; b.entering = false; R.bossIntroT = 99; R.bossIntroB = null;
+    b.x = b.px = holdSpot(b); b.y = b.py = clamp(R.runner.y, V().roadTop + 30, V().roadBottom - 30);
+  }
+  function dbgPhase(b, n, scene) {
+    const P = bossPhaseList(b) || EMPTY_LIST, impl = bossImpl(b), keep = S.scenes;
+    n = Math.min(n, P.length - 1);
+    if (!impl || !impl.nextPhase) return;
+    syncDuelWorld();
+    safe('boss.update:' + b.id, impl.update, impl, b, 0, W);   // so foes knows the duel is on
+    while (b.phase < n) {
+      const was = b.phase;
+      S.scenes = scene && b.phase === n - 1 ? keep : false;
+      b.hp = Math.min(b.hp, num(P[b.phase].until, 0) * b.maxHp * 0.999999);
+      safe('boss.nextPhase:' + b.id, impl.nextPhase, impl, b, W);
+      S.scenes = keep;
+      onPhaseChange(b, { t: R.tgs.length, z: R.zones.length, r: R.rings.length, s: R.eshots.length });
+      if (b.phase === was) break;
+    }
   }
   function dbgToBossPoint() {
     if (R.stage === 'road') {
@@ -9790,6 +11156,16 @@ window.G = window.G || {};
     },
     /** TUTORIAL D.7: starts a prologue if none runs and goes to that beat, set up (Zeus is there from 'red' on). */
     prologue(beat) { return prologueJump(beat); },
+    /** RESUME: the snapshot of this moment (see snapshot()), and whether this build would take one. */
+    snapshot() { return snapshot(); },
+    canResume(s) { return snapOk(s); },
+    /** Every field of the live run as plain data ('[live]' where it holds the game's own objects): a test compares it before and after a resume,
+     *  so that a field added to R later and forgotten in the snapshot shows up. */
+    runFields() {
+      const o = {};
+      for (const k in R || EMPTY) { const v = R[k]; if (typeof v === 'function') continue; try { o[k] = v && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v; } catch (err) { o[k] = '[live]'; } }
+      return o;
+    },
     /** 'dash' | 'jump' | 'aside' | 'attack' through the real input functions. Returns whether it was taken. */
     prologueAnswer(kind) { return prologueAnswer(kind); },
     /** The same, then straight to that world's final boss. */
@@ -9810,6 +11186,7 @@ window.G = window.G || {};
     skipRoad(m) {
       if (!runOk('skipRoad')) return getState();
       m = Math.max(0, num(m, 0));
+      dbgCut();
       if (busySeq() || (R.modal && R.modal.type === 'handoff')) { dbgWarn('skipRoad: a Turning is playing'); return getState(); }
       dbgClearModal();
       advanceDistance(m);
@@ -9839,6 +11216,7 @@ window.G = window.G || {};
     spawnBoss(id, pos) {
       if (!runOk('spawnBoss')) return getState();
       if (pos > 0) R.leg = Math.floor(pos);
+      dbgCut();
       if (busySeq() || (R.modal && R.modal.type === 'handoff')) { dbgWarn('spawnBoss: a Turning is playing'); return getState(); }
       dbgClearModal();
       dbgSpawnBoss(id, false);
@@ -9849,6 +11227,7 @@ window.G = window.G || {};
       if (!runOk('setBossHp')) return getState();
       const b = R.boss;
       if (!b || b.defeated) { dbgWarn('setBossHp: no boss'); return getState(); }
+      dbgCut();
       b.hp = clamp01(num(f, 1)) * b.maxHp;
       if (b.hp <= 0) { if (R.modal && R.modal.type === 'boss_intro') dbgClearModal(); startTurning(b); }
       return getState();
@@ -9857,6 +11236,7 @@ window.G = window.G || {};
       if (!runOk('killBoss')) return getState();
       const b = R.boss;
       if (!b || b.defeated) { dbgWarn('killBoss: no boss'); return getState(); }
+      dbgCut();
       dbgClearModal();
       b.hp = 0;
       startTurning(b);
@@ -9865,6 +11245,7 @@ window.G = window.G || {};
     /** The losing path's card: the boss id (default: the live or planned one) takes over now; no heart is lost. */
     becomeBoss(id) {
       if (!runOk('becomeBoss')) return getState();
+      dbgCut();
       if (busySeq() || (R.modal && R.modal.type === 'handoff')) { dbgWarn('becomeBoss: a sequence is playing'); return getState(); }
       dbgClearModal();
       let b = R.boss && !R.boss.defeated ? R.boss : null;
@@ -9895,6 +11276,7 @@ window.G = window.G || {};
       const r = R.runner;
       r.hp = 0;
       R.killedBy = R.killedBy || (R.boss ? R.boss.id : null);
+      dbgCut();
       if (busySeq() || (R.modal && R.modal.type === 'handoff')) { endRun('death'); return getState(); }
       if (R.modal) { R.offers.length = 0; R.choices = null; R.choiceOffer = null; closeModal(); }
       R.runnerDead = true;
@@ -9902,6 +11284,8 @@ window.G = window.G || {};
     },
     setSpeed(mult) { S.debugSpeed = clamp(num(mult, 1), 0.1, 10); S.acc = 0; return getState(); },
     // ECONOMY §9.1: Fate Threads and training
+    /** ONE MORE RUN: the kill streak as if n more had fallen (killAll does not count for it). */
+    streak(n) { if (runOk('streak')) for (let i = Math.max(1, Math.floor(num(n, 1))); i > 0; i--) streakKill({ source: 'hook' }); return getState(); },
     addFate(n) {
       if (!runOk('addFate')) return getState();
       const v = Math.max(0, Math.floor(num(n, 1)));
@@ -9961,10 +11345,12 @@ window.G = window.G || {};
     /** A natural death (hp -> 0); revives are skipped unless o.revive. o.kind 'road' | 'boss' | 'final' first brings the runner there. */
     die(o) {
       if (!runOk('die')) return getState();
+      dbgCut();
       if (busySeq() || (R.modal && R.modal.type === 'handoff')) { dbgWarn('die: a sequence is playing'); return getState(); }
       const kind = o && o.kind;
       if (kind === 'final' && !(R.boss && R.boss.final)) { DEBUG.final(); }
       else if (kind === 'boss' && !R.boss) DEBUG.spawnBoss(o.bossId);
+      dbgCut();
       if (R.modal) { if (R.modal.type === 'boss_intro') R.bossIntroSeen = true; if (R.choiceOffer) R.offers.unshift(R.choiceOffer); R.choices = null; R.choiceOffer = null; const t = R.modal.type; closeModal(); emit({ type: 'modal_cleared', modal: t }); if (R.duel && R.duel.phase === 'intro') duelEnter(); }
       R.forceDeath = false;
       R.runner.hp = 0;
@@ -9979,6 +11365,7 @@ window.G = window.G || {};
     gotoStage(n) {
       if (!runOk('gotoStage')) return getState();
       R.arrive = null;   // a jump ends the arrival
+      dbgCut();
       if (busySeq()) { dbgWarn('gotoStage: a sequence is playing'); return getState(); }
       dbgClearModal(); dbgRemoveBoss(); clearStage();
       R.leg = clamp(Math.floor(num(n, 1)), 1, stagesN()) - 1;
@@ -10156,7 +11543,7 @@ window.G = window.G || {};
     // PLAYTEST1 §7.2 test hooks
     ultSeq() { const q = R && R.ultSeq; return q ? { on: true, t: Math.round(q.t * 1000) / 1000, k: q.k, u: Math.round(q.u * 1000) / 1000, fired: !!q.fired, rid: q.rid, reduced: !!q.reduced } : { on: false, t: 0, k: -1, fired: false, rid: null }; },
     ultAnim(on) { S.ultAnim = on === undefined ? true : !!on; return S.ultAnim; },
-    aim() { const a = R && R.aim; return a ? { on: !!a.on, ang: a.ang, target: a.target, lock: a.lock ? { uid: a.lock.uid, id: a.lock.id, x: a.lock.x, y: a.lock.y } : null, dirX: a.dirX, dirY: a.dirY, range: a.range, ending: a.endT != null } : { on: false }; },
+    aim() { const a = R && R.aim; return a ? { on: !!a.on, ang: a.ang, target: a.target, lock: a.lock ? { uid: a.lock.uid, id: a.lock.id, x: a.lock.x, y: a.lock.y } : null, dirX: a.dirX, dirY: a.dirY, range: a.range, ending: a.endT != null, layer: a.layer || null } : { on: false }; },
     aimMove(dx, dy) { return aimMove(dx, dy); },
     aimEnd() { aimEnd(); return true; },
     aimDraw() { return num(S.aimDraws, 0); },
@@ -10204,6 +11591,142 @@ window.G = window.G || {};
       startEvent(id);
       return getState();
     },
+    /* BOSSES2 PA: debug hooks (BOSSES2.md D) */
+    /** Straight into that boss's duel at that share of his health; the phases on the way are entered without scenes. */
+    bossAt(id, frac, o) {
+      if (!runOk('bossAt')) return getState();
+      if (o && o.pos > 0) R.leg = Math.floor(o.pos);
+      dbgCut();
+      if (busySeq() || (R.modal && R.modal.type === 'handoff')) { dbgWarn('bossAt: a sequence is playing'); return getState(); }
+      dbgClearModal();
+      const w = dget('WORLDS', []).find(q => q.final === id);
+      if (w && !(R.worldId === w.id && finalStage(R.leg) && R.plannedBoss === id)) { if (R.worldId !== w.id) DEBUG.world(w.id, 1); if (!finalStage(R.leg)) DEBUG.gotoStage(stagesN()); }   // a final boss: his own world's last stage
+      const b = dbgSpawnBoss(id, true);
+      if (!b) return getState();
+      dbgFight(b);
+      const f = clamp(num(frac, 1), 0.001, 1), P = bossPhaseList(b) || EMPTY_LIST;
+      let n = 0;
+      while (n < P.length - 1 && f <= num(P[n].until, 0)) n++;
+      dbgPhase(b, n, false);
+      b.hp = f * b.maxHp;
+      syncWorld(0);
+      return getState();
+    },
+    /** The boss goes to phase n now, with its scene unless {scene: false}. */
+    forcePhase(n, o) {
+      if (!runOk('forcePhase')) return getState();
+      const b = R.boss;
+      if (!b || b.defeated) { dbgWarn('forcePhase: no boss'); return getState(); }
+      dbgCut(); dbgClearModal(); dbgFight(b);
+      dbgPhase(b, Math.max(0, Math.floor(num(n, 1))), !(o && o.scene === false));
+      return getState();
+    },
+    /** Plays a scene on the present boss (or on that rival, brought here first). 'betray' takes any of the 20 characters. */
+    forceScene(kind, id) {
+      if (!runOk('forceScene')) return getState();
+      dbgCut();
+      if (busySeq()) { dbgWarn('forceScene: a sequence is playing'); return getState(); }
+      dbgClearModal();
+      if (kind === 'betray') {
+        const who = id || (R.boss && R.boss.runnerId) || 'circe';
+        if (R.boss && R.boss.runnerId === who && !R.boss.final) return DEBUG.forceKill();
+        const K = safe('bossKill', G.DATA.bossKill, G.DATA, who);
+        if (!runnerDef(who) || !K) { dbgWarn('forceScene: unknown character ' + who); return getState(); }
+        const F = SCN('betray', EMPTY);   // the finals' own finisher plays inside FINAL_DEFEAT; here every one is seen with the shared staging
+        clearButtons(); if (S.drag) S.drag = null; R.tapMove = null; R.aim = null; W.aim = null; R.ultSeq = null; R.jump = newJump();
+        if (R.boss) dbgRemoveBoss();
+        R.stage = R.stage === 'boss' ? 'road' : R.stage;
+        startBetrayal(null, Object.assign({}, K, { dur: num(F.sec, 4.4), hitAt: num(F.hitAt, 2.9), skipAfter: num(F.skipAfter, 0.4) }), who, true);
+        return getState();
+      }
+      if (kind === 'join') return DEBUG.forceJoin();
+      if (!R.boss || (id && R.boss.id !== id)) DEBUG.bossAt(id || R.plannedBoss, 1);
+      const b = R.boss;
+      if (!b) return getState();
+      dbgFight(b);
+      const want = kind === 'phase3' ? 2 : kind === 'catchup' ? 0 : 1;
+      if ((kind === 'mount' || kind === 'phase2' || kind === 'phase3') && b.phase < want) { dbgPhase(b, want, true); if (R.cut) return getState(); }
+      if (kind === 'enrage') { b.mounted = false; b.fury = true; }
+      if (!startCut(kind, b.id, null)) dbgWarn('forceScene: ' + kind + ' cannot play now');
+      return getState();
+    },
+    /** The current boss beats the runner now. */
+    forceKill() {
+      const b = R && R.boss;
+      if (!runOk('forceKill') || !b || b.defeated) { dbgWarn('forceKill: no boss'); return getState(); }
+      dbgCut(); dbgClearModal(); dbgFight(b);
+      R.killedBy = b.id;
+      return DEBUG.die();
+    },
+    /** The current rival is beaten now. */
+    forceJoin() {
+      const b = R && R.boss;
+      if (!runOk('forceJoin') || !b || b.defeated || b.final) { dbgWarn('forceJoin: no rival'); return getState(); }
+      dbgCut(); dbgClearModal(); dbgFight(b);
+      return DEBUG.killBoss();
+    },
+    cut() { const c = R && R.cut; return c ? { kind: c.kind, t: Math.round(c.t * 1000) / 1000, sec: c.sec, fired: Object.keys(c.fired) } : null; },
+    /** Turns the duel scenes off (or on again), for tests that count frames. */
+    scenes(on) { S.scenes = on !== false; if (on === false) dbgCut(); return S.scenes; },
+    /* end BOSSES2 PA */
+    /* BOSSES2 PC: debug hooks */
+    /** One dash through the normal gate (screen terms, as a swipe: x right, y down). In the prologue: what the card says now. */
+    prologueDash(dx, dy) {
+      const P0 = R && R.prologue, had = P0 ? P0.hold : null;
+      const ok = R && !R.ended ? screenDash(dx, dy) : false;
+      const P = R && R.prologue, ds = R && R.duel ? R.duel.dash : EMPTY;
+      return { ok: !!ok, held: had, hold: P ? P.hold : null, card: P && P.card ? P.card.key : null, want: num(ds.want, 0), got: num(ds.got, 0) };
+    },
+    /** What the prologue's card would be if the current blow had landed now. */
+    prologueFail() { const P = R && R.prologue; return P && P.mv ? proFailCard(P.mv) : null; },
+    /* end BOSSES2 PC */
+    /* BOSSES2 PB: debug hooks */
+    /** The player's shots now. alt = the height it is drawn at; ox, oy = where its owner stood when it left; x0, y0 = where it started. */
+    shots() {
+      if (!R) return [];
+      const V2 = [];
+      for (let i = 0; i < R.pshots.length; i++) {
+        const p = R.pshots[i];
+        if (p.dead) continue;
+        shotPlace(p, 1, SPL);
+        const t = (p.af && p.af.e) || p.target || null;
+        V2.push({ uid: p._suid || (p._suid = (S.suid = num(S.suid, 0) + 1)), kind: p.kind, source: p.source, phase: p.phase || null, x: p.x, y: p.y, vx: num(p.vx, 0), vy: num(p.vy, 0), alt: SPL.alt, groundY: SPL.gy, air: !!p.air, ground: !!(p.ground || p.phase === 'zone') && !p.air, layer: p.layer, follow: p.follow == null ? null : p.follow, ret: !!(p._ret || p.bPhase || p.airHome || (p.af && p.af.ph > 0)), noDraw: !!(p.noDraw || p.hidden), shade: !!p._shade, ox: p._ox, oy: p._oy, x0: p._x0, y0: p._y0, targetId: t ? t.uid : null, targetX: t ? t.x : null, targetFlying: t ? layerOf(t) === 'air' : false, wpts: Array.isArray(p.wpts) ? p.wpts.map(q => q.slice()) : null });
+      }
+      return V2;
+    },
+    /** Puts one enemy at (x, y) (o.alt: a flyer's height) and, with hold, keeps it there, still and unhurt by nothing but your own hits. */
+    placeEnemy(id, x, y, o) {
+      if (!R) return null;
+      o = o || {};
+      const e = spawnEnemyAt(id, num(x, 600), num(y, 405), { force: true, noBudget: true });
+      if (!e) return null;
+      e.x = e.px = num(x, 600); e.y = e.py = num(y, 405); e.fadeSec = 0; e.age = 9;
+      if (o.hp > 0) e.hp = e.maxHp = o.hp;
+      if (o.alt != null) e.alt = o.alt;
+      if (o.hold) { S.held = (S.held || []).filter(h => !h.e.dead && R.enemies.indexOf(h.e) >= 0); S.held.push({ e, x: e.x, y: e.y, alt: e.flying ? num(o.alt, 120) : null }); keepHeld(); }
+      return e.uid;
+    },
+    healLog() { return R ? Object.assign({}, R.healed, R.healBy) : {}; },
+    aimNext() {
+      const f = n => (n ? { uid: n.uid, id: n.e ? n.e.id : null, layer: n.layer, chosen: !!n.chosen, empty: !!n.empty, fixed: !!n.fixed } : { uid: null, id: null, layer: null, chosen: false, empty: false, fixed: false });
+      return { attack: f(R && R.aimNext), special: f(R && R.aimNextSp), aim: R && R.aim ? { layer: R.aim.layer, ang: R.aim.target, side: !!R.aim.side, owed: R.aim.owe != null } : null };
+    },
+    layerLog() { return R ? Object.assign({}, R.layerLog) : {}; },
+    flyers() {
+      if (!R) return null;
+      let alive = 0, incoming = 0;
+      for (let i = 0; i < R.enemies.length; i++) { const e = R.enemies[i]; if (e.flying && !e.prop && !e.isBoss && !e.dead && !e.fleeing) alive++; }
+      for (let i = 0; i < R.incoming.length; i++) if (R.incoming[i].flying) incoming += R.incoming[i].n;
+      return { groups: flyerGroups(), alive, incoming, limit: num(dget('SPAWN.flyers.groups.' + R.worldId, 99), 99) };
+    },
+    /** Where an enemy's body is drawn on the screen (CSS px), and the bottom edge of the stage panel. */
+    drawnAt(uid) {
+      const e = R && R.enemies.find((q) => q.uid === uid);
+      if (!e) return null;
+      const p = projS(e.x, e.y, 0, {}, e.groundY, e.flying ? num(e.alt, 0) : null);
+      return { sx: p.sx, sy: p.sy, k: p.k, r: num(e.radius, 14), panel: num(S.skyBand, 0) };
+    },
+    /* end BOSSES2 PB */
   };
 
   /* ================================================================== G.Game (CONTRACT) */
@@ -10233,7 +11756,7 @@ window.G = window.G || {};
       let ok = false;
       try { ok = startRun(cfg) !== false; } catch (err) { warn('startRun', err); ok = false; }
       if (ok && R) {
-        W.cfg = W.runConfig = W.config = cfg;
+        W.cfg = W.runConfig = W.config = R.cfg;
         syncWorld(0);
         S.acc = 0;
         S.lastNow = 0;
@@ -10255,15 +11778,29 @@ window.G = window.G || {};
     getAutopilot() { return R ? !!R.autopilot : !!S.autopilotPref; },
     getHud() { return getHud(); },
     endRun(reason) { return endRun(reason || 'quit'); },
+    // RESUME: snapshot() -> plain data | null (a scene plays: keep the last one) | false (nothing left to come back to);
+    // startRun({resume: data, settings, autopilot}) goes on from it; settle() ends a win scene early when the page is going away
+    snapshot() { return safe('snapshot', snapshot, null); },
+    settle() { return safe('settle', settle, null); },
+    owed() { return safe('owed', owed, null); },
+    canResume(s) { return safe('canResume', snapOk, null, s) === true; },
+    /** The run is put away, not ended: it goes on later from its snapshot. The idle road behind the menus takes its place. */
+    leave() {
+      if (!R || R.ended || R.prologue) return false;
+      clearButtons(); S.drag = null; S.rest = null; S.gest = null; S.warmQ = null; S.idlePick = null;
+      cleanupLoops();
+      R = null; W.boss = null;
+      return true;
+    },
     resize() { resize(); },
     // optional extras the UI uses when present
     setSettings(s) { if (s && typeof s === 'object') { S.settings = Object.assign(S.settings || {}, s); S.settingsT = 1.5; } },
     skipTurning() { return requestSkip(); },
     skipHandoff() { return requestSkip(); },
-    skip() { return requestSkip(); },
+    skip(key) { return requestSkip(key === true); },
     getState() { return getState(); },
     // RESTYLE §6.4
-    buttonDown(name) { return buttonDown(name); },
+    buttonDown(name, layer) { return buttonDown(name, layer); },
     buttonUp(name) { buttonUp(name); },
     shake(amount) { if (R && !R.ended) addTrauma(num(amount, 0.3)); },
     setAutoFire(on) { setAutoFire(on); },
@@ -10278,6 +11815,16 @@ window.G = window.G || {};
     // PLAYTEST1 §7.2
     aimMove(dx, dy) { return aimMove(dx, dy); },
     aimEnd() { aimEnd(); },
+    /** BOSSES2 PC, C5: how long the three buttons take in this run, in seconds (the pause panel says it); 0 = not owned. */
+    reloadSec() {
+      if (!R) return null;
+      const rs = R.runner.stats, at = btnWeapon('attack'), sp = btnWeapon('special');
+      return {
+        attack: at ? weaponCooldown(at, rs) * act('attackCdMult', 0.7) : 0,
+        special: sp ? Math.max(weaponCooldown(sp, rs), act('specialMinCd', 3.5) * trainSpecialFloorMult(sp, W)) : 0,
+        ultimate: R.ability ? chargeTime() : 0,
+      };
+    },
     setIdleRunner(id) { if (id && runnerDef(id)) { S.idleRunner = id; } else if (!id) S.idleRunner = null; return S.idleRunner || idleRunnerId(); },
     skipUltSeq() { return skipUltSeq(); },
     /** WORLDS F.1: the title's backdrop (a biome id), null = the last road's. A run's end clears it. Returns the biome shown. */

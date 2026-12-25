@@ -38,7 +38,6 @@ window.G = window.G || {};
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
     return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(r).padStart(2, '0');
   }
-  function fmtMult(x) { return '\u00d7' + (Math.round(num(x, 1) * 10) / 10).toFixed(1); }
   function capWord(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
   function svgIcon(kind) {
     const NS = 'http://www.w3.org/2000/svg';
@@ -73,17 +72,6 @@ window.G = window.G || {};
     s.appendChild(path);
     return s;
   }
-  function ringSvg(cls) {
-    const NS = 'http://www.w3.org/2000/svg';
-    const s = document.createElementNS(NS, 'svg');
-    s.setAttribute('viewBox', '0 0 40 40');
-    s.setAttribute('class', cls);
-    s.setAttribute('aria-hidden', 'true');
-    const c = document.createElementNS(NS, 'circle');
-    c.setAttribute('cx', '20'); c.setAttribute('cy', '20'); c.setAttribute('r', '18');
-    s.appendChild(c);
-    return s;
-  }
 
   /* ================================================================== */
   /* Data look-ups (guarded: data.js may be missing or partial)          */
@@ -107,7 +95,6 @@ window.G = window.G || {};
   }
   function weaponBase(id) { const E = D().EVOLUTIONS || {}; return E[id] ? E[id].base : id; }
   function isEvolvedId(id) { return !!(D().EVOLUTIONS || {})[id]; }
-  function slotLetter(id) { const w = weaponOf(id); return w && w.slot ? w.slot : null; }
   function bossTitleOf(id) {
     try { if (D().bossTitle) return D().bossTitle(id); } catch (e) { /* fall through */ }
     const b = bossOf(id);
@@ -559,8 +546,7 @@ window.G = window.G || {};
     if (opt.shake.indexOf(s.shake) < 0) s.shake = def.shake;
     if (opt.flashes.indexOf(s.flashes) < 0) s.flashes = def.flashes;
     s.shortTurnings = !!s.shortTurnings;
-    s.autopilot = !!s.autopilot;
-    s.autoFire = !!s.autoFire;
+    s.autopilot = false; s.autoFire = false;      // BOSSES2 PC, item 8: the game never plays itself; a save that had it on starts with it off
     s.swipeDash = s.swipeDash !== false;
     s.damageNumbers = s.damageNumbers !== false;
     s.touchSens = Math.round(clamp(num(s.touchSens, def.touchSens), 1, 1.6) * 100) / 100;
@@ -572,7 +558,7 @@ window.G = window.G || {};
   function normWorld(w) {
     if (!isObj(w)) return null;
     const o = {};
-    ['cleared', 'bestSec', 'bestStage', 'firstAt'].forEach((k) => { if (k in w) o[k] = Math.max(0, num(w[k], 0)); });
+    ['cleared', 'bestSec', 'bestStage', 'firstAt', 'bestRoad', 'low'].forEach((k) => { if (k in w) o[k] = Math.max(0, num(w[k], 0)); });
     if ('unlocked' in w) o.unlocked = w.unlocked === true;
     if (w.seen === true) o.seen = true;      // WORLDS E.1: its story panel was shown
     // the last world: who first beat its boss, kept so that the ending can still play if the page closed before it; ended: it has been seen
@@ -584,8 +570,8 @@ window.G = window.G || {};
     const out = {}, low = (p, q) => (p > 0 && q > 0 ? Math.min(p, q) : Math.max(p, q));
     Object.keys(Object.assign({}, a, b)).forEach((id) => {
       const x = a[id] || {}, y = b[id] || {}, o = {};
-      ['cleared', 'bestStage'].forEach((k) => { if (k in x || k in y) o[k] = Math.max(num(x[k], 0), num(y[k], 0)); });
-      ['bestSec', 'firstAt'].forEach((k) => { if (k in x || k in y) o[k] = low(num(x[k], 0), num(y[k], 0)); });
+      ['cleared', 'bestStage', 'bestRoad'].forEach((k) => { if (k in x || k in y) o[k] = Math.max(num(x[k], 0), num(y[k], 0)); });
+      ['bestSec', 'firstAt', 'low'].forEach((k) => { if (k in x || k in y) o[k] = low(num(x[k], 0), num(y[k], 0)); });
       if ('unlocked' in x || 'unlocked' in y) o.unlocked = x.unlocked === true || y.unlocked === true;
       if (x.seen === true || y.seen === true) o.seen = true;
       if (x.win || y.win) o.win = clone(x.win || y.win);
@@ -600,6 +586,7 @@ window.G = window.G || {};
     WL.forEach((w, i) => { if (i && worlds[WL[i - 1].id] && worlds[WL[i - 1].id].cleared > 0) worlds[w.id] = Object.assign({}, worlds[w.id], { unlocked: true }); });
     return worlds;
   }
+  const ROAD = () => !!(G.ROAD && D().ROAD_MEMORY);
   /** Brings any stored copy (old, partial or hand-edited) to the full current shape. */
   function normalize(raw) {
     const isFresh = !isObj(raw);
@@ -648,8 +635,9 @@ window.G = window.G || {};
         if (num(r.fate, 0) > 0) e.fate = Math.floor(num(r.fate, 0));
         if (num(r.fateFirsts, 0) > 0) e.fateFirsts = Math.floor(num(r.fateFirsts, 0));
         if (num(r.distPay, 0) > 0) e.distPay = Math.floor(num(r.distPay, 0));
+        if (isObj(r.tally)) e.tally = ROAD() ? G.ROAD.normTally(r.tally) : r.tally;   // what this run already counted for the deeds
         return e;
-      }).slice(-5);
+      }).slice(-RUNS_KEPT);
     out.seenBetrayal = {};
     if (isObj(src.seenBetrayal)) for (const k in src.seenBetrayal) if (src.seenBetrayal[k]) out.seenBetrayal[k] = true;
     out.seenBossIntro = !!src.seenBossIntro;
@@ -668,8 +656,15 @@ window.G = window.G || {};
     if (out.pendingRun) {
       out.pendingRun.beaten = Array.isArray(pr.beaten) ? pr.beaten.filter((x) => typeof x === 'string') : (Array.isArray(pr.chain) ? pr.chain.slice(1).filter((x) => typeof x === 'string') : []);   // a run cut short under the old rules: its chain was the bosses beaten
       if (typeof pr.worldId === 'string') out.pendingRun.worldId = pr.worldId;
+      if (Array.isArray(pr.losses)) out.pendingRun.losses = pr.losses.filter((q) => isObj(q) && typeof q.id === 'string' && num(q.stage, 0) >= 1).slice(0, 9).map((q) => ({ id: q.id, stage: Math.floor(q.stage), hp: Math.min(1, Math.max(0, num(q.hp, 1))) }));
       if (pr.won === true) out.pendingRun.won = true;     // WORLDS E.4: closed during the victory scene
       if (num(pr.heartsLost, 0) > 0) out.pendingRun.heartsLost = Math.floor(num(pr.heartsLost, 0));
+      // ONE MORE RUN: what the run counted, the forms it reached, the deeds and the date it plays for, how the last boss stood when he won
+      if (isObj(pr.tally)) out.pendingRun.tally = pr.tally;
+      if (Array.isArray(pr.forms)) out.pendingRun.forms = pr.forms.filter((x) => typeof x === 'string').slice(0, 20);
+      if (Array.isArray(pr.deeds)) out.pendingRun.deeds = pr.deeds.filter((x) => typeof x === 'string').slice(0, 9);
+      if (num(pr.day, 0) > 0) out.pendingRun.day = Math.floor(pr.day);
+      if (num(pr.finalHpLeft, 0) > 0) out.pendingRun.finalHpLeft = Math.min(1, pr.finalHpLeft);
     }
     // PLAYTEST3 C2.3: the worlds (a cleared one always has the next one unlocked), the world the next run starts in
     out.worlds = {};
@@ -698,8 +693,12 @@ window.G = window.G || {};
       ['gacha', 'loadout'].forEach((k) => { if (k in src) out[k] = clone(src[k]); });
       out.seenDuelTip = !!src.seenDuelTip;
     }
+    if (G.ROAD && typeof G.ROAD.normalize === 'function') { try { G.ROAD.normalize(out, src); } catch (e) { warn('road normalize', e); } }
     return out;
   }
+  /** Did a stored run go on after it was banked as cut short elsewhere? By its time, which only grows (Hermes takes coins back out of the purse); minutes are kept to a tenth. */
+  const unpaid = (list, p) => { const e = list.find((x) => x.id === p.id), d = e ? num(p.timeSec, 0) - num(e.minutes, 0) * 60 : 9; return d > 3 || (d >= -3 && num(p.coins, 0) > num(e.drachmae, 0)); };
+  const RUNS_KEPT = 40;      // ids and payments of the last runs, for the merges (a run left waiting on another device is paid once); the bowl looks at the last OFFLINE.recentRuns only
   const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
   /* ---------------------------------------------------------------- localStorage (this device; shared by its tabs) */
@@ -792,6 +791,7 @@ window.G = window.G || {};
     const lastSeen = Math.max(L.lastSeen, R.lastSeen);
     const fin = (o) => { o.lastSeen = lastSeen; return o; };
     if (L.resetAt > B.resetAt || R.resetAt > B.resetAt) return fin(L.resetAt >= R.resetAt ? L : R);
+    let sameRunFate = 0;
     const lk = contentKey(L), bk = contentKey(B), rk = contentKey(R);
     // ECONOMY §4.3: when one copy is stale (an old build wrote it) and another is in ECONOMY units, never take a side as
     // it is: the full merge below lifts the stale copy to the new units first (G.GACHA.merge)
@@ -835,14 +835,25 @@ window.G = window.G || {};
     O.runsPlayed = Math.max(add(R.runsPlayed, L.runsPlayed, B.runsPlayed), O.stats.runs);
     const ids = (list) => new Set(list.map((e) => e.id).filter(Boolean));
     const bIds = ids(B.recentRuns), rIds = ids(R.recentRuns);
-    O.recentRuns = R.recentRuns.concat(L.recentRuns.filter((e) => e.id && !bIds.has(e.id) && !rIds.has(e.id))).slice(-num(OFF().recentRuns, 5));
+    O.recentRuns = R.recentRuns.map((e) => Object.assign({}, e)).concat(L.recentRuns.filter((e) => e.id && !bIds.has(e.id) && !rIds.has(e.id))).slice(-RUNS_KEPT);
+    // one run banked on both sides since the base (cut short there, finished here): both purses hold it, so the smaller payment goes back (of a run the base knows, what each side added)
+    L.recentRuns.forEach((l) => {
+      const r = l.id && rIds.has(l.id) ? O.recentRuns.find((e) => e.id === l.id) : null;
+      if (!r) return;
+      const b = B.recentRuns.find((e) => e.id === l.id), both = (k) => Math.max(0, Math.min(num(l[k], 0), num(r[k], 0)) - num(b && b[k], 0));
+      O.bank = Math.max(0, O.bank - both('drachmae') - both('distPay'));
+      if (!b) { O.stats.runs = Math.max(0, O.stats.runs - 1); O.runsPlayed = Math.max(0, O.runsPlayed - 1, O.stats.runs); }
+      sameRunFate += both('fate');
+      ['drachmae', 'minutes', 'distPay', 'fate', 'fateFirsts'].forEach((k) => { const v = Math.max(num(l[k], 0), num(r[k], 0)); if (v > 0) r[k] = v; });
+      if (isObj(l.tally) || isObj(r.tally)) { const t = {}; [l.tally, r.tally].forEach((x) => { for (const k in x || {}) t[k] = Math.max(num(t[k], 0), num(x[k], 0)); }); r.tally = t; }
+    });
     O.seenBetrayal = Object.assign({}, R.seenBetrayal, L.seenBetrayal);
     O.seenBossIntro = !!(R.seenBossIntro || L.seenBossIntro);
     O.bowl = { pending: add(R.bowl.pending, L.bowl.pending, B.bowl.pending) };
     const cap = capOf(O);
     if (cap > 0) O.bowl.pending = Math.min(O.bowl.pending, cap);
-    const done = ids(O.recentRuns);
-    O.pendingRun = [L.pendingRun, R.pendingRun].filter((p) => p && !done.has(p.id)).sort((a, b) => b.at - a.at)[0] || null;
+    const wait = [L.pendingRun, R.pendingRun].filter((p) => p && unpaid(O.recentRuns, p)).sort((a, b) => b.at - a.at);
+    O.pendingRun = wait[0] || null;
     O.resetAt = Math.max(L.resetAt, R.resetAt);
     // PLAYTEST3 C2.4: each world's record; the current world (O.world) is the newer copy's, if it may be started
     O.worlds = mergeWorlds(R.worlds || {}, L.worlds || {});
@@ -858,6 +869,10 @@ window.G = window.G || {};
     O.savedAt = Math.max(now(), L.savedAt + 1, R.savedAt + 1);
     // DUEL §4.9: the Loom's counters add both sides' gains, pity takes the max, firsts the union, loadout the later `at`
     if (G.GACHA && typeof G.GACHA.merge === 'function') { try { G.GACHA.merge(O, B, L, R); } catch (e) { warn('gacha merge', e); } }
+    if (sameRunFate > 0 && isObj(O.gacha)) O.gacha.fate = Math.max(0, num(O.gacha.fate, 0) - sameRunFate);
+    if (G.ROAD && typeof G.ROAD.merge === 'function') { try { G.ROAD.merge(O, B, L, R); } catch (e) { warn('road merge', e); } }
+    // a run waits on each side and there is room for one: the older one is banked as cut short, never dropped
+    if (wait[1] && wait[1].id !== wait[0].id) { const keep = save; save = O; try { bankCut(wait[1]); } catch (e) { warn('waiting run', e); } finally { save = keep; } }
     return fin(O);
   }
   /**
@@ -875,6 +890,7 @@ window.G = window.G || {};
       ADD_RS.forEach((k) => { x[k] = Math.min(num(x[k], 0), num(y[k], 0)); });
     }
     if (G.GACHA && typeof G.GACHA.floor === 'function') { try { G.GACHA.floor(b, r); } catch (e) { warn('gacha floor', e); } }
+    if (G.ROAD && typeof G.ROAD.floor === 'function') { try { G.ROAD.floor(b, r); } catch (e) { warn('road floor', e); } }
     return b;
   }
   let refreshTimer = 0;
@@ -1062,7 +1078,6 @@ window.G = window.G || {};
   }
   function applyGameSettings() {
     try { if (G.Game && typeof G.Game.setSettings === 'function') G.Game.setSettings(clone(settings())); } catch (e) { /* optional */ }
-    try { if (G.Game && typeof G.Game.setAutoFire === 'function') G.Game.setAutoFire(!!settings().autoFire); } catch (e) { /* optional */ }
   }
 
   /* ================================================================== */
@@ -1097,7 +1112,8 @@ window.G = window.G || {};
     const last = num(save.lastSeen, 0);
     save.lastSeen = t;
     if (!last || t < last) { softCommit(); return 0; }           // first visit, or the clock went backwards
-    const add = bowlCredit((t - last) / 60000, false);
+    clock.away = (t - last) / 60000;
+    const add = bowlCredit(clock.away, false);
     if (add > 0) { save.bowl.pending += add; commit(false); } else softCommit();
     return add;
   }
@@ -1193,7 +1209,7 @@ window.G = window.G || {};
   }
   function upgradeText(id, level) {
     try { if (typeof D().upgradeEffectText === 'function') return D().upgradeEffectText(id, level); } catch (e) { /* fallback */ }
-    return 'Lv ' + level;
+    return level > 0 ? 'Level ' + level : '';
   }
   function laurelsOpen() {
     try { if (typeof D().laurelsUnlocked === 'function') return !!D().laurelsUnlocked(save.upgrades); } catch (e) { /* fallback */ }
@@ -1219,17 +1235,30 @@ window.G = window.G || {};
     let gc = null;
     try { if (G.GACHA && typeof G.GACHA.runConfig === 'function') gc = G.GACHA.runConfig(save); } catch (e) { warn('gacha runConfig', e); gc = null; }
     if (!isObj(gc)) gc = {};
-    const startRunner = typeof gc.startRunner === 'string' && runnerOf(gc.startRunner) ? gc.startRunner : FIRST();
+    const lent = o.guest && ROAD() && runnerOf(o.guest) ? o.guest : null;       // the day's guest: this run only, the loadout stays
+    const startRunner = lent || (typeof gc.startRunner === 'string' && runnerOf(gc.startRunner) ? gc.startRunner : FIRST());
+    const train = clone(save.runnerUpgrades) || {}, stars = isObj(gc.stars) ? clone(gc.stars) : {};
+    const worldId = mayStart(o.worldId) ? o.worldId : save.world, wrec = save.worlds[worldId] || {};
+    if (lent) {
+      const best = {};
+      for (const rid in train) for (const k in train[rid]) if (!/^oath/.test(k)) best[k] = Math.max(num(best[k], 0), num(train[rid][k], 0));
+      train[lent] = Object.assign({}, train[lent], best);
+      stars[lent] = Math.max(num(stars[lent], 0), num(D().ROAD_MEMORY.guest.stars, 5));
+    }
     return {
       startRunner,
+      // ONE MORE RUN: the day's guest, who holds which stage of this world, how far its road is known (until it is cleared)
+      guest: lent,
+      holds: ROAD() ? clone(G.ROAD.holdsIn(save, worldId)) : {},
+      bestRoad: num(wrec.cleared, 0) > 0 ? 0 : num(wrec.bestRoad, 0),
       variants: isObj(gc.variants) ? gc.variants : {},
-      stars: isObj(gc.stars) ? gc.stars : {},
+      stars,
       charm: typeof gc.charm === 'string' ? gc.charm : null,
       starterBossDmgFloor: num(gc.starterBossDmgFloor, num(D().GACHA && D().GACHA.starterBossDmgFloor, 1.4)),
       stats,
-      runnerUpgrades: clone(save.runnerUpgrades) || {},
+      runnerUpgrades: train,
       metRunners: save.met.slice(),
-      autopilot: !!save.settings.autopilot,
+      autopilot: !!o.autopilot,      // tests only (G.UI.startRun({autopilot: true})); nothing in the game asks for it
       seed: (Math.random() * 2147483647) | 0,
       // extras (not in CONTRACT's list; core may ignore them)
       firstRunEver: save.runsPlayed === 0,
@@ -1238,7 +1267,7 @@ window.G = window.G || {};
       seenBossIntro: !!save.seenBossIntro,
       oaths,
       // WORLDS E.1: the chosen world, or the one asked for (Run Again, the portal) when it may be started; arrive: out of a portal
-      worldId: mayStart(o.worldId) ? o.worldId : save.world,
+      worldId,
       arrive: !!o.arrive,
       lastOpener: save.lastOpener || null,
       settings: clone(save.settings),
@@ -1271,6 +1300,7 @@ window.G = window.G || {};
     let b = null;
     try { b = G.GACHA.backup(save); } catch (e) { b = null; }
     if (!isObj(b)) return;
+    b.resetAt = num(save.resetAt, 0);      // which reset this backup already knows
     memGachaBk = b;
     try { window.localStorage.setItem(GACHA_BK_KEY(), JSON.stringify(b)); } catch (e) { /* kept in memory */ }
     if (econKindOf(b.gacha) === 'known') {
@@ -1290,7 +1320,7 @@ window.G = window.G || {};
     if (!save || !G.GACHA || typeof G.GACHA.restoreFromBackup !== 'function') return false;
     const bk = readGachaBackup();
     if (!isObj(bk)) return false;
-    if (num(save.resetAt, 0) > num(bk.savedAt, 0)) return false;
+    if (num(save.resetAt, 0) > num(bk.resetAt === undefined ? bk.savedAt : bk.resetAt, 0)) return false;
     try { return !!G.GACHA.restoreFromBackup(save, bk); } catch (e) { warn('gacha restore', e); return false; }
   }
   function gachaMutate(fn, hostedWrite) {
@@ -1299,7 +1329,7 @@ window.G = window.G || {};
     if (G.GACHA && typeof G.GACHA.normalize === 'function') { try { G.GACHA.normalize(save, clone(save)); } catch (e) { warn('gacha normalize', e); } }
     commit(!!hostedWrite);
     // PLAYTEST1 §2.1: the idle road behind the menus shows the selected runner
-    try { if (G.Game && typeof G.Game.setIdleRunner === 'function') G.Game.setIdleRunner(titleRunner()); } catch (e) { /* ignore */ }
+    gameCall('setIdleRunner', idleRunner());
   }
   /** Back from a Loom screen: where it was opened from (params.from), else the title. */
   function gachaBack() {
@@ -1333,6 +1363,10 @@ window.G = window.G || {};
     tutorial: (id, steps, opts) => tutorial(id, Array.isArray(steps) ? steps : tutSteps(id), opts || {}),
     tutorialFirst: (id, screenId) => tutFirstOpen(id, screenId || curScreen),
     tutorialSeen: (id) => tutorialSeen(id),
+    // ONE MORE RUN: a hero's Apotheosis as one line; is the one of the runner on the road only a level-up away
+    recipeLine: (rid) => { const q = ROAD() && G.ROAD.on('forms') ? recipeOf(rid) : null; return !q ? '' : G.ROAD.formFound(save, q.evo) ? q.evoName : fmtD(RMT().recipeShort, { max: q.max, blessing: q.bn }); },
+    apoReady: (h) => apoReady(h),
+    guestTile: () => guestTile(),
   };
 
   /* ================================================================== */
@@ -1424,6 +1458,7 @@ window.G = window.G || {};
     if (sheetsEl.childElementCount) { try { if (G.GACHA && typeof G.GACHA.closeSheets === 'function') G.GACHA.closeSheets(); } catch (e) { /* cleared below */ } }
     closeRunnerCard();
     ws.node = null; ws.from = null;
+    pzi.node = null; pzi.from = null;
     clear(sheetsEl);
     sheetsSync();
   }
@@ -1452,12 +1487,13 @@ window.G = window.G || {};
     if (prev !== id && fxEl) fxEl.querySelectorAll('.toast').forEach((t) => t.remove());
     // PLAYTEST1 §2.5: a tutorial closes on a screen change (its flag is not set)
     if (tut.open && (prev !== id || tut.screen !== id)) tutClose('skipped', false);
-    if (id !== 'run') aimTip.hide();
+    if (id !== 'run') { aimTip.hide(); flyTip.hide(); if (fxEl) fxEl.querySelectorAll('.road-only').forEach((n) => n.remove()); }
     chromeFor(id, params);
     if (params.hub && HUB_OF[id]) hubState.from = params.from === 'results' ? 'results' : (params.from === 'title' ? 'title' : hubState.from);
     else if (HUB_OF[id] && (params.from === 'title' || params.from === 'results')) hubState.from = params.from;
     for (const k in scr) scr[k].classList.toggle('on', k === id);
     if (appEl) appEl.setAttribute('data-screen', id);
+    if (hudEl) hudEl.classList.toggle('cards-open', id === 'levelup' || id === 'handoff');   // BOSSES2 PC, C4: no buttons behind the cards
     appEl.classList.toggle('in-run', !!RUN_SCREENS[id] || (id === 'settings' && !!params.inRun));
     if (builders[id]) {
       try { builders[id](scr[id], params); } catch (e) { warn('screen ' + id, e); }
@@ -1546,7 +1582,7 @@ window.G = window.G || {};
   /* hub header with its tabs, and the reusable pointer tutorial         */
   /* ================================================================== */
   const HUBS = {
-    character: { tabs: ['loadout', 'collection', 'sky'], labels: ['Runners', 'Collection', 'Sky'] },
+    character: { tabs: ['loadout', 'collection', 'sky'], labels: ['Heroes', 'Collection', 'Sky'] },
     upgrade: { tabs: ['train', 'temple'], labels: ['Training', 'Temple'] },
   };
   const HUB_OF = { loadout: 'character', collection: 'character', sky: 'character', train: 'upgrade', temple: 'upgrade', loom: 'loom' };
@@ -1789,6 +1825,7 @@ window.G = window.G || {};
       const last = tut.step >= tut.steps.length - 1;
       if (g2 && g2.hole && e.clientX >= g2.hole.l && e.clientX <= g2.hole.r && e.clientY >= g2.hole.t && e.clientY <= g2.hole.b) {
         if (last) { const t = tut.target; tutClose('done', true); try { if (t && t.isConnected && typeof t.click === 'function') t.click(); } catch (x) { /* ignore */ } }
+        else tutAdvance();      // the lit button itself: on with the lesson, nothing is bought
         return;
       }
       tutAdvance();
@@ -1801,6 +1838,13 @@ window.G = window.G || {};
     window.addEventListener('resize', tut.onResize);
     window.addEventListener('orientationchange', tut.onResize);
     try { if (window.visualViewport) window.visualViewport.addEventListener('resize', tut.onResize); } catch (e) { /* ignore */ }
+  }
+  /** The box that scrolls the node up and down, or null. */
+  function scrollerOf(node) {
+    for (let n = node && node.parentElement; n && n !== document.body; n = n.parentElement) {
+      if (n.scrollHeight > n.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(n).overflowY)) return n;
+    }
+    return null;
   }
   function tutAdvance() {
     if (!tut.open) return;
@@ -1819,10 +1863,18 @@ window.G = window.G || {};
       return;
     }
     tut.target = node;
+    const box = scrollerOf(node);
+    if (box && !tut.scr0) tut.scr0 = [box, box.scrollTop];
     try { node.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) { /* old browsers */ }
     // fixer: a step that wants its bubble below, on a short screen, scrolls its target toward the middle to make room
     if (s.place === 'below') {
       try { const rr = node.getBoundingClientRect(), vh = appBox().h; if (vh && vh - rr.bottom < 220) node.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) { /* ignore */ }
+    }
+    // the page's header stays at the top while the page scrolls: a target under it comes out below it
+    const head = box && box.querySelector('.hub-head');
+    if (head && !head.contains(node)) {
+      const over = head.getBoundingClientRect().bottom + num(TS().holePad, 8) + 4 - node.getBoundingClientRect().top;
+      if (over > 0) box.scrollTop -= over;
     }
     const TT2 = UIT().tut || {};
     tut.txt.textContent = s.text;
@@ -1873,6 +1925,11 @@ window.G = window.G || {};
       if (by < top + inset) by = Math.min(bot - inset - bh, top + inset);
     }
     let bx = clamp(cx - bw / 2, lft + inset, rgt - inset - bw);
+    // a tall target on a low, wide screen leaves no room above or below it: the bubble stands beside it, not on it
+    if (by < hole.b && by + bh > hole.t && bx < hole.r && bx + bw > hole.l) {
+      const side = hole.r + inset + bw <= rgt - inset ? hole.r + inset : hole.l - inset - bw >= lft + inset ? hole.l - inset - bw : null;
+      if (side !== null) { bx = side; by = clamp(hole.t + inset, top + inset, bot - inset - bh); }
+    }
     tut.bubble.style.left = Math.round(bx) + 'px';
     tut.bubble.style.top = Math.round(by) + 'px';
     // the hand: its fingertip (the top centre of the glove box, rotated for "pointing down") sits on tip
@@ -1894,6 +1951,7 @@ window.G = window.G || {};
     try { window.removeEventListener('resize', tut.onResize); window.removeEventListener('orientationchange', tut.onResize); if (window.visualViewport) window.visualViewport.removeEventListener('resize', tut.onResize); } catch (e) { /* ignore */ }
     if (tut.node && tut.node.parentNode) tut.node.parentNode.removeChild(tut.node);
     tut.node = null; tut.target = null; tut.geom = null;
+    if (tut.scr0) { try { if (tut.scr0[0].isConnected) tut.scr0[0].scrollTop = tut.scr0[1]; } catch (e) { /* ignore */ } tut.scr0 = null; }      // the page stands where it stood before
     if (mark) setTutSeen(id);
     const res = tut.resolve; tut.resolve = null;
     const end = tut.onEnd; tut.onEnd = null;
@@ -1907,20 +1965,20 @@ window.G = window.G || {};
   }
   const TUT_DEF = {
     sky: [
-      { target: '.sky-intro', text: 'This is the Sky of the Fallen. Every runner who joins your relay is remembered here.' },
-      { target: '.const:not(.unmet):not(.loom)', text: 'Each star picture is a runner you have met. Tap it to see their weapons, their ultimate and their best runs.' },
-      { target: '.const.unmet:not(.loom)', text: 'Faint stars are rivals you have not met. Beat them on the road and their stars light up.', alt: { target: '.const.loom', text: 'These are woven at the Loom with Fate Threads.' } },
-      { target: '.records', text: 'Your longest chain and farthest run live here. Your fallen also fill the Offering Bowl while you are away.' },
+      { target: '.sky-intro', text: 'This is the Sky of the Fallen. Every hero you meet on the road is remembered here.' },
+      { target: '.const:not(.unmet):not(.loom)', text: 'Each star picture is a hero you have met. Tap it to see their weapons, their ULTIMATE and their best runs.' },
+      { target: '.const.unmet:not(.loom)', text: 'Faint stars are rivals you have not met. Beat them on the road and their stars light up.', alt: { target: '.const.loom', text: 'You get these at Summon, with Fate Threads.' } },
+      { target: '.records', text: 'Your records live here: your highest stage, your farthest run and the bosses you beat.' },
     ],
     loom: [
-      { target: '[data-action="pull1"]', text: 'Weave to summon a new runner or a relic. Your first weave is free.' },
+      { target: '[data-action="pull1"]', text: 'Weave to summon a new hero or a relic. Your first weave is free.' },
       { target: '.g-pill[data-cur="thread"]', text: 'Fate Threads drop on the road and from every boss. 50 is one weave, 200 buys five.' },
       { target: '[data-action="odds"]', text: 'Every item\u2019s chance is listed here.' },
     ],
     upgrade: [
-      { target: '[data-action="train-atk"]', text: 'Spend drachmae to train this runner\u2019s ATTACK, SPECIAL and ULTIMATE.', place: 'below' },
-      { target: '.tr-strip', text: 'Every runner trains separately. Pick one here.' },
-      { target: '[data-action="hub-tab"][data-tab="temple"]', text: 'The Temple holds upgrades for every runner.' },
+      { target: '[data-action="train-atk"]', text: 'Spend drachmae to train this hero\u2019s ATTACK, SPECIAL and ULTIMATE.', place: 'below' },
+      { target: '.tr-strip', text: 'Every hero trains separately. Pick one here.' },
+      { target: '[data-action="hub-tab"][data-tab="temple"]', text: 'The Temple holds upgrades for every hero.' },
     ],
   };
   /** First open of a screen with a tutorial: after layout settles (the grid painted), unless already seen. */
@@ -1970,9 +2028,10 @@ window.G = window.G || {};
     titleArt.badge = badge; titleArt.badgeCv = bcv;
     root.appendChild(badge);
     const T = UIT();
-    const ride = button(T.run || 'RUN', 'primary ride', () => rideFromTitle());
+    const ride = button(T.run || 'RUN', 'primary ride', () => { if (waitingRun()) openResume(rideFromTitle, ride); else rideFromTitle(); });
     ride.setAttribute('data-action', 'ride');
     foot.appendChild(ride);
+    titleArt.ride = ride; titleArt.waitKey = '';
     const row = el('div', 'title-row three');
     const mk = (icon, label, aria, fn, act) => {
       const b = button([], 'tbtn', fn);
@@ -1987,11 +2046,11 @@ window.G = window.G || {};
     const cb = mk('runner', T.character || 'CHARACTER', 'Change character', () => openHub('character', 'title'), 'character');
     titleArt.charIc = cb.querySelector('.ic');
     row.appendChild(cb);
-    const lb = mk('loom', T.summon || 'SUMMON', 'Summon at the Loom of the Fates', () => { if (GACHA_OK()) show('loom', { from: 'title' }); }, 'loom');
+    const lb = mk('loom', T.summon || 'SUMMON', 'Summon a hero or a relic', () => { if (GACHA_OK()) show('loom', { from: 'title' }); }, 'loom');
     const ld = el('i', 'dot gold hidden'); ld.setAttribute('data-dot', 'loom'); lb.appendChild(ld); titleArt.loomDot = ld;
     if (!GACHA_OK()) lb.classList.add('is-off');
     row.appendChild(lb);
-    const ub = mk('upgrade', T.upgrade || 'UPGRADE', 'Upgrade: Training Grounds and Temple', () => openHub('upgrade', 'title'), 'upgrade');
+    const ub = mk('upgrade', T.upgrade || 'UPGRADE', 'Upgrade: Training and Temple', () => openHub('upgrade', 'title'), 'upgrade');
     const ud = el('i', 'dot hidden'); ud.setAttribute('data-dot', 'upgrade'); ub.appendChild(ud); titleArt.dot = ud;
     titleArt.trainDot = null;
     row.appendChild(ub);
@@ -2002,7 +2061,7 @@ window.G = window.G || {};
     titleArt.charKey = ''; titleArt.worldKey = '';
     updateTitleBits();
     startTitleLoop();
-    try { if (G.Game && typeof G.Game.setIdleRunner === 'function') G.Game.setIdleRunner(titleRunner()); } catch (e) { /* the idle scene keeps its runner */ }
+    gameCall('setIdleRunner', idleRunner());
     titleVisit();
   };
   leavers.title = () => { if (titleArt.raf) cancelAnimationFrame(titleArt.raf); titleArt.raf = 0; };
@@ -2014,6 +2073,8 @@ window.G = window.G || {};
     if (!rid && save && isObj(save.loadout)) rid = save.loadout.runner;
     return rid && runnerOf(rid) ? rid : FIRST();
   }
+  /** Who stands on the road behind the menus: the hero of the run that waits, else the one the next run starts with. */
+  function idleRunner() { const z = away.done ? waitingRun() : null; return z ? waitView(z).rid : titleRunner(); }
   /** PLAYTEST1 §2.1: a Temple upgrade (or an Oath) is affordable now. */
   function templeDot() { return !!save && anyAffordable(); }
   function updateTitleBits() {
@@ -2033,6 +2094,7 @@ window.G = window.G || {};
       titleArt.loomDot.classList.toggle('hidden', !on);
     }
     updateWorldChip();
+    paintWait();
     // CHARACTER shows the selected runner's mini-portrait once anyone other than the first runner is owned
     if (titleArt.charIc) {
       const many = RUNNER_IDS().some((id) => id !== FIRST() && ownsRunner(id));
@@ -2043,6 +2105,22 @@ window.G = window.G || {};
         titleArt.charIc.appendChild(many ? portraitCanvas(rid, 26, 26, null, 'mini') : svgIcon('runner'));
       }
     }
+  }
+  /** RESUME: the one gold button: RUN, or CONTINUE with one line (who, which stage) while a run waits. The road behind shows the waiting hero. */
+  function paintWait() {
+    const b = titleArt.ride, z = away.done ? waitingRun() : null, key = z ? z.id + ':' + z.at : '';
+    if (!b || titleArt.waitKey === key) return;
+    titleArt.waitKey = key;
+    clear(b); b.classList.toggle('go-on', !!z);
+    b.setAttribute('data-action', z ? 'continue' : 'ride');
+    gameCall('setIdleRunner', idleRunner()); gameCall('setIdleBiome', idleBiomeId());
+    if (!z) { b.removeAttribute('data-wait'); b.removeAttribute('aria-label'); b.textContent = UIT().run || 'RUN'; return; }
+    const v = waitView(z);
+    b.setAttribute('data-wait', z.id);
+    b.setAttribute('aria-label', fmtD(RZT().said || 'Continue your run. {line}', { line: v.line, hearts: v.heartsT }));
+    b.appendChild(portraitCanvas(v.rid, 52, 52, null, 'por'));
+    b.appendChild(el('span', 'big', RZT().go || 'CONTINUE'));
+    b.appendChild(el('span', 'sub', v.line));
   }
   /** PLAYTEST1 §2.1: the "Add to Home Screen" hint is a once-only toast, 2 s after the third title visit (iOS Safari). */
   const A2HS_VISITS_KEY = 'myth_chase_title_visits_v1';
@@ -2189,9 +2267,11 @@ window.G = window.G || {};
   function worldRows() { try { return save && typeof D().worldsView === 'function' ? D().worldsView(save) : []; } catch (e) { warn('worldsView', e); return []; } }
   const openWorlds = () => worldRows().filter((w) => w.state === 'open');
   /** Is this banner a world's gate or surge? */
-  function worldWarning(t) { return (D().WORLDS || []).some((w) => t === w.gateBanner || t === w.surge); }
-  /** The title's backdrop: the chosen world's first biome once there is a choice, else core's own (null). */
+  function worldWarning(t) { return (D().WORLDS || []).some((w) => t === w.gateBanner || (w.surge && t.indexOf(w.surge) === 0)); }
+  /** The title's backdrop: the stage where a run waits; else the chosen world's first biome once there is a choice, else core's own (null). */
   function idleBiomeId() {
+    const z = away.done ? waitingRun() : null;
+    if (z) return waitView(z).biome;
     if (openWorlds().length < 2) return null;
     const w = typeof D().worldOf === 'function' ? D().worldOf(save.world) : null;
     return (w && w.biomes && w.biomes[0]) || null;
@@ -2265,6 +2345,141 @@ window.G = window.G || {};
     cv.setAttribute('aria-hidden', 'true');
     return cv;
   }
+  /* ---------------------------------------------------------------- ONE MORE RUN: today's guest, who holds a stage, the open deeds (G.ROAD keeps them) */
+  const RMT = () => (D().ROAD_MEMORY && D().ROAD_MEMORY.text) || {};
+  const today = () => G.ROAD.dayKey(now());
+  const guestToday = () => (ROAD() && save && num(save.stats.runs, 0) >= num(D().ROAD_MEMORY.guest.from, 1) ? G.ROAD.guestOf(today()) : null);
+  const giftToday = () => (ROAD() && save ? G.ROAD.giftThreads(save, today()) : 0);
+  const threadsText = (n) => { const t = fmtD(((D().GACHA && D().GACHA.text) || {}).threadsEarned || '+{n} Fate Threads', { n: fmtInt(n) }); return n === 1 ? t.replace(/Fate Threads\b/, 'Fate Thread') : t; };
+  const deedsOn = () => !!(G.DEEDS && ROAD() && G.ROAD.on('deeds') && save && num(save.stats.runs, 0) >= 1);
+  /** The open deeds as the run r leaves them if it ended now (nothing is written). */
+  function deedRows(r) { try { const e = save.recentRuns.find((x) => x.id === (r.id || run.id)); return G.ROAD.peek(save, r, (e && e.tally) || null).map((w) => G.DEEDS.info(w.id, w.now)); } catch (e) { warn('deeds', e); return []; } }
+  /** A small dialog over the screen: heading, close X, Tab kept inside; a tap in its first 0.35 s is the tail of the one before. open(from, focus) puts it up. */
+  function smallSheet(title, act) {
+    if (ws.node) closeWorldSheet();
+    const born = now(), wrap = el('div', 'ws-wrap'), card = panel('gs'), head = el('div', 'ws-head'), x = el('button', 'ws-x');
+    card.setAttribute('role', 'dialog'); card.setAttribute('aria-modal', 'true'); card.setAttribute('aria-label', title);
+    head.appendChild(el('h2', '', title));
+    x.type = 'button'; x.setAttribute('aria-label', RMT().close || 'Close'); x.setAttribute('data-action', act);
+    x.appendChild(svgIcon('close'));
+    x.addEventListener('click', () => { click(); closeWorldSheet(); });
+    head.appendChild(x);
+    card.appendChild(head); wrap.appendChild(card);
+    wrap.addEventListener('click', (e) => { if (e.isTrusted && now() - born < 350) { e.stopPropagation(); e.preventDefault(); } }, true);
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) { click(); closeWorldSheet(); } });
+    wrap.addEventListener('keydown', (e) => { if (e.key !== 'Tab') return; const f = [...wrap.querySelectorAll('button')], i = f.indexOf(document.activeElement); e.preventDefault(); f[(i + (e.shiftKey ? f.length - 1 : 1)) % f.length].focus(); });
+    const open = (from, first) => {
+      sheetsEl.appendChild(wrap);
+      ws.node = wrap; ws.from = from && from.isConnected ? from : null;
+      sheetsSync();
+      try { first.focus({ preventScroll: true }); } catch (e) { /* no focus */ }
+    };
+    return { card, open };
+  }
+  /** An answer of such a dialog: its button and, small under it, what it means. */
+  function sheetAnswer(box, label, cls, act, lines, fn) {
+    const b = button(label, cls, () => { closeWorldSheet(); fn(); });
+    b.setAttribute('data-action', act);
+    box.appendChild(b);
+    lines.filter(Boolean).forEach((t) => box.appendChild(el('p', 'as-l', t)));
+    return b;
+  }
+  /** RESUME: carry on, or start a new run (fresh: what was asked for when the run in the way was found). Says what is kept and what is lost. */
+  function openResume(fresh, from) {
+    const z = waitingRun();
+    if (!z || !sheetsEl) return false;
+    const T = RZT(), v = waitView(z), S = smallSheet(T.title || 'Your run is waiting', 'close-resume'), body = el('div', 'gs-b as-b'), who = el('div', 'as-who'), t = el('div');
+    who.appendChild(portraitCanvas(v.rid, 72, 72, null, 'as-pic'));
+    t.appendChild(el('b', '', v.line)); t.appendChild(el('span', '', fmtD(T.state || '{hearts}, level {l}', { hearts: v.heartsT, l: v.level })));
+    who.appendChild(t); body.appendChild(who);
+    const go = sheetAnswer(body, T.carry || 'CARRY ON', 'primary', 'carry-on', [], () => continueRun());
+    const keeps = v.threads > 0 ? fmtD(T.keeps || '', { n: fmtInt(v.bank), t: fmtInt(v.threads) }) : fmtD(T.keeps0 || '', { n: fmtInt(v.bank) });
+    sheetAnswer(body, T.fresh || 'START A NEW RUN', '', 'new-run', [v.threads === 1 ? keeps.replace(/Fate Threads\b/, 'Fate Thread') : keeps, T.loses], () => { letGoRun(); if (curScreen === 'title') updateTitleBits(); fresh(); });
+    S.card.appendChild(body);
+    S.open(from, go);
+    return true;
+  }
+  /** STOP HERE?: leave and keep the run, end it, or go back to the pause screen. */
+  function openStop(h, from) {
+    const T = RZT(), S = smallSheet(T.endTitle || 'Stop here?', 'close-stop'), body = el('div', 'gs-b as-b');
+    // not in the first seconds, and not where the browser stores nothing: the run would be gone with the page
+    const keep = num(h.timeSec, 0) >= num(RZ().minSec, 20) && localOk ? sheetAnswer(body, T.leave || 'LEAVE, KEEP THIS RUN', 'primary', 'leave-run', [T.leaveSub], () => leaveRun()) : null;
+    sheetAnswer(body, T.end || 'END THIS RUN', 'danger', 'end-run', [T.endSub], () => abandonRun());
+    const back = sheetAnswer(body, T.back || 'BACK', 'ghost', 'stop-back', [], () => {});
+    S.card.appendChild(body);
+    S.open(from, keep || back);
+  }
+  /** Today's guest as a card: who it is, the three attacks, RUN AS. */
+  function openGuestSheet(from) {
+    const id = guestToday();
+    if (!id || !sheetsEl || run.active) return;
+    const T = RMT(), r = runnerOf(id), S = smallSheet(T.guest || 'Today\u2019s guest', 'close-guest'), body = el('div', 'gs-b'), who = el('div'), what = el('div'), kit = el('div', 'gs-kit');
+    who.appendChild(portraitCanvas(id, 120, 120, null, 'gs-pic'));
+    who.appendChild(el('div', 'gs-n', r.name));
+    who.appendChild(el('div', 'gs-e', r.epithet || ''));
+    const tile = (kind, it, k) => {
+      if (!it) return;
+      const q = el('div', 'gs-w');
+      q.appendChild(iconCanvas(kind, it.id, 32));
+      q.appendChild(el('small', '', k));
+      q.appendChild(el('span', '', it.name));
+      kit.appendChild(q);
+    };
+    tile('weapon', weaponOf(r.buttons && r.buttons.attack), T.attack); tile('weapon', weaponOf(r.buttons && r.buttons.special), T.special); tile('ability', r.ability, T.ultimate);
+    what.appendChild(kit);
+    what.appendChild(el('p', '', T.free));
+    body.appendChild(who); body.appendChild(what);
+    S.card.appendChild(body);
+    const go = button(fmtD(T.runAs, { NAME: r.name.toUpperCase() }), 'primary gs-go', () => { closeWorldSheet(); launchRun({ guest: id }); });
+    go.setAttribute('data-action', 'run-guest');
+    S.card.appendChild(go);
+    S.open(from, go);
+  }
+  /** Today's guest as the first head on CHARACTER (js/gacha.js puts it there); null when nobody is lent. */
+  function guestTile() {
+    const id = guestToday();
+    if (!id) return null;
+    const b = el('button', 'guest-tile');
+    b.type = 'button'; b.setAttribute('data-action', 'guest'); b.setAttribute('data-guest', id); b.setAttribute('aria-haspopup', 'dialog');
+    b.setAttribute('aria-label', (RMT().guest || 'Today\u2019s guest') + ': ' + runnerName(id));
+    b.appendChild(portraitCanvas(id, 38, 38));
+    b.appendChild(el('span', '', RMT().today || 'TODAY'));
+    b.addEventListener('click', () => { click(); openGuestSheet(b); });
+    return b;
+  }
+  /** One row of memory: a face, a line, a bar when there is one, a small line. */
+  function memRow(cls, cv, title, small, frac) {
+    const q = el('div', 'mem-r ' + cls), t = el('div');
+    q.appendChild(cv);
+    t.appendChild(el('b', '', title));
+    if (typeof frac === 'number') { const b = el('div', 'bar'), i = el('i'); i.style.width = Math.round(100 * frac) + '%'; b.appendChild(i); t.appendChild(b); }
+    if (small) t.appendChild(el('small', '', small));
+    q.appendChild(t);
+    return q;
+  }
+  /** Who waits on the next run of a world with this hero: { id, stage, hp, last } or null. */
+  function whoWaits(worldId, hero) { return ROAD() && save ? G.ROAD.waits(save, worldId, hero) : null; }
+  function holdRow(worldId, w) {
+    if (!w) return null;
+    const T = RMT(), rr = bossRunner(w.id), name = runnerName(rr), W1 = D().worldOf(worldId);
+    const q = memRow('hd' + (w.last ? ' last' : ''), portraitCanvas(rr, 34, 34, w.last ? { final: true } : { thrall: true }),
+      w.last ? fmtD(T.holdsRoad, { name, world: ((W1 && W1.name) || '').replace(/^The /, 'the ') }) : fmtD(T.holds, { name, n: w.stage }),
+      w.hp < 1 ? fmtD(T.wounded, { p: Math.round(100 * w.hp) }) : T.whole, w.hp);
+    q.setAttribute('data-hold', w.id);
+    return q;
+  }
+  /** A run button that says who waits on that run (w from whoWaits; null: the plain word). */
+  function faceRide(b, label, w, size) {
+    b.classList.toggle('foe', !!w);
+    b.textContent = w ? '' : label;
+    if (!w) { b.removeAttribute('data-foe'); return; }
+    const rr = bossRunner(w.id), t = el('span', 'rt');
+    b.appendChild(portraitCanvas(rr, size, size, w.last ? { final: true } : { thrall: true }, 'por'));
+    t.appendChild(el('span', 'big', label));
+    t.appendChild(el('span', 'sub', fmtD(RMT().waits, { name: runnerName(rr) })));
+    b.appendChild(t);
+    b.setAttribute('data-foe', w.id);
+  }
   /** The four worlds as a dialog over the title (or the last world's results): a tap on an open one chooses it. */
   function openWorldSheet(from) {
     if (!sheetsEl || !save || run.active) return;
@@ -2297,7 +2512,7 @@ window.G = window.G || {};
       t.appendChild(el('b', '', w.name));
       if (open) {
         t.appendChild(el('span', 'bl', w.blurb));
-        if (w.cleared > 0) t.appendChild(el('span', 'done', fmtD(T.cleared || 'Cleared {n}x', { n: fmtInt(w.cleared) }) + (w.bestSec > 0 ? ' \u00b7 ' + fmtD(T.best || 'Best {time}', { time: fmtTime(w.bestSec) }) : '')));
+        if (w.cleared > 0) t.appendChild(el('span', 'done', (w.cleared === 1 ? T.clearedOnce || 'Cleared once' : fmtD(T.cleared || 'Cleared {n} times', { n: fmtInt(w.cleared) })) + (w.bestSec > 0 ? ' \u00b7 ' + fmtD(T.best || 'Best {time}', { time: fmtTime(w.bestSec) }) : '')));
         if (w.chosen) b.setAttribute('aria-current', 'true');
       } else {
         const l = el('span', 'lk'); l.appendChild(svgIcon('shut')); l.appendChild(document.createTextNode(' ' + fmtD(T.locked || 'Beat {NAME} to open', { NAME: runnerName(w.needs) }))); t.appendChild(l);
@@ -2344,6 +2559,8 @@ window.G = window.G || {};
   function rideGo() { if (prologueDue()) startPrologue({ from: 'ride' }); else launchRun({}); }
   function launchRun(opts) {
     opts = opts || {};
+    // RESUME: from wherever a run is started while one waits (CHARACTER, the guest): the same choice, then what was asked for
+    if (waitingRun()) { openResume(() => launchRun(opts)); return false; }
     const id = mayStart(opts.worldId) ? opts.worldId : save && save.world, w = save && typeof D().worldOf === 'function' ? D().worldOf(id) : null;
     if (w && w.story && w.id === id && !(save.worlds[id] || {}).seen) {
       show('story', { panels: panelsOf([w.story]), done: () => {
@@ -2638,8 +2855,6 @@ window.G = window.G || {};
     seg('Flashes', 'flashes', opt.flashes);
     const SR = UIT().settingsRows || {};
     tog(SR.shortTurnings || 'Short boss endings', 'shortTurnings', SR.shortTurningsHint || 'Skip ahead as soon as a boss falls');
-    tog('Autopilot on by default', 'autopilot', 'Each run starts with AUTO on');
-    tog('Auto-attack', 'autoFire', 'ATTACK and SPECIAL fire by themselves when a foe is in range');
     tog(SR.swipeDash || 'Swipe to dash and jump', 'swipeDash', 'A quick swipe sideways dashes, a quick swipe up jumps');
     range('Touch sensitivity', 'touchSens', 100, 160, 5, (v) => Math.round(v) / 100, (v) => Math.round(v * 100), (v) => '\u00d7' + v.toFixed(2));
     tog('Damage numbers', 'damageNumbers');
@@ -2674,7 +2889,7 @@ window.G = window.G || {};
     foot.appendChild(back);
     card.appendChild(noSaveLine());
     card.appendChild(acts);
-    if (!inRun) {
+    if (!inRun && !isStandalone()) {
       // PLAYTEST1 §2.1: the permanent "Add to Home Screen" help and the version line (moved off the title)
       const a2 = el('p', 'st-help', UIT().a2hsHelp || 'Add to Home Screen: in Safari tap Share, then \u201CAdd to Home Screen\u201D.');
       a2.setAttribute('data-row', 'a2hs');
@@ -2702,6 +2917,8 @@ window.G = window.G || {};
     fresh.lastSeen = now();
     fresh.resetAt = now();       // a reset wins the 3-way merge over copies from before it
     save = fresh;
+    dropWait();
+    dropGachaBackup();           // a backup written under a phone clock that ran ahead would outlive the reset (restoreGacha)
     writeLocal();
     hosted.dirty = true; hosted.force = true;
     pumpHosted();
@@ -2786,7 +3003,7 @@ window.G = window.G || {};
     if (!full && rate > 0) {
       const mins = Math.max(1, Math.ceil((cap - save.bowl.pending) / rate));
       const hh = Math.floor(mins / 60), mm = mins % 60;
-      left = ' \u00b7 full in ' + (hh ? hh + ' h' + (mm ? ' ' : '') : '') + (mm || !hh ? mm + ' min' : '');
+      left = ' \u00b7 full\u00a0in\u00a0' + (hh ? hh + '\u00a0h' + (mm ? '\u00a0' : '') : '') + (mm || !hh ? mm + '\u00a0min' : '');   // no lone "h" on a second line
     }
     temple.rate.textContent = full ? 'Full: collect to let it fill again' : (rate >= 10 ? Math.round(rate) : rate.toFixed(1)) + ' a minute' + left;
     temple.meter.style.width = (cap > 0 ? clamp(save.bowl.pending / cap, 0, 1) * 100 : 0).toFixed(1) + '%';
@@ -2815,13 +3032,15 @@ window.G = window.G || {};
       tile.appendChild(hd);
       tile.appendChild(el('div', 'ds', u.desc));
       const lvp = el('div', 'lvp');
-      if (u.endless || u.maxLevel > 12) lvp.appendChild(el('span', '', 'Lv ' + lv));
+      if (u.endless || u.maxLevel > 12) lvp.appendChild(el('span', '', lv > 0 ? 'Level ' + lv : ''));
       else for (let i = 0; i < u.maxLevel; i++) lvp.appendChild(el('i', i < lv ? 'on' : ''));
       tile.appendChild(lvp);
       const ef = el('div', 'ef');
-      if (maxed) { ef.appendChild(document.createTextNode('Max ')); ef.appendChild(el('b', '', upgradeText(id, lv))); }
-      else if (locked) ef.textContent = 'Locked until the first ten rows reach L5';
-      else { ef.appendChild(document.createTextNode(upgradeText(id, lv) + ' \u2192 ')); ef.appendChild(el('b', '', upgradeText(id, lv + 1))); }
+      // what it gives now to the next level, in words; '' = nothing yet, so only the next level is told
+      const now1 = upgradeText(id, lv);
+      if (maxed) { ef.appendChild(document.createTextNode('Now: ')); ef.appendChild(el('b', '', now1)); }
+      else if (locked) ef.textContent = (D().PLAIN && D().PLAIN.templeLocked) || 'Opens when the first 10 upgrades are at level 5.';
+      else { ef.appendChild(document.createTextNode(now1 ? now1 + ' \u2192 ' : 'Next: ')); ef.appendChild(el('b', '', upgradeText(id, lv + 1))); }
       tile.appendChild(ef);
       let b;
       if (maxed) { b = el('button', 'btn small buy is-off', 'Maxed'); b.disabled = true; }
@@ -2849,6 +3068,11 @@ window.G = window.G || {};
     if (!t || reducedMotion() || !t.animate) return;
     try { t.animate([{ boxShadow: '0 0 0 2px rgba(255,213,74,0.9), 0 0 18px rgba(255,196,80,0.6)' }, { boxShadow: '0 0 0 0 rgba(255,213,74,0)' }], { duration: 650 }); } catch (e) { /* ignore */ }
   }
+  /** An Oath's words for one hero: the second one names the weapon it helps (slot A, which is not on ATTACK for every hero). */
+  function oathDesc(o, rid) {
+    const r = runnerOf(rid) || {}, w = weaponOf(r.slots && r.slots.A);
+    return fmtD(String((o && o.desc) || ''), { weapon: w ? w.name : 'Your first weapon' });
+  }
   function renderOaths(body) {
     const list = el('div', 'oaths');
     const levels = D().OATH_LEVELS || [];
@@ -2866,7 +3090,7 @@ window.G = window.G || {};
       levels.forEach((o, i) => {
         const s = el('div', 'step' + (i < lv ? ' own' : '') + (i === lv ? ' next' : ''));
         s.appendChild(el('b', '', o.numeral + ' \u00b7 ' + o.name));
-        s.appendChild(el('span', '', o.desc));
+        s.appendChild(el('span', '', oathDesc(o, rid)));
         steps.appendChild(s);
       });
       right.appendChild(steps);
@@ -2888,7 +3112,7 @@ window.G = window.G || {};
     });
     body.appendChild(list);
     if (RUNNER_IDS().some((rid) => !unlockedRunner(rid))) body.appendChild(el('p', 'note', (D().GACHA && D().GACHA.text && D().GACHA.text.oathHint) || 'Weave a hero at Summon to swear their Oaths.'));
-    body.appendChild(el('p', 'note oath-note', TT().oathNote || 'Each hero\u2019s Oaths can also be sworn on the Training Grounds.'));
+    body.appendChild(el('p', 'note oath-note', TT().oathNote || 'Each hero\u2019s Oaths can also be sworn on the Training tab.'));
   }
 
   /* ================================================================== */
@@ -2903,7 +3127,7 @@ window.G = window.G || {};
   }
   function trainEffText(track, level) {
     try { if (typeof D().trainEffectText === 'function') return D().trainEffectText(track, level); } catch (e) { /* fallback */ }
-    return level > 0 ? 'Lv ' + level : (TT().untrained || 'Untrained');
+    return level > 0 ? 'Level ' + level : (TT().untrained || 'Untrained');
   }
   /** The training order of the strip: the collection's sections (9 road heroes, then the 11 Olympians and heroes). */
   function trainRunnerGroups() {
@@ -3058,10 +3282,10 @@ window.G = window.G || {};
       }
       c.appendChild(pips);
       const eff = el('div', 'tc-eff');
-      // each part of the effect ("+12% damage", "−6% cooldown") stays on one line; narrow cards wrap between the parts
+      // each part of the effect ("Hits 9% harder,", "ready 3% sooner") stays on one line; narrow cards wrap between the parts
       const effParts = (tag, text) => {
         const w = el(tag, 'ev');
-        String(text).split(' \u00b7 ').forEach((pt, i) => { if (i) w.appendChild(el('span', 'sep', ' \u00b7 ')); w.appendChild(el('span', 'pt', pt)); });
+        String(text).split(', ').forEach((pt, i, all) => { if (i) w.appendChild(document.createTextNode(' ')); w.appendChild(el('span', 'pt', pt + (i < all.length - 1 ? ',' : ''))); });
         return w;
       };
       if (L >= TRAIN_MAX()) {
@@ -3116,7 +3340,7 @@ window.G = window.G || {};
       ol.appendChild(el('b', '', T.oathRow || 'Oath'));
       const olv = oathLevel(rid);
       const steps = el('div', 'osteps');
-      levels.forEach((o, i) => { const sp = el('span', 'os' + (i < olv ? ' own' : '') + (i === olv ? ' next' : ''), o.numeral + ' \u00b7 ' + o.name); sp.title = o.desc || ''; steps.appendChild(sp); });
+      levels.forEach((o, i) => { const sp = el('span', 'os' + (i < olv ? ' own' : '') + (i === olv ? ' next' : ''), o.numeral + ' \u00b7 ' + o.name); sp.title = oathDesc(o, rid); steps.appendChild(sp); });
       ol.appendChild(steps);
       orow.appendChild(ol);
       let ob;
@@ -3214,9 +3438,10 @@ window.G = window.G || {};
     col.appendChild(el('p', 'sky-intro', UIT().skyIntro || 'Every rival you meet rises here as stars. Tap one to see who they are.'));
     const recs = el('div', 'records');
     const rec = (v, k, key) => { const r = el('div', 'rec'); r.setAttribute('data-rec', key); r.appendChild(el('div', 'v', v)); r.appendChild(el('div', 'k', k)); recs.appendChild(r); };
-    rec(fmtInt(save.stats.longestChain), 'Longest chain', 'chain');
+    rec(fmtInt(save.stats.bestLegs), 'Highest stage', 'stage');
     rec(fmtInt(save.stats.bestDistance) + ' m', 'Farthest', 'far');
     rec(fmtInt(save.stats.mostTurnings), UIT().bossesBeaten || 'Bosses beaten', 'turnings');
+    if (num(save.stats.bestStreak, 0) > 0) { recs.classList.add('five'); rec(fmtInt(save.stats.bestStreak), RMT().streak || 'Best streak', 'streak'); rec(fmtInt(num(save.stats.bestSurge, 0)), RMT().surgesRun || 'Surges broken in one run', 'surge'); }
     col.appendChild(recs);
     const curse = el('p', 'sky-curse');
     curse.textContent = STORYT('curse', '');
@@ -3230,7 +3455,7 @@ window.G = window.G || {};
       const b = el('button', 'const' + (met ? '' : ' unmet') + (loom ? ' loom' : ''));
       b.type = 'button';
       b.setAttribute('data-runner', rid);
-      b.setAttribute('aria-label', met ? runnerName(rid) + ', open the runner card' : loom ? runnerName(rid) + ': ' + LOOM_LINE : STORYT('unmetName', '???') + ': ' + STORYT('unmetLine', ''));
+      b.setAttribute('aria-label', met ? runnerName(rid) + ', open the hero card' : loom ? runnerName(rid) + ': ' + LOOM_LINE : STORYT('unmetName', '???') + ': ' + STORYT('unmetLine', ''));
       const cv = el('canvas');
       b.appendChild(cv);
       b.appendChild(el('span', 'cn' + (loom ? ' cn-loom' : ''), met ? runnerName(rid) : loom ? LOOM_LINE : STORYT('unmetName', '???')));
@@ -3365,7 +3590,18 @@ window.G = window.G || {};
       x.drawImage(ic, w * 0.62, h * 0.5 - 8, 44, 44);
     }
   }
-  const LOOM_LINE = 'Weave them at the Loom';
+  const LOOM_LINE = 'Weave them at Summon';
+  /** Where a hero's weapon sits: 'attack', 'special' or 'passive' (it works by itself). */
+  function kitGroup(rid, wid) {
+    const b = (runnerOf(rid) || {}).buttons || {}, w = weaponBase(wid);
+    return w && w === b.attack ? 'attack' : w && w === b.special ? 'special' : 'passive';
+  }
+  const kitWord = (g) => { const P = UIT().pause || {}, G1 = P.groups || {}; return g === 'attack' ? G1.attack || 'ATTACK' : g === 'special' ? G1.special || 'SPECIAL' : P.passive || 'Passive'; };
+  /** A kit in the order of the buttons: ATTACK, SPECIAL, then the passives. idOf(x) = the weapon id of an entry. */
+  function kitOrder(rid, list, idOf) {
+    const n = { attack: 0, special: 1, passive: 2 };
+    return list.map((x, i) => [x, n[kitGroup(rid, idOf(x))], i]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map((e) => e[0]);
+  }
   function openRunnerCard(rid, from) {
     closeRunnerCard();
     sky.cardFrom = from || 'sky';
@@ -3393,16 +3629,17 @@ window.G = window.G || {};
       hx.appendChild(el('div', 'my', r.myth || ''));
       head.appendChild(hx);
       card.appendChild(head);
-      card.appendChild(el('div', 'rc-sect', 'Kit'));
+      card.appendChild(el('div', 'rc-sect', 'Weapons'));
       const kit = el('div', 'rc-kit');
-      ['A', 'B', 'C', 'D'].forEach((sl) => {
-        const wid = r.slots && r.slots[sl];
+      // the button each weapon is on, or a passive that works by itself: ATTACK and SPECIAL first, as on the pause screen
+      kitOrder(rid, ['A', 'B', 'C', 'D'].map((sl) => r.slots && r.slots[sl]).filter(Boolean), (x) => x).forEach((wid) => {
         const wd = weaponOf(wid);
         const row = el('div', 'rc-w');
         row.appendChild(iconCanvas('weapon', wid, 40));
         const t = el('span');
-        t.appendChild(el('b', '', sl));
-        t.appendChild(document.createTextNode(wd ? wd.name : String(wid || '')));
+        const g = kitGroup(rid, wid);
+        t.appendChild(el('b', '', wd ? wd.name : String(wid || '')));
+        t.appendChild(el('small', 'on-' + g, kitWord(g)));
         row.appendChild(t);
         kit.appendChild(row);
       });
@@ -3410,7 +3647,7 @@ window.G = window.G || {};
       const ta = el('div', 'rc-ta');
       const cell = (label, name, desc) => { const d = el('div'); d.appendChild(el('b', '', label + ': ' + name)); d.appendChild(document.createTextNode(desc || '')); ta.appendChild(d); };
       if (r.trait) cell('Trait', r.trait.name, r.trait.desc);
-      if (r.ability) cell('Ability', r.ability.name, r.ability.desc);
+      if (r.ability) cell('ULTIMATE', r.ability.name, r.ability.desc);
       card.appendChild(ta);
       card.appendChild(el('div', 'rc-sect', 'Boss form'));
       const bf = el('div', 'rc-boss');
@@ -3507,7 +3744,7 @@ window.G = window.G || {};
   function buildHud() {
     clear(hudEl);
     hudEl.className = 'overlay';
-    // top left: pause, AUTO, coins, distance, chain badges
+    // top left: pause, coins, distance, chain badges
     const tl = el('div', 'hud-tl');
     hud.pause = el('button', 'hud-btn hit');
     hud.pause.type = 'button';
@@ -3516,15 +3753,6 @@ window.G = window.G || {};
     hud.pause.appendChild(svgIcon('pause'));
     hud.pause.addEventListener('click', () => { click(); pauseFromUi(); });
     tl.appendChild(hud.pause);
-    hud.auto = el('button', 'autobtn hit');
-    hud.auto.type = 'button';
-    hud.auto.setAttribute('aria-label', 'Autopilot');
-    hud.auto.setAttribute('aria-pressed', 'false');
-    hud.auto.setAttribute('data-action', 'autopilot');
-    hud.auto.appendChild(document.createTextNode('AUTO'));
-    hud.auto.appendChild(el('small', '', 'T'));
-    hud.auto.addEventListener('click', () => { click(); toggleAutopilot(); });
-    tl.appendChild(hud.auto);
     hud.coins = el('div', 'hud-coins ink-txt');
     hud.coins.appendChild(coinIcon());
     hud.coinsT = el('span', '', '0');
@@ -3541,6 +3769,8 @@ window.G = window.G || {};
     tl.appendChild(hud.fate);
     hud.distM = el('div', 'hud-dist ink-txt', '0 m');
     tl.appendChild(hud.distM);
+    hud.best = el('div', 'hud-best ink-txt hidden');
+    tl.appendChild(hud.best);
     hud.badges = el('div', 'badges');
     hud.chainBadge = el('span', 'badge hidden');
     hud.moBadge = el('span', 'badge mo hidden');
@@ -3586,10 +3816,21 @@ window.G = window.G || {};
     hud.poiseWrap.appendChild(hud.poise);
     hud.poiseWrap.appendChild(el('span', 'brk', 'BREAK'));
     hud.prog.appendChild(hud.poiseWrap);
+    // BOSSES2 PC: the mount's name, only while the rival rides it
+    hud.mnt = el('div', 'mnt-tag');
+    hud.prog.appendChild(hud.mnt);
     hud.xp = el('div', 'xbar');
     hud.xpFill = el('i');
     hud.xp.appendChild(hud.xpFill);
     hud.prog.appendChild(hud.xp);
+    hud.streak = el('div', 'hud-streak ink-txt');
+    hud.streak.setAttribute('aria-hidden', 'true');
+    hud.streakN = el('b', '', '0');
+    hud.streak.appendChild(hud.streakN);
+    hud.streakL = el('span', '', 'KILL STREAK');
+    hud.streak.appendChild(hud.streakL);
+    { const br = el('div', 'sbar'); hud.streakFill = el('i'); br.appendChild(hud.streakFill); hud.streak.appendChild(br); }
+    hud.prog.appendChild(hud.streak);
     hudEl.appendChild(hud.prog);
 
     // top right: portrait circle with the HP ring and level badge, the hearts under it
@@ -3625,6 +3866,10 @@ window.G = window.G || {};
     hb.appendChild(pi);
     hud.hpBar = hb;
     hudEl.appendChild(hb);
+    // BOSSES2 PC, section D: the Shades who run with you, under the hearts and the health bar
+    hud.team = el('div', 'hud-team');
+    hud.team.setAttribute('role', 'img');
+    hudEl.appendChild(hud.team);
     renderHearts(HEARTS_MAX(), HEARTS_MAX());
 
     // bottom right: ATTACK, SPECIAL, ULTIMATE
@@ -3642,11 +3887,13 @@ window.G = window.G || {};
       const cdn = el('span', 'cdn ink-txt', '');
       b.appendChild(cdn);
       b.appendChild(el('span', 'kh', name === 'ultimate' ? 'L / Space' : key));
+      let lay = null;
+      if (name !== 'ultimate') { lay = el('span', 'lay'); lay.setAttribute('aria-hidden', 'true'); b.appendChild(lay); }   // BOSSES2 PC, B7.6
       let rdy = null;
       if (name === 'ultimate') { rdy = el('span', 'rdy ink-txt', 'READY!'); b.appendChild(rdy); }
       wireButton(b, name);
       hud.btns.appendChild(b);
-      hud.btn[name] = { node: b, cv, cdn, id: null, cd: -1, denyAt: 0 };
+      hud.btn[name] = { node: b, cv, cdn, lay, layKey: '', id: null, cd: -1, denyAt: 0 };
     });
     hudEl.appendChild(hud.btns);
     buildPrologue();
@@ -3670,7 +3917,7 @@ window.G = window.G || {};
       e.preventDefault();
       try { b.setPointerCapture(e.pointerId); } catch (x) { /* capture is optional */ }
       if (name === 'attack') { aimG.id = e.pointerId; aimG.x0 = e.clientX; aimG.y0 = e.clientY; aimG.on = false; }
-      buttonPress(name);
+      if (name === 'special') spcDown(e); else buttonPress(name);
     });
     // PLAYTEST1 §6.1: hold ATTACK and drag to aim (a tap, or a hold inside the dead zone, keeps the auto-aim)
     if (name === 'attack') {
@@ -3678,11 +3925,16 @@ window.G = window.G || {};
         if (aimG.id !== e.pointerId || !held.attack) return;
         const dx = e.clientX - aimG.x0, dy = e.clientY - aimG.y0;
         if (!aimG.on && Math.hypot(dx, dy) < AIM_DEAD()) return;
-        if (!aimG.on) { aimG.on = true; b.classList.add('aiming'); aimUsed(); }
+        if (!aimG.on) { aimG.on = true; b.classList.add('aiming'); }
+        // BOSSES2 PC, B7.5: sideways is aiming, up is the sky; each ends its own tip
+        if (Math.abs(dx) >= AIM_DEAD()) aimUsed();
+        if (dy <= -SKY_PX()) flyTip.slid();
         gameCall('aimMove', dx, dy);
       });
     }
+    if (name === 'special') b.addEventListener('pointermove', spcMove);
     const up = (e) => {
+      if (name === 'special') spcUp(e);
       if (name === 'attack' && (!e || e.pointerId === undefined || aimG.id === e.pointerId || aimG.id === null)) aimStop();
       buttonRelease(name);
     };
@@ -3699,6 +3951,51 @@ window.G = window.G || {};
   /* ---------------------------------------------------------------- PLAYTEST1 §6: the aim gesture and its one-time tip */
   const aimG = { id: null, x0: 0, y0: 0, on: false };
   const AIM_DEAD = () => Math.max(4, num(D().CONTROLS && D().CONTROLS.aim && D().CONTROLS.aim.deadPx, 14));
+  const SKY_PX = () => Math.max(8, num(D().AIM_RULES && D().AIM_RULES.slide && D().AIM_RULES.slide.skyPx, 40));
+  /* The slide up on SPECIAL (B7.5). It throws once, so while it could go either way (a flyer in its reach, js/core.js specialSky) it waits for the
+   * thumb: up = the sky, lifted or kept still = auto-aim. With no such choice it throws on the press, as ever. */
+  const spG = { id: null, x0: 0, y0: 0, t0: 0, wait: false, sky: false, timer: 0 };
+  const SPC_WAIT = (k, d) => 1000 * num(D().AIM_RULES && D().AIM_RULES.slide && D().AIM_RULES.slide[k], d);
+  function spcDown(e) {
+    spcClear();
+    spG.id = e.pointerId; spG.x0 = e.clientX; spG.y0 = e.clientY; spG.t0 = now(); spG.dy = 0;
+    const q = hudButtons(pollHud());
+    spG.fixed = !!(q && q.special && q.special.fixed);
+    if (!run.active || curScreen !== 'run' || hfx.playing || run.prologue || held.special || !(q && q.special && q.special.sky)) { buttonPress('special'); return; }
+    spG.wait = true;
+    hud.btn.special.node.classList.add('down');
+    spG.timer = setTimeout(spcLate, SPC_WAIT('specialWaitSec', 0.2));
+  }
+  /** Kept still: thrown now. On its way up: it gets a little longer. */
+  function spcLate() {
+    const left = SPC_WAIT('specialSlideSec', 0.7) - (now() - spG.t0);
+    if (spG.wait && spG.dy <= -6 && left > 0) { spG.timer = setTimeout(spcLate, Math.min(60, left)); return; }
+    spcGo(false);
+  }
+  function spcMove(e) {
+    if (spG.id !== e.pointerId) return;
+    spG.dy = e.clientY - spG.y0;
+    if (spG.dy > -SKY_PX() || spG.sky) return;
+    if (spG.wait) { flyTip.slid(); spcGo(true); }
+    else if (spG.fixed && num((run.lastHud || {}).flyers, 0) > 0 && !(run.lastHud || {}).boss) { spG.fixed = false; roadOnlyNote(); }      // this one never flies: say so
+  }
+  function spcGo(sky) {
+    if (!spG.wait) return;
+    clearTimeout(spG.timer);
+    spG.wait = false; spG.sky = sky;
+    if (sky) renderLayer('special', { layer: 'air', chosen: true });
+    buttonPress('special', sky ? 'air' : undefined);
+  }
+  function spcUp(e) {
+    if (e && e.pointerId !== undefined && spG.id !== e.pointerId) return;
+    if (spG.wait && e && e.type === 'pointerup') spcGo(false);
+    spcClear();
+  }
+  function spcClear() {
+    clearTimeout(spG.timer);
+    if (spG.wait && !held.special && hud.btn && hud.btn.special) hud.btn.special.node.classList.remove('down');
+    spG.id = null; spG.wait = false; spG.sky = false;
+  }
   function aimStop() {
     const was = aimG.on;
     aimG.on = false; aimG.id = null;
@@ -3721,6 +4018,8 @@ window.G = window.G || {};
       if (!save || this.node || !run.active || run.prologue || curScreen !== 'run' || !h || h.paused) return;
       const tips = isObj(save.tips) ? save.tips : {};
       if (tips.aim === true || num(tips.aimShows, 0) >= 2 || this.shownRun === run.id) return;
+      // BOSSES2 PC, B7.7: the sky card comes first, and never in the same run as this one
+      if (tips.flyer !== true || flyTip.shownRun === run.id) return;
       if (num(h.timeSec, 0) < 20) return;
       const t = now();
       if (t - this.lastCheck < 1000) return;
@@ -3743,27 +4042,166 @@ window.G = window.G || {};
       const n = el('div', 'aim-tip');
       n.setAttribute('role', 'status');
       n.setAttribute('data-tip', 'aim');
-      n.appendChild(el('span', '', UIT().aimTip || 'Hold ATTACK and drag to aim.'));
-      fxEl.appendChild(n);
-      const W = appBox().w;
-      // fixer (verify6): never over the ULTIMATE button or its READY! label: the tip sits left of the button column,
-      // above SPECIAL, with its tail at the right end (toward ATTACK); taps pass through it (pointer-events: none)
-      const U = hud.btn.ultimate && hud.btn.ultimate.node, Sp = hud.btn.special && hud.btn.special.node;
-      const ur = U ? U.getBoundingClientRect() : null, sr = Sp ? Sp.getBoundingClientRect() : null;
-      let colL = Math.min(r.left, ur && ur.width > 0 ? ur.left : r.left);
-      if (U) { const rd = U.querySelector('.rdy'); const q = rd ? rd.getBoundingClientRect() : null; if (q && q.width > 0) colL = Math.min(colL, q.left); }
-      const maxW = Math.max(150, colL - 18);
-      if (n.offsetWidth > maxW) n.style.maxWidth = Math.round(maxW) + 'px';
-      const bw = n.offsetWidth || 220, bh = n.offsetHeight || 48;
-      const left = clamp(colL - 12 - bw, 10, Math.max(10, W - bw - 10));
-      const baseTop = sr && sr.width > 0 ? Math.min(sr.top, r.top) : r.top;
-      n.style.left = Math.round(left) + 'px';
-      n.style.top = Math.round(Math.max(10, baseTop - bh - 18)) + 'px';
-      n.style.setProperty('--ax', Math.round(bw - 22) + 'px');
+      n.appendChild(el('span', '', (coarsePointer() ? UIT().aimTip : UIT().aimTipKeys || UIT().aimTip) || 'Hold ATTACK and slide sideways to aim.'));
+      placeTip(n, r);
       this.node = n;
       this.timer = setTimeout(() => this.hide(), 4000);
     },
   };
+  const coarsePointer = () => { try { return window.matchMedia('(pointer: coarse)').matches; } catch (e) { return false; } };
+  /** Puts a tip bubble beside ATTACK (r: its box). */
+  function placeTip(n, r) {
+    fxEl.appendChild(n);
+    const W = appBox().w;
+    // fixer (verify6): never over the ULTIMATE button or its READY! label: the tip sits left of the button column,
+    // above SPECIAL, with its tail at the right end (toward ATTACK); taps pass through it (pointer-events: none)
+    const U = hud.btn.ultimate && hud.btn.ultimate.node, Sp = hud.btn.special && hud.btn.special.node;
+    const ur = U ? U.getBoundingClientRect() : null, sr = Sp ? Sp.getBoundingClientRect() : null;
+    let colL = Math.min(r.left, ur && ur.width > 0 ? ur.left : r.left);
+    if (U) { const rd = U.querySelector('.rdy'); const q = rd ? rd.getBoundingClientRect() : null; if (q && q.width > 0) colL = Math.min(colL, q.left); }
+    const maxW = Math.max(150, colL - 18);
+    if (n.offsetWidth > maxW) n.style.maxWidth = Math.round(maxW) + 'px';
+    const bw = n.offsetWidth || 220, bh = n.offsetHeight || 48;
+    const left = clamp(colL - 12 - bw, 10, Math.max(10, W - bw - 10));
+    const baseTop = sr && sr.width > 0 ? Math.min(sr.top, r.top) : r.top;
+    n.style.left = Math.round(left) + 'px';
+    n.style.top = Math.round(Math.max(10, baseTop - bh - 18)) + 'px';
+    n.style.setProperty('--ax', Math.round(bw - 22) + 'px');
+  }
+  /** The sky card's place: under the runner's feet and left of SPECIAL, its picture beside it; lying down, on the grass at the left. Never on him or
+   *  on the road beside him. Without a camera it falls back to the aim tip's place. */
+  function placeFlyTip(n, r) {
+    const A = appBox(), wide = A.w > A.h, rn = !!(G.CAM && G.CAM.project);
+    const Sp = hud.btn.special && hud.btn.special.node, q = Sp ? Sp.querySelector('.lay') : null;
+    const sr = Sp ? Sp.getBoundingClientRect() : null, lr = q ? q.getBoundingClientRect() : null;
+    if (!rn || !sr || !(sr.width > 0)) { placeTip(n, r); return; }
+    n.classList.add(wide ? 'left' : 'side');
+    fxEl.appendChild(n);
+    const g = {};
+    if (wide) {
+      const P = hud.pause && hud.pause.getBoundingClientRect ? hud.pause.getBoundingClientRect() : null;
+      n.style.left = Math.round(Math.max(10, P && P.width > 0 ? P.left : 0)) + 'px';
+      n.style.top = Math.round(clamp(A.h * 0.34, 108, Math.max(108, A.h - n.offsetHeight - 96))) + 'px';
+      return;
+    }
+    // his feet and the ring round them, at the place he runs (a jump does not move the card)
+    G.CAM.project(num(G.DATA && G.DATA.VIEW && G.DATA.VIEW.runnerX, 288), 405, 0, g);
+    const ring = 26, right = Math.min(sr.left, lr && lr.width > 0 ? lr.left : sr.left) - 6, top = num(g.sy, A.h * 0.7) + ring;
+    n.style.width = Math.round(Math.max(132, right - 8)) + 'px';
+    if (top + n.offsetHeight > A.h - 6) n.classList.add('tight');
+    n.style.left = '8px';
+    n.style.top = Math.round(Math.max(10, Math.min(top, A.h - 6 - n.offsetHeight))) + 'px';
+  }
+  /* BOSSES2 PC, B7.7: the first enemy in the sky. One card, once per save: seen for 3 s, or done at once by a slide up. */
+  const flyTip = {
+    node: null, timer: 0, shownRun: null, t0: 0, lastHide: 0,
+    conf() { return (UIT().layers && UIT().layers.flyer) || {}; },
+    hide(done) {
+      clearTimeout(this.timer);
+      const n = this.node;
+      this.node = null;
+      if (!n) return;
+      if (n.parentNode) n.parentNode.removeChild(n);
+      this.lastHide = now();
+      if (save && (done || now() - this.t0 >= 1000 * num(this.conf().seenSec, 3))) {
+        if (!isObj(save.tips)) save.tips = {};
+        if (save.tips.flyer !== true) { save.tips.flyer = true; commit(false); }
+      }
+    },
+    /** The player slid up on ATTACK (or pressed the sky key): the lesson is learnt. */
+    slid() { if (this.node) this.hide(true); },
+    busy: (h) => !!(h && (h.boss || h.scene || (h.duel && h.duel.on) || h.death || h.victory || h.inHandoff || h.ended)),
+    /** Polled by hudTick. */
+    check(h) {
+      const a = h && hudButtons(h) && h.buttons.attack;
+      if (this.node) {
+        if (a && a.chosen && a.layer === 'air') this.slid();
+        else if (this.busy(h)) this.hide();
+        return;
+      }
+      if (!save || !run.active || run.prologue || curScreen !== 'run' || !h || h.paused || hfx.playing || aimTip.node) return;
+      if (this.busy(h) || (h.stage && h.stage !== 'road') || hudEl.querySelector('.ctl-hint')) return;
+      if (!(num(h.flyers, 0) > 0) || (isObj(save.tips) && save.tips.flyer === true)) return;
+      if (aimTip.shownRun === run.id || now() - this.lastHide < 1500) return;
+      this.show();
+    },
+    show() {
+      const B = hud.btn && hud.btn.attack;
+      if (!B || !fxEl) return;
+      const r = B.node.getBoundingClientRect();
+      if (!(r.width > 0)) return;
+      const C = this.conf(), touch = coarsePointer();
+      this.shownRun = run.id || 'run';
+      const n = el('div', 'aim-tip flyer');
+      n.setAttribute('role', 'status');
+      n.setAttribute('data-tip', 'flyer');
+      // the picture: ATTACK with the SKY badge and a thumb (or the U key) going up
+      const pic = el('div', 'pic');
+      pic.setAttribute('aria-hidden', 'true');
+      const ab = el('span', 'abtn attack');
+      const cv = el('canvas');
+      ab.appendChild(cv);
+      if (B.id) paintIcon(cv, 'weapon', B.id, 40);
+      const lay = el('span', 'lay');
+      setLayer(lay, 'air', true, false);
+      ab.appendChild(lay);
+      pic.appendChild(ab);
+      if (touch) { const hd = el('span', 'hand'); hd.innerHTML = HAND_SVG; pic.appendChild(hd); } else pic.appendChild(el('span', 'key', 'U'));
+      n.appendChild(pic);
+      const tx = el('div', 'tx');
+      tx.appendChild(el('b', '', C.title || 'Enemy in the sky!'));
+      const spc = hud.btn.special && (D().WEAPON_LAYERS || {})[weaponBase(hud.btn.special.id)] === 'aim' && !noSlide(hud.btn.special.id);
+      ((touch ? (spc && C.linesBoth) || C.lines : C.keys || C.lines) || []).forEach((t) => tx.appendChild(el('span', '', t)));
+      n.appendChild(tx);
+      placeFlyTip(n, r);
+      this.node = n;
+      this.t0 = now();
+      this.timer = setTimeout(() => this.hide(), 1000 * num(C.showSec, 6));
+    },
+  };
+  /* BOSSES2 PC, B7.6: the ROAD and SKY tag. An arrow lying along the road, or an arrow straight up. */
+  const LAY_SVG = {
+    ground: '<svg viewBox="0 0 11 12"><path d="M3.4 1h4.2L11 11H0z" fill="currentColor"/><path d="M5.5 2.6 8 6.2H6.4l.5 3.4H4.1l.5-3.4H3z" fill="var(--lh)"/></svg>',
+    air: '<svg viewBox="0 0 11 12"><path d="M5.5 0.4 10.6 6H7.4v5.6H3.6V6H0.4z" fill="currentColor"/></svg>',
+  };
+  function setLayer(node, layer, chosen, empty) {
+    node.className = 'lay' + (layer ? ' on ' + layer + (chosen ? ' chosen' : '') + (empty ? ' empty' : '') : '');
+    if (!layer) return;
+    const T = UIT().layers || {};
+    node.innerHTML = LAY_SVG[layer];
+    node.appendChild(el('span', '', layer === 'air' ? T.air || 'SKY' : T.ground || 'ROAD'));
+  }
+  /** A SPECIAL that looks after both layers by itself: there is nothing to choose (Mirror Shield sends every shot back to whoever shot it). */
+  const noSlide = (id) => ((D().AIM_RULES && D().AIM_RULES.slide && D().AIM_RULES.slide.noSlide) || []).indexOf(weaponBase(id)) >= 0;
+  /** The badge on ATTACK or SPECIAL from getHud().buttons (PB); no layer = no badge. */
+  function renderLayer(name, q) {
+    const B = hud.btn[name];
+    if (!B || !B.lay) return;
+    q = q || {};
+    const layer = run.prologue ? null : q.fixed ? 'ground' : q.layer === 'ground' || q.layer === 'air' ? q.layer : null;
+    const chosen = !!(layer && q.chosen && !q.fixed), empty = !!(layer && q.empty);
+    const key = layer ? layer + (chosen ? 1 : 0) + (empty ? 1 : 0) : '';
+    if (B.layKey === key) return;
+    B.layKey = key;
+    setLayer(B.lay, layer, chosen, empty);
+  }
+  /** SPECIAL hits the road only and its one target is in the sky: say so over the button. */
+  function roadOnlyNote() {
+    const B = hud.btn && hud.btn.special;
+    if (!B || !fxEl) return;
+    fxEl.querySelectorAll('.road-only').forEach((n) => n.remove());
+    const r = B.node.getBoundingClientRect();
+    if (!(r.width > 0)) return;
+    const n = el('div', 'road-only', (UIT().layers && UIT().layers.roadOnly) || 'Hits the road only!');
+    n.setAttribute('role', 'status');
+    fxEl.appendChild(n);
+    // over SPECIAL, but never on ULTIMATE (its charge ring stands 9 px outside it)
+    const w = n.offsetWidth, W = appBox().w, U = hud.btn.ultimate.node.getBoundingClientRect(), top = r.top - n.offsetHeight - 16;
+    const right = U.width > 0 && U.bottom + 12 > top ? U.left - 13 : W - 8;
+    n.style.left = Math.round(clamp(r.left + r.width / 2 - w / 2, 8, Math.max(8, right - w))) + 'px';
+    n.style.top = Math.round(top) + 'px';
+    setTimeout(() => n.remove(), 1200);
+  }
 
   /** A canvas for measuring text. */
   const fitCv = typeof document !== 'undefined' ? document.createElement('canvas') : null;
@@ -3796,7 +4234,7 @@ window.G = window.G || {};
     setTimeout(() => B.node.classList.remove('deny'), 260);
     sfx('ui_deny');
   }
-  function buttonPress(name) {
+  function buttonPress(name, layer) {
     if (!run.active || curScreen !== 'run' || hfx.playing) return;
     if (held[name]) return;
     const lk = run.prologue && run.lastHud && run.lastHud.prologue && run.lastHud.prologue.locks;
@@ -3805,7 +4243,7 @@ window.G = window.G || {};
     const B = hud.btn[name];
     if (B) B.node.classList.add('down');
     if (notReady(name)) denyButton(name);
-    if (G.Game && typeof G.Game.buttonDown === 'function') gameCall('buttonDown', name);
+    if (G.Game && typeof G.Game.buttonDown === 'function') gameCall('buttonDown', name, layer);
     else if (name === 'ultimate') gameCall('useAbility');
   }
   function buttonRelease(name) {
@@ -3815,7 +4253,40 @@ window.G = window.G || {};
     if (B) B.node.classList.remove('down');
     if (G.Game && typeof G.Game.buttonUp === 'function') gameCall('buttonUp', name);
   }
-  function releaseAllButtons() { aimStop(); BTN_DEF.forEach(([name]) => buttonRelease(name)); }
+  function releaseAllButtons() { aimStop(); spcClear(); BTN_DEF.forEach(([name]) => buttonRelease(name)); }
+  /* The finger that lies on ATTACK, or on its place while a scene has taken the button away: when the buttons are back, it attacks again
+   * without having to be lifted first. */
+  const thumb = { id: null, x: 0, y: 0 };
+  function bindThumb() {
+    const on = (e) => {
+      const n = hud.btn && hud.btn.attack && hud.btn.attack.node, r = n && n.getBoundingClientRect();
+      return !!r && r.width > 0 && Math.hypot(e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2) <= r.width / 2 + 8;
+    };
+    window.addEventListener('pointerdown', (e) => {
+      if (e.isPrimary && e.pointerType === 'touch' && thumb.id !== e.pointerId) thumb.id = null;      // the first finger on the glass: no other one is down
+      if (!run.active || e.button > 0 || (curScreen !== 'run' && curScreen !== 'boss_intro') || !on(e)) return;
+      thumb.id = e.pointerId; thumb.x = e.clientX; thumb.y = e.clientY;
+      if (hudEl.classList.contains('cine')) e.onAttack = true;      // js/core.js: this one does not steer after the scene
+    }, true);
+    window.addEventListener('pointermove', (e) => { if (thumb.id === e.pointerId) { thumb.x = e.clientX; thumb.y = e.clientY; } }, true);
+    const up = (e) => {
+      if (thumb.id !== e.pointerId) return;
+      thumb.id = null;
+      if (aimG.id === e.pointerId) { aimStop(); buttonRelease('attack'); }
+    };
+    window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', up, true);
+    window.addEventListener('blur', () => { thumb.id = null; });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) thumb.id = null; });
+  }
+  function attackAgain() {
+    const B = hud.btn && hud.btn.attack;
+    if (thumb.id === null || !B || curScreen !== 'run' || hfx.playing) return;
+    if (held.attack) { gameCall('buttonDown', 'attack'); return; }      // the button never came up: only the core has to hear of it again
+    try { B.node.setPointerCapture(thumb.id); } catch (e) { /* the window's own listeners see the finger go up */ }
+    aimG.id = thumb.id; aimG.x0 = thumb.x; aimG.y0 = thumb.y; aimG.on = false;
+    buttonPress('attack');
+  }
 
   function setText(node, v) { v = String(v); if (node._v !== v) { node._v = v; node.textContent = v; } }
   function setW(node, f) { const v = (clamp(num(f, 0), 0, 1) * 100).toFixed(1) + '%'; if (node._w !== v) { node._w = v; node.style.width = v; } }
@@ -3824,7 +4295,8 @@ window.G = window.G || {};
   function resetHud() {
     hud.rid = null; hud.bossKey = null; hud.bossT0 = null; hud.nextKey = null; hud.chainKey = ''; hud.btnKeys = {}; hud.heartsKey = ''; hud.heartLock = null; hud.hpLast = -1; hud.hpMax = -1; hud.ultP = -1; hud.roadKey = '';
     clearTimeout(hud.shatT); shatterAllStop();
-    hudEl.classList.remove('cine');
+    hudEl.classList.remove('cine', 'cut');
+    teamReset(); flyTip.hide();
     hidePrologue();
     hud.fateN = -1;
     if (hud.fate) { hud.fate.querySelectorAll('.fate-float').forEach((n) => n.remove()); renderFate({ fate: 0 }); }
@@ -3834,8 +4306,10 @@ window.G = window.G || {};
     releaseAllButtons();
     hudEl.classList.remove('boss-on', 'duel-on');
     hud.poiseLast = -1; hud.poiseBroken = false;
-    hudEl.querySelectorAll('.hud-banner, .skip-pill, .speech, .ult-cut').forEach((n) => n.remove());
+    removeSkip();
+    hudEl.querySelectorAll('.hud-banner, .speech, .ult-cut').forEach((n) => n.remove());
     renderHearts(HEARTS_MAX(), HEARTS_MAX());
+    if (G.DEEDS) G.DEEDS.reset();
   }
 
   /** The rival waiting at the end of this stage, or null while the order is unknown. */
@@ -3852,7 +4326,7 @@ window.G = window.G || {};
     const st = (i) => (plan[i] && plan[i].state) || (i < leg - 1 ? 'beaten' : i === leg - 1 ? 'now' : 'ahead');
     const next = nextBossId(h);
     let key = n + '|' + fin + '|' + next + '|';
-    for (let i = 0; i < n; i++) key += st(i).charAt(0);
+    for (let i = 0; i < n; i++) key += st(i).charAt(0) + (plan[i] && plan[i].held ? plan[i].bossId : '');
     if (hud.roadKey !== key) {
       hud.roadKey = key;
       clear(hud.pips);
@@ -3860,6 +4334,7 @@ window.G = window.G || {};
         const s = st(i), p = el('i', 'pip ' + s);
         p.style.left = ((i + 1) / n * 100).toFixed(2) + '%';
         if (s === 'now') { const c = el('canvas'); paintPortrait(c, next ? bossRunner(next) : '?', 20, 20); p.appendChild(c); p.title = STORYT('nextRival', 'Next rival') + (next ? ': ' + runnerName(bossRunner(next)) : ''); }
+        else if (s === 'ahead' && plan[i] && plan[i].held && plan[i].bossId) { p.className += ' held'; const c = el('canvas'); paintPortrait(c, bossRunner(plan[i].bossId), 16, 16); p.appendChild(c); p.title = fmtD(RMT().holds, { name: runnerName(bossRunner(plan[i].bossId)), n: i + 1 }); }
         else if (s === 'beaten' || s === 'lost') {
           const v = document.createElementNS(SVGNS, 'svg');
           v.setAttribute('viewBox', '0 0 10 10');
@@ -3999,6 +4474,7 @@ window.G = window.G || {};
         }
       }
     });
+    renderLayer('attack', bs.attack); renderLayer('special', spG.sky ? { layer: 'air', chosen: true } : bs.special);
     // ATTACK: cooldown sweep while it reloads
     const a = bs.attack || {};
     setVar(hud.btn.attack.node, '--cd', clamp(num(a.cd01, 0), 0, 1).toFixed(3));
@@ -4038,6 +4514,67 @@ window.G = window.G || {};
     });
   }
 
+  /* BOSSES2 PC, section D: the team row, and the portrait that flies to it when a beaten rival joins (join_fly) */
+  const team = { key: '', ids: [], wait: null, waitT: 0, pop: null, fly: null };
+  function renderTeam(list) {
+    const box = hud.team;
+    if (!box) return;
+    const ids = (Array.isArray(list) ? list : []).map((x) => (typeof x === 'string' ? x : x && x.runnerId)).filter(Boolean).slice(0, 3);
+    const key = ids.join(',') + '|' + (team.wait || '') + '|' + (team.pop || '');
+    if (team.key === key) return;
+    team.key = key;
+    const old = team.ids.join(',');
+    team.ids = ids;
+    if (old !== ids.join(',')) {
+      clear(box);
+      // slot 0 stands at the right end, so a slot's place never depends on how many there are
+      ids.forEach((id, i) => { const t = el('div', 'tm'); t.setAttribute('data-runner', id); t.style.right = i * 32 + 'px'; t.appendChild(portraitCanvas(id, 28, 28)); box.appendChild(t); });
+      box.setAttribute('aria-label', ids.length ? 'With you: ' + ids.map(runnerName).join(', ') : '');
+    }
+    Array.prototype.forEach.call(box.children, (t) => {
+      const id = t.getAttribute('data-runner');
+      t.classList.toggle('wait', team.wait === id);
+      if (team.pop === id && team.wait !== id && !t.classList.contains('pop')) t.classList.add('pop');
+    });
+  }
+  function teamReset() {
+    clearTimeout(team.waitT);
+    if (team.fly) { team.fly.remove(); team.fly = null; }
+    team.key = ''; team.ids = []; team.wait = team.pop = null;
+    if (hud.team) clear(hud.team);
+  }
+  /** {runnerId, x, y, slot, sec}: x, y in CSS px of the canvas. The portrait shrinks from 56 to 28 px on its way, then the slot pops. */
+  function joinFly(evt) {
+    if (!hud.team || !fxEl || !evt || !evt.runnerId) return;
+    if (team.fly) { team.fly.remove(); team.fly = null; }
+    const id = evt.runnerId, sec = clamp(num(evt.sec, 0.7), 0.1, 3), slot = clamp(Math.floor(num(evt.slot, 0)), 0, 2);
+    const land = () => {
+      clearTimeout(team.waitT);
+      if (team.fly) { team.fly.remove(); team.fly = null; }
+      team.wait = null; team.pop = id;
+      renderTeam(run.lastHud && run.lastHud.shades);
+      team.waitT = setTimeout(() => { team.pop = null; }, 1500);
+    };
+    team.wait = id; team.pop = null;
+    renderTeam(run.lastHud && run.lastHud.shades);
+    const A = appEl.getBoundingClientRect(), B = hud.team.getBoundingClientRect();
+    const tx = B.right - A.left - slot * 32 - 14, ty = B.top - A.top + 14;
+    const n = el('div', 'join-fly');
+    n.setAttribute('data-runner', id);
+    n.appendChild(portraitCanvas(id, 56, 56));
+    if (reducedMotion()) {
+      n.classList.add('fade');
+      n.style.transform = 'translate(' + tx.toFixed(1) + 'px,' + ty.toFixed(1) + 'px) scale(0.5)';
+    } else {
+      n.style.transform = 'translate(' + num(evt.x, A.width / 2).toFixed(1) + 'px,' + num(evt.y, A.height / 2).toFixed(1) + 'px)';
+      n.style.transition = 'transform ' + sec + 's cubic-bezier(0.4, 0, 0.3, 1)';
+    }
+    fxEl.appendChild(n);
+    team.fly = n;
+    if (!reducedMotion()) { void n.offsetWidth; n.style.transform = 'translate(' + tx.toFixed(1) + 'px,' + ty.toFixed(1) + 'px) scale(0.5)'; }
+    clearTimeout(team.waitT);
+    team.waitT = setTimeout(land, 1000 * sec);
+  }
   /** The poise bar (a transform update at the HUD poll; no layout): width = poise, striped BREAK while broken. */
   function renderPoise(b) {
     if (!hud.poise) return;
@@ -4057,7 +4594,7 @@ window.G = window.G || {};
   }
   function renderHud(h) {
     if (!h) return;
-    if (run.pauseSoon && !h.death && !h.victory && !(h.prologue && h.prologue.scene) && curScreen === 'run' && !hfx.playing) { run.pauseSoon = false; pauseFromUi(); }
+    if (run.pauseSoon && !h.death && !h.victory && !h.scene && !(h.prologue && h.prologue.scene) && curScreen === 'run' && !hfx.playing) { run.pauseSoon = false; pauseFromUi(); }
     const rid = h.runner && h.runner.id;
     if (rid && hud.rid !== rid) {
       // a run core started with another start runner than the UI's config (the debug startRun(id) path): the chain
@@ -4075,17 +4612,26 @@ window.G = window.G || {};
     const hp = Math.max(0, num(h.hp, 0)), mx = Math.max(1, num(h.maxHp, 1));
     renderHp(hp, mx);
     // the scenes (a death, a takeover, the victory) play without the buttons
-    const cine = !!(h.death || h.victory || h.turning || h.inHandoff || (h.prologue && h.prologue.scene));
+    const cine = !!(h.death || h.victory || h.turning || h.inHandoff || h.scene || curScreen === 'boss_intro' || (h.prologue && h.prologue.scene));   // (the stare-down follows the catch-up without the buttons blinking in between)
+    const cineOver = !cine && hudEl.classList.contains('cine');
     if (hudEl.classList.contains('cine') !== cine) hudEl.classList.toggle('cine', cine);
+    const cut = !!(h.scene && h.scene.pause);                  // a duel scene can be paused: its button stays
+    if (hudEl.classList.contains('cut') !== cut) hudEl.classList.toggle('cut', cut);
+    renderSkip(h);
+    // back after a scene; or a thumb still down on ATTACK whose press the core has let go of (a stare-down, a card, a pause close the buttons)
+    if (cineOver || (!cine && !run.prologue && !h.paused && hudButtons(h) && h.buttons.attack && h.buttons.attack.held === false)) attackAgain();
     if (h.jump && h.jump.on && save && !run.prologue && !(save.tips && save.tips.jump)) { save.tips = isObj(save.tips) ? save.tips : {}; save.tips.jump = true; commit(false); }
     const al = ((h.runner && h.runner.name) || runnerName(rid)) + ', ' + Math.ceil(hp) + ' of ' + Math.ceil(mx) + ' HP';
     if (hud.me._al !== al) { hud.me._al = al; hud.me.setAttribute('aria-label', al); }
     setText(hud.lvl, String(Math.max(1, Math.floor(num(h.level, 1)))));
     const hs = heartsOf(h);
     renderHearts(hs.full, hs.max);
+    renderTeam(h.shades);
     setText(hud.distM, fmtInt(h.distance) + ' m');
     setText(hud.coinsT, fmtInt(h.coins));
     renderFate(h);
+    renderStreak(h.streak);
+    renderBest(h.best);
     setW(hud.xpFill, num(h.xpNext, 0) > 0 ? num(h.xp, 0) / num(h.xpNext, 1) : 0);
     const leg = Math.max(1, Math.floor(num(h.leg, 1)));
     const stageL = fmtD(UIT().stageN || 'STAGE {n}', { n: leg });
@@ -4113,7 +4659,11 @@ window.G = window.G || {};
       const enr = isEnraged(b, h);
       if (hud.bBar.classList.contains('enraged') !== enr) hud.bBar.classList.toggle('enraged', enr);
       renderPoise(b);
+      const mt = b.mounted === true && !fin && hud.bossLabel ? hud.bossLabel.mount : '';
+      setText(hud.mnt, mt);
+      if (hud.mnt.classList.contains('on') !== !!mt) { hud.mnt.classList.toggle('on', !!mt); if (hud.best) hud.best.classList.toggle('mt', !!mt); }      // upright the tag reaches over the left column
     } else {
+      if (hud.mnt.classList.contains('on')) { hud.mnt.classList.remove('on'); if (hud.best) hud.best.classList.remove('mt'); }
       if (hudEl.classList.contains('boss-on')) hudEl.classList.remove('boss-on');
       if (hud.prog.classList.contains('final')) hud.prog.classList.remove('final');
       renderPoise(null);
@@ -4126,16 +4676,14 @@ window.G = window.G || {};
     // the full label stays readable (tooltip, screen readers) when a narrow phone shows the short one
     if (hud.pl._full !== labels[0]) { hud.pl._full = labels[0]; hud.pl.title = labels[0]; hud.pl.setAttribute('aria-label', labels[0]); }
     renderButtons(h, rid);
-    const ap = !!h.autopilot;
-    if (hud.auto.classList.contains('on') !== ap) { hud.auto.classList.toggle('on', ap); hud.auto.setAttribute('aria-pressed', String(ap)); }
     const turn = num(h.turnings, run.turnings);
     if (run.active) run.turnings = turn;
     [hud.chainBadge, hud.moBadge].forEach((n) => n.classList.toggle('hidden', turn <= 0));
     if (turn > 0) {
       let cb = 1 + 0.1 * turn, mo = Math.min(0.5, 0.05 * turn);
       try { if (D().chainBounty) cb = D().chainBounty(turn); if (D().momentum) mo = D().momentum(turn); } catch (e) { /* fallback */ }
-      setText(hud.chainBadge, 'Chain ' + fmtMult(cb));
-      setText(hud.moBadge, 'Momentum +' + Math.round(mo * 100) + '%');
+      setText(hud.chainBadge, Math.round((cb - 1) * 100) + '% more drachmae');
+      setText(hud.moBadge, 'Hits ' + Math.round(mo * 100) + '% harder');
     }
     renderPrologue(run.prologue ? h.prologue : null);
   }
@@ -4152,6 +4700,49 @@ window.G = window.G || {};
     const f = el('span', 'thr-i css');
     f.style.width = f.style.height = size + 'px';
     return f;
+  }
+  /** The kill streak under the progress card: the count, its rank, how far to the next. A count that just broke stays a moment, grey. */
+  function renderStreak(s) {
+    const n = hud.streak;
+    if (!n) return;
+    const C = D().STREAK || {}, on = !!s && s.n >= num(C.showFrom, 10) && !s.frozen;
+    if (!on && s && !s.frozen && now() < num(hud.brokenTill, 0)) return;
+    if (n._b) { n._b = false; n.classList.remove('broken'); n._t = -1; }
+    if (n._on !== on) { n._on = on; n.classList.toggle('on', on); }
+    if (!on) return;
+    setText(hud.streakN, fmtInt(s.n));
+    if (n._t !== s.tier) { n._t = s.tier; n.style.setProperty('--sc', (C.colors || [])[s.tier] || '#FFF4D6'); n.setAttribute('data-tier', String(s.tier)); }
+    setText(hud.streakL, s.name || '');
+    const T = C.tiers || [], top = num(T[T.length - 1], 0), ev = num(C.more && C.more.every, 0), past = s.tier >= T.length;
+    const lo = past ? top + ev * num(s.more, 0) : s.tier > 0 ? T[s.tier - 1] : 0, hi = past ? lo + ev : T[s.tier];
+    streakBar(hi > lo ? clamp((s.n - lo) / (hi - lo), 0, 1) : 1);
+  }
+  function streakBar(f) { f = f.toFixed(2); if (hud.streakFill._f !== f) { hud.streakFill._f = f; hud.streakFill.style.transform = 'scaleX(' + f + ')'; } }
+  function streakBroke(evt) {
+    const C = D().STREAK || {}, B = C.broken || {}, n = hud.streak;
+    if (num(evt.n, 0) < num(B.from, 25)) return;
+    if (n && n._on) {
+      setText(hud.streakN, fmtInt(evt.n)); setText(hud.streakL, B.text || 'BROKEN');
+      n.style.setProperty('--sc', B.color || '#B9B2C4'); n.classList.add('broken'); n._b = true;
+      streakBar(0);
+      hud.brokenTill = now() + 1000 * num(B.sec, 1.2);
+    }
+    if (evt.why === 'hit') tipOnce('streak', C.tip, 3);
+  }
+  /** A tier reached: the counter jumps once (the count itself is polled ten times a second). */
+  function streakPop() {
+    if (!hud.streak || reducedMotion()) return;
+    hud.streak.classList.remove('pop'); void hud.streak.offsetWidth; hud.streak.classList.add('pop');
+    clearTimeout(hud.streakT); hud.streakT = setTimeout(() => hud.streak.classList.remove('pop'), 320);
+  }
+  /** The left corner's last line: the metres to the best on this world's road, then the metres past it. */
+  function renderBest(b) {
+    if (!hud.best) return;
+    const T = D().BEST_MARK || {}, on = !!b && (b.duel ? !b.passed && b.left < 1 : b.passed || b.left <= num(T.showWithin, 1000));      // in a fight only what the win is worth: the metres stand still there
+    if (hud.best._on !== on) { hud.best._on = on; hud.best.classList.toggle('hidden', !on); }
+    if (!on) return;
+    if (hud.best._p !== !!b.passed) { hud.best._p = !!b.passed; hud.best.classList.toggle('new', !!b.passed); }
+    setText(hud.best, b.passed ? fmtD(T.past || 'NEW BEST +{n} m', { n: fmtInt(b.past) }) : b.duel && b.left < 1 ? T.duel || 'Win this: new best' : fmtD(T.left || '{n} m to your best', { n: fmtInt(Math.ceil(b.left)) }));
   }
   function renderFate(h) {
     if (!hud.fate) return;
@@ -4210,7 +4801,8 @@ window.G = window.G || {};
   function hudBanner(text, cls, ms) {
     if (!hudEl || !text) return;
     hudEl.querySelectorAll('.hud-banner').forEach((n) => n.remove());
-    const b = el('div', 'hud-banner' + (cls ? ' ' + cls : '') + (hud.ultSeqOn ? ' under-ult' : ''), text);
+    const b = el('div', 'hud-banner' + (cls ? ' ' + cls : '') + (String(text).length > 26 ? ' long' : '') + (hud.ultSeqOn ? ' under-ult' : ''), text);
+    if (hudEl.querySelector('.goal-pill')) b.classList.add('low');      // the note GOAL DONE is up (js/deeds.js): the caption goes under it
     b.setAttribute('role', 'status');
     hudEl.appendChild(b);
     setTimeout(() => { if (b.parentNode) b.parentNode.removeChild(b); }, ms || 2500);
@@ -4633,6 +5225,7 @@ window.G = window.G || {};
     }
   }
   /** Ends the overlay: clears and hides it, sets the hearts DOM, and (resumeGame) hands back to core. */
+  document.addEventListener('pointerdown', () => { if (hfx.playing && hfx.evt && hfx.evt.final && hfx.f >= 64) heartFinish(true); }, true);
   function heartFinish(resumeGame) {
     if (!hfx.playing) { if (hfx.cv && hfx.cv.style.display !== 'none' && !hga.playing) hfx.cv.style.display = 'none'; return; }
     hfx.playing = false;
@@ -4794,7 +5387,7 @@ window.G = window.G || {};
   const run = {
     active: false, ended: false, cfg: null, chain: [], segs: [], turnings: 0, startMet: [], rerolls: 0,
     lastHud: null, queue: [], poll: 0, unpausedPolls: 0, cleared: [], beaten: [], won: false, firstClear: false,
-    inCard: false, prologue: false, skipTimer: 0, abandonTimer: 0, abandoning: false, lastResults: null, killsBySeg: [],
+    inCard: false, prologue: false, abandonTimer: 0, abandoning: false, lastResults: null, killsBySeg: [],
   };
   function gameCall(name, ...args) {
     try { if (G.Game && typeof G.Game[name] === 'function') return G.Game[name](...args); } catch (e) { warn('G.Game.' + name, e); }
@@ -4807,7 +5400,7 @@ window.G = window.G || {};
     return h || run.lastHud;
   }
   function resetRun(cfg) {
-    clearTimeout(run.skipTimer); clearTimeout(run.abandonTimer);
+    clearTimeout(run.abandonTimer);
     run.active = true; run.ended = false; run.cfg = cfg; run.id = newId();
     const start = (cfg && cfg.startRunner) || FIRST();
     run.chain = [start];
@@ -4815,6 +5408,7 @@ window.G = window.G || {};
     run.turnings = 0;
     run.startMet = save.met.slice();
     run.rerolls = num(cfg && cfg.stats && cfg.stats.rerolls, 2);
+    { const st = ROAD() ? G.ROAD.onStart(save, now()) : null; run.deeds = st ? st.deeds : null; run.day = st ? st.day : 0; }      // the deeds and the date this run plays for
     run.lastHud = null; run.cleared = []; run.beaten = []; run.won = false; run.firstClear = false; run.pauseSoon = false;
     run.queue = []; run.unpausedPolls = 0; run.inCard = false; run.abandoning = false; run.prologue = false;
     resetHud();
@@ -4825,11 +5419,17 @@ window.G = window.G || {};
     run.poll = setInterval(hudTick, Math.round(1000 / hz));
   }
   function stopHudPoll() { if (run.poll) clearInterval(run.poll); run.poll = 0; }
+  /** The run under way as bankRun would see it now: what it does to its deeds. */
+  function runSoFar(h) {
+    return { tally: h.tally, kills: num(h.kills, 0), distance: num(h.distance, 0), legs: Math.max(1, num(h.leg, 1)), beaten: run.beaten, coins: Math.floor(num(h.coins, 0)), fate: Math.floor(num(h.fate, 0)), deeds: run.deeds };
+  }
   function hudTick() {
     if (!run.active) return;
     const h = pollHud();
     if (!h) return;
     renderHud(h);
+    flyTip.check(h);
+    if (G.DEEDS && ROAD() && run.active && !run.prologue && save.stats.runs >= 1) G.DEEDS.tick(deedsOn() ? deedRows(runSoFar(h)) : [], h);
     aimTip.check(h);
     // core ended the aim by itself (a modal, the run's end): drop the crosshair glyph
     if (aimG.on && h.buttons && h.buttons.attack && h.buttons.attack.aiming === false && !held.attack) aimStop();
@@ -4847,6 +5447,7 @@ window.G = window.G || {};
       if (curScreen !== 'title') show('title');
       return false;
     }
+    if (away.done) letGoRun();      // RESUME: a run that waited is banked before another one starts
     const cfg = buildRunConfig(opts);
     const firstRun = num(save.stats.runs, 0) === 0;
     resetRun(cfg);
@@ -4867,7 +5468,42 @@ window.G = window.G || {};
     musicState({ runnerId: cfg.startRunner, leg: 1 });
     renderHud(pollHud());
     startHudPoll();
-    if (firstRun) controlsHint();
+    if (firstRun && !pro.taught) controlsHint();      // the opening lesson has just said it
+    pro.taught = false;
+    return true;
+  }
+  /** RESUME: the waiting run goes on: the same run id, so that its end banks one run's worth. */
+  function continueRun() {
+    const z = waitingRun();
+    if (!z) { updateTitleBits(); return false; }
+    putWait(Object.assign({}, z, { tries: z.tries + 1 }));      // counted before the start: a crash loop ends after RESUME.maxTries
+    const set = { settings: clone(save.settings), autopilot: false };
+    resetRun(Object.assign({}, z.core.cfg, set, { seed: z.core.seed, startRunner: z.core.startRunner, worldId: z.core.worldId }));
+    run.id = z.id;
+    run.segs = clone(z.ui.segs); run.chain = run.segs.map((q) => q.id); run.startMet = z.ui.startMet.slice();
+    run.beaten = z.core.l.beaten.slice(); run.turnings = run.beaten.length;
+    const p = save.pendingRun || {};
+    if (Array.isArray(p.deeds)) run.deeds = p.deeds.slice();
+    if (num(p.day, 0) > 0) run.day = p.day;
+    if (G.DEEDS) G.DEEDS.reset(true);
+    show('run');
+    if (gameCall('startRun', Object.assign({ resume: z.core }, set)) !== true) {
+      run.active = false;
+      resetHud();
+      const cut = letGoRun();
+      show('title');
+      toast(cut ? fmtD(RZT().lost || 'That run could not be opened again. You keep its {n} drachmae.', { n: fmtInt(cut.coins) }) : 'The road is not ready yet. Try again in a moment.');
+      return false;
+    }
+    applyGameSettings();
+    hud.occKey = '';
+    applyLayout();
+    music('run');
+    const h = pollHud() || {}, rid = (h.runner && h.runner.id) || z.core.runnerId;
+    musicState({ runnerId: rid, leg: num(h.leg, 1) });
+    renderHud(h);
+    startHudPoll();
+    if (now() - z.at > 2 * 864e5) controlsHint();      // two days away: how to steer, once more
     return true;
   }
   /** The very first run: how to steer, over the canvas for 3.5 s (it fades; under reduced motion it just goes). */
@@ -4911,12 +5547,6 @@ window.G = window.G || {};
     if (gameCall('isPaused') !== false) gameCall('resume');
     show('run');
   }
-  function toggleAutopilot() {
-    const on = !!gameCall('getAutopilot');
-    gameCall('setAutopilot', !on);
-    renderHud(pollHud());
-  }
-
   /* ================================================================== */
   /* The prologue (TUTORIAL.md): core plays it, this shows it            */
   /* ================================================================== */
@@ -4965,7 +5595,7 @@ window.G = window.G || {};
   window.addEventListener('pointerdown', (e) => { if (run.prologue && e.pointerType === 'touch') pro.keys = false; }, true);
   function hidePrologue() {
     if (!pro.node) return;
-    hudEl.classList.remove('pro', 'pro-scene');
+    hudEl.classList.remove('pro', 'pro-scene', 'pro-low');
     pro.node.classList.remove('on'); pro.hand.className = 'pro-hand'; pro.rings.className = 'pro-ring'; pro.skip.classList.remove('pulse');
     pro.key = pro.dotKey = pro.handKey = '';
     BTN_DEF.forEach(([name]) => { const B = hud.btn && hud.btn[name]; if (B) { B.node.classList.remove('pro-dim', 'pro-lit'); B.node.removeAttribute('aria-disabled'); } });
@@ -4980,6 +5610,7 @@ window.G = window.G || {};
     if (!hudEl.classList.contains('pro')) { hudEl.classList.add('pro'); dropBanners(); }
     hudEl.classList.toggle('pro-scene', !!p.scene);
     const c = p.card, keys = proKeys();
+    hudEl.classList.toggle('pro-low', !!c && (c.key === 'zeus' || c.key === 'storm'));   // BOSSES2 PC, item 9: these two stand low on short phones
     pro.node.classList.toggle('on', !!c);
     if (c) {
       const line = String((keys ? c.keys : c.line) || c.line || ''), k = c.key + '|' + line;
@@ -5080,6 +5711,7 @@ window.G = window.G || {};
   function prologueOver(info) {
     if (!run.prologue) return;
     markPrologueSeen();
+    pro.taught = !(info && (info.how === 'skip' || info.from === 'settings'));
     stopHudPoll();
     run.active = false; run.prologue = false; run.pauseSoon = false; run.queue = []; run.lastHud = null;
     removeSkip(); resetHud();
@@ -5116,7 +5748,7 @@ window.G = window.G || {};
         const t = String(evt.text || '');
         // GODS §4.3: the first fox's tip comes as a core banner too; it is shown once, as a tip (it wraps on phones)
         if (t && t === foxTipText()) { foxTip(); break; }
-        hudBanner(t, /^RISE/i.test(t) ? 'rise' : /RIVAL|FINAL BOSS|THRALL/i.test(t) ? 'thrall' : /GRAVES|SURGE|HOOVES/i.test(t) || worldWarning(t) ? 'warn' : '');
+        hudBanner(t, /^RISE/i.test(t) ? 'rise' : /RIVAL|FINAL BOSS|THRALL|IS WAITING/i.test(t) ? 'thrall' : /GRAVES|SURGE|HOOVES/i.test(t) || worldWarning(t) ? 'warn' : '');
         break;
       }
       // GODS §4.6: the Teumessian Fox
@@ -5130,6 +5762,20 @@ window.G = window.G || {};
       case 'fate_pickup':
         fatePickup(evt);
         break;
+      case 'streak_end':
+        streakBroke(evt);
+        break;
+      case 'streak_tier':
+        streakPop();
+        break;
+      case 'surge_tip':
+        if (run.active && curScreen === 'run') tipOnce('bearer', (D().SURGE || {}).tip, 3.6);
+        break;
+      case 'new_best': {
+        const wide = appEl && appEl.classList.contains('landscape');
+        if (!evt.duel) hudBanner((D().BEST_MARK || {}).banner || 'NEW BEST!', wide ? 'warn' : 'rise', wide ? 2400 : 1300);   // a fight keeps its view: only the left corner says it
+        break;
+      }
       case 'biome': {
         const n = evt.name || biomeName(evt.biomeId);
         if (n) hudBanner(n, 'small');
@@ -5145,15 +5791,20 @@ window.G = window.G || {};
       case 'modal_cleared':
         // a debug jump closed the card or boss banner the player was looking at; drop it without answering
         if (run.active && curScreen === evt.modal && (evt.modal === 'levelup' || evt.modal === 'boss_intro')) {
-          if (evt.modal === 'levelup') { lu.picked = true; clearTimeout(lu.autoTimer); } else clearTimeout(bi.timer);
+          if (evt.modal === 'levelup') lu.picked = true; else clearTimeout(bi.timer);
           nextOverlay();
         }
         break;
+      // BOSSES2 PC, item 8: the tests' autopilot answered an open card in core; the screen only closes
+      case 'auto_card':
+        if (evt.card === 'levelup' && curScreen === 'levelup') { lu.picked = true; nextOverlay(); }
+        else if (evt.card === 'handoff' && curScreen === 'handoff') confirmHandoff();
+        break;
       case 'boss_defeated': {
         dropBanners();
-        if ((bossOf(evt.bossId) || {}).final) run.won = true;      // closed from here on, the run still counts as a clear (E.4)
+        if ((bossOf(evt.bossId) || {}).final) { run.won = true; if (keepRun(false)) writeLocal(); }      // closed from here on, the run still counts as a clear (E.4)
         // the win plays on the road and the prize card follows: no hand-off, no turn of the music
-        if (!settings().shortTurnings) skipPillAfter(num(HWIN().skipAfter, 1), num(HWIN().finishAt, 1.8) - num(HWIN().skipAfter, 1));
+        renderHud(pollHud());
         break;
       }
       case 'boss_joined': {
@@ -5162,6 +5813,8 @@ window.G = window.G || {};
         run.turnings = run.beaten.length;
         if (!save || !rid) break;
         const firstEver = !everBeaten();
+        const held = heldStage(evt.bossId, rid);      // an old score: the stage he held is free again
+        if (held && !firstEver) setTimeout(() => { if (run.active) hudBanner(fmtD(RMT().lets, { NAME: runnerName(rid).toUpperCase(), n: held }), 'tip join', 2400); }, 900);
         if (save.met.indexOf(rid) < 0) save.met.push(rid);
         save.seenBetrayal[rid] = true;
         commit(false);
@@ -5174,22 +5827,17 @@ window.G = window.G || {};
       case 'health_drop':
         healthTip();
         break;
-      // PLAYTEST3 C1: the scenes of a lost fight; a tap or the pill skips them
+      // PLAYTEST3 C1: the scenes of a lost fight; the SKIP pill (renderSkip) ends them early
       case 'boss_kill': {
         ensureRun(); releaseAllButtons(); dropBanners();
-        const K = typeof D().bossKill === 'function' ? D().bossKill(evt.bossId) : null;
-        skipPillAfter(num(K && K.skipAfter, 0.4), num(evt.sec, 2) - num(K && K.skipAfter, 0.4));
         break;
       }
       case 'final_defeat': {
         ensureRun(); releaseAllButtons(); dropBanners();
-        const at = num(D().FINAL_DEFEAT && D().FINAL_DEFEAT.skipAfter, 1);
-        skipPillAfter(at, num(evt.sec, 3.6) - at);
         break;
       }
       case 'takeover':
         ensureRun();
-        skipPillAfter(0.3, 1);
         break;
       case 'hearts_shatter_all':
         ensureRun();
@@ -5202,6 +5850,9 @@ window.G = window.G || {};
           clearWorld(evt.worldId, num(run.lastHud && run.lastHud.timeSec, 0), num(run.lastHud && run.lastHud.stages, 0));
           commit(true);
         }
+        break;
+      case 'checkpoint':
+        if (keepRun(false)) writeLocal();
         break;
       case 'boss_order':
         if (save && typeof evt.opener === 'string') { save.lastOpener = evt.opener; commit(false); }
@@ -5265,7 +5916,25 @@ window.G = window.G || {};
         if (hud.bBar && !reducedMotion()) { hud.bBar.classList.remove('big'); void hud.bBar.offsetWidth; hud.bBar.classList.add('big'); }
         break;
       case 'deny':
-        if (run.active && curScreen === 'run') denyButton(evt.button || 'special');
+        if (run.active && curScreen === 'run') {
+          denyButton(evt.button || 'special');
+          if (evt.why === 'layer') roadOnlyNote();      // BOSSES2 PC, B7.6
+        }
+        break;
+      // BOSSES2 PC, section D: a boss scene (PA). The buttons go, the SKIP pill can end it, and then they come back
+      case 'scene_start': {
+        ensureRun();
+        releaseAllButtons();
+        dropBanners();
+        flyTip.hide(); aimTip.hide();
+        renderHud(pollHud());
+        break;
+      }
+      case 'scene_end':
+        renderHud(pollHud());
+        break;
+      case 'join_fly':
+        joinFly(evt);
         break;
       default: break;
     }
@@ -5280,12 +5949,14 @@ window.G = window.G || {};
     hudBanner(foxTipText(), 'tip fox', 3600);
   }
   const HWIN = () => (D().HANDOFF && D().HANDOFF.win) || {};
+  /** The stage this boss held when the run began (0: none). */
+  function heldStage(bossId, rid) { const H = (run.cfg && run.cfg.holds) || {}; return Number(Object.keys(H).find((k) => H[k].id === bossId || H[k].id === rid)) || 0; }
   function everBeaten() { return Object.keys(save.seenBetrayal).length > 0 || save.stats.mostTurnings > 0; }
   /** A one-time tip of the save (save.tips[key]); true when it was shown now. */
   function tipOnce(key, text, sec) {
     if (!save || !text || run.prologue) return false;
     if (!isObj(save.tips)) save.tips = {};
-    if (save.tips[key] === true) return false;
+    if (save.tips[key] === true || (sec && hudEl && hudEl.querySelector('.hud-banner.tip'))) return false;      // one tip at a time: the other one comes the next time
     save.tips[key] = true;
     commit(false);
     if (sec) hudBanner(text, 'tip', sec * 1000);
@@ -5297,6 +5968,7 @@ window.G = window.G || {};
     const first = !(num((save.worlds[id] || {}).cleared, 0) > 0);
     const w = save.worlds[id] = Object.assign({ cleared: 0, bestSec: 0, bestStage: 0, firstAt: 0 }, save.worlds[id]);
     w.cleared = num(w.cleared, 0) + 1;
+    run.prevSec = num(w.bestSec, 0);                       // the time to beat, for the results of this run
     if (sec > 0) w.bestSec = w.bestSec > 0 ? Math.min(w.bestSec, sec) : sec;
     w.bestStage = Math.max(num(w.bestStage, 0), num(stages, 0));
     if (!(w.firstAt > 0)) w.firstAt = now();
@@ -5308,22 +5980,20 @@ window.G = window.G || {};
     run.firstClear = first;
     return first;
   }
-  /** The skip pill `at` seconds from now, for `sec` seconds. */
-  function skipPillAfter(at, sec) {
-    clearTimeout(run.skipTimer);
-    run.skipTimer = setTimeout(() => showSkipPill(sec), 1000 * at + 60);
+  /** The SKIP pill: there from a scene's first moment for as long as core can end it (hud.skip), under the pause button at the top left,
+   *  where no thumb of the fight rests. It is the only thing a touch can skip a scene with. */
+  function renderSkip(h) {
+    const on = !!(h && h.skip) && run.active && !run.inCard && !run.prologue && curScreen === 'run';
+    if (on === !!hud.skip) return;
+    removeSkip();
+    if (!on) return;
+    hud.skip = button('Skip \u203A', 'small hit skip-pill', () => { skipTurning(); renderSkip(pollHud()); });
+    hud.skip.setAttribute('data-action', 'skip');
+    hudEl.appendChild(hud.skip);
   }
   function removeSkip() {
-    clearTimeout(run.skipTimer);
+    hud.skip = null;
     hudEl.querySelectorAll('.skip-pill').forEach((n) => n.remove());
-  }
-  function showSkipPill(sec) {
-    if (!run.active || run.inCard) return;
-    removeSkip();
-    const b = button('Skip \u203A', 'small hit skip-pill', () => { skipTurning(); removeSkip(); });
-    b.setAttribute('data-action', 'skip');
-    hudEl.appendChild(b);
-    run.skipTimer = setTimeout(removeSkip, 1000 * clamp(num(sec, 3), 0.4, 6));
   }
   function skipTurning() {
     for (const n of ['skip', 'skipTurning']) {
@@ -5464,7 +6134,9 @@ window.G = window.G || {};
     const lh = run.lastHud && run.lastHud.boss;
     const escal = isObj(evt.escal) ? evt.escal : (lh && lh.escal) || { n: Math.max(1, num(evt.leg, num(run.lastHud && run.lastHud.leg, 1))), hpPct: 0, dmgPct: 0 };
     // the first final boss of a save: the line about the one chance, for the length of the cut-in
-    const line = fin && tipOnce('final', UIT().finalTip || 'If he beats you, the run ends.') ? UIT().finalTip : '';
+    // old wounds, from another run or from this one cut short: the stare-down says how much he has left
+    const bb = (gameCall('getHud') || {}).boss, left = bb && num(bb.maxHp, 0) > 0 ? num(bb.hp, 0) / bb.maxHp : 1;
+    const line = fin && tipOnce('final', UIT().finalTip || 'If he beats you, the run ends.') ? UIT().finalTip : left < 0.995 ? fmtD(RMT().wounds, { p: Math.round(100 * left) }) : '';
     show('boss_intro', { rid, mountId, first, me, final: fin, escal, line });
     music('boss');
     musicState({ bossId: rid });
@@ -5478,7 +6150,7 @@ window.G = window.G || {};
     const cv = cutinCanvas();
     root.appendChild(cv);
     // for screen readers (the cut-in itself is a picture): who stares you down
-    const sr = el('div', 'sr-only', p && p.rid ? bossTitleOf(p.rid) + (p.final ? ', final boss, one chance' : p.escal ? ', boss ' + p.escal.n : '') + (p.line ? '. ' + p.line : '') + (p.me ? ' \u2014 ' + runnerName(p.me).toUpperCase() : '') : '');
+    const sr = el('div', 'sr-only', p && p.rid ? (p.final ? bossTitleOf(p.rid) : runnerName(p.rid).toUpperCase()) + (p.final ? ', final boss, one chance' : p.escal ? ', boss ' + p.escal.n : '') + (p.line ? '. ' + p.line : '') + (p.me ? ' \u2014 ' + runnerName(p.me).toUpperCase() : '') : '');
     sr.setAttribute('role', 'status');
     root.appendChild(sr);
     root.onpointerdown = (e) => { CI.lastTap = performance.now(); if (e && e.cancelable) e.preventDefault(); cutinTap(); };
@@ -5762,7 +6434,7 @@ window.G = window.G || {};
   }
 
   /* ---------------------------------------------------------------- level-up (§12.6) */
-  const lu = { choices: [], openedAt: 0, autoTimer: 0, picked: false, due: false, downAt: 0 };
+  const lu = { choices: [], openedAt: 0, picked: false, due: false, downAt: 0 };
   /** A pointer click counts only if its press began after the cards appeared (a thumb held while steering does not pick); keys always count. */
   const freshPress = (ev) => !ev || ev.detail === 0 || lu.downAt > lu.openedAt;
   const LOCK_MS = () => 1000 * num(D().LEVELUP && D().LEVELUP.inputLockSec, 0.35);
@@ -5776,7 +6448,6 @@ window.G = window.G || {};
     show('levelup');
   }
   builders.levelup = (root) => renderLevelUp(root, false);
-  leavers.levelup = () => { clearTimeout(lu.autoTimer); };
   function ownedLevel(kind, id, h) {
     const list = h ? (kind === 'weapon' ? h.weapons : h.blessings) : null;
     if (!Array.isArray(list)) return 0;
@@ -5787,7 +6458,7 @@ window.G = window.G || {};
   function cardInfo(c, h) {
     const L = D().LEVELUP || {};
     const fill = L.fillers || {};
-    const lvTxt = (from, to) => fmtD(L.levelText || 'Lv {from} \u2192 {to}', { from, to });
+    const lvTxt = (from, to) => fmtD(L.levelText || 'Level {from} \u2192 {to}', { from, to });
     const out = { kind: 'ui', id: 'star', name: c.title || '', lv: '', isNew: false, desc: c.desc || '' };
     const k = c.kind;
     if (k === 'weapon_new' || k === 'weapon_up' || k === 'evolve' || k === 'weapon') {
@@ -5795,7 +6466,7 @@ window.G = window.G || {};
       out.kind = 'weapon'; out.id = c.id;
       out.name = out.name || (w ? w.name : c.id);
       const cur = ownedLevel('weapon', c.id, h);
-      if (k === 'evolve') { out.lv = 'APOTHEOSIS'; out.desc = out.desc || (w && w.desc) || ''; }
+      if (k === 'evolve') { out.lv = L.evolveText || 'BEST FORM'; out.desc = out.desc || (w && w.desc) || ''; }
       else if (k === 'weapon_new' || !cur) { out.lv = L.newText || 'NEW'; out.isNew = true; out.desc = out.desc || (w && w.desc) || ''; }
       else {
         const to = Math.max(cur + 1, num(c.level, cur + 1));
@@ -5813,7 +6484,7 @@ window.G = window.G || {};
     } else if (k === 'heal') {
       out.kind = 'ui'; out.id = 'heart';
       out.name = out.name || (fill.heal && fill.heal.name) || 'Honey Cake';
-      out.desc = out.desc || (fill.heal && fill.heal.desc) || 'Heal 30% of max HP';
+      out.desc = out.desc || (fill.heal && fill.heal.desc) || 'Get back 30% of your health.';
     } else if (k === 'coins') {
       out.kind = 'ui'; out.id = 'coin';
       out.name = out.name || (fill.coins && fill.coins.name) || 'Drachma Pouch';
@@ -5822,24 +6493,6 @@ window.G = window.G || {};
       out.desc = out.desc || fmtD((fill.coins && fill.coins.desc) || '+{n} drachmae', { n: fmtInt(n) });
     }
     return out;
-  }
-  /** Autopilot card priority (DESIGN §3.7): Apotheosis > slot A below L5 > owned weapon below L5 > new weapon > owned blessing > new blessing > filler. */
-  function autoPick(choices, h) {
-    const rank = (c) => {
-      const k = c.kind;
-      if (k === 'evolve') return 0;
-      if (k === 'weapon_up' || k === 'weapon_new' || k === 'weapon') {
-        const cur = ownedLevel('weapon', c.id, h);
-        if (k === 'weapon_new' || !cur) return 3;
-        if (slotLetter(c.id) === 'A' && cur < 5) return 1;
-        return cur < 5 ? 2 : 6;
-      }
-      if (k === 'blessing' || k === 'blessing_up' || k === 'blessing_new') return ownedLevel('blessing', c.id, h) ? 4 : 5;
-      return 6;
-    };
-    let best = 0, br = 99;
-    choices.forEach((c, i) => { const r = rank(c); if (r < br) { br = r; best = i; } });
-    return best;
   }
   function rerollsLeft() {
     const h = run.lastHud;
@@ -5870,21 +6523,19 @@ window.G = window.G || {};
   }
   function renderLevelUp(root, keepLock) {
     clear(root);
-    clearTimeout(lu.autoTimer);
     if (!keepLock) lu.openedAt = now();
     if (!root._downHook) { root._downHook = true; root.addEventListener('pointerdown', () => { lu.downAt = now(); }, true); }
     const h = pollHud();
     const head = el('div', 'lu-head');
     head.appendChild(el('h2', '', lu.due ? HWIN().dueTitle || 'VICTOR\u2019S PRIZE' : 'Level Up'));
     if (lu.due) head.appendChild(el('div', 'due', HWIN().dueLine || 'A free card, rare or better'));
-    else head.appendChild(el('div', 'muted', 'Level ' + Math.max(1, Math.floor(num(h && h.level, 1))) + ': choose one'));
+    else head.appendChild(el('div', 'muted', 'Level ' + Math.max(1, Math.floor(num(h && h.level, 1))) + ': choose one' + (h && (h.blessings || []).length ? ' \u00b7 ' + fmtD(RMT().held || 'blessings {n} of {max}', { n: h.blessings.length, max: num((D().LEVELUP || {}).maxBlessings, 6) }) : '')));
     root.appendChild(head);
     const cards = el('div', cardsClass(lu.choices.length));
     cards.setAttribute('role', 'list');
     const R = D().RARITY || {};
-    const autoOn = !!gameCall('getAutopilot');
-    const autoIdx = autoOn ? autoPick(lu.choices, h) : -1;
     const big = cards.classList.contains('row');
+    root.classList.toggle('four', !big && lu.choices.length > 3);      // a column of four needs flatter cards (index.html)
     lu.choices.forEach((c, i) => {
       const info = cardInfo(c, h);
       const rar = R[c.rarity] || R.common || { label: 'Common', border: '#C8C2B4' };
@@ -5900,14 +6551,15 @@ window.G = window.G || {};
       tx.appendChild(el('div', 'nm', info.name));
       tx.appendChild(el('div', 'lv' + (info.isNew ? ' new' : ''), info.lv));
       tx.appendChild(el('div', 'ds', info.desc));
+      { const pl = pairLine(c, h); if (pl) { tx.appendChild(pl); card.classList.add('paired'); } }
       card.appendChild(tx);
       card.appendChild(el('span', 'rr', rar.label || ''));
       card.appendChild(el('span', 'key', String(i + 1)));
-      if (i === autoIdx) card.appendChild(ringSvg('cd'));
       card.addEventListener('click', (ev) => { if (freshPress(ev)) pickCard(i); });
       cards.appendChild(card);
     });
     root.appendChild(cards);
+    cards.querySelectorAll('.pairl').forEach((n) => { const c = n.closest('.card'), d = c.querySelector('.ds'); if (d.scrollHeight > d.clientHeight + 1 || c.scrollHeight > c.clientHeight + 1) { n.remove(); c.classList.remove('paired'); } });      // the card's own words come first
     const foot = el('div', 'lu-foot');
     const n = rerollsLeft();
     const rr = el('button', 'btn' + (n > 0 ? '' : ' is-off'), fmtD((D().LEVELUP && D().LEVELUP.rerollText) || 'Reroll ({n})', { n }));
@@ -5921,18 +6573,13 @@ window.G = window.G || {};
     tk.addEventListener('click', (ev) => { if (freshPress(ev)) doTake(); });
     foot.appendChild(tk);
     root.appendChild(foot);
-    if (autoIdx >= 0) {
-      const sec = num(D().LEVELUP && D().LEVELUP.autopilotPickSec, 2.5);
-      lu.autoTimer = setTimeout(() => { if (curScreen === 'levelup' && gameCall('getAutopilot')) pickCard(autoIdx, true); }, sec * 1000);
-    }
   }
   function locked() { return lu.picked || now() - lu.openedAt < LOCK_MS(); }
-  function pickCard(i, auto) {
-    if (curScreen !== 'levelup' || (!auto && locked()) || lu.picked) return;
+  function pickCard(i) {
+    if (curScreen !== 'levelup' || locked()) return;
     const c = lu.choices[i];
     if (!c) return;
     lu.picked = true;
-    clearTimeout(lu.autoTimer);
     click();
     gameCall('applyChoice', c);
     nextOverlay();
@@ -5953,14 +6600,13 @@ window.G = window.G || {};
   function doTake() {
     if (curScreen !== 'levelup' || locked()) return;
     lu.picked = true;
-    clearTimeout(lu.autoTimer);
     sfx('coin');
     gameCall('applyChoice', takeChoice());
     nextOverlay();
   }
 
   /* ---------------------------------------------------------------- hand-off card (§12.8) */
-  const ho = { info: null, timer: 0, from: null, to: null, h: null };
+  const ho = { info: null, from: null, to: null, h: null };
   /** PLAYTEST3 C1.3: the boss that beat you takes the lead: you run on as them. */
   function openHandoff(info) {
     removeSkip();
@@ -5970,24 +6616,23 @@ window.G = window.G || {};
     const to = info.to || (h.runner && h.runner.id) || FIRST();
     const dist = num(h.distance, 0);
     const seg = run.segs[run.segs.length - 1];
-    if (seg) { seg.to = dist; seg.kills1 = num(h.kills, NaN); }
-    // the chain is who the player ran as; run.turnings (bosses beaten) does not move here
-    run.chain.push(to);
-    run.segs.push({ id: to, from: dist, to: null, kills0: num(h.kills, NaN) });
-    if (save.met.indexOf(to) < 0) save.met.push(to);
-    runnerStat(to).betrayals++;
-    runnerStat(to).driven++;
-    const fseg = run.segs[run.segs.length - 2];
-    if (fseg) { const rs = runnerStat(fseg.id); rs.bestDist = Math.max(rs.bestDist, Math.round(dist - fseg.from)); }
-    commit(false);
+    // RESUME: closed on this very card, it opens again with the run; its books are already done
+    if (!(seg && seg.id === to && run.segs.length > 1)) {
+      if (seg) { seg.to = dist; seg.kills1 = num(h.kills, NaN); }
+      // the chain is who the player ran as; run.turnings (bosses beaten) does not move here
+      run.chain.push(to);
+      run.segs.push({ id: to, from: dist, to: null, kills0: num(h.kills, NaN) });
+      if (save.met.indexOf(to) < 0) save.met.push(to);
+      runnerStat(to).betrayals++;
+      runnerStat(to).driven++;
+      const fseg = run.segs[run.segs.length - 2];
+      if (fseg) { const rs = runnerStat(fseg.id); rs.bestDist = Math.max(rs.bestDist, Math.round(dist - fseg.from)); }
+      keepRun(false);
+      commit(false);
+    }
     ho.info = info; ho.from = from; ho.to = to; ho.h = h;
     show('handoff', {});
     sfx('card_slam', { runner: to });
-    clearTimeout(ho.timer);
-    if (gameCall('getAutopilot')) {
-      const sec = num(D().HANDOFF && D().HANDOFF.autopilotConfirmSec, 2.5);
-      ho.timer = setTimeout(() => { if (curScreen === 'handoff') confirmHandoff(); }, sec * 1000);
-    }
   }
   builders.handoff = (root) => {
     clear(root);
@@ -6027,21 +6672,20 @@ window.G = window.G || {};
         tt.setAttribute('data-total', String(ts)); colA.appendChild(tt);
       }
     }
-    // the new kit, slot by slot (DESIGN §5.2)
+    // the new kit: what is on ATTACK, on SPECIAL, and what works by itself (DESIGN §5.2)
+    const P = UIT().pause || {};
     const kit = el('div', 'kit');
-    (Array.isArray(info.kit) ? info.kit : []).forEach((k) => {
-      const F = k.from, T = k.to;
-      if (!T) return;
-      const nm = (q) => { const w = weaponOf(q.id); return (q.evolved && w && w.evolution ? w.evolution.name : w ? w.name : q.id) + (q.evolved ? ' \u2605' : ''); };
-      const tw = weaponOf(T.id), own = num(T.level, 0) > 0;
+    kitOrder(to, (Array.isArray(info.kit) ? info.kit : []).filter((k) => k && k.to), (k) => k.to.id).forEach((k) => {
+      const T = k.to;
+      const nm = (q) => { const w = weaponOf(q.id); return q.evolved && w && w.evolution ? w.evolution.name : w ? w.name : q.id; };
+      // both buttons always work (core gives a missing one level 1), so only a passive can be missing
+      const g = kitGroup(to, T.id), tw = weaponOf(T.id), own = num(T.level, 0) > 0 || g !== 'passive';
       const row = el('div', 'kitrow' + (own ? '' : ' none'));
-      row.appendChild(el('span', 'sl', k.slot));
+      row.setAttribute('data-group', g);
       row.appendChild(iconCanvas('weapon', T.evolved && tw && tw.evolution ? tw.evolution.id : T.id, 40));
       const t = el('div', 't');
-      if (own) {
-        if (F) { t.appendChild(el('s', '', nm(F) + (F.evolved ? '' : ' L' + F.level))); t.appendChild(document.createTextNode(' \u2192 ')); }
-        t.appendChild(el('b', '', nm(T) + (T.evolved ? '' : ' L' + T.level)));
-      } else { t.appendChild(el('b', '', nm(T))); t.appendChild(document.createTextNode(' (not owned yet)')); }
+      t.appendChild(el('b', '', nm(T)));
+      t.appendChild(el('small', 'on-' + g, kitWord(g) + ' \u00b7 ' + (!own ? HO.notYet || 'Not found yet' : T.evolved ? '\u2605 ' + (P.evolved || 'Best form') : 'Level ' + Math.max(1, num(T.level, 1)))));
       row.appendChild(t);
       kit.appendChild(row);
     });
@@ -6062,26 +6706,23 @@ window.G = window.G || {};
     colB.appendChild(tr);
     let chain = 1 + 0.1 * run.turnings, mo = Math.min(0.5, 0.05 * run.turnings);
     try { if (D().chainBounty) chain = D().chainBounty(run.turnings); if (D().momentum) mo = D().momentum(run.turnings); } catch (e) { /* fallback */ }
-    colB.appendChild(el('div', 'carry', fmtD(HO.summary || 'Lv {level} \u00b7 {blessings} blessings \u00b7 {coins} drachmae \u00b7 Chain \u00d7{chain} \u00b7 Momentum +{momentum}%', {
+    colB.appendChild(el('div', 'carry', fmtD(HO.summary || 'Level {level} \u00b7 {blessings} blessings \u00b7 {coins} drachmae', {
       level: Math.max(1, Math.floor(num(h && h.level, 1))),
       blessings: h && Array.isArray(h.blessings) ? h.blessings.length : 0,
       coins: fmtInt(h && h.coins),
-      chain: (Math.round(chain * 10) / 10).toFixed(1),
-      momentum: Math.round(mo * 100),
     }).replace(/(^|[^\d,.])1 blessings\b/, (m, pre) => pre + '1 blessing')));
+    // what every beaten rival has given so far; nothing to say before the first one
+    if (run.turnings > 0) colB.appendChild(el('div', 'carry', fmtD(HO.kept || 'You keep: hits {momentum}% harder, {chain}% more drachmae', { momentum: Math.round(mo * 100), chain: Math.round((chain - 1) * 100) })));
     card.appendChild(mid);
     const pin = el('div', 'pin');
     const b = button(HO.button || 'RUN ON', 'primary', () => confirmHandoff());
     b.setAttribute('data-action', 'run-on');
-    if (gameCall('getAutopilot')) b.appendChild(ringSvg('confirm-ring'));
     pin.appendChild(b);
     card.appendChild(pin);
     root.appendChild(card);
   };
-  leavers.handoff = () => { clearTimeout(ho.timer); };
   function confirmHandoff() {
     if (curScreen !== 'handoff') return;
-    clearTimeout(ho.timer);
     run.inCard = false;
     gameCall('resume');
     music('run');
@@ -6122,9 +6763,10 @@ window.G = window.G || {};
     clear(root);
     if (run.prologue) { prologuePause(root); return; }
     const h = pollHud() || {};
+    const P = PZT();
     const w = wrapIn(root);
     const card = panel('pz');
-    card.appendChild(el('h2', '', 'Paused'));
+    card.appendChild(el('h2', '', P.title || 'Paused'));
     const line = el('p', 'note');
     line.style.fontStyle = 'normal';
     line.textContent = [((h.runner && h.runner.name) || runnerName(run.chain[run.chain.length - 1])), capWord(fmtD(UIT().stageN || 'STAGE {n}', { n: Math.max(1, num(h.leg, 1)) }).toLowerCase()), fmtInt(h.distance) + ' m', fmtTime(h.timeSec)].join(' \u00b7 ');
@@ -6139,62 +6781,62 @@ window.G = window.G || {};
     fl.appendChild(document.createTextNode(' Fate Threads this run: ' + fmtInt(num(h.fate, 0))));
     fl.setAttribute('data-fate', String(Math.max(0, Math.floor(num(h.fate, 0)))));
     card.appendChild(fl);
+    /* BOSSES2 PC, C5: every card is a button that opens a small panel about it. The three buttons first, side by side. */
     const item = (kind, id, name, lvl) => {
-      const it = el('div', 'bitem');
-      it.appendChild(iconCanvas(kind, id, 40));
+      const it = el('button', 'bitem');
+      it.type = 'button';
+      it.setAttribute('data-info', kind + ':' + id);
+      it.setAttribute('aria-haspopup', 'dialog');
+      it.setAttribute('aria-label', name + (lvl ? ', ' + lvl : ''));
+      if (kind === 'team') { const c = portraitCanvas(id, 40, 40); c.classList.add('face'); it.appendChild(c); } else it.appendChild(iconCanvas(kind, id, 40));
       it.appendChild(el('div', 'n', name));
       if (lvl) it.appendChild(el('div', 'l', lvl));
+      const i = el('span', 'i', 'i'); i.setAttribute('aria-hidden', 'true'); it.appendChild(i);
+      it.addEventListener('click', (e) => { if (e.detail && performance.now() - pzi.shut < 400 && Math.hypot(e.clientX - pzi.x, e.clientY - pzi.y) < 60) return; click(); openPauseInfo(kind, id, it); });      // the second tap of a double tap on Close opens nothing
       return it;
     };
-    // every owned weapon, grouped ATTACK, SPECIAL, then Passive (RESTYLE §4.6: the HUD has no weapon strip any more)
     const wl = Array.isArray(h.weapons) ? h.weapons.filter((x) => x && x.id) : [];
-    const rr = runnerOf((h.runner && h.runner.id) || run.chain[run.chain.length - 1]) || {};
-    const map = rr.buttons || {};
     const bh = hudButtons(h) || {};
-    const groupOf = (id) => {
-      const sl = slotLetter(id) || slotLetter(weaponBase(id));
-      const is = (bid) => bid && (id === bid || weaponBase(id) === bid || (sl && sl === slotLetter(bid)));
-      if (is((bh.attack && bh.attack.id) || map.attack)) return 'ATTACK';
-      if (is((bh.special && bh.special.id) || map.special)) return 'SPECIAL';
-      return 'Passive';
+    const GR = P.groups || {};
+    const evoLv = (x) => (x.evolved || isEvolvedId(x.id) ? '\u2605 ' + (P.evolved || 'Best form') : 'Level ' + num(x.level, 1));
+    const three = el('div', 'pz-three');
+    const group = (key, label, track) => {
+      const g = el('div', 'pz-grp');
+      g.setAttribute('data-group', key);
+      g.appendChild(el('div', 'sub', label));
+      // ECONOMY §7.2: "Trained n" under the title of each of the three
+      const tlv = num(bh[key] && bh[key].trainLv, num(h.train && h.train[track], 0));
+      if (tlv > 0) { const tg = el('span', 'tr-tag', fmtD(TT().pauseTag || 'Trained {n}', { n: Math.floor(tlv) })); tg.setAttribute('data-trained', String(Math.floor(tlv))); g.appendChild(tg); }
+      return g;
     };
-    card.appendChild(el('div', 'sect', 'Weapons'));
-    if (wl.length) {
-      ['ATTACK', 'SPECIAL', 'Passive'].forEach((grp) => {
-        const list = wl.filter((x) => groupOf(x.id) === grp);
-        if (!list.length) return;
-        const sub = el('div', 'sub', grp);
-        // ECONOMY §7.2: "Trained n" on the ATTACK and SPECIAL rows
-        const tlv = grp === 'ATTACK' ? num(bh.attack && bh.attack.trainLv, num(h.train && h.train.atk, 0)) : grp === 'SPECIAL' ? num(bh.special && bh.special.trainLv, num(h.train && h.train.spc, 0)) : 0;
-        if (tlv > 0) { const tg = el('span', 'tr-tag', fmtD(TT().pauseTag || 'Trained {n}', { n: Math.floor(tlv) })); tg.setAttribute('data-trained', String(Math.floor(tlv))); sub.appendChild(tg); }
-        card.appendChild(sub);
-        const g = el('div', 'build');
-        list.forEach((x) => { const wd = weaponOf(x.id); const evo = x.evolved || isEvolvedId(x.id); g.appendChild(item('weapon', x.id, wd ? wd.name : x.id, evo ? '\u2605 Apotheosis' : 'Lv ' + num(x.level, 1))); });
-        card.appendChild(g);
-      });
-    } else card.appendChild(el('p', 'empty-note', 'No weapons yet.'));
-    card.appendChild(el('div', 'sect', 'Blessings'));
-    const bl = Array.isArray(h.blessings) ? h.blessings : [];
-    if (bl.length) {
+    [['attack', GR.attack || 'ATTACK', 'atk'], ['special', GR.special || 'SPECIAL', 'spc']].forEach(([key, label, track]) => {
+      const list = wl.filter((x) => pauseGroupOf(x.id, h) === key);
+      if (!list.length) return;
+      const g = group(key, label, track);
+      list.forEach((x) => { const wd = weaponOf(x.id); g.appendChild(item('weapon', x.id, wd ? wd.name : x.id, evoLv(x))); });
+      three.appendChild(g);
+    });
+    const ab0 = (runnerOf(pauseRunner(h)) || {}).ability;
+    const abId = (bh.ultimate && bh.ultimate.id) || (h.ability && h.ability.id) || (ab0 && ab0.id);
+    if (abId) {
+      const g = group('ultimate', GR.ultimate || 'ULTIMATE', 'ult');
+      g.appendChild(item('ability', abId, (ab0 && ab0.id === abId && ab0.name) || (abilityOf(abId) || {}).name || abId, ''));
+      three.appendChild(g);
+    }
+    card.appendChild(three);
+    const rest = (key, label, nodes, none) => {
+      if (!nodes.length && !none) return;
+      const s = el('div', 'sect', label); s.setAttribute('data-group', key);
+      card.appendChild(s);
+      if (!nodes.length) { card.appendChild(el('p', 'empty-note', none)); return; }
       const g = el('div', 'build');
-      bl.forEach((x) => { const bd = blessingOf(x.id); g.appendChild(item('blessing', x.id, bd ? bd.name : x.id, 'Lv ' + num(x.level, 1))); });
+      nodes.forEach((n) => g.appendChild(n));
       card.appendChild(g);
-    } else card.appendChild(el('p', 'empty-note', 'No blessings yet.'));
-    card.appendChild(el('div', 'sect', 'Shades'));
-    const shades = (Array.isArray(h.shades) ? h.shades : []).map((x) => (typeof x === 'string' ? x : x && x.runnerId)).filter(Boolean);
-    if (shades.length) {
-      const g = el('div', 'build');
-      shades.forEach((rid) => {
-        const it = el('div', 'bitem');
-        const c = portraitCanvas(rid, 40, 40);
-        c.style.borderRadius = '50%';
-        c.style.opacity = '0.6';
-        it.appendChild(c);
-        it.appendChild(el('div', 'n', runnerName(rid)));
-        g.appendChild(it);
-      });
-      card.appendChild(g);
-    } else card.appendChild(el('p', 'empty-note', 'No Shades run with you yet.'));
+    };
+    rest('passive', GR.passive || 'Passives', wl.filter((x) => pauseGroupOf(x.id, h) === 'passive').map((x) => { const wd = weaponOf(x.id); return item('weapon', x.id, wd ? wd.name : x.id, evoLv(x)); }), '');
+    rest('blessing', GR.blessing || 'Blessings', (Array.isArray(h.blessings) ? h.blessings : []).map((x) => { const bd = blessingOf(x.id); return item('blessing', x.id, bd ? bd.name : x.id, 'Level ' + num(x.level, 1)); }), P.noBlessings || 'No blessings yet.');
+    rest('team', GR.team || 'Team', (Array.isArray(h.shades) ? h.shades : []).map((x) => (typeof x === 'string' ? x : x && x.runnerId)).filter(Boolean).map((rid) => item('team', rid, runnerName(rid), '')), P.noTeam || 'Nobody runs with you yet.');
+    if (deedsOn()) card.appendChild(G.DEEDS.list('pause', save, { rows: deedRows(runSoFar(h)), fold: true, why: fmtD(RMT().why, { n: num((D().ROAD_MEMORY.wreath || {}).threads, 0) }) }));
     const acts = el('div', 'acts');
     const rb = button('Resume', 'primary', () => resumeFromPause());
     rb.setAttribute('data-action', 'resume');
@@ -6202,14 +6844,191 @@ window.G = window.G || {};
     const sb = button('Settings', '', () => show('settings', { inRun: true }));
     sb.setAttribute('data-action', 'settings');
     acts.appendChild(sb);
-    const ab = el('button', 'btn danger', 'Abandon run');
+    const ab = el('button', 'btn', PZT().leave || 'Leave run');      // what it opens offers to keep the run or to end it
     ab.type = 'button';
     ab.setAttribute('data-action', 'abandon');
-    twoStep(ab, 'Abandon run', STORYT('abandonConfirm', 'Tap again to abandon'), abandonRun);
+    ab.setAttribute('aria-haspopup', 'dialog');
+    ab.addEventListener('click', () => { click(); openStop(h, ab); });
     acts.appendChild(ab);
     card.appendChild(acts);
     w.appendChild(card);
   };
+  /* BOSSES2 PC, C5: the small panel of one pause card, and the words on it */
+  const PZT = () => UIT().pause || {};
+  const pauseRunner = (h) => (h && h.runner && h.runner.id) || run.chain[run.chain.length - 1];
+  function abilityOf(id) {
+    const R = D().RUNNERS || {};
+    for (const k in R) { const a = R[k] && R[k].ability; if (a && a.id === id) return a; }
+    return (D().ABILITIES || {})[id] || null;
+  }
+  /** Which of the three groups an owned weapon belongs to in this run: 'attack', 'special' or 'passive' (never by a slot letter: a
+   *  weapon's own letter need not be the one it has in this hero's kit). */
+  function pauseGroupOf(id, h) {
+    const bh = hudButtons(h) || {}, map = (runnerOf(pauseRunner(h)) || {}).buttons || {};
+    const is = (bid) => !!bid && weaponBase(id) === weaponBase(bid);
+    if (is((bh.attack && bh.attack.id) || map.attack)) return 'attack';
+    if (is((bh.special && bh.special.id) || map.special)) return 'special';
+    return 'passive';
+  }
+  /** Seconds in plain words, to the half second: 7, 3.5 */
+  const halfSec = (s) => String(Math.max(0.5, Math.round(num(s, 0) * 2) / 2));
+  /**
+   * Everything the panel says about one card. Pure: h is a HUD object (plus h.reloadSec from core when there is a run).
+   * kind: 'weapon' | 'ability' | 'blessing' | 'team' (the pause card's own word), or 'attack' | 'special' | 'ultimate' | 'passive'.
+   */
+  function infoOf(kind, id, h) {
+    h = h || {};
+    const P = PZT(), U = P.use || {}, HT = P.hits || {}, L = D().WEAPON_LAYERS || {}, GR = P.groups || {};
+    const bh = hudButtons(h) || {}, rs = isObj(h.reloadSec) ? h.reloadSec : {};
+    const out = { kind, name: String(id), icon: { kind, id }, tag: '', level: null, max: null, evolved: false, desc: '', now: '', have: [], next: null, evo: null, use: null, hits: null, trained: null };
+    const trained = (key, track) => {
+      const n = Math.floor(num(bh[key] && bh[key].trainLv, num(h.train && h.train[track], 0)));
+      if (!(n > 0)) return P.untrained || 'Not trained yet.';
+      const t = String(trainEffText(track, n) || '');
+      return fmtD(P.trained || 'Trained {n} of {max}: {text}.', { n, max: TRAIN_MAX(), text: t.charAt(0).toLowerCase() + t.slice(1) });
+    };
+    if (kind === 'team') {
+      const r = runnerOf(id) || {}, w = weaponOf((r.slots && r.slots.A) || (r.buttons && r.buttons.attack));
+      out.name = r.name || runnerName(id);
+      out.icon = { kind: 'runner', id };
+      out.tag = P.team || 'On your team';
+      // a teammate has one weapon and no trait (core addShade), and no button: say that, not what the hero gives a player
+      out.desc = out.now = w ? fmtD(P.teamDoes || 'Fights beside you with {weapon}.', { weapon: w.name }) : '';
+      let m = 0.3;
+      try { m = D().shadeMult(upLevel('shade_bond'), oathLevel(id)); } catch (e) { /* no save: the plain share */ }
+      out.use = fmtD(U.team || 'No button needed. Each hit is {n}% as strong as yours.', { n: Math.round(m * 100) });
+      return out;
+    }
+    if (kind === 'ability' || kind === 'ultimate') {
+      const r = runnerOf(pauseRunner(h)) || {}, a = (r.ability && r.ability.id === id && r.ability) || abilityOf(id) || {};
+      out.kind = 'ultimate'; out.icon = { kind: 'ability', id };
+      out.name = a.name || String(id);
+      out.tag = GR.ultimate || 'ULTIMATE';
+      out.desc = out.now = a.desc || '';
+      out.use = fmtD(U.ultimate || 'Fills in about {n} seconds.', { n: halfSec(num(rs.ultimate, 0) || num(a.charge, 20)) });
+      out.hits = HT.both || null;
+      out.trained = trained('ultimate', 'ult');
+      return out;
+    }
+    if (kind === 'blessing') {
+      const b = blessingOf(id) || {}, f = (Array.isArray(h.blessings) ? h.blessings : []).find((x) => x && x.id === id);
+      const T = b.levelText || [], max = num(b.maxLevel, T.length || 5), lv = clamp(Math.floor(num(f && f.level, 1)), 1, max);
+      out.name = b.name || String(id); out.icon = { kind: 'blessing', id };
+      out.tag = P.blessingOf || 'Blessing';
+      out.level = lv; out.max = max; out.desc = b.desc || '';
+      const cur = T[lv - 1] || '';
+      out.now = out.desc + (cur ? ' ' + cur : '');
+      // a line with a figure in it counts everything so far; the others add up, so all of them are said (once each)
+      out.have = !cur ? [] : /\d+%|every/.test(cur) ? [cur] : T.slice(0, lv).filter((t, i, a) => t && a.indexOf(t) === i);
+      out.next = lv < max ? T[lv] || null : null;
+      out.use = U.blessing || 'Always on.';
+      return out;
+    }
+    // a weapon: on ATTACK, on SPECIAL, or a passive
+    const w = weaponOf(id) || {}, base = weaponBase(id), bw = weaponOf(base) || w;
+    const grp = kind === 'attack' || kind === 'special' || kind === 'passive' ? kind : pauseGroupOf(id, h);
+    const own = (Array.isArray(h.weapons) ? h.weapons : []).find((x) => x && (x.id === id || weaponBase(x.id) === base)) || {};
+    const evo = !!(own.evolved || isEvolvedId(id) || isEvolvedId(own.id)), E = bw.evolution;
+    const T = bw.levelText || [], max = num(bw.maxLevel, 5), lv = evo ? max : clamp(Math.floor(num(own.level, 1)), 1, max);
+    out.kind = grp; out.icon = { kind: 'weapon', id: evo && E ? E.id : id };
+    out.name = (evo && E ? E.name : bw.name) || String(id);
+    out.tag = grp === 'attack' ? GR.attack || 'ATTACK' : grp === 'special' ? GR.special || P.special || 'SPECIAL' : P.passive || 'Passive';
+    out.level = lv; out.max = max; out.evolved = evo;
+    out.desc = (evo && E ? E.desc : bw.desc) || '';
+    out.now = out.desc + (!evo && lv > 1 && T[lv - 1] ? ' ' + T[lv - 1] : '');
+    if (!evo) {
+      out.have = T.slice(1, lv).filter(Boolean);
+      out.next = lv < max ? T[lv] || null : null;
+      const eb = E && blessingOf(E.blessing);
+      if (eb) out.evo = fmtD(lv < max ? P.evolveAt || 'At top level with {blessing}: becomes {name}.' : P.evolveNow || 'With {blessing} it becomes {name}.', { blessing: eb.name, name: E.name });
+    }
+    const st = (() => { try { return D().weaponStats(base, lv, evo) || {}; } catch (e) { return {}; } })();
+    const A = (D().CONTROLS && D().CONTROLS.actions) || {};
+    if (grp === 'attack') {
+      const n = num(rs.attack, 0) || num(st.cooldown, 1) * num(A.attackCdMult, 0.7);
+      out.use = n < 1 ? U.attackFast || 'Tap or hold ATTACK. Very fast.' : halfSec(n) === '1' ? U.attackOne || 'Tap or hold ATTACK. Ready every second.' : fmtD(U.attack || 'Tap or hold ATTACK. Ready every {n} seconds.', { n: halfSec(n) });
+      out.trained = trained('attack', 'atk');
+    } else if (grp === 'special') {
+      const n = num(rs.special, 0) || Math.max(num(st.cooldown, 1), num(A.specialMinCd, 3.5));
+      out.use = fmtD(U.special || 'Tap SPECIAL. Ready again after {n} seconds.', { n: halfSec(n) });
+      out.trained = trained('special', 'spc');
+    } else out.use = U.passive || 'Works by itself.';
+    if (L[base] === 'aim') out.hits = (HT.aim || '') + (grp === 'attack' && HT.aimAttack ? '\n' + HT.aimAttack : grp === 'special' && HT.aimSpecial && !noSlide(base) ? '\n' + HT.aimSpecial : '');
+    else if (L[base] === 'ground') out.hits = HT.ground || null;
+    else if (L[base] === 'both') out.hits = HT.both || null;
+    return out;
+  }
+  const pzi = { node: null, from: null, shut: -1e9, x: -1e9, y: -1e9 };
+  function openPauseInfo(kind, id, from, hud1) {
+    if (curScreen !== 'pause' || !sheetsEl) return;
+    closePauseInfo(true);
+    const P = PZT(), h = hud1 || Object.assign({}, pollHud() || {}, { reloadSec: gameCall('reloadSec') });
+    const I = infoOf(kind, id, h);
+    const wrap = el('div');
+    wrap.id = 'pz-info';
+    const box = el('div', 'pi');
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', I.name);
+    box.setAttribute('data-kind', I.kind);
+    const x = el('button', 'pi-x');
+    x.type = 'button';
+    x.setAttribute('data-action', 'close-info');
+    x.setAttribute('aria-label', P.close || 'Close');
+    x.appendChild(svgIcon('close'));
+    x.addEventListener('click', () => { click(); closePauseInfo(); });
+    const head = el('div', 'pi-h');
+    if (I.icon.kind === 'runner') { const c = portraitCanvas(I.icon.id, 60, 60); c.classList.add('face'); head.appendChild(c); } else head.appendChild(iconCanvas(I.icon.kind, I.icon.id, 60));
+    const ht = el('div');
+    ht.appendChild(el('div', 'pi-n', I.name));
+    ht.appendChild(el('div', 'pi-t', I.tag + (I.evolved ? ' \u00b7 \u2605 ' + (P.evolved || 'Best form') : I.level ? ' \u00b7 ' + fmtD(P.level || 'Level {n} of {max}', { n: I.level, max: I.max }) : '')));
+    head.appendChild(ht);
+    box.appendChild(head);
+    const body = el('div', 'pi-b'), left = el('div'), right = el('div');
+    if (I.desc) { left.appendChild(el('div', 'pi-k', P.what || 'What it does')); left.appendChild(el('p', 'pi-now', I.desc)); }
+    if (I.have.length) {
+      left.appendChild(el('div', 'pi-k', P.have || 'Your level adds'));
+      const ul = el('ul', 'pi-have');
+      I.have.forEach((t) => ul.appendChild(el('li', '', t)));
+      left.appendChild(ul);
+    }
+    if (I.level && !I.evolved) right.appendChild(el('p', 'pi-next', [I.next ? fmtD(P.nextLevel || 'Next level: {text}', { text: I.next }) : P.topLevel || 'Top level.', I.evo].filter(Boolean).join(' ')));
+    if (I.use) right.appendChild(el('p', 'pi-use', I.use));
+    if (I.hits) { const p = el('p', 'pi-hits'); I.hits.split('\n').forEach((t) => p.appendChild(el('span', '', t))); right.appendChild(p); }
+    if (I.trained) right.appendChild(el('p', 'pi-tr', I.trained));
+    body.appendChild(left); body.appendChild(right);
+    box.appendChild(body);
+    box.appendChild(x);
+    wrap.appendChild(box);
+    wrap.addEventListener('click', (e) => { pzi.x = e.clientX; pzi.y = e.clientY; }, true);
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) closePauseInfo(); });
+    wrap.addEventListener('keydown', (e) => { if (e.key === 'Tab') { e.preventDefault(); x.focus(); } });
+    sheetsEl.appendChild(wrap);
+    pzi.node = wrap; pzi.from = from || null;
+    sheetsSync();
+    try { x.focus({ preventScroll: true }); } catch (e) { /* no focus */ }
+  }
+  /** Shuts the panel; the focus goes back to the card it came from. Returns true when one was open. */
+  function closePauseInfo(quiet) {
+    const n = pzi.node, from = pzi.from;
+    pzi.node = null; pzi.from = null;
+    if (!n || !n.parentNode) return false;
+    n.parentNode.removeChild(n);
+    pzi.shut = performance.now();
+    sheetsSync();
+    if (!quiet && from && from.isConnected) { try { from.focus({ preventScroll: true }); } catch (e) { /* no focus */ } }
+    return true;
+  }
+  /** RESUME: back to the title with the run waiting there, as if the game had been closed. */
+  function leaveRun() {
+    if (!run.active || run.prologue || !keepRun(true) || !waits.z) return;
+    stopHudPoll();
+    run.active = false; run.pauseSoon = false; run.queue = []; run.lastHud = null;
+    removeSkip(); resetHud();
+    gameCall('leave');
+    commit(true);
+    show('title');
+  }
   function abandonRun() {
     if (!run.active) return;
     if (run.prologue) { skipPrologue(); return; }
@@ -6220,7 +7039,8 @@ window.G = window.G || {};
   }
   function resultFromHud() {
     const h = run.lastHud || {};
-    return { distance: num(h.distance, 0), timeSec: num(h.timeSec, 0), coins: num(h.coins, 0), kills: num(h.kills, 0), legs: Math.max(1, num(h.leg, 1)), chain: run.chain.slice(), killedBy: 'quit', end: 'quit', beaten: run.beaten.slice(), worldId: h.worldId || null, stage: Math.max(1, num(h.leg, 1)), level: num(h.level, 1), best: {}, heartsLost: Math.max(0, Math.floor(num(h.heartsLost, 0))), fate: Math.max(0, Math.floor(num(h.fate, 0))) };
+    return { distance: num(h.distance, 0), timeSec: num(h.timeSec, 0), coins: num(h.coins, 0), kills: num(h.kills, 0), legs: Math.max(1, num(h.leg, 1)), chain: run.chain.slice(), killedBy: 'quit', end: 'quit', beaten: run.beaten.slice(), worldId: h.worldId || null, stage: Math.max(1, num(h.leg, 1)), level: num(h.level, 1), best: {}, heartsLost: Math.max(0, Math.floor(num(h.heartsLost, 0))), fate: Math.max(0, Math.floor(num(h.fate, 0))),
+      tally: isObj(h.tally) ? clone(h.tally) : null, forms: Array.isArray(h.forms) ? h.forms.slice() : [], losses: Array.isArray(h.losses) ? h.losses.slice() : [], finalHpLeft: typeof h.finalHpLeft === 'number' ? h.finalHpLeft : null };
   }
 
   /* ---------------------------------------------------------------- run end and results (§12.10) */
@@ -6261,7 +7081,14 @@ window.G = window.G || {};
     r.finalHpLeft = typeof result.finalHpLeft === 'number' ? clamp(result.finalHpLeft, 0, 1) : null;
     r.healed = isObj(result.healed) ? Math.round(num(result.healed.boss, 0) + num(result.healed.pickup, 0)) : 0;
     r.runsWon = r.beaten.length;
-    if (save) save.pendingRun = null;      // every ending, abandon included, banks the run below
+    // ONE MORE RUN: what it counted, the forms it reached, who beat the runner, the guest, the deeds and the date it was played for
+    r.build = Object.assign(buildOf(h), { runner: r.chain[r.chain.length - 1] || FIRST() });
+    r.tally = isObj(result.tally) ? clone(result.tally) : isObj(h.tally) ? clone(h.tally) : null;
+    r.forms = Array.isArray(result.forms) ? result.forms.slice(0, 20) : [];
+    r.losses = Array.isArray(result.losses) ? result.losses : [];
+    r.guest = (run.cfg && run.cfg.guest) || null; r.deeds = run.deeds; r.day = run.day;
+    if (save && save.pendingRun && save.pendingRun.id === run.id) save.pendingRun = null;      // every ending, abandon included, banks the run below; a run of another device goes on waiting
+    dropWait();
     const summary = applyRunToSave(r);
     resetHud();
     r.first = r.end === 'world_clear' && (result.first === true || run.firstClear);
@@ -6297,7 +7124,7 @@ window.G = window.G || {};
       const ent = { id, drachmae: r.coins, minutes };
       if (distPay > 0) ent.distPay = distPay;
       save.recentRuns.push(ent);
-      save.recentRuns = save.recentRuns.slice(-num(OFF().recentRuns, 5));
+      save.recentRuns = save.recentRuns.slice(-RUNS_KEPT);
     }
     st.bestDistance = Math.max(st.bestDistance, Math.round(r.distance));
     st.bestLegs = Math.max(st.bestLegs, r.legs);
@@ -6309,9 +7136,12 @@ window.G = window.G || {};
       if (r.end === 'world_clear' && run.cleared.indexOf(r.worldId) < 0) { run.cleared.push(r.worldId); clearWorld(r.worldId, num(r.timeSec, 0), num(r.stage, r.legs)); }
       const w = save.worlds[r.worldId] = Object.assign({ cleared: 0, bestSec: 0, bestStage: 0, firstAt: 0 }, save.worlds[r.worldId]);
       w.bestStage = Math.max(num(w.bestStage, 0), num(r.stage, r.legs));
+      if (isObj(r.tally)) w.bestRoad = Math.max(num(w.bestRoad, 0), Math.floor(num(r.tally.road, 0)));
+      if (r.end === 'final_loss' && typeof r.finalHpLeft === 'number') { const pc = hpPct(r.finalHpLeft); w.low = w.low > 0 ? Math.min(w.low, pc) : pc; }      // the least the last boss was ever left with, in %
     }
+    if (isObj(r.tally)) [['bestStreak', 'streak'], ['bestSurge', 'surges']].forEach((k) => { st[k[0]] = Math.max(num(st[k[0]], 0), Math.floor(num(r.tally[k[1]], 0))); });
     if (!save.bestRun || r.distance > save.bestRun.distance) save.bestRun = { distance: Math.round(r.distance), minutes, drachmae: r.coins, chain: r.chain.slice() };
-    r.chain.concat(beaten).forEach((rid) => { if (save.met.indexOf(rid) < 0 && (!D().RUNNERS || D().RUNNERS[rid])) save.met.push(rid); });
+    r.chain.filter((q, i) => i > 0 || !ROAD() || ownsRunner(q)).concat(beaten).forEach((rid) => { if (save.met.indexOf(rid) < 0 && (!D().RUNNERS || D().RUNNERS[rid])) save.met.push(rid); });
     // ECONOMY §1.5: the Fate Threads picked up plus the one-off firsts; a re-bank of the same id pays only the difference
     r.threads = 0; r.threadsTotal = 0; r.threadsPicked = 0; r.threadsFirsts = 0;
     if (G.GACHA && typeof G.GACHA.earnFromRun === 'function') {
@@ -6324,14 +7154,27 @@ window.G = window.G || {};
         r.threadsFirsts = res ? num(res.firstThreads, 0) : 0;
       } catch (e) { warn('earnFromRun', e); }
     }
+    // ONE MORE RUN: the deeds by the difference to what this run id counted before, first forms, the day's gift, who holds which stage
+    r.memory = null;
+    if (G.ROAD && typeof G.ROAD.onBank === 'function') {
+      try {
+        r.memory = G.ROAD.onBank(save, r, prev && isObj(prev.tally) ? clone(prev.tally) : null, now());
+        const ent = save.recentRuns.find((e) => e.id === id);
+        if (ent) ent.tally = r.memory.tally;
+      } catch (e) { warn('road', e); }
+    }
   }
+  const hpPct = (f) => Math.max(1, Math.ceil(100 * f));
   function applyRunToSave(r) {
     const st = save.stats;
     const best = { distance: r.distance > st.bestDistance && r.distance > 0, legs: r.legs > st.bestLegs, chain: r.beaten.length > st.mostTurnings && r.beaten.length > 0 };
+    // until its first clear a world has its own mark on the road: the results measure against that one, in the same road metres
+    const wr = (r.worldId && save.worlds[r.worldId]) || {}, low = num(wr.low, 0), marked = isObj(r.tally) && !(num(wr.cleared, 0) > 0) && (num(wr.bestRoad, 0) > 0 || openWorlds().length > 1);
+    const prevBest = num(marked ? wr.bestRoad : st.bestDistance, 0), reached = Math.floor(num(marked ? r.tally.road : Math.round(r.distance), 0));
     bankRun(r);
     noteWin(r);
     const seen = r.chain.concat(r.beaten);
-    const newly = seen.filter((id, i) => run.startMet.indexOf(id) < 0 && seen.indexOf(id) === i);
+    const newly = seen.filter((id, i) => run.startMet.indexOf(id) < 0 && seen.indexOf(id) === i && id !== r.guest);
     // segments: who drove which stretch
     let segs = run.segs.slice();
     const same = segs.length === r.chain.length && segs.every((s, i) => s.id === r.chain[i]);
@@ -6354,77 +7197,163 @@ window.G = window.G || {};
     });
     if (segs.length === 1 && segs[0].from === null) { const rs = runnerStat(segs[0].id); rs.bestDist = Math.max(rs.bestDist, Math.round(r.distance)); }
     commit(true);
-    return { best, newly, segs };
+    return { best, newly, segs, prevBest, reached, low, prevSec: num(run.prevSec, 0) };
   }
+  /* ---------------------------------------------------------------- ONE MORE RUN: the Apotheosis (weapon at its last level + blessing = strongest form) */
+  /** From the second run on, so that the first one stays simple. */
+  const formsOn = () => ROAD() && G.ROAD.on('forms') && !!save && num(save.stats.runs, 0) >= 1;
+  /** The recipe of a hero's main weapon, or null. */
+  function recipeOf(rid) {
+    const R1 = runnerOf(rid), w = R1 && R1.slots && weaponOf(R1.slots.A), ev = w && w.evolution;
+    return ev ? { w: w.id, name: w.name, max: num(w.maxLevel, 5), b: ev.blessing, bn: (blessingOf(ev.blessing) || {}).name || ev.blessing, evo: ev.id, evoName: ev.name } : null;
+  }
+  /** What a build has of a recipe: the main weapon's level, whether it is evolved, the blessings held. */
+  function buildOf(h) {
+    const w = (h.weapons || []).find((x) => x.slot === 'A') || {};
+    return { lv: num(w.level, 0), evo: !!w.evolved, bl: (h.blessings || []).map((b) => b.id) };
+  }
+  function apoReady(h) {
+    const q = formsOn() && h && h.runner ? recipeOf(h.runner.id) : null, B = q && buildOf(h);
+    return !!q && !B.evo && B.lv >= q.max && B.bl.indexOf(q.b) >= 0;
+  }
+  /** The strongest form's icon; a dark '?' until this player has reached it once. */
+  function formIcon(evo, size) {
+    const c = iconCanvas('weapon', evo, size), x = G.ROAD.formFound(save, evo) ? null : c.getContext('2d');
+    if (!x) return c;
+    x.save();
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    x.globalCompositeOperation = 'source-atop'; x.fillStyle = '#2B1B45'; x.fillRect(0, 0, c.width, c.height);
+    x.globalCompositeOperation = 'source-over'; x.fillStyle = '#FFE48A'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.font = '900 ' + Math.round(c.height * 0.62) + 'px sans-serif'; x.fillText('?', c.width / 2, c.height * 0.54);
+    x.restore();
+    return c;
+  }
+  /** One square of the line: an icon with its level or a tick. */
+  function recipePart(cv, tick, sub) {
+    const p = el('span', 'pp' + (tick ? ' ok' : ''));
+    p.appendChild(cv);
+    if (sub) p.appendChild(el('i', 'pl', sub));
+    if (tick) p.appendChild(el('i', 'pt', '\u2713'));
+    return p;
+  }
+  function recipeIcons(box, q, okW, okB, size) {
+    box.appendChild(recipePart(iconCanvas('weapon', q.w, size), okW, okW ? '' : fmtD(RMT().lv, { n: q.max })));
+    box.appendChild(el('b', '', '+'));
+    box.appendChild(recipePart(iconCanvas('blessing', q.b, size), okB));
+    box.appendChild(el('b', '', '='));
+    box.appendChild(recipePart(formIcon(q.evo, size)));
+  }
+  /** One line on a level-up card that is a part of the hero's best form, once the main weapon is near its top level. */
+  function pairLine(c, h) {
+    const q = formsOn() && h && h.runner ? recipeOf(h.runner.id) : null, B = q && buildOf(h), T = RMT();
+    if (!q || B.evo || c.kind === 'evolve') return null;
+    const isB = /^blessing/.test(c.kind) && c.id === q.b && B.bl.indexOf(q.b) < 0, isW = /^weapon/.test(c.kind) && c.id === q.w, lv = isW ? num(c.level, 1) : B.lv;
+    if ((!isB && !isW) || lv < num(D().ROAD_MEMORY.form.hintFrom, 3)) return null;
+    const okW = lv >= q.max, okB = isB || B.bl.indexOf(q.b) >= 0;
+    return el('div', 'pairl', okW && okB ? T.readyCard : isB ? fmtD(T.needBlessing, { weapon: q.name }) : okB ? fmtD(T.needLevel, { max: q.max }) : fmtD(T.needWeapon, { max: q.max, blessing: q.bn }));
+  }
+  /** The recipe as a strip on the results: the icons, a name and a line. */
+  function planStrip(q, B, name, line, cls) {
+    const s = el('div', 'plan' + (cls ? ' ' + cls : '')), t = el('span', 'px');
+    recipeIcons(s, q, B.lv >= q.max || B.evo, B.bl.indexOf(q.b) >= 0 || B.evo, 34);
+    t.appendChild(el('span', 'pn', name));
+    t.appendChild(el('span', 'ps', line));
+    s.appendChild(t);
+    return s;
+  }
+  /** On the results, only when there is something to say: a form reached for the first time, or a run that ended close to it, and what was missing. */
+  function resultForm(r, end) {
+    const T = RMT(), B = r.build || { lv: 0, bl: [] }, got = r.memory && r.memory.forms && r.memory.forms[0], max = num((D().LEVELUP || {}).maxBlessings, 6);
+    if (got) {
+      const s = el('div', 'plan got'), t = el('span', 'px'), ev = (D().EVOLUTIONS || {})[got];
+      s.appendChild(recipePart(iconCanvas('weapon', got, 34), true));
+      t.appendChild(el('span', 'pn', (ev && ev.name) || got));
+      t.appendChild(el('span', 'ps', fmtD(T.newForm, { n: G.ROAD.forms(save), of: Object.keys(D().EVOLUTIONS || {}).length, t: r.memory.forms.length * num(D().ROAD_MEMORY.form.threads, 0) })));
+      s.appendChild(t); s.setAttribute('data-strip', 'found');
+      return s;
+    }
+    const q = formsOn() && B.runner ? recipeOf(B.runner) : null, okB = q && B.bl.indexOf(q.b) >= 0;
+    if (!q || B.evo || end === 'world_clear' || !(okB ? B.lv >= q.max - 1 : B.lv >= q.max)) return null;
+    const full = !okB && B.bl.length >= max, all = okB && B.lv >= q.max;      // all: only the level-up with the card itself was missing
+    const s = planStrip(q, B, full ? fmtD(T.full, { blessing: q.bn }) : all ? T.oneShort : T.form, full ? fmtD(T.fullWhy, { n: max }) : all ? T.wasReady : fmtD(okB ? T.shortWeapon : T.shortBlessing, { weapon: q.name, n: B.lv, blessing: q.bn }));
+    s.setAttribute('data-strip', full ? 'full' : 'short');
+    return s;
+  }
+
+  /* ---------------------------------------------------------------- the results: what the run was, what it paid, who waits, the open deeds, RUN AGAIN */
   const results = { raf: 0, timer: 0 };
-  builders.results = (root, p) => {
-    clear(root);
-    const data = p && p.r ? p : run.lastResults;
-    if (!data) { show('title'); return; }
-    const { r, summary } = data;
-    const w = wrapIn(root);
-    const card = panel('rs');
-    const RT = UIT().results || {}, end = r.end || (r.quit ? 'quit' : 'road_out'), T0 = RT[end] || {};
-    const world = typeof D().worldOf === 'function' ? D().worldOf(r.worldId) : null, WT = (world && world.text) || {};
-    card.classList.add('end-' + end);
-    card.setAttribute('data-end', end);
-    if (world && openWorlds().length > 1) { const wn = el('div', 'rs-world', worldTag(world) + ' \u00b7 ' + world.name); wn.setAttribute('data-world', world.id); card.appendChild(wn); }
-    const lastId = r.chain[r.chain.length - 1] || FIRST();
-    const kid = r.killedBy && bossOf(r.killedBy) ? r.killedBy : (world && world.final) || null;
-    if (end === 'final_loss') {
-      card.appendChild(el('h2', '', fmtD(T0.title || 'DEFEATED BY {NAME}', { NAME: String((bossOf(kid) && bossOf(kid).name) || runnerName(kid)).toUpperCase() })));
-      const f = el('div', 'rs-foe'), LK = typeof D().finalLook === 'function' ? D().finalLook(kid) : null;
-      if (LK) { f.style.setProperty('--foe-panel', LK.panel); f.style.setProperty('--foe-ray', LK.ray); }
-      f.appendChild(portraitCanvas(bossRunner(kid), 116, 116, { final: true }));
-      const fx = el('div');
-      fx.appendChild(el('div', 'nm', typeof D().finalBossName === 'function' ? D().finalBossName(kid) : runnerName(kid)));
-      if (typeof D().defeatCaption === 'function') fx.appendChild(el('div', 'cap', D().defeatCaption(r.worldId, kid)));
-      if (r.finalHpLeft !== null) {
-        const pc = Math.max(1, Math.ceil(r.finalHpLeft * 100));
-        const b = el('div', 'rs-foehp'), i = el('i'); i.style.width = pc + '%'; b.appendChild(i); fx.appendChild(b);
-        const q = el('div', 'hp', fmtD(T0.hpLeft || '{n}% health left', { n: pc })); q.setAttribute('data-hpleft', String(pc)); fx.appendChild(q);
-      }
-      f.appendChild(fx);
-      card.appendChild(f);
-      card.appendChild(el('p', 'fell', WT.loss || ''));
-    } else if (end === 'world_clear') {
-      card.appendChild(el('h2', '', WT.clearTitle || T0.title || 'WORLD CLEARED'));
-      card.appendChild(el('p', 'fell', WT.clear || ''));
-    } else {
-      card.appendChild(el('h2', '', T0.title || STORYT('runOverTitle', 'THE RACE GOES ON')));
-      card.appendChild(el('p', 'fell', end === 'quit'
-        ? runnerName(lastId) + ' turned back at ' + fmtInt(r.distance) + '\u00a0m.'
-        : fmtD(T0.line || STORYT('runOverLine', '{runner} fell to {killer} at {distance} m.'), { runner: runnerName(lastId), killer: (() => { try { return D().killerText ? D().killerText(r.killedBy) : 'the horde'; } catch (e) { return 'the horde'; } })(), distance: fmtInt(r.distance) }).replace(/ m\.$/, '\u00a0m.')));
+  /** The time between the last two touches: a thumb still hammering from the fight presses nothing here by accident. */
+  const tapGap = { last: 0, gap: 1e9 };
+  document.addEventListener('pointerdown', () => { tapGap.gap = now() - tapGap.last; tapGap.last = now(); }, true);
+  /** The buttons sleep for 0.35 s; for 3 s those that leave the run's flow (all but RUN AGAIN and the next world) also ignore a hammering thumb. */
+  function tapGuard(row) {
+    const born = now();
+    tapGap.last = born; tapGap.gap = 0;
+    row.addEventListener('click', (e) => {
+      const b = e.target.closest('button'), age = now() - born, on = b && /^(ride|portal|choose-road)$/.test(b.getAttribute('data-action') || '');
+      if (e.isTrusted && (age < 350 || (!on && age < 3000 && tapGap.gap < 350))) { e.stopPropagation(); e.preventDefault(); }
+    }, true);
+  }
+  /** The run's own measure, told straight: metres against the best, or the time of a clear. */
+  function resultMeasure(r, summary, end) {
+    const T = RMT(), box = el('div', 'rs-far');
+    const say = (v, t, up) => { box.appendChild(el('span', 'v', v)); box.appendChild(el('span', 't' + (up ? ' up' : ''), t)); };
+    if (end === 'world_clear') {
+      // a clear is measured in time: every clear is about the same distance
+      const was = Math.floor(num(summary.prevSec, 0)), is = Math.floor(num(r.timeSec, 0));
+      say(fmtTime(is), !(was > 0) ? T.firstTime : is < was ? fmtD(T.newTime, { t: fmtTime(was - is) }) : is === was ? T.level : fmtD(T.bestTime, { t: fmtTime(was) }), was > 0 && is < was);
+      return box;
     }
-    const anyBest = summary.best.distance || summary.best.legs || summary.best.chain;
-    if (anyBest) card.appendChild(el('div', 'best', STORYT('newBest', 'THE FATES TAKE NOTE.')));
-    const stats = el('div', 'stats');
-    const stat = (v, k, rib) => {
-      const s = el('div', 'stat');
-      if (rib) s.appendChild(el('span', 'rib', STORYT('newBestRibbon', 'New best!')));
-      s.appendChild(el('div', 'v', v)); s.appendChild(el('div', 'k', k));
-      stats.appendChild(s);
-    };
-    stat(fmtInt(r.distance) + ' m', 'Distance', summary.best.distance);
-    stat(fmtTime(r.timeSec), 'Time');
-    stat(fmtInt(num(r.stage, r.legs)), 'Stage', summary.best.legs);
-    stat(fmtInt(num(r.runsWon, 0)), UIT().bossesBeaten || 'Bosses beaten', summary.best.chain);
-    stat(fmtInt(r.kills), 'Kills');
-    stat(fmtInt(r.level), 'Level');
-    card.appendChild(stats);
-    {
-      const hl = [];
-      if (end === 'world_clear') hl.push((RT.heartsLeft || 'Hearts left') + ': ' + fmtInt(num(r.hearts, 0)));
-      if (!r.quit || r.heartsLost > 0) hl.push((RT.heartsLost || 'Hearts lost') + ': ' + fmtInt(num(r.heartsLost, 0)));
-      if (num(r.heartsGained, 0) > 0) hl.push('Hearts restored: ' + fmtInt(num(r.heartsGained, 0)));
-      if (num(r.healed, 0) > 0) hl.push(fmtD(UIT().healedLine || 'Health restored: {n}', { n: fmtInt(r.healed) }));
-      if (hl.length) card.appendChild(el('p', 'hearts-line', hl.join(' \u00b7 ')));
+    const was = num(summary.prevBest, 0), is = num(summary.reached, 0), up = is > was;
+    say(fmtInt(Math.round(r.distance)) + ' m', !(was > 0) ? T.firstMark : up ? fmtD(T.newBest, { n: fmtInt(is - was) }) : is === was ? T.level : fmtD(is >= was * 0.85 ? T.short : T.best, { n: fmtInt(is >= was * 0.85 ? was - is : was) }), was > 0 && up);
+    if (was > 0) {
+      const b = el('div', 'bar' + (up ? ' up' : '')), i = el('i'), m = el('u');
+      i.style.width = (up ? 100 : is / was * 100) + '%'; m.style.left = (up ? was / is * 100 : 100) + '%';
+      b.appendChild(i); b.appendChild(m); box.appendChild(b);
     }
-    // WORLDS D.4: the next world right under the stats, so that a phone shows it without scrolling
-    const nx = end === 'world_clear' && typeof D().nextWorld === 'function' ? D().nextWorld(r.worldId) : null;
-    if (nx) card.appendChild(teaserCard(nx, T0.soon || 'Coming soon'));
-    card.appendChild(el('div', 'rs-k', RT.ranAs || 'You ran as'));
+    return box;
+  }
+  /** Beaten by the world's last boss: his face, the health he had left, and the least he was ever left with. */
+  function resultFoe(r, summary, kid, T0) {
+    const f = el('div', 'rs-foe'), LK = typeof D().finalLook === 'function' ? D().finalLook(kid) : null, x = el('div');
+    if (LK) { f.style.setProperty('--foe-panel', LK.panel); f.style.setProperty('--foe-ray', LK.ray); }
+    f.appendChild(portraitCanvas(bossRunner(kid), 116, 116, { final: true }));
+    x.appendChild(el('div', 'nm', typeof D().finalBossName === 'function' ? D().finalBossName(kid) : runnerName(kid)));
+    if (r.finalHpLeft !== null) {
+      const T = RMT(), is = hpPct(r.finalHpLeft), was = num(summary.low, 0), b = el('div', 'rs-foehp'), i = el('i'), q = el('div', 'hp', fmtD(T0.hpLeft || '{n}% health left', { n: is }));
+      i.style.width = is + '%'; b.appendChild(i); x.appendChild(b);
+      q.setAttribute('data-hpleft', String(is)); x.appendChild(q);
+      x.appendChild(el('div', 'rs-low' + (!was || is < was ? ' up' : ''), was && is === was ? T.level : fmtD(!was ? T.firstLow : is < was ? T.newLow : T.bestLow, { n: was || is })));
+    }
+    f.appendChild(x);
+    return f;
+  }
+  /** The deeds: what this run finished, then the three that are open now, already begun by this run. */
+  function resultDeeds(r) {
+    const m = r.memory;
+    if (!deedsOn() || !m) return null;
+    const T = RMT(), W = D().ROAD_MEMORY.wreath, paid = m.rows.filter((w) => w.paid), sum = paid.reduce((q, w) => q + w.paid.coins, 0);
+    const rows = G.DEEDS.open(save).map((g) => Object.assign(g, { fresh: m.fresh.indexOf(g.id) >= 0 }));
+    const box = G.DEEDS.list('results', save, { rows, right: paid.length ? fmtD(T.doneSum, { k: paid.length, n: fmtInt(sum) }) : '' }), notes = [];
+    if (m.wreath) notes.push(el('div', 'dd-wr', fmtD(T.wreath, { n: m.wreath.paid.threads })));
+    else if (G.ROAD.deedCount(save) < W.leaves) notes.push(el('div', 'dd-why', fmtD(T.why, { n: W.threads })));
+    if (paid.length) { const q = el('div', 'dd-done'); paid.forEach((w) => q.appendChild(el('span', '', '\u2713 ' + G.DEEDS.info(w.id, w.n).short))); notes.push(q); }
+    notes.forEach((n, i) => box.insertBefore(n, box.children[1 + i]));
+    return box;
+  }
+  /** Behind DETAILS: hearts, the streak and the surges, who ran, who was beaten, where the money came from. */
+  function resultDetails(r, summary, end, threadsSub) {
+    const box = el('div', 'rs-more'), RT = UIT().results || {}, T = RMT(), t = r.tally || {}, hl = [], sl = [];
+    if (end === 'world_clear') hl.push((RT.heartsLeft || 'Hearts left') + ': ' + fmtInt(num(r.hearts, 0)));
+    if (!r.quit || r.heartsLost > 0) hl.push((RT.heartsLost || 'Hearts lost') + ': ' + fmtInt(num(r.heartsLost, 0)));
+    if (num(r.heartsGained, 0) > 0) hl.push('Hearts restored: ' + fmtInt(num(r.heartsGained, 0)));
+    if (num(r.healed, 0) > 0) hl.push(fmtD(UIT().healedLine || 'Health restored: {n}', { n: fmtInt(r.healed) }));
+    if (hl.length) box.appendChild(el('p', 'hearts-line', hl.join(' \u00b7 ')));
+    if (num(t.streak, 0) >= num((D().STREAK || {}).showFrom, 10)) sl.push(T.streak + ': ' + fmtInt(t.streak));
+    if (num(t.surges, 0) > 0) sl.push(T.surges + ': ' + fmtInt(t.surges));
+    if (sl.length) { const q = el('p', 'rs-extra', sl.join(' \u00b7 ')); q.setAttribute('data-streak', String(num(t.streak, 0))); box.appendChild(q); }
     // the chain
+    box.appendChild(el('div', 'rs-k', RT.ranAs || 'You ran as'));
     const cb = el('div', 'chainbox' + (appEl.clientWidth >= 600 ? ' row' : ''));
     cb.setAttribute('aria-label', RT.ranAs || 'You ran as');
     summary.segs.forEach((s, i) => {
@@ -6440,51 +7369,39 @@ window.G = window.G || {};
       link.appendChild(tx);
       cb.appendChild(link);
     });
-    card.appendChild(cb);
+    box.appendChild(cb);
     if (num(r.runsWon, 0) > 0 && Array.isArray(r.beaten)) {
-      card.appendChild(el('div', 'rs-k', UIT().bossesBeaten || 'Bosses beaten'));
+      box.appendChild(el('div', 'rs-k', UIT().bossesBeaten || 'Bosses beaten'));
       const bl = el('div', 'rs-beaten');
       r.beaten.forEach((id) => { const q = el('div', 'bt'); q.appendChild(portraitCanvas(bossRunner(id), 44, 44, { final: (D().FINAL_BOSSES || []).indexOf(id) >= 0 })); q.appendChild(el('span', '', runnerName(bossRunner(id)))); if (summary.newly.indexOf(id) >= 0) q.appendChild(el('em', '', 'NEW')); bl.appendChild(q); });
-      card.appendChild(bl);
+      box.appendChild(bl);
     }
-    const cs = el('div', 'coinsum');
-    cs.appendChild(el('div', 'muted', 'Drachmae earned'));
-    const big = el('div', 'big');
-    big.appendChild(coinIcon());
-    const num1 = el('span', '', '0');
-    big.appendChild(document.createTextNode(' '));
-    big.appendChild(num1);
-    cs.appendChild(big);
-    card.appendChild(cs);
-    const distPay = Math.max(0, Math.floor(num(r.distPay, 0)));
-    {
-      const bd = el('div', 'breakdown');
-      // ECONOMY §5: the distance bonus is the breakdown's first item
-      const di = el('span', 'bd-dist', 'Distance');
-      di.appendChild(el('b', '', fmtInt(distPay)));
-      bd.appendChild(di);
-      const names = { enemies: 'Enemies', bosses: 'Bosses', freeings: 'Rivals beaten', milestones: 'Milestones', events: 'Events', chain: 'Chain bonus', chainBonus: 'Chain bonus', other: end === 'world_clear' ? 'World prize' : 'Other' };
-      for (const k in names) {
-        if (!r.breakdown || typeof r.breakdown[k] !== 'number' || ((k === 'other' || k === 'freeings') && !r.breakdown[k])) continue;
-        const s = el('span', '', names[k]);
-        s.appendChild(el('b', '', fmtInt(r.breakdown[k])));
-        bd.appendChild(s);
-      }
-      card.appendChild(bd);
+    // the money
+    const distPay = Math.max(0, Math.floor(num(r.distPay, 0))), bd = el('div', 'breakdown');
+    // ECONOMY §5: the distance bonus is the breakdown's first item
+    const di = el('span', 'bd-dist', 'Distance');
+    di.appendChild(el('b', '', fmtInt(distPay)));
+    bd.appendChild(di);
+    const names = { enemies: 'Enemies', bosses: 'Bosses', freeings: 'Rivals beaten', milestones: 'Milestones', events: 'Events', chain: 'Win bonus', chainBonus: 'Win bonus', surge: T.surges || 'Surges broken', other: end === 'world_clear' ? 'World prize' : 'Other' };
+    for (const k in names) {
+      if (!r.breakdown || typeof r.breakdown[k] !== 'number' || ((k === 'other' || k === 'freeings' || k === 'surge') && !r.breakdown[k])) continue;
+      const s = el('span', '', names[k]);
+      s.appendChild(el('b', '', fmtInt(r.breakdown[k])));
+      bd.appendChild(s);
     }
-    const DPT = (D().DISTANCE_PAY && D().DISTANCE_PAY.text) || {};
-    const dl = el('div', 'dist-line');
+    box.appendChild(bd);
+    const DPT = (D().DISTANCE_PAY && D().DISTANCE_PAY.text) || {}, dl = el('div', 'dist-line');
     dl.setAttribute('data-distpay', String(distPay));
     dl.appendChild(el('span', '', (DPT.line || 'Distance bonus') + ' '));
     dl.appendChild(el('b', '', '+' + fmtInt(distPay)));
     dl.appendChild(el('span', '', ' for ' + (Math.max(0, num(r.distance, 0)) / 1000).toFixed(1) + ' km'));
-    card.appendChild(dl);
-    if (GACHA_OK()) card.appendChild(threadsBlock(r));
-    const foot = STORYT('runOver', []);
-    if ((end === 'road_out' || end === 'boss_out') && Array.isArray(foot) && foot.length) card.appendChild(el('p', 'footer-line', foot[(save.stats.runs - 1 + foot.length) % foot.length]));
-    // PLAYTEST1 §2.3: Run Again, then the title's three: CHARACTER, SUMMON, UPGRADE
-    const acts = el('div', 'acts-row pt1');
-    const T = UIT();
+    box.appendChild(dl);
+    if (threadsSub) box.appendChild(threadsSub);
+    return box;
+  }
+  /** PLAYTEST1 §2.3: Run Again, then the title's three: CHARACTER, SUMMON, UPGRADE. */
+  function resultButtons(r, end, nx, waits, again) {
+    const acts = el('div', 'acts-row pt1'), T = UIT();
     // WORLDS D.4: after a clear the gold button is the way on (the next world, or the choice of roads after the last one)
     let gold = null;
     if (nx && mayStart(nx.id)) {
@@ -6495,9 +7412,12 @@ window.G = window.G || {};
       gold.setAttribute('data-action', 'choose-road'); gold.setAttribute('aria-haspopup', 'dialog');
     }
     if (gold) { acts.classList.add('has-gold'); acts.appendChild(gold); }
-    // Run Again replays the world of this run, whichever one is chosen now (A.6)
-    const ride = button(T.runAgain || 'Run Again', gold ? 'again' : 'primary', () => runOrPick('results', { worldId: r.worldId }));
+    const quote = STORYT('runOver', []);
+    if (!waits && (end === 'road_out' || end === 'boss_out') && Array.isArray(quote) && quote.length) acts.appendChild(el('p', 'footer-line in-foot', quote[(save.stats.runs - 1 + quote.length) % quote.length]));
+    // Run Again replays the world of this run, whichever one is chosen now (A.6); the day's guest runs again while the day lasts
+    const ride = button('', gold ? 'again' : 'primary', () => runOrPick('results', { worldId: r.worldId, guest: again }));
     ride.setAttribute('data-action', 'ride');
+    faceRide(ride, r.guest && !again ? fmtD(RMT().runAs, { NAME: runnerName(titleRunner()).toUpperCase() }) : T.runAgain || 'Run Again', gold ? null : waits, 44);      // the guest's day is over: say who runs
     acts.appendChild(ride);
     // PLAYTEST2 §6: straight back to the title
     const hb = button([svgIcon('home'), el('span', '', T.home || 'HOME')], 'home', () => goHome());
@@ -6510,15 +7430,82 @@ window.G = window.G || {};
     if (GACHA_OK()) {
       const lb = button(T.summon || 'SUMMON', '', () => show('loom', { from: 'results' }));
       lb.setAttribute('data-action', 'loom');
+      try { if (G.GACHA.titleDot(save)) lb.appendChild(el('i', 'dot gold')); } catch (e) { /* no dot */ }
       acts.appendChild(lb);
     }
     const ub = button(T.upgrade || 'UPGRADE', '', () => openHub('upgrade', 'results'));
     ub.setAttribute('data-action', 'upgrade');
     if (trainDot(r.chain[0] || FIRST()) || templeDot()) ub.appendChild(el('i', 'dot'));
     acts.appendChild(ub);
+    return acts;
+  }
+  builders.results = (root, p) => {
+    clear(root);
+    const data = p && p.r ? p : run.lastResults;
+    if (!data) { show('title'); return; }
+    const { r, summary } = data, RT = UIT().results || {}, end = r.end || (r.quit ? 'quit' : 'road_out'), T0 = RT[end] || {}, T = RMT();
+    const world = typeof D().worldOf === 'function' ? D().worldOf(r.worldId) : null, WT = (world && world.text) || {};
+    const kid = r.killedBy && bossOf(r.killedBy) ? r.killedBy : (world && world.final) || null, lastId = r.chain[r.chain.length - 1] || FIRST();
+    // who runs next, and who waits for that run
+    const again = r.guest && r.guest === guestToday() ? r.guest : null, waits = whoWaits(r.worldId, again || titleRunner());
+    const card = panel('rs end-' + end);
+    card.setAttribute('data-end', end);
+    // what the run was
+    if (world && openWorlds().length > 1) { const wn = el('div', 'rs-world', worldTag(world) + ' \u00b7 ' + world.name); wn.setAttribute('data-world', world.id); card.appendChild(wn); }
+    if (end === 'final_loss') {
+      const m = r.memory && r.memory.holds, at = m && m.last ? Math.round(100 * m.last) : 0;      // how much health he starts with next time
+      card.appendChild(el('h2', '', fmtD(T0.title || 'DEFEATED BY {NAME}', { NAME: String((bossOf(kid) && bossOf(kid).name) || runnerName(kid)).toUpperCase() })));
+      const next = (D().WORLDS || [])[world ? world.n : -1], open = !!(next && WT.lossOpen && openWorlds().some((q) => q.id === next.id));      // won before: the way on is not shut
+      card.appendChild(el('p', 'fell', ((open ? WT.lossOpen : WT.loss) || '') + (at ? ' ' + fmtD(T.stay, { p: at }) : '')));
+    } else if (end === 'world_clear') {
+      card.appendChild(el('h2', '', WT.clearTitle || T0.title || 'WORLD CLEARED'));
+      card.appendChild(el('p', 'fell', WT.clear || ''));
+    } else {
+      card.appendChild(el('h2', '', T0.title || STORYT('runOverTitle', 'THE RACE GOES ON')));
+      card.appendChild(el('p', 'fell', end === 'quit'
+        ? runnerName(lastId) + ' turned back at ' + fmtInt(r.distance) + '\u00a0m.'
+        : fmtD(waits && waits.id === lastId ? T.ranOn : T0.line || STORYT('runOverLine', '{runner} fell to {killer} at {distance} m.'), { runner: runnerName(lastId), killer: (() => { try { return D().killerText ? D().killerText(r.killedBy) : 'the horde'; } catch (e) { return 'the horde'; } })(), distance: fmtInt(r.distance) }).replace(/ m\.$/, '\u00a0m.')));
+    }
+    // left: the measure, the pay, who waits; right (under it on a phone held upright): the deeds
+    const main = el('div', 'rs-main'), left = el('div', 'rs-l'), right = el('div', 'rs-r'), pay = el('div', 'rs-pay');
+    left.appendChild(end === 'final_loss' ? resultFoe(r, summary, kid, T0) : resultMeasure(r, summary, end));
+    const total = r.coins + Math.max(0, Math.floor(num(r.distPay, 0))), c1 = el('div', 'pc'), big = el('div', 'big'), sum = el('span', '', '0'), th = GACHA_OK() ? threadsParts(r) : null;
+    big.appendChild(coinIcon()); big.appendChild(document.createTextNode(' ')); big.appendChild(sum);
+    c1.appendChild(big); c1.appendChild(el('span', 's', T.drachmae || 'drachmae'));
+    pay.appendChild(c1);
+    if (th) { const c2 = el('div', 'pc'); if (th.granted > 0) c2.appendChild(th.line); c2.appendChild(th.weave); pay.appendChild(c2); }      // no "+0": a new Apotheosis or a full wreath says its own threads
+    left.appendChild(pay);
+    { const q = end === 'world_clear' || (waits && waits.last && end === 'final_loss') ? null : holdRow(r.worldId, waits); if (q) left.appendChild(q); }
+    // WORLDS D.4: the next world above the deeds, so that a phone shows it without scrolling
+    const nx = end === 'world_clear' && typeof D().nextWorld === 'function' ? D().nextWorld(r.worldId) : null;
+    if (nx) right.appendChild(teaserCard(nx, T0.soon || 'Coming soon'));
+    { const q = resultDeeds(r); if (q) right.appendChild(q); }
+    main.appendChild(left); main.appendChild(right);
+    card.appendChild(main);
+    { const q = resultForm(r, end); if (q) card.appendChild(q); }
+    const stats = el('div', 'stats');
+    const stat = (v, k, rib) => {
+      const s = el('div', 'stat');
+      if (rib) s.appendChild(el('span', 'rib', STORYT('newBestRibbon', 'New best!')));
+      s.appendChild(el('div', 'v', v)); s.appendChild(el('div', 'k', k));
+      stats.appendChild(s);
+    };
+    stat(fmtTime(r.timeSec), 'Time');
+    stat(fmtInt(num(r.stage, r.legs)), 'Stage', summary.best.legs);
+    stat(fmtInt(num(r.runsWon, 0)), T.bosses || 'Bosses', summary.best.chain);
+    stat(fmtInt(r.kills), 'Kills');
+    stat(fmtInt(r.level), 'Level');
+    card.appendChild(stats);
+    const more = resultDetails(r, summary, end, th && th.sub);
+    const mb = button(T.details || 'Details', 'ghost small rs-mb', () => { const on = more.classList.toggle('on'); mb.setAttribute('aria-expanded', String(on)); mb.textContent = on ? T.hide || 'Hide details' : T.details || 'Details'; });
+    mb.setAttribute('data-action', 'details'); mb.setAttribute('aria-expanded', 'false');
+    card.appendChild(mb); card.appendChild(more);
+    const acts = resultButtons(r, end, nx, waits, again);
+    tapGuard(acts);
     card.appendChild(acts);
-    w.appendChild(card);
-    countUp(num1, r.coins + distPay);
+    wrapIn(root).appendChild(card);
+    if (data.counted) sum.textContent = fmtInt(total); else countUp(sum, total);      // back from a menu: counted already
+    data.counted = true;
   };
   /** The next world's card after a clear: its open gate, name and blurb ("Coming soon" and a shut one for a world that does not ship). */
   function teaserCard(w, soon) {
@@ -6549,30 +7536,25 @@ window.G = window.G || {};
   /** The browser's back gesture on the results goes to the title (one history entry, reused). */
   function pushBack() { try { const s = window.history.state; if (!(s && s.brResults)) window.history.pushState({ brResults: true }, ''); } catch (e) { /* the sandboxed frame has no history */ } }
   window.addEventListener('popstate', () => { if (curScreen === 'ending' && save && lastWorld() && save.worlds[lastWorld().id]) { save.worlds[lastWorld().id].ended = true; commit(true); } if (curScreen === 'results' || curScreen === 'ending' || (curScreen === 'story' && story.own && run.lastResults)) goHome(); });
-  /** ECONOMY §1.5 / §9.6: "+n Fate Threads", what they came from, and how near the next weave is. */
-  function threadsBlock(r) {
-    const GT = (D().GACHA && D().GACHA.text) || {};
-    const box = el('div', 'threads-box');
-    const granted = Math.max(0, Math.floor(num(r.threads, 0)));
+  /** ECONOMY §1.5 / §9.6: "+n Fate Threads", what they came from (behind DETAILS), and how near the next weave is. */
+  function threadsParts(r) {
+    const GT = (D().GACHA && D().GACHA.text) || {}, m = r.memory || {}, gift = num(m.gift, 0);
+    const granted = Math.max(0, Math.floor(num(r.threads, 0))) + gift;
     const picked = Math.max(0, Math.floor(num(r.threadsPicked, num(r.fate, 0))));
     const firsts = Math.max(0, Math.floor(num(r.threadsFirsts, 0)));
-    const head = el('div', 'threads-line');
-    head.appendChild(threadIcon(18));
-    const earnedTx = fmtD(GT.threadsEarned || '+{n} Fate Threads', { n: fmtInt(granted) });
-    head.appendChild(el('span', '', ' ' + (granted === 1 ? earnedTx.replace(/Fate Threads\b/, 'Fate Thread') : earnedTx)));
-    head.setAttribute('data-threads', String(granted));
-    box.appendChild(head);
-    const sub = fmtD(GT.threadsPicked || '{n} picked up on the road', { n: fmtInt(picked) }) + (firsts > 0 ? ' \u00b7 ' + fmtD(GT.threadsFirsts || '+{n} for firsts', { n: fmtInt(firsts) }) : '');
-    box.appendChild(el('div', 'threads-sub', sub));
-    let have = 0;
-    try { have = G.GACHA && typeof G.GACHA.fateOf === 'function' ? Math.max(0, Math.floor(num(G.GACHA.fateOf(save), 0))) : 0; } catch (e) { have = 0; }
-    const w = Math.max(1, num(D().GACHA && D().GACHA.weaveCost, 50));
-    const wl = el('div', 'weave-line' + (have >= w ? ' ready' : ''), have >= w
-      ? fmtD(GT.weavesReady || '{n} weaves ready at the Loom', { n: fmtInt(Math.floor(have / w)) }).replace(Math.floor(have / w) === 1 ? /\bweaves\b/ : /^$/, 'weave')
+    const line = el('div', 'threads-line');
+    line.appendChild(threadIcon(18));
+    line.appendChild(el('span', '', ' ' + threadsText(granted)));
+    line.setAttribute('data-threads', String(granted));
+    const from = [fmtD(GT.threadsPicked || '{n} picked up on the road', { n: fmtInt(picked) })];
+    if (firsts > 0) from.push(fmtD(GT.threadsFirsts || '+{n} for firsts', { n: fmtInt(firsts) }));
+    if (gift > 0) from.push(fmtD(m.gifts > 1 ? RMT().giftsGot : RMT().giftGot, { n: gift, k: m.gifts }));
+    const have = Math.max(0, fateNow()), w = Math.max(1, num(D().GACHA && D().GACHA.weaveCost, 50));
+    const weave = el('div', 'weave-line' + (have >= w ? ' ready' : ''), have >= w
+      ? fmtD(GT.weavesReady || '{n} weaves ready at Summon', { n: fmtInt(Math.floor(have / w)) }).replace(Math.floor(have / w) === 1 ? /\bweaves\b/ : /^$/, 'weave')
       : fmtD(GT.nextWeave || '{n} / {w} to the next weave', { n: fmtInt(have), w: fmtInt(w) }));
-    wl.setAttribute('data-fate', String(have));
-    box.appendChild(wl);
-    return box;
+    weave.setAttribute('data-fate', String(have));
+    return { granted, line, sub: el('div', 'threads-sub', from.join(' \u00b7 ')), weave };
   }
   leavers.results = () => { if (results.raf) cancelAnimationFrame(results.raf); results.raf = 0; clearTimeout(results.timer); };
   function countUp(node, total) {
@@ -6598,6 +7580,14 @@ window.G = window.G || {};
   /* ================================================================== */
   let layoutMode = 'overlay';
   let layoutRaf = 0;
+  /** BOSSES2 PC: centred panels can land on half a pixel, which smears their lettering: put them on a whole one. */
+  function snapWrap(root) {
+    const w = root && root.querySelector(':scope > .wrap');
+    if (!w) return;
+    w.style.marginTop = '';
+    const m = parseFloat(getComputedStyle(w).marginTop);
+    if (m > 0 && m % 1) w.style.marginTop = Math.floor(m) + 'px';
+  }
   function applyLayout() {
     if (!appEl) return;
     const w = appEl.clientWidth || window.innerWidth || 400;
@@ -6624,12 +7614,12 @@ window.G = window.G || {};
     }
     setVar(appEl, '--btn-cluster-h', (22 + A + gap + U) + 'px');
     setVar(appEl, '--btn-pause', Math.max(44, Math.round(num(bs.pause, 44))) + 'px');
-    setVar(appEl, '--btn-auto', Math.max(44, Math.round(num(bs.auto, 44))) + 'px');
     if (curScreen === 'levelup') {
       const c = scr.levelup.querySelector('.cards');
       if (c && c.className !== cardsClass(lu.choices.length)) renderLevelUp(scr.levelup, true);
     }
     if (curScreen === 'train' && changed) renderTrain(true);
+    if (curScreen === 'pause') snapWrap(scr.pause);
     if (scr[curScreen]) fitLine(scr[curScreen].querySelector('.hub-title'), 24, 17);
     if (curScreen === 'results') {
       const c = scr.results.querySelector('.chainbox');
@@ -6672,7 +7662,7 @@ window.G = window.G || {};
   }
 
   /* ================================================================== */
-  /* Keyboard (card keys, pause and autopilot; core owns movement)       */
+  /* Keyboard (card keys and pause; core owns movement)                  */
   /* ================================================================== */
   function onKey(e) {
     if (e.defaultPrevented && e.isTrusted === false) return;
@@ -6693,17 +7683,15 @@ window.G = window.G || {};
         return;
       case 'pause':
         if (k === 'p' || k === 'P' || k === 'Escape') {
+          if (pzi.node && pzi.node.isConnected) { e.preventDefault(); if (!e.repeat) closePauseInfo(); return; }   // BOSSES2 PC: the small panel first
+          if (ws.node) { e.preventDefault(); if (!e.repeat) closeWorldSheet(); return; }                             // and STOP HERE?
           if (e.defaultPrevented || e.repeat) return;      // core paused with this very press, or the key is still held
           setTimeout(() => { if (curScreen === 'pause') { if (gameCall('isPaused') !== false) gameCall('resume'); show('run'); } }, 0);
         }
         return;
       case 'run':
         if (!run.active) return;
-        if (k === 't' || k === 'T') {
-          if (e.repeat || run.prologue) return;
-          const before = !!gameCall('getAutopilot');
-          setTimeout(() => { if (!!gameCall('getAutopilot') === before) gameCall('setAutopilot', !before); renderHud(pollHud()); }, 0);
-        } else if (k === 'p' || k === 'P' || k === 'Escape') {
+        if (k === 'p' || k === 'P' || k === 'Escape') {
           if (e.repeat) return;
           setTimeout(pauseFromUi, 0);      // as the pause button: while a hero falls, rises or wins it waits for the scene's end
         }
@@ -6723,6 +7711,7 @@ window.G = window.G || {};
       case 'loom':
       case 'collection':
       case 'loadout':
+        if (k === 'Escape' && ws.node) { e.preventDefault(); closeWorldSheet(); return; }
         if (k === 'Escape') gachaBack();
         return;
       case 'title':
@@ -7037,7 +8026,7 @@ window.G = window.G || {};
   /* ================================================================== */
   /* Clock: lastSeen every 10 s, live bowl on menus, visibility          */
   /* ================================================================== */
-  const clock = { lastSeenAt: 0, lastLive: 0 };
+  const clock = { lastSeenAt: 0, lastLive: 0, away: 0 };
   /** The away credit waits for the save to be known (CONTRACT: Offline earnings); `wait` covers a re-read on return. */
   const away = { done: false, wait: false, timer: 0 };
   function bowlTick(force) {
@@ -7069,6 +8058,7 @@ window.G = window.G || {};
     wakeSync();
   }
   function offerOfflineCard() {
+    if (clock.away < num(OFF().cardMinutes, 30)) return false;      // a short break: the bowl on the title says it
     if (run.active || rideWait.on || !MENU[curScreen] || curScreen === 'offline' || curScreen === 'story' || curScreen === 'ending') return false;
     show('offline', { back: curScreen === 'results' && !run.lastResults ? 'title' : curScreen });
     return true;
@@ -7081,7 +8071,7 @@ window.G = window.G || {};
     if (away.done || !save || !started) return;
     away.done = true;
     clearTimeout(away.timer);
-    const cut = bankPendingRun();
+    const cut = waitingRun() ? null : letGoRun();      // RESUME: a run that can go on waits on the title, its money with it
     const add = creditAway();
     clock.lastSeenAt = now(); clock.lastLive = now();
     // an ending that was never seen comes first; the bowl keeps its drachmae for the title after it
@@ -7093,12 +8083,74 @@ window.G = window.G || {};
       if (card) offlineNote(msg); else toast(msg);
     }
   }
+  /* ---- RESUME. A waiting run is two halves under one run id: its money is save.pendingRun, as it always was; its build is a snapshot
+     under a key of its own, on this device only: one line of JSON (v, id, at, tries, sum) and one with the data. Neither is used
+     without the other, so whatever is wrong with the snapshot, the run is banked as a run cut short always was. */
+  const RZ = () => D().RESUME || {};
+  const RZT = () => UIT().resume || {};
+  const waits = { z: undefined };      // undefined: not read yet; null: none that can go on
+  function sumOf(t) { let h = 2166136261; for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619); return (h >>> 0).toString(36); }
+  function readWait() {
+    try {
+      const t = String(window.localStorage.getItem(RZ().key) || ''), i = t.indexOf('\n');
+      if (i < 0) return null;
+      const h = JSON.parse(t.slice(0, i)), body = t.slice(i + 1);
+      if (h.v !== RZ().v || typeof h.id !== 'string' || h.sum !== sumOf(body) || !(num(h.tries, 99) < num(RZ().maxTries, 3))) return null;
+      const b = JSON.parse(body), ok = (x) => Array.isArray(x) && x.length > 0;
+      if (!isObj(b.core) || !isObj(b.ui) || !ok(b.ui.segs) || !b.ui.segs.every((q) => isObj(q) && runnerOf(q.id)) || !ok(b.ui.startMet) || gameCall('canResume', b.core) !== true) return null;
+      return { id: h.id, at: num(h.at, 0), tries: Math.max(0, num(h.tries, 0)), core: b.core, ui: b.ui };
+    } catch (e) { return null; }
+  }
+  function putWait(z) {
+    waits.z = z;
+    try {
+      const body = JSON.stringify({ core: z.core, ui: z.ui });
+      window.localStorage.setItem(RZ().key, JSON.stringify({ v: RZ().v, id: z.id, at: z.at, tries: z.tries, sum: sumOf(body) }) + '\n' + body);
+      return true;
+    } catch (e) { dropWait(); waits.z = z; return false; }      // full or blocked: an old one must not stay; this page still knows the run ("Leave, keep the run")
+  }
+  function dropWait() { waits.z = null; try { window.localStorage.removeItem(RZ().key); } catch (e) { /* blocked: there was none */ } }
+  /** The run that can go on, or null. */
+  function waitingRun() {
+    const p = save && save.pendingRun;
+    if (!p || run.active || p.won || !RZ().key) return null;
+    if (waits.z === undefined) waits.z = readWait();
+    const z = waits.z;
+    return z && z.id === p.id && num(z.core.n.timeSec, 0) >= num(RZ().minSec, 20) && unpaid(save.recentRuns, p) ? z : null;
+  }
+  /** The waiting run is over: banked as a run cut short, once. Returns { coins } or null. */
+  function letGoRun() { const cut = bankPendingRun(); dropWait(); return cut; }
+  /** What the button and the choice say about it: who, where, the hearts, the purse; bank and threads: what stays if it ends now. */
+  function waitView(z) {
+    const s = z.core, T = RZT(), W1 = typeof D().worldOf === 'function' ? D().worldOf(s.worldId) : null, of = num(W1 && W1.stages, 5), over = s.after ? 1 : 0, n = Math.min(of, s.leg + over);
+    const boss = over ? D().BOSSES && D().BOSSES[s.after.boss] : null, b = typeof D().stageBiome === 'function' ? D().stageBiome(s.worldId, n) : null, p = save.pendingRun || {};
+    const many = !!W1 && openWorlds().length > 1, rid = over ? (boss && boss.runner) || s.after.boss : s.runnerId;
+    const had = save.recentRuns.find((e) => e.id === p.id) || {};      // banked as cut short by another device meanwhile: only the rest is still to come
+    let dist = 0, deeds = 0;
+    try { dist = Math.max(0, Math.floor(num(D().distanceDrachmae(num(p.distance, 0)), 0))); } catch (e) { dist = 0; }
+    try { if (G.ROAD) G.ROAD.peek(save, Object.assign({}, p, { distPay: dist }), had.tally || null).forEach((w) => { if (w.full) deeds += num((G.ROAD.defOf(w.id) || {}).coins, 0); }); } catch (e) { deeds = 0; }      // the deeds it has already finished are banked with it
+    const pay = Math.max(0, Math.floor(num(p.coins, 0)) - num(had.drachmae, 0)) + Math.max(0, dist - num(had.distPay, 0)) + deeds;
+    return { rid, line: fmtD(many ? T.lineW || '{name}, world {w}, stage {n}' : T.line || '{name}, stage {n} of {of}', { name: runnerName(rid), w: W1 ? W1.n : 1, n, of }), stage: n, hearts: s.hearts, heartsT: s.hearts === 1 ? T.heart || '1 heart' : fmtD(T.hearts || '{n} hearts', { n: s.hearts }),
+      level: num(s.n.level, 1), coins: Math.floor(num(s.n.coins, 0)), bank: pay, threads: Math.max(0, Math.floor(num(p.fate, 0) - num(had.fate, 0))), biome: (b && b.id) || null };
+  }
+  /** Stores the run as it stands, the build first and the money after it. `closing`: the page is going away. */
+  function keepRun(closing) {
+    if (!run.active || run.ended || !save || run.prologue || (!closing && !away.done)) return false;
+    if (closing && gameCall('settle') === true) removeSkip();
+    const core = gameCall('snapshot');
+    if (core) putWait({ id: run.id || (run.id = newId()), at: now(), tries: 0, core, ui: { segs: clone(run.segs), startMet: run.startMet.slice() } });
+    else if (core !== null) dropWait();      // over (or a snapshot that failed): only the money is left to keep
+    return storePendingRun(!!core || run.won);
+  }
   /** While run.active, a hide or pagehide stores the run so far (CONTRACT pendingRun); finishRun clears it. */
-  function storePendingRun() {
+  function storePendingRun(goesOn) {
     if (!run.active || run.ended || !save || run.prologue) return false;
+    if (save.pendingRun && save.pendingRun.id !== run.id) bankPendingRun();      // a run of another device came in meanwhile: there is room for one
     pollHud();
     const r = resultFromHud();
-    save.pendingRun = { id: run.id || (run.id = newId()), coins: Math.floor(r.coins), distance: r.distance, timeSec: r.timeSec, kills: r.kills, legs: r.legs, level: r.level, chain: r.chain, fate: r.fate, beaten: r.beaten, worldId: r.worldId, heartsLost: r.heartsLost, at: now(), startRunner: (run.cfg && run.cfg.startRunner) || r.chain[0] || FIRST() };
+    if (goesOn) { const o = gameCall('owed') || {}; r.coins += num(o.coins, 0); r.fate += num(o.fate, 0); }      // the loot around him is his: CARRY ON and the end of a won scene give it to him too
+    save.pendingRun = { id: run.id || (run.id = newId()), coins: Math.floor(r.coins), distance: r.distance, timeSec: r.timeSec, kills: r.kills, legs: r.legs, level: r.level, chain: r.chain, fate: r.fate, beaten: r.beaten, worldId: r.worldId, heartsLost: r.heartsLost,
+      tally: r.tally, forms: r.forms, losses: r.losses, finalHpLeft: r.finalHpLeft, deeds: run.deeds, day: run.day, at: now(), startRunner: (run.cfg && run.cfg.startRunner) || r.chain[0] || FIRST() };
     if (run.won && r.worldId) save.pendingRun.won = true;
     save.savedAt = Math.max(now(), num(save.savedAt, 0) + 1);
     return true;
@@ -7109,9 +8161,18 @@ window.G = window.G || {};
     if (!p) return null;
     if (run.active && p.id === run.id) return null;          // this page's own run, still going
     save.pendingRun = null;
-    if (save.recentRuns.some((e) => e.id === p.id)) { commit(true); return null; }
+    if (!unpaid(save.recentRuns, p)) { commit(true); return null; }
+    const cut = bankCut(p);
+    commit(true);
+    return cut;
+  }
+  /** Banks a run cut short into `save`, whatever this page is playing itself. The caller commits. */
+  function bankCut(p) {
+    const own = [run.cleared, run.firstClear, run.prevSec], was = num(save.bank, 0);
     const coins = Math.max(0, Math.floor(num(p.coins, 0)));
-    const cut = { id: p.id, coins, distance: p.distance, timeSec: p.timeSec, kills: p.kills, legs: p.legs, fate: num(p.fate, 0), chain: p.chain.length ? p.chain : [p.startRunner || FIRST()], beaten: p.beaten || [], worldId: p.worldId, heartsLost: num(p.heartsLost, 0), end: 'quit' };
+    const cut = { id: p.id, coins, distance: p.distance, timeSec: p.timeSec, kills: p.kills, legs: p.legs, fate: num(p.fate, 0), chain: p.chain.length ? p.chain : [p.startRunner || FIRST()], beaten: p.beaten || [], worldId: p.worldId, heartsLost: num(p.heartsLost, 0),
+      tally: p.tally, forms: p.forms || [], losses: p.losses || [], deeds: p.deeds, day: p.day, end: 'quit' };
+    if (num(p.finalHpLeft, 0) > 0) { cut.end = 'final_loss'; cut.finalHpLeft = p.finalHpLeft; }      // closed while the last boss stood over the runner: he keeps his wounds
     if (p.won === true && p.worldId) {
       // WORLDS E.4: the final boss was down and only the scene was cut off: the clear, its prize and its threads count
       const w = typeof D().worldOf === 'function' ? D().worldOf(p.worldId) : null;
@@ -7121,13 +8182,13 @@ window.G = window.G || {};
     }
     bankRun(cut);
     noteWin(cut);
-    commit(true);
-    return { coins: cut.coins + num(cut.distPay, 0), won: cut.end === 'world_clear' ? cut.worldId : null };
+    [run.cleared, run.firstClear, run.prevSec] = own;
+    return { coins: Math.max(0, save.bank - was), won: cut.end === 'world_clear' ? cut.worldId : null };      // what the purse got: of a run partly paid before, the rest
   }
   /** The page is going away or into the background: keep what can be kept, at once. */
   function saveOnHide() {
     if (away.done && !away.wait) save.lastSeen = now();
-    const pr = storePendingRun();
+    const pr = keepRun(true);
     writeLocal();
     hosted.soft = true;
     if (pr) hosted.dirty = true;
@@ -7207,6 +8268,7 @@ window.G = window.G || {};
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', onResize);
     window.addEventListener('blur', releaseAllButtons);
+    bindThumb();
     window.addEventListener('orientationchange', onResize);
     try { if (typeof ResizeObserver === 'function') new ResizeObserver(onResize).observe(appEl); } catch (e) { /* resize event covers it */ }
     document.addEventListener('visibilitychange', onVisibility);
@@ -7278,6 +8340,12 @@ window.G = window.G || {};
       },
       hub: () => ({ from: hubState.from, upgradeTab: hubState.upgradeTab, back: shownNode(chrome.back), info: shownNode(chrome.info), settings: shownNode(chrome.set) }),
       aimTip: () => ({ shown: !!aimTip.node, tips: clone(save && save.tips) || {} }),
+      // BOSSES2 PC: the sky card, the pause panel's words, and one HUD drawn from a made-up getHud() (tests)
+      flyTip: () => ({ shown: !!flyTip.node, run: flyTip.shownRun, tips: clone(save && save.tips) || {} }),
+      flyTipShow: () => { flyTip.show(); return !!flyTip.node; },
+      pauseInfo: (kind, id, h) => { openPauseInfo(kind, id, null, h); return !!pzi.node; },
+      infoOf: (kind, id, h) => clone(infoOf(kind, id, h || pollHud() || {})),
+      renderHud: (h) => { renderHud(h); return true; },
       /** PLAYTEST2 §10: emulates an iPhone's glass: {sat, sab, sal, sar, standalone, ios, inner, screen: {width, height}}; null resets. */
       viewport(o) {
         const st = document.documentElement.style;
@@ -7311,6 +8379,7 @@ window.G = window.G || {};
         fresh.resetAt = now();
         tabBase = null; tabBaseRaw = null;
         save = fresh;
+        dropWait();
         writeLocal();
         hosted.dirty = true; hosted.force = true;
         pumpHosted();
@@ -7384,11 +8453,19 @@ window.G = window.G || {};
         save.lastSeen = now() - Math.max(0, num(minutes, 60)) * 60000;
         const add = creditAway();
         clock.lastSeenAt = now(); clock.lastLive = now();
-        if (bowlWhole() >= 1 && add > 0 && !run.active) show('offline', { back: MENU[curScreen] && curScreen !== 'offline' && curScreen !== 'story' ? curScreen : 'title' });
+        if (bowlWhole() >= 1 && add > 0 && clock.away >= num(OFF().cardMinutes, 30) && !run.active) show('offline', { back: MENU[curScreen] && curScreen !== 'offline' && curScreen !== 'story' ? curScreen : 'title' });
         else refreshMenus();
         return Math.floor(add);
       },
       show: debugShow,
+      // RESUME: what waits (as the title says it), the stored text, and the two answers to it
+      resume: {
+        waiting: () => { const z = waitingRun(); return z ? Object.assign({ id: z.id, at: z.at, tries: z.tries }, waitView(z)) : null; },
+        go: () => continueRun(),
+        letGo: () => { const c = letGoRun(); commit(true); refreshMenus(); return c; },
+        keep: (closing) => { const ok = keepRun(!!closing); writeLocal(); return ok; },
+        run: () => clone({ id: run.id, chain: run.chain, segs: run.segs, startMet: run.startMet, beaten: run.beaten }),
+      },
       hosted: () => ({ state: hosted.state, readAnswered: hosted.readAnswered, lastWrite: hosted.lastWrite, dirty: hosted.dirty }),
       run: () => ({ active: run.active, chain: run.chain.slice(), turnings: run.turnings, queue: run.queue.length }),
       heartAnim: () => ({ playing: hfx.playing, frame: hfx.playing ? Math.floor(hfx.f) : 0 }),
@@ -7410,6 +8487,12 @@ window.G = window.G || {};
         drawMaxMs: Math.round(num(CI.drawMax, 0) * 100) / 100, drawAvgMs: CI.frames ? Math.round(num(CI.drawSum, 0) / CI.frames * 100) / 100 : 0,
         drawMedMs: CI.drawMs && CI.drawMs.length ? Math.round(CI.drawMs.slice().sort((a, b) => a - b)[CI.drawMs.length >> 1] * 100) / 100 : 0 }),
       cutInInfo: () => ({ warnAt: CI.warnAt || 0, off: CI.lastOff ? CI.lastOff.slice() : null, dpr: CI.d || 1, plan: CI.plan ? Object.assign({}, CI.plan) : null, panels: Object.keys(CI.panels), renders: CI.renders.slice(), queue: CI.queue.length, geom: (() => { const v = cutinViewport(); return cutinGeom(v.W, v.H); })() }),
+      // ONE MORE RUN: what the road remembers
+      road: {
+        state: () => clone({ deeds: save && save.deeds, holds: save && save.holds, active: ROAD() ? G.ROAD.active(save) : [], ledger: (save && save.gacha && save.gacha.copies && save.gacha.copies._unknown) || {} }),
+        run: () => clone({ id: run.id, deeds: run.deeds, day: run.day, guest: (run.cfg && run.cfg.guest) || null }),
+        guest: () => ({ today: guestToday(), gift: giftToday() }),
+      },
       // DUEL §4.10
       gacha: {
         state: () => clone({ gacha: save && save.gacha, loadout: save && save.loadout, fateOf: fateNow() }),

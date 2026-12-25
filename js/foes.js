@@ -470,7 +470,7 @@ window.G = window.G || {};
       e.telegraph = tgProg(m.tg);
       switch (m.state) {
         case 'approach': {
-          const tx = r.x + 6, ty = r.y;
+          const tx = r.x + 120, ty = r.y;   // BOSSES2 PB (B2 rule 7): it hovers ahead of the runner, where it can be thrown at, never overhead
           const dx = tx - e.x, dy = ty - e.y, d = Math.hypot(dx, dy) || 1;
           const v = Math.min(sp, d * 4);
           e.vx = dx / d * v; e.vy = dy / d * v;
@@ -489,7 +489,7 @@ window.G = window.G || {};
         }
         case 'hover': {
           // hovers over its shadow circle until the dive (the circle may wait for the fairness window)
-          const tg = m.tg, tx = tg ? tg.x : r.x, ty = tg ? tg.y : r.y;
+          const tg = m.tg, tx = (tg ? tg.x : r.x) + 114, ty = tg ? tg.y : r.y;   // BOSSES2 PB: ahead of its shadow circle; the dive still lands on it
           e.vx = clamp((tx - e.x) * 4, -sp, sp); e.vy = clamp((ty - e.y) * 4, -sp, sp);
           e.alt = approach(e.alt, m.hoverAlt, 120 * dt);
           setAnim(e, 'tele');
@@ -1535,6 +1535,7 @@ window.G = window.G || {};
     'tail_swipe', 'lion_pounce', 'warhorse_charge', 'horn_charge', 'double_charge', 'scuttle_stomp', 'triple_bite'];
   /** Rider seat offsets at k = 1 (the rider's hands), x toward the mount's facing. */
   const RIDER_AT = { deianira: [-10, -150], atalanta: [0, -105], medea: [12, -110], circe: [0, -120], penthesilea: [0, -125], ariadne: [0, -195], pandora: [0, -150], orpheus: [-10, -125], ares: [0, -110], hades: [0, -112], poseidon: [0, -115], zeus: [0, -120] };
+  const RIDER_FOOT = [22, -78];   // BOSSES2 PA: his hand while he is still on foot
   const SPECS = {};
 
   function BR(key, d) { return dget('BOSS_RULES.' + key, d); }
@@ -1543,8 +1544,10 @@ window.G = window.G || {};
   function bSize(b) { const B = bossDef(b.id); return N(b.size, B ? N(B.size, 200) : 200); }
   /** Half the mount's body length on the road (0.3 × size × k, the §7.1 clamp margin). */
   function bHalf(b) { return 0.3 * bSize(b) * bk(b); }
-  function bDm(b, world) { return N(b && b.damage, diffDmg(world)); }
-  function isDrakon(b) { const B = bossDef(b.id); return !!(B && (B.holdClamp === 'drakon' || B.mountId === 'colchian_drakon')) || b.mountId === 'colchian_drakon'; }
+  function bDm(b, world) { return N(b && b.damage, diffDmg(world)) * pressOf(b, 'damage'); }
+  /** The pace of the boss's present phase (data: phases[i].press): 'gap', the pause between two moves; 'damage', his hits. */
+  function pressOf(b, key) { const m = b && b.mem, P = m && m.duel ? phasesOf(b)[N(b.phase, 0)] : null; return N(P && P.press && P.press[key], 1); }
+  function isDrakon(b) { if (b.mounted === false) return false; const B = bossDef(b.id); return !!(B && (B.holdClamp === 'drakon' || B.mountId === 'colchian_drakon')) || b.mountId === 'colchian_drakon'; }
   /** The mount's road hold point (§7.1; the Drakon's own clamp §7.5). */
   function bHoldX(b, world) {
     if (b && b.mem && b.mem.duel) return duelHoldX(b, world);
@@ -1625,7 +1628,7 @@ window.G = window.G || {};
     return Math.max(0, PL.length - 1);
   }
   function riderXY(b) {
-    const o = RIDER_AT[b.id] || [0, -130], k = bk(b), f = b.facing < 0 ? -1 : 1;
+    const o = b.mounted === false && !b.final ? RIDER_FOOT : RIDER_AT[b.id] || [0, -130], k = bk(b), f = b.facing < 0 ? -1 : 1;
     if (isDrakon(b) && N(b.airborne, 0) > 0.5 && typeof b.bodyY === 'number') return { x: b.x + o[0] * k * f, y: b.bodyY - 25 * k };
     return { x: b.x + o[0] * k * f, y: b.y + o[1] * k };
   }
@@ -1671,6 +1674,8 @@ window.G = window.G || {};
   /* PLAYTEST2 I13.4, PLAYTEST3 C3.4: the shared cooldown of jump and dash can always answer: two low impacts at least 1.1 s apart,
      a low and a side impact at least 0.7 s apart, two side impacts at least 0.6 s apart. impactMark logs each impact; spaced() lengthens a warning that would come too soon. */
   function impactMark(b, low) { const m = b.mem; if (!m) return; if (low) m.lowAt = m.T; else m.sideAt = m.T; }
+  /** A ring still on its way to the runner is a low impact too: how long the next move waits, so that even the shortest warning ends 0.7 s after it. */
+  function ringRoom(b) { const m = b.mem; return m && m.ringAt > m.T ? m.ringAt + 0.7 - minTele() - m.T : 0; }
   /** A final boss keeps the pressure up (PLAYTEST3 C3, C5): shorter gaps between moves, tighter chains, a quicker return after a
    *  break. BOSSES[id].tempo overrides. The warnings and spaced()'s distances between two landings never get shorter. */
   const FINAL_TEMPO = { gap: 0.1, linkRecover: 0.05, recoverMult: 0.3, restart: 0.2 };
@@ -1733,6 +1738,31 @@ window.G = window.G || {};
     return out;
   }
 
+  /* BOSSES2 PA: what a boss looks like in this phase (A5); the art draws these fields, core passes them on. Rivals: on foot, then mounted.
+   * Finals: alone, then with their companions (Poseidon stands on his sea-horses). form01: how far a change has got during its scene.
+   * A scripted boss (the prologue's Zeus) keeps his companions and nothing else changes for him. */
+  function halfKind(b) { const P = phasesOf(b)[1], s = P && P.scene; return (s && s.kind) || 'mount'; }
+  function applyForm(b) {
+    const B = bossDef(b.id), ph = N(b.phase, 0), fin = !!(b.final || (B && B.final));
+    b.form01 = 1;
+    b.formScripted = !!b.scripted;
+    if (b.scripted) { b.mounted = false; b.mates = true; b.shield = b.helm = undefined; b.fury = false; b.formCd = 1; return; }
+    if (fin) {
+      const L = dget('FINAL_FORMS.' + b.id, null) || [], f = L[Math.min(ph, L.length - 1)] || { mates: ph >= 1 };
+      b.mounted = !!f.mounted; b.mates = !!f.mates; b.fury = !!f.fury;
+      b.shield = f.shield; b.helm = f.helm;   // undefined: he has none
+      b.formCd = 1;
+      return;
+    }
+    const enr = halfKind(b) === 'enrage';
+    b.mounted = ph >= 1 && !enr;
+    b.fury = ph >= 1 && enr;
+    b.formCd = b.fury ? N(dget('SCENES.enrage.cdMult', 0.85), 0.85) : 1;
+    b.mates = b.shield = b.helm = undefined;
+    const d = D();
+    if (B && B.name) b.name = !b.mounted ? String(B.name).toUpperCase() : d && typeof d.bossTitle === 'function' ? d.bossTitle(b.id) : b.name;
+  }
+
   /* ---- the engine */
   function bossInit(b, world) {
     const m = b.mem || (b.mem = {});
@@ -1749,6 +1779,7 @@ window.G = window.G || {};
     b.entering = true;
     if (!Array.isArray(b.hitCircles)) b.hitCircles = [];
     bossFairness(b, world);
+    applyForm(b);   // BOSSES2 PA
     const imp = BOSSES[b.id];
     if (imp && imp.init) imp.init(b, world);
   }
@@ -1808,6 +1839,7 @@ window.G = window.G || {};
     }
     m.ready = true;
     m.phaseT = m.T;
+    m.airN = 0; m.dived = false;   // BOSSES2 PA: the Drakon's count between two dives (duelTick)
   }
   function startRun(b, world, id, a, spec) {
     const m = b.mem;
@@ -1876,14 +1908,27 @@ window.G = window.G || {};
   function advancePhase(b, world) {
     const m = b.mem;
     abortAll(b, world);
+    if (m.brk) { m.brk = false; m.brkDesc = null; m.air = 0; }   // BOSSES2 PA: a break ends with its phase; the Drakon is on the road then
+    m.stun = null; m.feint = 0;
     b.phase = N(b.phase, 0) + 1;
     m.timers = {}; m.dueAt = {}; m.list = []; m.ready = false;
     const P = phasesOf(b)[b.phase] || null;
     const imp = BOSSES[b.id];
     if (imp && imp.onPhase) imp.onPhase(b, world, b.phase);
-    const tid = P && P.onEnter;
+    applyForm(b);   // BOSSES2 PA: he has his mount, his companions, no shield; the scene shows it with form01
+    const sc = P && P.scene;
+    if (m.duel && sc && world && typeof world.startCut === 'function' && world.startCut(b, sc)) { m.ret = false; return; }   // core calls afterCut when the scene ends
+    afterCut(b, world);
+  }
+  /** BOSSES2 PA: the phase itself starts: its opening move (the Drakon's take-off), else its first-attack timers. */
+  function afterCut(b, world) {
+    const m = b.mem;
+    if (!m || b.defeated) return;
+    if (m.trans || m.active.length) abortAll(b, world);
+    const P = phasesOf(b)[b.phase] || null, tid = P && P.onEnter;
     const ts = tid ? specOf(b, tid) : null;
     if (m.duel && P && P.entry) { m.ret = false; startRun(b, world, P.entry.id, Object.assign({ duel: true }, P.entry), ENTRY_SPEC); }
+    else if (tid === 'crash_landing' && !(N(m.air, 0) > 0.5)) { b.wounded = true; m.ret = false; setupPhase(b, world); }   // she is down already
     else if (ts) { m.ret = false; startRun(b, world, tid, bAtk(b, tid, b.phase) || { id: tid }, ts); }
     else setupPhase(b, world);
   }
@@ -1930,7 +1975,7 @@ window.G = window.G || {};
     E.t += dt;
     const u = smooth(E.t / E.sec);
     const imp = BOSSES[b.id];
-    if (imp && imp.enter) imp.enter(b, world, u, dt);
+    if (imp && imp.enter && b.mounted !== false) imp.enter(b, world, u, dt);
     else { b.x = lerp(E.x0, bHoldX(b, world), u); b.facing = 1; }
     b.telegraph = 0; b.attack = null; b.attackT = 0;
     if (E.t >= E.sec) { b.entering = false; setupPhase(b, world); }
@@ -1957,7 +2002,7 @@ window.G = window.G || {};
       const id = due[i];
       if (tryStart(b, world, id)) {
         const a = bAtk(b, id, b.phase);
-        m.timers[id] = Math.max(0.5, N(a && a.cooldown, 5) * N(b.cdMult, 1));
+        m.timers[id] = Math.max(0.5, N(a && a.cooldown, 5) * N(b.cdMult, 1) * N(b.formCd, 1));
         dueAt[id] = null;
       }
     }
@@ -1987,6 +2032,7 @@ window.G = window.G || {};
     m.T += dt;
     b.vx = 0; b.vy = 0;
     if (b.defeated) return;
+    if (!!b.scripted !== !!b.formScripted) applyForm(b);   // BOSSES2 PA: core made him scripted after he was spawned
     const imp = BOSSES[b.id];
     const x0 = b.x, y0 = b.y;
     const duel = duelOn(world);
@@ -1994,6 +2040,10 @@ window.G = window.G || {};
     if (m.duel) duelClock(b, world, dt);
     if (b.entering) {
       enterStep(b, world, dt);
+    } else if (m.duel && N(b.broken, 0) > 0 && !b.scripted && !m.trans && wantPhase(b) > b.phase && b.phase < phasesOf(b).length - 1) {
+      // BOSSES2 PA: his health stops at the phase's end, so the next phase starts at once, also from his knees (core ends the break)
+      b.broken = 0;
+      advancePhase(b, world);
     } else if (m.duel && duelBroken(b, world, dt)) {
       // DUEL §3.4: broken (core counts b.broken down): no timers, no moves, the boss kneels where it is
     } else {
@@ -2017,7 +2067,7 @@ window.G = window.G || {};
         if (fin && !run.done) {
           finishRun(b, world, run);
           if (run.spec.transition) setupPhase(b, world);
-          if (m.duel && !run.spec.transition) m.duelGap = Math.max(m.duelGap, tempo(b, 'gap', N(DU('moveGap', 0.35), 0.35)));
+          if (m.duel && !run.spec.transition) m.duelGap = Math.max(m.duelGap, tempo(b, 'gap', N(DU('moveGap', 0.35), 0.35)) * pressOf(b, 'gap'), ringRoom(b));
         }
       }
       const moving = (m.trans && m.trans.spec.moves !== false) || (m.mountA && m.mountA.spec.moves);
@@ -2055,6 +2105,10 @@ window.G = window.G || {};
       onInterrupt(b, world) { duelStun(b, world, 'interrupt', N(DU('interrupt.recover', 0.8), 0.8), N(DU('interrupt.opening', 0.8), 0.8)); },
       // debug (core's __GAME_DEBUG.forceMove): start a move of the current phase now, cancelling whatever runs
       forceMove(b, world, id) { return duelForce(b, world, id); },
+      // BOSSES2 PA: core calls afterCut when a phase's scene is over; formOf re-reads the form after a debug phase change
+      afterCut(b, world) { afterCut(b, world); },
+      formOf(b) { applyForm(b); },
+      nextPhase(b, world) { if (b.mem && b.mem.init) { if (b.entering) b.entering = false; advancePhase(b, world); } },
     }, extra || {});
     o.spawn = o.start;
     BOSSES[id] = o;
@@ -2187,6 +2241,10 @@ window.G = window.G || {};
       if (dueAt[id] == null) dueAt[id] = m.T;
       due.push(id);
     }
+    /* BOSSES2 PA, B7.8: road-only attacks wait until the flying Drakon lands, so she has to: the first move of every spell in the air is
+     * her dive, and after two others the next one is the dive again. */
+    const must = bAir(b) && m.timers.dive_strike != null && (!m.dived || N(m.airN, 0) >= 2);
+    if (must && !m.active.length && !(m.duelGap > 0) && due.indexOf('dive_strike') < 0) { if (dueAt.dive_strike == null) dueAt.dive_strike = m.T; due.push('dive_strike'); }
     if (!due.length || m.active.length || m.duelGap > 0 || m.feint > 0) return;
     if (due.length > 1) due.sort((p, q) => dueAt[p] - dueAt[q] || m.list.indexOf(p) - m.list.indexOf(q));
     const r = runnerOf(world);
@@ -2196,6 +2254,7 @@ window.G = window.G || {};
       for (let i = 0; i < due.length; i++) {
         const id = due[i], a = bAtk(b, id, b.phase), spec = specOf(b, id);
         if (!a || !spec) { m.timers[id] = 5; dueAt[id] = null; continue; }
+        if (must && id !== 'dive_strike') continue;
         const ranged = duelRanged(a, spec);
         // a ranged move that has waited a whole extra cooldown goes first, so the interruptible casts still come up
         // (as tickTimers' longest-waiting rule keeps one attack from starving the others)
@@ -2212,7 +2271,8 @@ window.G = window.G || {};
         }
         if (tryStart(b, world, id)) {
           const P = phasesOf(b)[b.phase];
-          m.timers[id] = Math.max(0.5, N(a.cooldown, 5) * N(b.cdMult, 1) * N(P && P.cdMult, 1));
+          if (id === 'dive_strike') { m.dived = true; m.airN = 0; } else if (bAir(b)) m.airN = N(m.airN, 0) + 1;
+          m.timers[id] = Math.max(0.5, N(a.cooldown, 5) * N(b.cdMult, 1) * N(b.formCd, 1) * N(P && P.cdMult, 1));
           dueAt[id] = null;
           return;
         }
@@ -3078,6 +3138,7 @@ window.G = window.G || {};
     const g0 = angTo(cx, cy, r.x, r.y) + (rng(world) < 0.5 ? -mag : mag);
     const gaps = [];
     for (let i = 0; i < n; i++) { const c = g0 + i * TAU / n; gaps.push([c - gw / 2, c + gw / 2]); }
+    if (b.mem) b.mem.ringAt = b.mem.T + Math.max(0, Math.hypot(r.x - cx, r.y - cy) - 24) / Math.max(1, N(a.speed, 260));      // when it gets to the runner: see ringRoom
     return bRing(b, world, run, { x: cx, y: cy, r: 8, speed: N(a.speed, 260), maxR: N(a.maxR, 600), gaps, damage: N(a.damage, 12) * bDm(b, world), kind, low: true, instance: run.inst + ':' + N(run.howl, 0) });
   }
 
@@ -3637,8 +3698,10 @@ window.G = window.G || {};
   makeBoss('medea', {
     init(b) {
       const m = b.mem;
-      m.air = 1; m.bodyY = -160; m.fsAlt = false;
-      b.airborne = 1; b.wounded = false; b.sweepDir = 1; b.bodyY = m.bodyY;
+      // BOSSES2 PA: she starts on foot; the Drakon comes with the half-health scene
+      const up = b.mounted !== false;
+      m.air = up ? 1 : 0; m.bodyY = up ? -160 : groundBodyY(b); m.fsAlt = false;
+      b.airborne = m.air; b.wounded = false; b.sweepDir = 1; b.bodyY = m.bodyY;
     },
     enter(b, world, u) {
       // drops in from the sky onto its road hold point
@@ -3661,7 +3724,7 @@ window.G = window.G || {};
       b.bodyY = N(m.bodyY, groundBodyY(b));
       b.alt = Math.max(0, groundBodyY(b) - b.bodyY) * b.airborne;
       // hit circles: on the road the head circle (r 26, ×1.25) at the road point under the head; none in the air
-      if (b.airborne < 0.5 && !b.entering) {
+      if (b.airborne < 0.5 && !b.entering && b.mounted !== false) {   // BOSSES2 PA: no head to hit while she is on foot
         const hc = m.headCircle || (m.headCircle = { x: 0, y: 0, r: 26, mult: 1.25, head: true });
         hc.x = headX(b); hc.y = b.y; hc.r = N(drk(b).headRadius, 26) * k; hc.mult = N(drk(b).headMult, 1.25);
         if (b.hitCircles.length !== 1 || b.hitCircles[0] !== hc) { b.hitCircles.length = 0; b.hitCircles.push(hc); }
@@ -3670,7 +3733,7 @@ window.G = window.G || {};
       const s = b._s;
       if (s && typeof s === 'object') { s.bodyY = b.bodyY; s.sweepDir = b.sweepDir; s.wounded = !!b.wounded; }
     },
-    defeat(b, world) { sfx(world, 'dragon_roar'); b.pauseSpawns = false; },
+    defeat(b, world) { if (b.mounted !== false) sfx(world, 'dragon_roar'); b.pauseSpawns = false; },
   });
 
   /* ================================================================== Circe and the Lion of Aiaia (§7.6) */
