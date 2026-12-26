@@ -349,8 +349,8 @@ window.G = window.G || {};
     return !!v;
   }
   function charmed(e) { return !!(e.charmed || hasStatus(e, 'charm')); }
-  function hittable(e) {
-    return alive(e) && !e.untargetable && !e.pig && !e.isPig && !e.fleeing && !e.friendly && !e.ally && !charmed(e) && (!LAY.layer || canHit(LAY.layer, e, LAY.follow));
+  function hittable(e) {   // noTarget: gifts one runs into (oasis, shrine, Hermes' cart, amphora, the sirens' rock); core.js lets no blow land on them, so nobody may aim at them
+    return alive(e) && !e.untargetable && !e.noTarget && !e.pig && !e.isPig && !e.fleeing && !e.friendly && !e.ally && !charmed(e) && (!LAY.layer || canHit(LAY.layer, e, LAY.follow));
   }
   /** An enemy the running attack may be aimed at: one it can hit, ahead of the runner who owns it. */
   function aimable(e) { return hittable(e) && aheadOk(e); }
@@ -1802,7 +1802,7 @@ window.G = window.G || {};
       onLand: (p, world) => {
         zone(c, Object.assign({ x: tx, y: roadY(ty) }, zo));
         if (zo.shatter) csfx(c, 'glass_shatter');
-        if (zo.landFx) fxAdd(world, zo.landFx, tx, ty, { r: zo.r * 0.6, life: 0.3, color: zo.color });
+        if (zo.landFx) fxAdd(world, zo.landFx, tx, ty, { r: zo.r * 0.6, life: zo.landFx === 'centaur_blood_burst' ? 0.45 : 0.3, color: zo.color });   /* ANIM: drawing only: the shatter needs 0.45 s (V2) */
       },
     });
   }
@@ -5058,7 +5058,7 @@ window.G = window.G || {};
         const am = abilityMult(world);
         while (q.made < q.n && t >= q.t0 + q.made * q.gap) {
           q.rings.push({ x: R0.x, y: R0.y, r: 0, hit: new Set() });
-          fxAdd(world, 'quake_ring', R0.x, roadY(R0.y), { r: q.R, life: q.R / q.sp + 0.15, ground: true });
+          fxAdd(world, 'quake_ring', R0.x, roadY(R0.y), { r: q.R, /* ANIM: drawing only */ sp: q.sp, life: q.R / q.sp + 0.45, ground: true });
           q.made++;
         }
         for (const ring of q.rings) {

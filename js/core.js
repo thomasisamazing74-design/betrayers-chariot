@@ -186,6 +186,7 @@ window.G = window.G || {};
     lastHud: null, vignette: null, vignetteKey: '',
     // RESTYLE
     lay: null, autoFire: false, occl: [], sfxLog: [], sfxLogI: 0, clock: 0, idleStub: { x: 288, y: 405 }, idleCamT: 0,
+    bossRig: null,   // ANIM: {span01, roll, h01} of the live rig drawn last (drawBossItem), or null; for its shadow on the road
   };
   let R = null;            // the current run (null before the first run)
   const W = {};            // the world object, built once (CONTRACT)
@@ -796,7 +797,7 @@ window.G = window.G || {};
     const r = R.runner;
     const red = ultReduced();   // PLAYTEST1 §5.3a: reduced motion casts with no zoom and no slow
     juice('ultCast', { x: r.x, y: r.y, alt: 40, noZoom: red, noSlow: red });
-    addEffect('shockwave', r.x, r.y, { life: 0.6, r: 160, ground: true });
+    addEffect('shockwave', r.x, r.y, { life: 0.6, r: 160, ground: true, tag: String(UA('runners.' + R.runnerId + '.sound', '') || ''), who: R.runnerId, col: runnerColor(R.runnerId)[0], reduced: red });
     sfx('ult_cast', panOpts(r.x, r.y));
     R.tally.ults++;
     emit({ type: 'ultimate', runnerId: R.runnerId });
@@ -869,7 +870,7 @@ window.G = window.G || {};
     for (let i = 1; i < keys.length; i++) if (q.t >= keys[i]) k = i;
     const k0 = num(keys[k], 0), k1 = k + 1 < keys.length ? num(keys[k + 1], q.T) : q.T;
     q.k = k; q.u = clamp01((q.t - k0) / Math.max(0.01, k1 - k0));
-    if (q.fx) { q.fx.x = R.runner.x; q.fx.y = R.runner.y; }
+    if (q.fx) { q.fx.x = R.runner.x; q.fx.y = R.runner.y; q.fx.age = Math.max(num(q.fx.age, 0), q.t); }   // ANIM REPAIR (effects): the light follows the sequence's own clock (the world runs slower in the wind-up, so it used to burst 0.18 s after the release)
     if (q.t >= q.T || (R.turning && q.fired)) {
       R.ultSeq = null;
       emit({ type: 'ult_seq', phase: 'end', runnerId: q.rid });
@@ -1009,6 +1010,7 @@ window.G = window.G || {};
     R.biome = biomeFor(n);
     if (fromTurning && prev && prev.id !== R.biome.id) { R.biomeFrom = prev.id; R.biomeBlendT = 0; }
     else { R.biomeFrom = null; R.biomeBlendT = 99; }
+    marchSheet(n);   // ROAD
     R.events = rollEvents(n);
     foxRollLeg();   // GODS §4.3
     R.statsDirty = true;
@@ -1017,6 +1019,7 @@ window.G = window.G || {};
   }
   function eventType(id) { const e = dget('EVENTS.' + id, null); return e ? e.type : null; }
   function rollEvents(n) {
+    if (marchOn()) { const L = marchEvents(n); if (L) return L; }   // ROAD
     const EV = dget('EVENTS', {}), ER = dget('EVENT_RULES', {}), order = dget('EVENT_ORDER', Object.keys(EV));
     const at = Array.isArray(ER.at) ? ER.at : [0.25, 0.5, 0.75];
     const hazards = ER.hazardTypes || ['hazard'], gifts = ER.giftTypes || ['gift'];
@@ -1655,6 +1658,7 @@ window.G = window.G || {};
     wrld = wrld || W;
     if (busySeq() && !opts.internal) return 0;
     if (!opts.internal && !targetable(e)) return 0;
+    if (e.cloth) return clothHit(e, amount, opts);   // ROAD
     // GODS §1.5 / §4.5: an execute (Gates of Hades) never takes a boss, an elite or the heart runner
     if (opts.execute && (e.isBoss || e.elite || (e.def && e.def.noExecute))) return 0;
     amount = opts.statusOnly ? 0 : num(amount, 0);
@@ -1716,7 +1720,7 @@ window.G = window.G || {};
         e.flashT = num(dget(e.isBoss ? 'JUICE.bossFlashSec' : 'JUICE.hitFlashSec', 0.06), 0.06);
         e.lastHit = { source: src, dot: dotKind, t: R.t, crit, summon: info.summon || !!opts.ally, btn: isSpecial ? 'special' : null };
         if (e.isBoss) (e.hitLog || (e.hitLog = [])).push(R.t);
-        if (!opts.noNumber && setting('damageNumbers', true) !== false) damageNumber(e.x, e.y, dmg, crit ? 'crit' : dotKind || 'hit', null, num(e.radius, 16) * 1.2 + airAlt(e));
+        if (!opts.noNumber && setting('damageNumbers', true) !== false) damageNumber(e.x, e.y, dmg, crit ? 'crit' : dotKind || 'hit', null, num(e.radius, 16) * 1.2 + airAlt(e), e.isBoss ? e : null);
         hitFeedback(e, dmg, { dot: dotKind, crit, special: isSpecial, ult: !!info.ability && !info.weapon, knock: !!opts.knock, noSfx: !!opts.noSfx, noEffect: !!opts.noEffect });
       }
     }
@@ -1764,7 +1768,7 @@ window.G = window.G || {};
       squashHit(e, dmg);
       sp.first = false;
       juice(boss ? 'bossBig' : 'specialFirst', { x: e.x, y: e.y, alt: h });
-      if (!o.noEffect) addEffect('impact', ex, e.y, { life: 0.35, r: Math.max(26, fxr * 2), h });
+      if (!o.noEffect) addEffect('impact', ex, e.y, { life: 0.35, r: Math.max(26, fxr * 2), h, on: boss ? e : null });
       if (!o.noSfx) sfx(boss ? 'hit_boss_big' : 'hit_special', pan);
       if (boss) emit({ type: 'boss_hit_big', bossId: e.id });
       return;
@@ -1773,7 +1777,7 @@ window.G = window.G || {};
     squashHit(e, dmg);
     if (boss && o.ult) {
       juice('bossBig', { x: e.x, y: e.y, alt: h });
-      if (!o.noEffect) addEffect('impact', ex, e.y, { life: 0.35, r: Math.max(26, fxr * 2), h });
+      if (!o.noEffect) addEffect('impact', ex, e.y, { life: 0.35, r: Math.max(26, fxr * 2), h, on: e });
       if (!o.noSfx) sfx('hit_boss_big', pan);
       emit({ type: 'boss_hit_big', bossId: e.id });
       return;
@@ -1781,13 +1785,13 @@ window.G = window.G || {};
     if (o.crit) {
       const big = dmg >= num(dget('JUICE.critHitstopMinDmg', 40), 40) || dmg >= num(e.maxHp, 1e9) * num(dget('JUICE.critHitstopMinFrac', 0.1), 0.1);
       juice('crit', { skipHitstop: !big });
-      if (!o.noEffect) addEffect('crit', ex, e.y, { life: 0.3, r: fxr * 1.4, h });
+      if (!o.noEffect) addEffect('crit', ex, e.y, { life: 0.3, r: fxr * 1.4, h, on: boss ? e : null });
       if (!o.noSfx) sfx('hit_crit', pan);
       return;
     }
     if (boss) {
       juice('bossHit');
-      if (!o.noEffect) addEffect('hit', ex, e.y, { life: 0.18, r: fxr, h });
+      if (!o.noEffect) addEffect('hit', ex, e.y, { life: 0.18, r: fxr, h, on: e });
       if (!o.noSfx) sfx('hit_boss', pan);
       return;
     }
@@ -1820,7 +1824,7 @@ window.G = window.G || {};
     if (R && R.t - num(e._knockT, -9) > 0.12) { e._knockT = R.t; addEffect('dust', e.x, e.y, { life: 0.35, r: 14 }); sfx('knock', panOpts(e.x, e.y)); }
   }
   function applyStatus(e, st, src, rs, wrld) {
-    if (!st || typeof st !== 'object') return;
+    if (!st || typeof st !== 'object' || e.cloth) return;   // cloth: ROAD
     const boss = !!e.isBoss;
     const ed = e.def || EMPTY;
     // GODS §4.5: immunities and slow resistance (the heart runner)
@@ -2034,6 +2038,668 @@ window.G = window.G || {};
     const t = String((R.bestMark.passed ? M.clothPast : M.cloth) || '');
     ctx.lineWidth = 6; ctx.strokeText(t, 0, -(H0 + H1) / 2 + 2); ctx.fillStyle = '#FFF4D6'; ctx.fillText(t, 0, -(H0 + H1) / 2 + 2);
   }
+  /* ==== ROAD BEGIN ==== the road between the bosses (ROADPLAN.md; its numbers: data.js MARCH). Step 0: every hook is in its place (look for "ROAD" in this file), the bodies are empty
+   * and give the neutral answer, so the road is step for step what it was. None of them may draw from R.rng(). Test of that: test/road_off.js. */
+  /** Is the new road on in this run? The switch is MARCH.on (off for now); turned on by __GAME_DEBUG.march({ on: true }) or by G.DATA.MARCH.on = true before the run. */
+  function marchOn() { const M = G.DATA.MARCH; return !!(M && M.on && R && R.march && !R.prologue); }
+  /* ---- R1: timetable, waves, coins */
+  /** The stage's timetable from the seed alone (ROADPLAN B1, B2): no R, no R.rng(). Metres are those of the stage at contact.
+   * -> { key, v, len, fill, beats: [{ kind: 'row' | 'wall' | 'cloth', m, bit, grp, solo, two, far, u }], events, surge: [m], shut: [[from, to]] of the contact of what is bought } or null (no sheet). */
+  function marchBeats(seed, n, worldId, first, lite) {   // lite: the hazard only (asked by the stage after)
+    const D = G.DATA, M = D.MARCH || EMPTY, K = M.rows || EMPTY, f0 = !!first && n === 1, i0 = f0 ? 0 : clamp(n, 1, 5), rnd = D.makeRng((num(seed, 1) ^ 0x4D415243 ^ n) >>> 0);
+    const ab = rnd() < 0.5 ? 'a' : 'b', key = f0 ? 'first' : n + ab, q = (M.sheet || EMPTY)[key];
+    if (!q) return null;
+    const v = num(D.roadSpeed(n), 12), len = num(D.legLength(n, !!first), 1400), T = len / v, gap = num((K.gap || EMPTY)[i0], 2.4), last = q.wall, bn = (M.rival || EMPTY).banner || EMPTY, ap = num(M.appr, 6.2);
+    const beats = [], shut = [[0, num(M.firstBuy, 8.3) + ap]];
+    let grp = 0;
+    const add = (kind, s, o) => { const b = Object.assign({ kind, m: s * v, bit: 0, grp, solo: false, two: false, far: false, u: rnd() }, o); beats.push(b); return b; };
+    // the course: rows, then a wall; once or twice. One step in it may be two lanes wide and gets farGap more
+    const C = (K.course || EMPTY_LIST)[i0] || [3], rows = C.reduce((p, c) => p + c, 0), farK = 1 + Math.floor(rnd() * (rows - 1));
+    let t = num(q.course[0], 20), k = 0;
+    grp++;
+    for (const cnt of C) {
+      for (let i = 0; i < cnt; i++, k++) { const far = k === farK && i > 0; if (far) t += num(K.farGap, 0.5); add('row', t, { k, far }); t += gap; }
+      t += num(K.wallGap, 3.2) - gap; add('wall', t, { k: -1 }); t += num(K.afterWall, 2.2);
+    }
+    shut.push([q.course[0] - 2, t - num(K.afterWall, 2.2) + 1]);
+    // one or two rows before a wave
+    const stones = (s, c) => { grp++; for (let j = c - 1; j >= 0; j--) add('row', s - j * gap, { k: c - 1 - j, solo: true }); shut.push([s - (c - 1) * gap - 2, s]); };
+    for (const w of q.waves) if (w[1] > 0) stones(w[0] - 2, w[1]);
+    // gifts and the hazard, in the form rollEvents gives them
+    const biome = (D.stageBiome(worldId, n) || EMPTY).id, d0 = num(D.roadStart(n, !!first), 0), EV = D.EVENTS || EMPTY, order = D.EVENT_ORDER || Object.keys(EV), ev = [];
+    const draw = (s, ok, u) => { let tot = 0; const L = []; for (const id of order) { const w = EV[id] && ok(id, EV[id]) ? num(D.eventWeight(id, biome, d0 + s * v, worldId), 0) : 0; if (w > 0) { L.push([id, w]); tot += w; } } u *= tot; for (const c of L) { u -= c[1]; if (u < 0) return c[0]; } return L.length ? L[L.length - 1][0] : null; };
+    const got = [];
+    q.gift.forEach((s, i) => { const id = draw(s, (id, e) => (e.type === 'gift' || (i > 0 && e.type === 'choice')) && got.indexOf(id) < 0, rnd()); if (id) { got.push(id); ev.push({ at: s * v / len, id, fired: false }); } });
+    let hazard = null;
+    if (q.hazard != null) {
+      const u = rnd(), before = n > 1 ? marchBeats(seed, n - 1, worldId, first, true) : null, prev = before && before.hazard, ok = (id, e) => (e.type === 'hazard' || e.type === 'terrain') && id !== 'dust_storm' && id !== 'roadblock' && id !== 'bridge';
+      if (ab === 'a' && n > 2 && num(D.eventWeight('bridge', biome, d0 + q.hazard * v, worldId), 0) > 0) hazard = 'bridge';   // the sheets a leave it the 22 s it needs
+      else hazard = draw(q.hazard, (id, e) => ok(id, e) && id !== prev, u) || draw(q.hazard, ok, u);
+      if (hazard) ev.push({ at: q.hazard * v / len, id: hazard, fired: false }); else stones(q.hazard + 5, 1);
+    }
+    if (lite) return { hazard };
+    // the banners and the last wall
+    const ends = n >= 5 ? q.b[1] + 4.1 : 1e6;
+    add('cloth', num(bn.a, 6.5), { i: 0 }); add('cloth', q.b[0], { i: 1 });
+    shut.push([num(bn.a, 6.5) - 1, num(bn.a, 6.5) + num(bn.winFirst, 4)], [q.b[0] - 1, ends]);
+    if (last != null) { grp++; add('wall', last, { k: -1, last: true }); }
+    beats.sort((p, c) => p.m - c.m || (p.kind < c.kind ? -1 : 1));
+    let two = false;
+    beats.forEach((b, i) => { b.bit = i; if (b.kind === 'row') { two = !two && !b.far && (b.solo || b.k > 0) && rnd() < num(K.twoOpen, 0.25); b.two = two; } });
+    ev.sort((p, c) => p.at - c.at);
+    // the waves: { m, sec: what it is worth, in seconds of the road's points, u: for its leader }. Where no hazard was to be had a wave stands in its place and takes a third of the one before and of the one after
+    const W = (M.waveSec || EMPTY_LIST)[i0], sec = num(W && typeof W === 'object' ? W[ab] : W, 9), waves = q.waves.map((w) => ({ m: w[0] * v, sec, u: 0 }));
+    if (q.hazard != null && !hazard) {
+      const m = (q.hazard + 7) * v, i = waves.findIndex((w) => w.m > m), near = [waves[i - 1], waves[i]].filter(Boolean);
+      near.forEach((w) => { w.sec *= 2 / 3; }); waves.splice(i < 0 ? waves.length : i, 0, { m, sec: near.length * sec / 3, u: 0 });
+    }
+    for (const w of waves) w.u = rnd();
+    const trails = marchTrails(M, n, v, len, q, beats, ev, rnd, f0), pays = num((M.coins || EMPTY).pay, 1.15), every = num(dget('ROAD.milestoneEvery', 500), 500);
+    let sum = 0; for (let k = Math.floor(d0 / every) + 1; k * every <= d0 + len; k++) sum += num(D.milestoneCoins(k * every / 1000), 0);      // what the 500 m marks of this stage pay on the old road
+    return { key, v, len, first: f0, beats, waves, trails, coin: pays * sum / Math.max(1, trails.reduce((p, t) => p + t.n, 0)), events: ev, hazard, surge: q.surge.map((s) => (s - ap) * v), shut: shut.map((w) => [w[0] * v, w[1] * v]).sort((p, c) => p[0] - c[0]), appr: ap * v };
+  }
+  /** The trails of coins (step 6). They lead to something or ask for a move: 'to' from the side to the middle, where the banner's cart waits; 'gap' into the open lane of a row; 'arc' over a low wall; and, where the road
+   *  would ask nothing for a while, 'step' (never begins in the lane he is in, and changes lanes once) and 'hop' (hangs so high that he has to jump). -> [{ kind, m: of its first coin at contact, n, gap: u between two, ref: the row's bit, u, w }] */
+  function marchTrails(M, n, v, len, q, beats, ev, rnd, f0) {
+    const K = M.coins || EMPTY, st = num(K.step, 60), N = num(K.n, 6), N2 = num(K.more, 5), T = len / v, out = [], busy = [], bn = (M.rival || EMPTY).banner || EMPTY, arc = K.arc || [80, 98, 80], hang = num(K.arcStep, 26);
+    if (!(N > 0)) return out;
+    const sec = (cnt) => (cnt - 1) * st / (v * 10), put = (kind, end, cnt, ref) => { const t = { kind, m: end * v - (kind === 'arc' ? 1 : cnt - 1) * (kind === 'arc' ? hang : st) / 10, n: cnt, gap: kind === 'arc' ? hang : st, ref: ref == null ? -1 : ref, u: rnd(), w: rnd() }; out.push(t); busy.push([t.m / v, end]); return t; };
+    // what else asks him to move: banners, the course, single rows, gifts and the hazard
+    for (const b of beats) { const s = b.m / v; if (b.kind === 'cloth') busy.push([s - 1, s + (b.i ? num(bn.win, 3.2) : num(bn.winFirst, 4)) + 1]); else busy.push([s - 1.6, s + 0.4]); }
+    busy.push([q.course[0], q.course[1]]);
+    for (const e of ev) { const s = e.at * T, ty = ((G.DATA.EVENTS || EMPTY)[e.id] || EMPTY).type; busy.push([s + 0.5, s + (e.id === 'bridge' ? 22 : ty === 'gift' || ty === 'choice' ? 12 : 14)]); }
+    const cloths = beats.filter((b) => b.kind === 'cloth'), rows = beats.filter((b) => b.kind === 'row'), course = rows.filter((b) => !b.solo), walls = beats.filter((b) => b.kind === 'wall');
+    for (const b of cloths) put('to', b.m / v - num(K.lead, 0.85), N);
+    if (course.length) put('gap', course[0].m / v, N2, course[0].bit);
+    if (n > 1) { const r = rows.find((b) => b.solo && b.m / v > num(q.surge[0], 51) + 3); if (r) put('gap', r.m / v, N2, r.bit); }
+    for (const w of walls) put('arc', w.m / v, arc.length);
+    if (n >= 5) put('step', T - 4, N2);                              // the last one lies on the free way to the gate
+    put('step', num(bn.a, 6.5) + num(f0 ? bn.winFirst : bn.win, 3.2) + 0.85 + sec(N), N);      // between banner A and the first wave nothing else asks for him
+    // the longest quiet stretches, one trail in the middle of each
+    for (let i = 0, end = n >= 5 ? T - 6 : T - 13; i < num(K.quiet, 3); i++) {
+      const b = busy.slice().sort((a, c) => a[0] - c[0]); let at = q.course[1], best = null;
+      for (const w of b.concat([[end, end]])) { if (w[0] - at > (best ? best[1] - best[0] : 0)) best = [at, Math.min(w[0], end)]; at = Math.max(at, w[1]); }
+      const hop = i % 3 === 1, cnt = hop ? 2 + arc.length : N2, len2 = hop ? (st * 2 + hang * 2) / (v * 10) : sec(cnt);
+      if (!best || best[1] - best[0] < len2 + num(K.air, 1) * 2) break;
+      const t = put(hop ? 'hop' : 'step', (best[0] + best[1]) / 2 + len2 / 2, cnt); if (hop) { t.m = ((best[0] + best[1]) / 2 - len2 / 2) * v; busy[busy.length - 1][0] = t.m / v; }
+    }
+    return out.sort((a, b) => a.m - b.m);
+  }
+  /** setupLeg, just before rollEvents (which asks marchEvents), and restoreRun: the stage's timetable, from R.seed and n. next: the first beat that has not come into view; live: the stones and walls on the road;
+   * open: the open lanes of every row, once settled; gone: bits of what is over or left out; hit: bits of the rows run into; torn: of the banners broken on this stage; cloth: the banner under way; si: the next surge; wi: the next wave, wave: the one that is being bought ({ n, left, flow, lead, lane }), keep: the trickle's own purse meanwhile, drip: points that go into the trickle, leader: the kind that led the last wave; ti: the next trail, coins: those on the road, got: how many he has taken. */
+  function marchSheet(n) {
+    const on = G.DATA.MARCH && G.DATA.MARCH.on && !R.prologue, B = on ? safe('marchBeats', marchBeats, null, R.seed, n, R.worldId, !!R.firstRunEver) || null : null;
+    R.march = { stage: n, key: B ? B.key : null, sheet: B, next: 0, live: [], open: {}, gone: 0, si: 0, wi: 0, wave: null, keep: null, drip: 0, leader: null, ti: 0, coins: [], row: 0, got: 0, hit: 0, torn: 0, cloth: null, rival: null };
+    R.marchTorn = 0;
+  }
+  /** rollEvents, first line: the sheet's gifts and hazard in today's form [{ at, id, fired }], or null = roll them as today. */
+  function marchEvents(n) { const B = R.march && R.march.stage === n ? R.march.sheet : null; return B ? B.events.map((e) => ({ at: e.at, id: e.id, fired: false })) : null; }
+  /** Drachmae of a foe on the road: crowds are cheaper foes than the trickle was, so a stage would pay less than today for the same level (road_pace.js, M11). */
+  function marchPurse() { return marchOn() && R.stage === 'road' ? num((G.DATA.MARCH.purse || EMPTY)[R.worldId], 1) : 1; }
+  /** Where the point m of the stage is now (world x). A piece in view keeps q.ox - R.scrollX instead: it stays glued to the road also while he lies on it. */
+  function marchX(m) { return V().w * 0.3 + (m - R.legRoad) * 10; }
+  /** After an interruption (CONTINUE, a rise after a fall): everything nearer than sec seconds is over; what is further away comes. */
+  function marchSync(sec) {
+    const H = R.march, B = H && H.sheet;
+    if (!B) return;
+    const near = num(sec, 3) * B.v, rx = R.runner.x;
+    for (const b of B.beats) if (b.m < R.legRoad + near) H.gone |= 1 << b.bit;
+    H.live = H.live.filter((q) => { const x = q.ox - R.scrollX; if ((x - rx) / 10 >= near) { H.gone &= ~(1 << q.b.bit); return true; } H.gone |= 1 << q.b.bit; if (R.boom && x > rx - 60) for (let i = 0; i < 3; i++) if (!q.open || !q.open[i]) addEffect('dust', x, 335 + 70 * i, { life: 0.5, r: 30, h: 6 }); return false; });
+    if (H.cloth) clothEnd(false);
+    while (H.si < B.surge.length && B.surge[H.si] < R.legRoad) H.si++;
+    while (H.wi < B.waves.length && B.waves[H.wi].m - B.appr < R.legRoad) H.wi++;      // a wave under way is over
+    H.wave = H.keep = null;
+    while (H.ti < B.trails.length && marchX(B.trails[H.ti].m) - rx < near * 10) H.ti++;      // so is a trail he has begun
+    H.coins = H.coins.filter((c) => c.ox - R.scrollX - rx >= near * 10);
+  }
+  /** Once a step on the road (step, before the director): what comes into view. */
+  function updateMarch(dt) {
+    const H = R.march, B = H.sheet;
+    if (!B || R.stage !== 'road') return;
+    H.m = R.legRoad;
+    marchWaves(dt);
+    marchCoinStep();
+    const seen = num(AP('spawnX', 1180), 1180);
+    while (H.next < B.beats.length) {
+      const b = B.beats[H.next], x = marchX(b.m) + (b.kind === 'cloth' ? num(dget('MARCH.rival.banner.near', 130), 130) : 0);
+      if (x > seen) break;
+      H.next++;
+      if (H.gone & (1 << b.bit)) continue;
+      if ((b.solo || b.kind === 'cloth') && (foxAlive() || R.foxWarnT > 0)) { H.gone |= 1 << b.bit; continue; }   // the fox has the road to herself
+      if (b.kind === 'cloth') { clothSpawn(b.i); continue; }
+      H.live.push({ b, kind: b.kind, ox: x + R.scrollX, x, px: x, t0: R.t, open: b.kind === 'row' ? marchOpen(b) : null, hit: null });
+    }
+  }
+  /** The open lanes of row b ([bool x 3]); settled here for the rest of its group. Never the lane of the row before; the first of a group never the lane he stands in; a row with two open lanes shuts the one that was open. */
+  function marchOpen(b) {
+    const H = R.march;
+    if (H.open[b.bit]) return H.open[b.bit];
+    const y = R.runner.y;
+    let prev = y < 370 ? 0 : y > 440 ? 2 : 1, back = false, first = true;
+    for (const q of H.sheet.beats) {
+      if (q.grp !== b.grp || q.kind !== 'row' || q.m < b.m) continue;
+      let o;
+      if (q.two) { o = [true, true, true]; o[prev] = false; back = true; } else {
+        const lane = back ? prev : first ? [[1, 2], [0, 2], [0, 1]][prev][q.u < 0.5 ? 0 : 1] : prev === 1 ? (q.u < 0.5 ? 0 : 2) : q.far ? 2 - prev : 1;
+        o = [false, false, false]; o[lane] = true; prev = lane; back = false;
+      }
+      first = false;
+      H.open[q.bit] = o;
+    }
+    return H.open[b.bit];
+  }
+  /** The waves: a crowd is bought in one go, so that it arrives together. Its points do not depend on what was saved before: the trickle's purse is put aside meanwhile, and the director buys as always. */
+  function marchWaves(dt) {
+    const H = R.march, B = H.sheet, d = R.dir;
+    let w = H.wave;
+    while (H.wi < B.waves.length && R.legRoad >= B.waves[H.wi].m - B.appr) {
+      const q = B.waves[H.wi], n = H.wi++;
+      if (R.warned || R.legRoad - q.m + B.appr > B.v) continue;                    // long past: the road was skipped
+      const mc = dget('SPAWN.mercy', EMPTY) || EMPTY, low = R.runner.hp < R.runner.maxHp * num(mc.hpFrac, 0.25) && R.mercyUsed < num(mc.maxSecPerLeg, 10), rg = AP('budgetMultRange', [0.5, 2]);
+      const pts = q.sec * num((G.DATA.MARCH.waveK || EMPTY)[R.worldId], 1) * num(G.DATA.budgetRate(dkmNow(), R.leg), 1) * (low ? num(mc.mult, 0.8) : 1) * clamp(num(AP('budgetMult', 1), 1), rg[0], rg[1]) * worldDiff('budget');
+      if (R.boomRampT < num(dget('BOOM.rampSec', 5), 5)) { H.drip += pts; continue; }      // he has just got up again: they come one by one
+      if (w) marchWaveEnd();
+      w = H.wave = { n, left: pts, flow: pts / num(dget('MARCH.letIn', 1.5), 1.5), lead: true, u: q.u, lane: Math.floor(q.u * 3), foes: 0 };
+      H.keep = { budget: d.budget, pending: d.pending, cost: d.pendingCost, touched: d.touched };
+      d.budget = 0; d.pending = null;
+    }
+    if (w) {
+      if (w.left > 0 && (w.foes >= num(dget('MARCH.maxFoes', 20), 20) || countEnemies() + incomingCount() >= num(dget('MARCH.maxRoad', 36), 36))) { H.drip += w.left; w.left = 0; }
+      const f = Math.min(w.left, w.flow * dt);
+      w.left -= f; d.budget += f;
+      if (w.left <= 1e-6 && !w.lead && (!d.pending || d.budget < d.pendingCost)) marchWaveEnd();
+    } else if (H.drip > 0 && marchMult() > 0) {
+      const f = Math.min(H.drip, num(dget('MARCH.drip', 0.6), 0.6) * num(G.DATA.budgetRate(dkmNow(), R.leg), 1) * dt);
+      H.drip -= f; d.budget += f;
+    }
+  }
+  function marchWaveEnd() {
+    const H = R.march, d = R.dir, k = H.keep;
+    H.wave = H.keep = null;
+    if (!k) return;
+    d.budget += k.budget;
+    if (k.pending) { d.pending = k.pending; d.pendingCost = k.cost; d.touched = k.touched; } else d.pending = null;
+  }
+  /** rollType, first line: the first pack of a wave, its leader, or null. Drawn from the kinds allowed now, never the leader of the wave before; every third wave is led by a flyer if one may come. */
+  function marchLeader() {
+    const H = R.march, w = H.wave;
+    if (!w || !w.lead) return null;
+    w.lead = false;
+    const ws = G.DATA.spawnWeights(dkmNow(), R.worldId), most = marchMaxCost(), L = [[], []];
+    for (const id in ws) { const def = enemyDef(id); if (ws[id] > 0 && id !== H.leader && num(def.cost, 1) <= most && typeAllowed(id) && marchAllows(id)) L[def.flying ? 1 : 0].push([id, ws[id]]); }
+    const c = w.n % 3 === 2 && L[1].length ? L[1] : L[0];
+    if (!c.length) return null;
+    let u = w.u * c.reduce((p, q) => p + q[1], 0);
+    for (const q of c) { u -= q[1]; if (u < 0) return (H.leader = q[0]); }
+    return (H.leader = c[c.length - 1][0]);
+  }
+  /** updateDirector: where a pack that is bought now enters. The walkers of a wave take the three lanes in turn, so that the crowd fills the road; else undefined, as always. */
+  function marchPlace(id) {
+    const w = R.march.wave, def = enemyDef(id);
+    if (!w || !def) return undefined;
+    w.foes += Math.max(1, num(def.pack, 1));
+    if (def.flying) return undefined;
+    const k = w.lane++;
+    return { y: 335 + 70 * (k * 2 % 3) + (k * 7 % 5 - 2) * 5 };
+  }
+  /** The director's points are multiplied by this: 1 = as today; 0 = nothing is bought, not even from the bank. Counted by the moment a walker bought now would reach him. */
+  function marchMult() {
+    const B = R.march.sheet;
+    if (!B || R.stage !== 'road') return 1;
+    const x = R.legRoad + B.appr;
+    for (const w of B.shut) if (x >= w[0] && x < w[1]) return 0;
+    return R.dir.surgeLeft > 0 ? 1 : R.ambushT > 0 ? num(dget('MARCH.looseAmbush', 0.75), 0.75) : num(dget('MARCH.loose', 0.35), 0.35);
+  }
+  /** Is a surge due now? every: seconds between two of them on the old road; here the sheet says it. */
+  function marchSurgeDue(d, every) {
+    const H = R.march, B = H.sheet;
+    if (!B) return d.roadTime >= every && !R.warned;
+    let due = false;
+    while (H.si < B.surge.length && R.legRoad >= B.surge[H.si]) { due = R.legRoad - B.surge[H.si] < B.v; H.si++; }
+    return due && !R.warned;
+  }
+  /** The highest price a kind may have now (rollType); 0 = no limit, as today. In a wave: a share of what it has left, so that one dear foe does not swallow it. */
+  function marchMaxCost() {
+    const w = R.march.wave;
+    if (!w) return 0;
+    const left = w.left + R.dir.budget;
+    return Math.max(0.01, num(dget('MARCH.dearest', 0.5), 0.5) * left, Math.min(left, 2.5));
+  }
+  /** May this kind be bought now? Not when it would run through stones on the way (or stones through it, if it is slower than the road); quick ones never behind stones; flyers pass over them.
+   *  And nobody whose own pace brings him to the hero while a banner runs (the shut windows only know the pace of a common walker). */
+  function marchAllows(id) {
+    const H = R.march, B = H.sheet, def = enemyDef(id), most = num((G.DATA.MARCH.alone || EMPTY)[R.worldId], 0);
+    if (!B || !def || R.stage !== 'road') return true;
+    if (most > 0 && num(def.pack, 1) <= 1) { let n = 0; for (const e of R.enemies) if (e.id === id && !e.dead) n++; for (const q of R.incoming) if (q.id === id) n += q.n; if (n >= most) return false; }      // archers, riders and unicorns: only so many of a kind on the road at once
+    { const s = 0.8 + 860 / Math.max(20, num(def.speed, 160)); for (const b of B.beats) if (b.kind === 'cloth' && !(H.gone & (1 << b.bit))) { const g = (b.m - R.legRoad) / B.v; if (s > g - 1 && s < g + BN('win', 3.2) + 0.5) return false; } }
+    if (def.flying) return true;
+    const v = Math.max(20, num(def.speed, 160)), lead = 0.8, way = 892, road = B.v * 10, at = lead + way / v, quick = v > num(dget('MARCH.fastMax', 200), 200), slow = v < road || !!def.laneBlock || id === 'khalkeos';
+    for (const b of B.beats) {
+      if (b.kind === 'cloth' || (H.gone & (1 << b.bit))) continue;
+      const s = (b.m - R.legRoad) / B.v;                       // seconds until he meets the stones
+      if (s < 0) continue;
+      if (s > 16) break;
+      const behind = (s - lead) * road < way;                  // they are on the road before the foe
+      if (behind ? quick || s > at - 0.3 : slow) return false;
+    }
+    return true;
+  }
+  /** Must a card wait, because a row, a wall or a banner is close? Measured from where HE stands (at the front of his box stones come up to 2 s sooner), and until the stones are half a second behind him; never while he is in the air. */
+  function marchCardWait() {
+    const H = R.march, B = H.sheet;
+    if (!B || R.stage !== 'road') return false;
+    if ((H.cloth && !H.cloth.over && H.cloth.go) || R.t < num(H.clothT, -9) + 1 || (R.jump && R.jump.on)) return true;      // before go the banner rolls with the road and counts by its distance like a row: else the prize card after a boss lost a race of 0.3 s against the first banner coming into view and waited 10 s
+    const w = num(dget('MARCH.cardWait', 3.3), 3.3), x = R.runner.x, v = B.v * 10, soon = (s) => s > -0.5 && s <= w;
+    for (const q of H.live) if (soon((q.ox - R.scrollX - x) / v)) return true;      // what lies on the road; the banners come from the sheet
+    for (const b of B.beats) if (b.kind === 'cloth' && !(H.gone & (1 << b.bit)) && soon((marchX(b.m) - x) / v)) return true;
+    return false;
+  }
+  /** Do the coins on the road pay what the 500 m marks pay on the old one? Then milestones() pays nothing. */
+  function marchCoins() { return !!(R.march.sheet && R.march.sheet.trails.length); }
+  /** Lays the coins of a trail when its first one comes into view: from here on its lanes are settled. */
+  function trailLay(q) {
+    const H = R.march, y = R.runner.y, mine = y < 370 ? 0 : y > 440 ? 2 : 1, other = [[1, 2], [0, 2], [0, 1]][mine][q.u < 0.5 ? 0 : 1], side = (l) => (l === 1 ? (q.w < 0.5 ? 0 : 2) : 1), K = dget('MARCH.coins', EMPTY), A = K.arc || [80, 98, 80], hang = num(K.arcStep, 26), st = num(K.step, 60);
+    if ((q.kind === 'to' || q.kind === 'arc') && foxAlive()) return;
+    let a = other, b = other;
+    if (q.kind === 'to') { a = q.u < 0.5 ? 0 : 2; b = 1; }
+    else if (q.kind === 'gap') { const r = H.sheet.beats.find((o) => o.bit === q.ref); if (!r || (H.gone & (1 << r.bit)) || foxAlive()) return; const o = marchOpen(r); b = o[mine] ? mine : o[1] ? 1 : o[0] && o[2] ? (q.u < 0.5 ? 0 : 2) : o[0] ? 0 : 2; a = b; }
+    else if (q.kind === 'step') b = side(a);
+    else if (q.kind === 'arc') a = b = mine;
+    const x0 = marchX(q.m) + R.scrollX;
+    for (let i = 0; i < q.n; i++) {
+      const up = q.kind === 'arc' ? i : q.kind === 'hop' ? i - (q.n - A.length) : -1, x = q.kind === 'hop' && up >= 0 ? (q.n - A.length) * st + up * hang : i * q.gap;
+      H.coins.push({ coin: true, ox: x0 + x, x: 1e9, y: 335 + 70 * lerp(a, b, smooth(clamp01((i - 1) / Math.max(1, q.n - 3)))), z: up >= 0 ? A[up] : 0, k: i, t0: -1, got: -1, uid: (H.row = num(H.row, 0) + 1), run: q });
+    }
+  }
+  /** The coins on the road: what comes into view, what he touches. One that hangs in the air he only gets with a jump. */
+  function marchCoinStep() {
+    const H = R.march, B = H.sheet, r = R.runner, K = dget('MARCH.coins', EMPTY), seen = num(AP('spawnX', 1180), 1180), z = R.jump && R.jump.on ? num(R.jump.z, 0) : 0;
+    while (H.ti < B.trails.length && marchX(B.trails[H.ti].m) <= seen) trailLay(B.trails[H.ti++]);
+    for (const c of H.coins) {
+      c.x = c.ox - R.scrollX;
+      if (c.t0 < 0) { if (c.x > seen) continue; c.t0 = R.t; }
+      if (c.got >= 0 || Math.abs(c.x - r.x) > num(K.reachX, 22) || Math.abs(c.y - r.y) > num(K.reachY, 30) || (c.z > 0 && z + num(K.reachZ, 66) < c.z)) continue;
+      c.got = R.t; H.got++; c.run.hits = num(c.run.hits, 0) + 1;
+      addCoins(B.coin * num(r.stats.coinMult, 1) * chainMult(), 'milestones');
+      sfx('coin', { pitch: 1 + 0.07 * (c.run.hits - 1) });
+    }
+    while (H.coins.length && (H.coins[0].x < r.x - 200 || (H.coins[0].got >= 0 && R.t - H.coins[0].got > 0.3))) H.coins.shift();
+  }
+  /* ---- R2: stones, walls, banners, the guard */
+  /** Rows of stones and low walls, moved with the road; step calls updateRows (and updateRivalAhead) right after updateMarch. */
+  function updateRows(dt) {
+    const H = R.march, B = H.sheet, r = R.runner, K = dget('MARCH.rows', EMPTY);
+    void dt;
+    if (!B) return;
+    const reach = num(K.half, 4) + num(r.radius, 16);
+    for (const q of H.live) {
+      q.px = q.x; q.x = q.ox - R.scrollX;
+      const dx = q.x - r.x, s = dx / (B.v * 10);
+      if (q.kind === 'wall') {
+        if (!q.tip && s <= 3) { q.tip = true; duelTip('jumpRoad'); }
+        if (!q.warn && s <= 1.5) { q.warn = true; sfx('wave_low', panOpts(q.x, 405, { vol: 0.6 })); }
+      }
+      if (H.gone & (1 << q.b.bit)) continue;
+      if (dx < -reach) { H.gone |= 1 << q.b.bit; continue; }
+      if (dx <= reach) rowContact(q);
+    }
+    if (H.live.length && H.live[0].x < r.x - 330) H.live.shift();
+  }
+  /** The middle of him at y stands in the way of row q: no open lane reaches so far (the edge of a stone forgives K.edge). */
+  function rowBlocked(q, y, edge) {
+    if (!q.open) return true;
+    const L = V().laneBounds || [[300, 370], [370, 440], [440, 510]];
+    for (let i = 0; i < 3; i++) if (q.open[i] && y >= L[i][0] - edge && y <= L[i][1] + edge) return false;
+    return true;
+  }
+  /** He is beside, over or in the stones of q. One hit a row at most; a share of his full health; his armour is added first because hurtRunner takes it off flat. */
+  function rowContact(q) {
+    const H = R.march, r = R.runner, K = dget('MARCH.rows', EMPTY), i = H.sheet.first ? 0 : clamp(R.leg, 1, 5), wall = q.kind === 'wall';
+    if (q.hit || !rowBlocked(q, r.y, num(K.edge, 4))) return;
+    if (overLow('roadblock')) return;
+    const got = hurtRunner(num((K.share || EMPTY)[i], 0.05) * r.maxHp + num(r.stats.armor, 0), 'roadblock', { contact: true, knock: { x: -num(wall ? K.wallPush : K.push, 90), y: 0 } });
+    if (got == null) return;                                   // he cannot be hurt just now (a dash, a blow a moment ago)
+    H.hit |= 1 << q.b.bit;
+    q.hit = { t: R.t, y: r.y };                                // that part of it breaks (js/art_road.js)
+    addEffect('dust', q.x, r.y, { life: 0.5, r: 34, h: 8 });
+    if (!S.reducedMotion) addTrauma(0.12);
+  }
+  /** Is a row or a wall on the road ahead of him? Then the fox waits. */
+  function rowOnRoad() { const H = R.march; return !!(marchOn() && H.live.length && H.live.some((q) => q.x > R.runner.x - 20)); }
+  function BN(k, d) { return num(dget('MARCH.rival.banner.' + k, d), d); }
+  /** Banner i (0 = A, 1 = B): a cart, a prop in R.enemies (e.cloth) whose tick is clothTick. R.march.cloth is its state; the drawing reads the same (roadItems). */
+  function clothSpawn(i) {
+    const H = R.march, b = H.sheet.beats.find((q) => q.kind === 'cloth' && q.i === i), sv = getSave();
+    if (!b) return null;
+    if (H.cloth && !H.cloth.over) clothEnd(false);
+    if (H.cloth) H.cloth.e.dead = true;
+    const easy = i === 0 && !S.clothLearnt && !(sv && sv.tips && sv.tips.cloth);      // the first he breaks in his life: it does not swing and gives more time
+    const e = addProp('cloth', marchX(b.m) + BN('near', 130), 405, { cloth: true, radius: 30, fadeSec: Infinity, tick: clothTick });
+    H.cloth = { e, i, bit: b.bit, easy, win: easy ? BN('winFirst', 4) : BN('win', 3.2), side: b.u < 0.5 ? -1 : 1, rival: R.plannedBoss, go: false, t: 0, line: false, lane: 1, toY: 405, swung: false, dodgeT: null, lost: false,
+      need: clothNeed(easy), left: clothNeed(easy), due: 0, extra: 0, acc: 0, pause: 0, opened: false, store: BN('tapStore', 2), hit: false, hitOnce: false, armed: 0, f0: R.btn.attack.fired, s0: R.btn.special.fired, u0: num(R.abilityUses, 0), x0: R.runner.x, ropes: 3, over: null, overT: 0,
+      t0: R.t, goT: -1, n: 0, paid: 0, log: [], hits: [], jerkT: -9, hitT: -9, twitchT: -9, lurchT: -9, snapT: [-1, -1, -1] };      // from t0 on: what the picture needs; log: what each paid hit took (tests)
+    return H.cloth;
+  }
+  /** The health of a banner: seconds behind it, ATTACK held. Its own number for the first of his life and for every stage. */
+  function clothNeed(easy) { const a = dget('MARCH.rival.banner.need', 2.2); return Array.isArray(a) ? num(a[easy ? 0 : clamp(num(R.leg, 1), 1, a.length - 1)], 2.2) : num(a, 2.2); }
+  /** How far ahead of him it is, t s after go: it comes closer in lurches, one with each rope that snaps. */
+  function clothGap(t, win) {
+    const near = BN('near', 130), st = (near - BN('end', 36)) / 3;
+    return near - st * (clamp01((t - win / 3) / 0.15) + clamp01((t - win * 2 / 3) / 0.15));
+  }
+  /** ATTACK is ready the moment he comes into its lane, and aims at it at once (otherwise a throw just spent on empty road would cost him the banner). */
+  function clothArm() { const w = btnWeapon('attack'); if (w) w.timer = Math.min(num(w.timer, 0), BN('ready', 0.05)); refreshAim('attack'); refreshAim('special'); }
+  /** The cart's step (from updateProp, after the weapons): where it is, what he owes, what the hit since the last step pays. */
+  function clothTick(e, dt) {
+    const H = R && R.march, c = H && H.cloth;
+    if (!c || c.e !== e || !marchOn()) { e.dead = true; return; }
+    if (c.over) { clothAfter(c, dt); return; }
+    if (R.runnerDead || R.death) { clothEnd(false); return; }
+    const r = R.runner, v = H.sheet.v * 10, need = c.need, half = BN('half', 34);
+    if (!r.surging) c.x0 = r.x;                                // Penthesilea's ULTIMATE throws her far ahead and back: the place from before counts
+    const gap = e.x - c.x0;
+    if (!c.go) {
+      c.f0 = R.btn.attack.fired; if (gap > BN('near', 130) + BN('early', 1) * v) { c.s0 = R.btn.special.fired; c.u0 = num(R.abilityUses, 0); }
+      if (c.hit) { c.hit = false; clothMark(c); sfx('armor_clank', panOpts(e.x, e.y, { vol: 0.35, pitch: 1.5 })); }
+      if (gap > BN('near', 130)) return;
+      // go: the ropes jerk tight. From the middle it swings one lane over, away from him; else it stays there, and the cloth drops open
+      c.go = true; c.goT = R.t; e.scroll = false;
+      if (!c.easy && Math.abs(r.y - 405) <= half) { c.swung = true; c.side = r.y > 415 ? -1 : r.y < 395 ? 1 : c.side; c.lane = 1 + c.side; c.toY = 405 + 70 * c.side; }
+      sfx('armor_clank', panOpts(e.x, e.y, { vol: 1.2, pitch: 0.7 }));
+      for (const q of [-28, 28]) addEffect('dust', e.x - 8, e.y + q, { life: 0.45, r: 26, h: 6 });
+    } else c.t += dt;
+    const was = e.y, st = BN('swing', 0.3), D = dget('MARCH.rival.banner.dodge', EMPTY) || EMPTY;
+    let y = c.swung ? 405 + 70 * c.side * clamp01(c.t / st) : 405;
+    if (c.dodgeT == null && !c.easy && R.leg >= num(D.stage, 3) && c.t >= num(D.at, 1.3)) {      // from stage 3: once more, if he is behind it
+      c.dodgeT = c.line ? c.t : -1;
+      if (c.line) { c.y1 = y; c.y2 = c.swung ? 405 : 405 + 70 * c.side; c.lane = c.swung ? 1 : 1 + c.side; c.toY = c.y2; sfx('armor_clank', panOpts(e.x, e.y, { vol: 0.9, pitch: 0.8 })); }
+    }
+    if (c.dodgeT >= 0 && c.dodgeT != null) y = lerp(c.y1, c.y2, clamp01((c.t - c.dodgeT) / num(D.sec, 0.5)));
+    e.x = c.x0 + clothGap(c.t, c.win); e.y = y; e.vx = 0; e.vy = dt > 0 ? (y - was) / dt : 0;
+    const k = Math.min(2, Math.floor(c.t / (c.win / 3)));
+    if (3 - k < c.ropes) { c.ropes = 3 - k; c.snapT[k - 1] = R.t; c.lurchT = R.t; sfx('rope_snap', panOpts(e.x, e.y)); }
+    // it can be hit from its lane only, and not while it is being jerked aside
+    const before = c.line, line = c.line = !(c.swung && c.t < st) && Math.abs(r.y - y) <= half;
+    e.untargetable = !line;
+    if (line && !(c.armed & 1)) { c.armed |= 1; clothArm(); }
+    if (c.dodgeT >= 0 && c.dodgeT != null && !line) c.lost = true;
+    if (line && c.lost && !(c.armed & 2)) { c.armed |= 2; clothArm(); }
+    if (line && !(c.armed & 4) && c.t >= c.win - BN('lastReady', 0.42)) { c.armed |= 4; clothArm(); }      // and once more just before the last rope goes: a slow weapon that is only held would else stand by for the end of it
+    c.store = Math.min(BN('tapStore', 2), c.store + BN('tapRate', 5) * dt);
+    // first what he did since the last step runs up the debt ...
+    const w = btnWeapon('attack'), I = w ? num(w.cd0, 0.7) : 0.7, f = R.btn.attack.fired - c.f0, s = R.btn.special.fired - c.s0, u = num(R.abilityUses, 0) - c.u0;
+    c.f0 += f; c.s0 += s; c.u0 += u;
+    c.pause = Math.max(c.pause, I); if (line) c.acc += dt;
+    if (f > 0 && (before || line)) { c.due = Math.min(c.due + (c.opened ? Math.min(c.acc, 1.25 * c.pause) : BN('open', 0.35)), BN('keep', 2) * c.pause + BN('open', 0.35)); c.opened = true; c.acc = 0; }      // a throw owes the time since the one before, so slow and quick weapons need equally long
+    c.extra += Math.max(0, s) * BN('special', 0.8) + Math.max(0, u) * BN('ult', 1.5);
+    // ... then the hit pays it
+    if (c.hit) {
+      c.hit = false; c.hitOnce = true; clothMark(c);
+      const owe = c.due + c.extra;
+      if (owe > 1e-6) {
+        const d = Math.min(owe, BN('maxHit', 0.5) * need);
+        c.left -= d; c.extra = owe - d; c.due = 0; c.paid++; c.jerkT = R.t; c.log.push({ t: c.t, d });
+        sfx('hit_light', panOpts(e.x, e.y, { vol: 1.5, pitch: 1 + 0.09 * Math.min(8, c.paid) }));
+      } else sfx('hit_light', panOpts(e.x, e.y, { vol: 0.5, pitch: 1.6 }));
+    }
+    if (c.left <= 1e-6) clothEnd(true);
+    else if (c.t >= c.win) clothEnd(false);
+  }
+  function clothMark(c) { c.hitT = R.t; c.n++; if (c.hits.length > 5) c.hits.shift(); c.hits.push({ t: R.t, k: c.n, go: c.go }); }
+  /** Broken: the ropes tear the empty cart away up the road, the halves of the cloth fly past him. Missed: it rolls to the side with more room and he runs past it. */
+  function clothAfter(c, dt) {
+    const e = c.e, r = R.runner, at = c.overT += dt;
+    e.untargetable = true;
+    if (c.over === 'win') {
+      e.x = c.x1 + 420 * at + 1500 * at * at; e.vy = 0;
+      if (c.first && at >= 0.55) { c.first = false; duelTip('cloth'); }
+      if (at >= 0.7) e.dead = true;
+      return;
+    }
+    e.y = lerp(c.y1, c.y2, smooth(clamp01(at / BN('passSec', 0.5)))); e.vy = 0;
+    if (e.x < r.x - 175) e.dead = true;
+  }
+  /** dealDamage on a banner, any weapon: returns the damage done (0: no number, no kill). It never reaches the rules for foes. */
+  function clothHit(e, amount, opts) { void amount; void opts; const c = R.march && R.march.cloth; if (c && c.e === e && !c.over && targetable(e)) c.hit = true; return 0; }
+  /** refreshAim and aimLock without an angle: the record of the banner that can be hit now, picked before every foe; null = none. a: the layer the player chose himself ({layer, side}), or null: his choice wins. */
+  function clothAim(a) { const c = marchOn() ? R.march.cloth : null; return c && c.go && !c.over && c.line && !c.e.dead && !(a && (a.layer === 'air' || a.side)) ? c.e : null; }
+  /** ATTACK pressed; a dash begun (ds = R.duel.dash; may change where it ends); the banner's end (win: he broke it). */
+  function clothPress() {                                      // hammering: out of a store that refills, so that a tired thumb loses nothing; before the first hit it is owed, after it the bar drops at once
+    const c = marchOn() ? R.march.cloth : null;
+    if (!c || !c.go || c.over || !c.line) return;
+    const tap = c.store >= 1 ? BN('tap', 0.05) : 0;            // more than tapRate a second add nothing of their own, but lose nothing either
+    if (tap) c.store -= 1; c.twitchT = R.t;
+    if (c.hitOnce) { c.left -= tap + Math.min(c.acc, 1.25 * c.pause); c.acc = 0; } else c.extra += tap;      // a press also takes what the next throw would have brought, so the bar runs down under his thumb
+  }
+  function clothDash(ds) {                                     // a swipe goes 150 u, a lane is 70: one that would cross the cart's lane ends in it
+    const c = marchOn() ? R.march.cloth : null;
+    if (!c || !c.go || c.over || Math.abs(ds.dy) <= Math.abs(ds.dx)) return;
+    const d = c.toY - R.runner.y;
+    if (d * ds.dy > 0 && Math.abs(d) > BN('half', 34) * 0.5 && Math.abs(ds.dy) > Math.abs(d)) ds.dy = d;
+  }
+  function clothEnd(win) {
+    const H = R.march, c = H && H.cloth;
+    if (!c || c.over) return;
+    const e = c.e, r = R.runner;
+    c.over = win ? 'win' : 'miss'; c.overT = 0; H.clothT = R.t; H.gone |= 1 << c.bit; e.untargetable = true; c.line = false; e.vx = e.vy = 0; c.x1 = e.x; c.y1 = e.y;
+    if (win) {
+      c.left = 0; R.marchTorn = num(R.marchTorn, 0) | (1 << c.i); H.torn = R.marchTorn; e.scroll = false;
+      const sv = getSave(); c.first = !S.clothLearnt && !(sv && sv.tips && sv.tips.cloth); S.clothLearnt = true;
+      H.scraps = { ox: e.x + R.scrollX, x: e.x, y: e.y, t0: R.t, seed: c.n };
+      sfx('cloth_rip', panOpts(e.x, e.y)); juice('eliteKill', { x: e.x, y: e.y });
+      const p = projW(e.x, e.y, 90, {}); emit({ type: 'cloth_torn', i: c.i, bossId: c.rival, color: clothColor(c.rival), sx: p.sx, sy: p.sy });
+      return;
+    }
+    e.scroll = true; c.left = Math.max(0, c.left);
+    if (c.go && c.ropes > 0) { c.ropes = 0; c.snapT[2] = R.t; sfx('rope_snap', panOpts(e.x, e.y)); }
+    sfx('stare_whoosh', panOpts(e.x, e.y, { vol: 0.6 }));
+    c.y2 = e.y; for (const y of [e.y - 62, e.y + 62]) { const q = clamp(y, 322, 488); if (Math.abs(q - r.y) > Math.abs(c.y2 - r.y)) c.y2 = q; }
+  }
+  function clothColor(id) { return dget('MARCH.rival.cloth.' + id, '#8E1B2C'); }
+  /** The rival who carries the banner, far ahead. */
+  function updateRivalAhead(dt) {
+    const H = R.march, B = H.sheet, b = R.boss, K = dget('MARCH.rival', EMPTY);
+    if (b && num(b.crackLeft, 0) > 0 && duelFight() && !R.cut) {      // one piece of his guard falls every 0.35 s, with the sound of the cloth
+      const tear = () => { const p = projW(b.x, b.y, 130, {}); emit({ type: 'guard_tear', sec: b.crackT, part: b.crackQ / Math.max(1, b.poiseMax), color: clothColor(b.id), sx: p.sx, sy: p.sy }); };      // a scrap of the banner flies off him to his guard bar: it lands when the piece falls (the UI)
+      if (b.crackLeft === b.crackN && !b.crackSaid) { b.crackSaid = true; b.crackT = num(b.crackT, 0.3); tear(); }
+      b.crackT = num(b.crackT, 0.3) - dt;
+      if (b.crackT <= 0) { b.crackT = 0.35; b.crackLeft--; if (b.crackLeft > 0) tear(); if (num(b.broken, 0) <= 0) { b.poise = Math.max(1, num(b.poise, 0) - b.crackQ); b.hitT = Math.max(num(b.hitT, 0), 0.12); } sfx('cloth_rip', panOpts(b.x, b.y, { vol: 0.8 })); }
+    }
+    if (H.cloth && H.cloth.e.dead) H.cloth = null;
+    if (!B || R.stage !== 'road') return;
+    const left = R.legLen - R.legRoad, id = R.plannedBoss, def = bossDef(id);
+    if (R.warned && !H.short) {                                  // "RIVAL AHEAD" has to be gone when his banner opens: it hangs where the line stands
+      H.short = true; const q = B.beats.find((o) => o.kind === 'cloth' && o.i === 1), s = q ? (q.m - R.legRoad) / B.v - 0.2 : 9;
+      if (q && !(H.gone & (1 << q.bit)) && s < 2.4) emit({ type: 'banner_short', sec: Math.max(0.6, s) });
+    }
+    if (!H.prepped && left <= num(K.prep, 210)) { H.prepped = true; if (G.ART && typeof G.ART.prepareBoss === 'function') safe('ART.prepareBoss', G.ART.prepareBoss, G.ART, id); }
+    if (!H.rival) {
+      if (!R.warned || !def || def.final || finalStage(R.leg) || R.resumeBoss || (R.holds && R.holds[R.leg] && R.holds[R.leg].id === id)) return;
+      const q = B.beats.find((o) => o.kind === 'cloth' && o.i === 1);
+      if (q && !(H.gone & (1 << q.bit))) return;                // first his banner; then, where it hung, he himself
+      H.rival = { kind: 'rival', id, runnerId: def.runner || id, size: num(def.size, 200), final: false, phase: 0, t0: R.t, x: R.runner.x + num(K.lead, 600), y: 405 };
+      H.rival.px = H.rival.x; H.rival.py = 405;
+    }
+    const q = H.rival, s = left / B.v, away = num(K.awaySec, 3);
+    q.px = q.x; q.py = q.y;
+    q.x = R.runner.x + lerp(num(K.lead, 600), num(K.far, 1250), smooth(clamp01(1 - s / away)));
+    q.y = 405 + 16 * Math.sin((R.t - q.t0) * 1.7) * clamp01((s - 0.4) / 1.5);      // he does not run like on rails
+  }
+  /** initPoise, last line: what the broken banners cost his first guard: sets b.crackN and b.poiseCap (the guard grows back only up to it; without it up to poiseMax, as today). */
+  function marchGuard(b) {
+    b.crackN = b.crackLeft = 0; if (b.poiseCap != null) b.poiseCap = null;
+    const bits = num(R.marchTorn, 0) & 3, n = (bits & 1) + (bits >> 1);
+    if (!n || num(b.breaks, 0) > 0 || num(b.fightT, 0) > 0.5) return;     // not after his first BREAK, not in a fight that was left and is picked up again (his clock runs for one step before the scene, so not > 0)
+    b.crackQ = num(b.final ? dget('MARCH.rival.crackGod', 0.06) : dget('MARCH.rival.crack', 0.15), 0.15) * b.poiseMax;
+    b.crackN = b.crackLeft = n; b.crackT = 0.3; b.poiseCap = b.poiseMax - n * b.crackQ;
+  }
+  /** For the test players: how dangerous the point (x, y) is because of rows (added to dangerScore); must he jump now (a wall)? */
+  function marchDanger(x, y) {
+    const H = R.march;
+    if (!marchOn() || !H.live.length) return 0;
+    let s = 0;
+    for (const q of H.live) {
+      const t = (q.x - x) / Math.max(60, num(R.scroll, 120));
+      if (q.kind !== 'row' || t < -0.2 || t > 1.2 || !rowBlocked(q, y, 0)) continue;
+      let d = 1e9; for (let i = 0; i < 3; i++) if (q.open[i]) d = Math.min(d, Math.abs(y - (335 + 70 * i)));
+      s += 300 * (1 + d / 70);                                  // more the further from the open lane, so that every step towards it is better
+    }
+    return s;
+  }
+  function marchJumpDue() {
+    if (!marchOn()) return false;
+    const r = R.runner;
+    return R.march.live.some((q) => { const t = (q.x - r.x - num(dget('MARCH.rows.half', 4), 4) - num(r.radius, 16)) / Math.max(60, num(R.scroll, 120)); return q.kind === 'wall' && !q.hit && t >= 0.02 && t <= 0.16; });
+  }
+  /* ---- R3: pictures (js/art_road.js; each must also work without it, as plain boxes) */
+  /** buildDraw: pushes what stands on the road as items K_ROAD: const it = item(K_ROAD, piece); projW(x, y, alt, it); DRAW.push(it). */
+  function roadItems(a) {
+    const H = R.march, B = marchOn() ? H.sheet : null;
+    if (B && H.rival && R.stage === 'boss' && R.cut && R.cut.kind === 'catchup' && !R.cut.reduced && R.boss && R.boss.id === H.rival.id && cutTime(R.cut, a) < 0.2) rivalItem(H.rival, a, true);   // the scene fades him in over 0.2 s: until then the road's own figure stands in the same place
+    if (!B || R.turning || R.victory || R.stage !== 'road') return;
+    const art = G.ART_ROAD, rx = R.runner.x, shift = num(R.scrollXDraw, R.scrollX);
+    if (art && art.frame) { art.frame(R.worldId); if (!H.live.length) safe('road.warm', art.warm, art, num(S.lay && S.lay.kR, 1.5) * num(S.dpr, 2)); }
+    for (const q of H.live) {
+      const x = q.ox - shift, back = clamp01((x - (rx - 170)) / 110);        // once past him it goes out: nothing stands before the buttons
+      if (back <= 0) continue;
+      const it = item(K_ROAD, q);
+      projW(x, 405, 0, it);
+      it.vis *= back * clamp01((R.t - q.t0) / num(AP('fadeInSec', 0.6), 0.6));
+      if (it.vis <= 0) POOL_N--; else DRAW.push(it);
+    }
+    for (const q of H.coins) {
+      if (q.t0 < 0) continue;
+      const x = q.got < 0 ? q.ox - shift : rx, it = item(K_ROAD, q);
+      projW(x, q.y, 0, it);
+      it.vis *= clamp01((x - (rx - 130)) / 70) * clamp01((R.t - q.t0) / 0.5);
+      if (it.vis <= 0) POOL_N--; else { if (q.got >= 0) { it.z -= 3; it.zr -= 3; } DRAW.push(it); }
+    }
+    const c = H.cloth;
+    if (c && !c.e.dead) {
+      const e = c.e, x = ip(e, a, 'x'), y = ip(e, a, 'y'), it = item(K_ROAD, c), al = c.over === 'win' ? clamp01((0.6 - c.overT) / 0.35) : clamp01((x - (rx - 170)) / 110) * (c.over ? clamp01((0.85 - c.overT) / 0.3) : 1);      // one he has lost is out of the way before the wall behind it
+      projW(x, y, 0, it);
+      it.vis *= al * clamp01((R.t - c.t0) / 0.6);
+      if (it.vis <= 0) POOL_N--; else {
+        const far = projW(x + 420, y, 215, {});   // they lead up the road towards Olympus: lower down they would lie behind the crossbar for who runs behind the cart, and he has to see three, two, one
+        c.rope = [(far.sx - it.sx) / Math.max(0.01, it.k), (far.sy - it.sy) / Math.max(0.01, it.k)]; c.css = it.k;
+        DRAW.push(it);
+      }
+    }
+    const h = H.scraps;
+    if (h) {                                                     // the halves of a torn cloth come down the road past him; with less motion they stand still for a moment, torn apart, where it hung
+      const calm = S.reducedMotion, u = (R.tDraw - h.t0) / (calm ? 0.35 : 0.62);
+      if (u >= 1) H.scraps = null; else if (u >= 0) { const it = item(K_ROAD, h); projW(calm ? h.x : h.ox - shift - 95 * u, h.y, 0, it); it.z -= 2; it.zr -= 2; DRAW.push(it); }
+    }
+    if (H.rival) rivalItem(H.rival, a, false);
+  }
+  /** Drawing only: how high somebody on foot at (x, y) is while a stone or a low wall goes by under him. rel: how much faster than the stones he is, u/s: the quick leap over them,
+   *  the slow (a crab gains 20 u a second on them) climb across the top. Where he is in the rules, and what hurts, stays. */
+  function roadHop(x, y, rad, rel) {
+    const H = R.march; if (R.stage !== 'road' || !H || !H.live.length || !marchOn()) return 0;
+    const shift = num(R.scrollXDraw, R.scrollX), leap = clamp01((rel - 30) / 50), half = 25 + 0.6 * num(rad, 14) + 0.06 * Math.max(0, rel);
+    for (const q of H.live) {
+      const d = Math.abs(x - (q.ox - shift)); if (d >= half || !rowBlocked(q, y, 0)) continue;
+      const u = d / half; return Math.max((q.kind === 'wall' ? 24 : 28) * smooth(clamp01((21 - d) / 11)), 38 * leap * (1 - u * u));
+    }
+    return 0;
+  }
+  /** The rival on his own feet, far ahead: the same figure and size as in the scene that follows (drawAheadItem, aheadMul). */
+  function rivalItem(q, a, scene) {
+    let x = ip(q, a, 'x'); const y = scene ? num(dget('CHARIOT.startY', 405), 405) : ip(q, a, 'y'), it = item(K_ROAD, q);
+    // the scene's own way for him (CUTS.catchup), not where the boss stands: in its first two steps that is still the place he was made in, much nearer
+    if (scene) { const K = R.cut.K, to = num(K.to, 230), u = clamp01(cutTime(R.cut, a) / Math.max(0.1, num(K.turnAt, 1.7))); x = R.runner.x + lerp(num(K.from, 620), to, 1 - (1 - u) * (1 - u)); }
+    projW(R.runner.x + num(dget('SCENES.catchup.to', 230), 230), y, 0, AHP); const k = bossKMul(AHP, q);
+    projW(x, y, 0, it); it.kMul = k; it.r = 27; it.shadow = 1;
+    if (!scene) it.vis *= S.reducedMotion ? 1 : clamp01((R.tDraw - q.t0) / 0.3);
+    if (it.vis <= 0) POOL_N--; else DRAW.push(it);
+  }
+  /** drawItem, case K_ROAD: ctx stands on the piece's foot, scaled to world units; px = device px per unit. */
+  function drawRoadItem(ctx, it, px) {
+    const q = it.ref, art = G.ART_ROAD, mul = num(S.lay && S.lay.latMul, 1.15);
+    if (q.kind === 'rival') { drawAheadItem(ctx, q, px, { cssK: it.k * it.kMul, z: it.z }); return; }
+    if (q.coin) { drawRoadCoin(ctx, it, q, px); return; }
+    if (q.e || q.ox != null && !q.b) { drawClothItem(ctx, it, px); return; }
+    const s = q.ds || (q.ds = { open: q.open, seed: q.b ? q.b.bit * 7 + R.leg : 0, hit: null });
+    s.px = px; s.reduced = !!S.reducedMotion;
+    if (q.hit) { const h = s.hit || (s.hit = { lane: q.hit.y < 370 ? 0 : q.hit.y > 440 ? 2 : 1, t: 0 }); if (q.open && q.open[h.lane]) h.lane = [1, q.hit.y < 405 ? 0 : 2, 1][h.lane]; h.t = R.tDraw - q.hit.t; }
+    ctx.scale(mul / 1.15, 1);                                       // the pictures are painted for the camera's 1.15
+    if (art && art.drawRow && (q.kind === 'wall' ? safe('road.drawWall', art.drawWall, art, ctx, s) : safe('road.drawRow', art.drawRow, art, ctx, s)) === true) return;
+    ctx.fillStyle = q.kind === 'wall' ? '#2FD4FF' : '#EFDDBB'; ctx.strokeStyle = INK; ctx.lineWidth = 3;
+    for (let i = 0; i < 3; i++) if (!q.open || !q.open[i]) { ctx.fillRect(-120 + 80.5 * i, q.kind === 'wall' ? -24 : -30, 80, q.kind === 'wall' ? 24 : 30); ctx.strokeRect(-120 + 80.5 * i, q.kind === 'wall' ? -24 : -30, 80, q.kind === 'wall' ? 24 : 30); }
+  }
+  /** A coin of a trail: the game's own coin, larger than one a foe drops; its shadow on the road says where it hangs. Taken: it jumps up out of his hand and is gone. */
+  function drawRoadCoin(ctx, it, q, px) {
+    const K = 1.55, u = q.got < 0 ? 0 : clamp01((R.tDraw - q.got) / 0.24), s = PK_S;
+    if (!u) { ctx.fillStyle = 'rgba(50,26,22,0.34)'; ctx.beginPath(); ctx.ellipse(0, 1, q.z ? 9 : 11, q.z ? 3 : 3.6, 0, 0, TAU); ctx.fill(); }
+    ctx.translate(0, -(q.z || 15) - 46 * u * (2 - u) - (q.got >= 0 && !q.z ? 20 : 0));
+    ctx.scale(K * (1 - 0.5 * u), K * (1 - 0.5 * u));
+    s.view = 'front'; s.depth = 1; s.alt = 0; s.px = px * K; s.alpha = 1; s.uid = q.k * 3 + 1; drawInfo(s, it.k * K, it.z);      // the coins of a trail turn one after the other, as a wave
+    if (!drawCall('drawPickup', ctx, 'coin', 0, 0, R.tDraw - q.k * 0.11, s)) { ctx.fillStyle = '#FFC83D'; ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, 0, 7, 0, TAU); ctx.fill(); ctx.stroke(); }
+    if (u > 0 && u < 1 && !S.reducedMotion) { ctx.strokeStyle = '#FFF3C4'; ctx.lineWidth = 2.4 * (1 - u); ctx.beginPath(); for (let i = 0; i < 6; i++) { const a = i * 1.05 + 0.5, r0 = 9 + 12 * u, r1 = r0 + 7 * (1 - u); ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0); ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1); } ctx.stroke(); }
+  }
+  function drawClothItem(ctx, it, px) {
+    const c = it.ref, art = G.ART_ROAD, H = R.march, t = R.tDraw, s = c.ds || (c.ds = { seed: num(c.i, 0) + R.leg, rope: [0, -160], snap: [-1, -1, -1], hits: null, ghost: null });
+    s.t = t; s.px = px; s.reduced = !!S.reducedMotion;
+    if (!c.e) {                                                  // the halves
+      s.color = H.scrapsC; s.sign = H.scrapsS; s.u = s.reduced ? 0.3 : clamp01((t - c.t0) / 0.62); if (s.reduced) s.t = 0;
+      if (art && art.drawHalves) safe('road.drawHalves', art.drawHalves, art, ctx, s);
+      return;
+    }
+    s.color = clothColor(c.rival); s.sign = c.rival; H.scrapsC = s.color; H.scrapsS = c.rival;
+    s.css = it.k; s.go = c.go ? Math.max(0, t - c.goT) : -1; s.left = c.left / Math.max(0.01, c.need); s.vy = num(c.e.vy, 0); s.roll = num(R.scrollXDraw, R.scrollX) / 10 + (c.over === 'win' ? 60 * c.overT : 0);
+    s.jerk = t - c.jerkT; s.hit = t - c.hitT; s.twitch = t - c.twitchT; s.lurch = t - c.lurchT; s.sway = c.go && c.ropes === 1 ? 1 : 0; s.rope = c.rope || s.rope; s.end = c.over; s.endT = c.overT; s.hits = c.hits;
+    for (let i = 0; i < 3; i++) s.snap[i] = c.snapT[i] < 0 ? -1 : Math.max(0, t - c.snapT[i]);
+    if (art && art.drawCart && safe('road.drawCart', () => { art.drawCart(ctx, s); return true; }) === true) return;
+    ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.fillStyle = '#9A6236'; ctx.fillRect(-24, -45, 48, 45); ctx.fillRect(-3, -140, 6, 100);
+    if (c.go) { ctx.fillStyle = s.color; ctx.fillRect(-34, -117, 68, 57); ctx.strokeRect(-34, -117, 68, 57); }
+    ctx.fillStyle = '#241410'; ctx.fillRect(-39, -131, 78, 15); ctx.fillStyle = '#FFC83D'; if (c.go) ctx.fillRect(-36, -128, 72 * clamp01(s.left), 9);
+  }
+  /** drawRun, on the ground right after the best line, under everything that stands: what lies flat on the road (the blue strip before a low wall). */
+  function drawRoadFlat(ctx, a) {
+    void a;
+    const H = R && R.march;
+    if (!marchOn() || !H.sheet || R.turning || R.victory || R.stage !== 'road') return;
+    const art = G.ART_ROAD, shift = num(R.scrollXDraw, R.scrollX), P = (x, y) => { const p = CAM().project(x, y, 0, ROADP); return [p.sx, p.sy]; };
+    for (const q of H.live) {
+      if (q.kind !== 'wall') continue;
+      const x = q.ox - shift, z = num(CAM().project(x - 41, 405, 0, ROADP).z, 0);
+      const al = clamp01((R.t - q.t0) / 0.6) * clamp01((z - 120) / 50);   // flat marks go out before they lie under the camera
+      if (al <= 0 || x > 2400) continue;
+      ctx.save(); ctx.globalAlpha = al;
+      if (art && art.drawStrip) art.drawStrip(ctx, P, x, R.tDraw, !!S.reducedMotion);
+      else { const p = [P(x - 41, 300), P(x - 41, 510), P(x - 9, 510), P(x - 9, 300)]; ctx.fillStyle = '#2FD4FF'; ctx.beginPath(); p.forEach((c, i) => (i ? ctx.lineTo(c[0], c[1]) : ctx.moveTo(c[0], c[1]))); ctx.closePath(); ctx.fill(); }
+      ctx.restore();
+    }
+  }
+  const ROADP = {};
+  /* ==== ROAD END ==== */
+  /* ANIM P3, B3: only the picture of a killed foe stays, 0.5 s: it falls (art_world.js drawCorpse). It is no enemy any more: nothing in the rules reads R.corpses, loot and credit come at the moment they always did. At most 12, the oldest goes */
+  const CORPSE_SEC = 0.5;
+  function corpsePut(e) {
+    const fox = !!(e.heartRunner || (e.def && e.def.heartRunner));   // B11: the caught fox is not dead: 0.6 s, then it is off the road
+    if (e.prop || e.isBoss || !e._s || !(e._s.px > 0) || num(R.tDraw, 0) - num(e._s.t, -9) > 0.12) return;   // never seen: nothing to fall
+    const L = R.corpses || (R.corpses = []); if (L.length >= 12) L.shift();
+    const s = e._s, own = typeof e.alt === 'number' && e.alt > 0 ? e.alt : null; s.anim = 'slack'; s.status = null; s.hp = 1; s.flash = 0; s.stunned = s.slowed = s.poisoned = s.burning = s.charmed = false; s.bank = 0;
+    if (fox) { s.anim = 'hurt'; s.hpFrac = 0.01; s.view = 'back'; }
+    L.push({ fox, side: num(e.y, 405) < 405 ? -1 : 1, sec: fox ? 0.6 : CORPSE_SEC, id: e.pig ? 'pig' : e.id, s, x: e.x, y: e.y, groundY: e.groundY, own, a0: null, r: num(e.radius, 14), t0: R.t, tp: R.t, push: (e.x >= R.runner.x ? 1 : -1) * (e.flying ? 20 : 34) * (s.reduced ? 0.5 : 1), vx: clamp(num(e.vx, 0), -90, 90) });
+  }
+  /** buildDraw: the falling ones. They lie on the road, so they come along with it. */
+  function corpseItems(W0) {
+    const L = R.corpses; if (!L || !L.length) return;
+    const t = num(R.tDraw, R.t);
+    for (let i = L.length - 1; i >= 0; i--) {
+      const c = L[i], u = (t - c.t0) / c.sec; if (u >= 1 || u < -0.5) { L.splice(i, 1); continue; }
+      const dt = clamp(t - c.tp, 0, 0.1), v = Math.max(0, 1 - Math.max(0, u) / 0.55); c.tp = t; c.u = Math.max(0, u);
+      if (c.fox) { const go = clamp01((u - 0.4) / 0.12); c.x += (430 * go - 0.7 * num(R.scroll, 0) * (1 - go)) * dt; c.y += c.side * 330 * go * dt; c.s.lean = c.side * go; c.s.free = c.u; }
+      else c.x += (c.push / 0.14 * v - num(R.scroll, 0) + c.vx * v * v) * dt;
+      const it = item(K_CORPSE, c); projS(c.x, c.y, 0, it, c.groundY, c.own);
+      if (c.a0 == null) c.a0 = it.alt; if (c.a0 > 4) { const q = clamp01(c.u / 0.6); projS(c.x, c.y, -c.a0 * q * q, it, c.groundY, c.own); }
+      if (S.lay && S.lay.portrait && it.zr < num(S.lay.back, 260)) { const cap = num(ccfg('rearKCap.portrait', 1.2), 1.2) * num(S.lay.kR, it.k); if (cap > 0 && it.k > cap) it.k = cap; }
+      it.r = c.r; it.shadow = c.u > 0.8 ? 0 : it.alt > 4 ? 2 : 1; if (CHAR_IT && it.z < CHAR_IT.z) it.alpha = 0.6;
+      if (cullOut(it, W0)) { POOL_N--; continue; }
+      DRAW.push(it);
+    }
+  }
   function killEnemy(e, info) {
     if (!e || e.dead) return;
     info = info || EMPTY;
@@ -2058,6 +2724,7 @@ window.G = window.G || {};
       }
     }
     if (e.def && e.def.heartRunner) heartRunnerCaught(e);
+    if (!info.pig) corpsePut(e);   /* ANIM: drawing only */
     if (e.bearer) bearerFell(e);
     if (!e.noDrops) drops(e, info);
     if (!e.prop && !e.noCredit && !e.noDrops && !e.isBoss) { fateRoll(e); healthRoll(e); }
@@ -2085,7 +2752,7 @@ window.G = window.G || {};
     if (!R || !e) return;
     if (R.t - num(e._immT, -9) < num(HR('immuneTextEvery', 1), 1)) return;
     e._immT = R.t;
-    damageNumber(e.x, e.y, 0, 'text', String(HR('immuneText', 'IMMUNE')), num(e.radius, 16) * 2 + airAlt(e));
+    damageNumber(e.x, e.y, 0, 'text', String(HR('immuneText', 'IMMUNE')), num(e.radius, 16) * 2 + airAlt(e), e.isBoss ? e : null);
   }
   /** FIX round: the fox's damage rules (see dealDamage): the per-hit floor and the per-second budget. Returns the damage to take. */
   function foxDamage(e, dmg, dot) {
@@ -2144,6 +2811,7 @@ window.G = window.G || {};
     if (finalStage(R.leg) && R.legRoad > num(HR('finalStageMax', 0.7), 0.7) * R.legLen) return false;
     if (num(R.foxLegN, 0) >= num(HR('maxPerLeg', 1), 1)) return false;
     if (R.t - num(R.foxEventBusyT, -99) < num(HR('eventClearSec', 4), 4)) return false;
+    if (rowOnRoad()) return false;   // ROAD
     return true;
   }
   /** Spawns the fox now (no checks). opts.hp overrides its HP; returns the enemy. */
@@ -2265,7 +2933,7 @@ window.G = window.G || {};
     else if (e.charmed) charmBonus += num(tfx.charmCoinBonus, R.trait === 'enchantress' && !traitImpl() ? num(R.traitDef && R.traitDef.coinBonus, 0.25) : 0);
     const ch = chainMult();
     if (info.pig || num(e.coinChance, 0) >= 1 || R.rng() < num(e.coinChance, 0)) {
-      const base = num(e.coins, 0) * num(rs.coinMult, 1) * eventCoinMult() * charmBonus;
+      const base = num(e.coins, 0) * num(rs.coinMult, 1) * eventCoinMult() * charmBonus * marchPurse();
       const v = base * ch;
       if (v > 0) {
         R.coinsBy.chain += v - base;
@@ -2922,7 +3590,7 @@ window.G = window.G || {};
       z.t += dt;
       if (typeof z.update === 'function') safe('zone.update', z.update, z, z, dt, W);
       if (z.scrollWithRoad) z.x -= R.scroll * dt;
-      if (z.life !== Infinity) { z.life -= dt; if (z.life <= 0) { z.dead = true; continue; } }
+      if (z.life !== Infinity) { z.life -= dt; if (z.life <= 0) { z.dead = true; if (z.look === 'strip' && z.shape === 'rect') addEffect('burnout', z.x, z.y, { life: 0.5, w: z.w, h: z.h, rim: z.rim, ground: true, hostile: true }); continue; } }   // ANIM P2, F2: it goes out, drawing only
       if (R.turning) continue;
       // PLAYTEST2 item 13: every ground zone (puddle, fire strip, slow) is low: a jump skips its damage and its slow
       if (insideShape(z.shape, z, r.x, r.y, r.radius * 0.6) && !(z.low !== false && airClears(LOW, null))) {
@@ -3141,7 +3809,7 @@ window.G = window.G || {};
         if (flashesOn()) R.hurtEdge = jv('flashSec', 'bossStrikeHit', 0.3);
         r.sqv = Math.max(num(r.sqv, 0), num(dget('JUICE.squash.runner', 0.15), 0.15)); r.sqw = 0;
         addEffect('hurt', r.x, r.y, { life: 0.35, r: 30, h: 40 });
-        if (kx >= num(dget('JUICE.duelRows.bossStrikeHit.slamKnock', 150), 150)) addEffect('slam', r.x, r.y, { life: 0.5, r: 60 });
+        if (kx >= num(dget('JUICE.duelRows.bossStrikeHit.slamKnock', 150), 150)) addEffect('slam', r.x, r.y, { life: 0.5, r: 60, ground: true });
         sfx('boss_strike_hit', pan);
         sfx('hurt_heavy', pan);
       } else {
@@ -3281,6 +3949,13 @@ window.G = window.G || {};
 
   /* ================================================================== bosses (DESIGN §7.1) */
   function bossImpl(b) { const I = G.BOSSES_IMPL; return b && I && typeof I === 'object' ? I[b.id] || null : null; }
+  /* ANIM REPAIR (effects), drawing only: a pool or a ring the hero has laid on the road sinks away while the boss is in the air (it cannot touch him there) and no foe on foot stands in it, and wells up again as soon as he comes down. The rule itself runs on. 0 there, 1 sunk. */
+  function zoneSunk(p) {
+    const b = R.boss, now = num(R.tDraw, 0), dt = clamp(now - num(p._skT, now), 0, 0.1); p._skT = now;
+    let away = !!b && !b.defeated && bossAirborne(b);
+    if (away) for (let i = 0; i < R.enemies.length; i++) { const e = R.enemies[i]; if (e === b || e.isBoss || e.dead || !(num(e.hp, 0) > 0) || e.flying) continue; if (Math.hypot(e.x - p.x, e.y - p.y) < num(p.radius, 40) + num(e.radius, 14) + 20) { away = false; break; } }
+    return (p._sk = clamp01(num(p._sk, 0) + (away ? dt / 0.45 : -dt / 0.18)));
+  }
   function bossAirborne(b) {
     if (!b) return false;
     if (b.airborne != null) return typeof b.airborne === 'number' ? b.airborne > 0.5 : !!b.airborne;
@@ -3682,7 +4357,7 @@ window.G = window.G || {};
     mount(c, b, r) {
       const K = c.K, x0 = b.x, y0 = clamp(b.y, V().roadTop + 20, V().roadBottom - 20), back = Math.min(V().w - 60, x0 + 60);
       const callAt = num(K.callAt, 0.4), comeAt = num(K.comeAt, 0.8), sad = num(K.saddleAt, 1.6), roar = num(K.roarAt, 2);
-      Object.assign(c.data, { comeAt, sad, from: 520 });
+      Object.assign(c.data, { comeAt, sad, from: 1500 });
       const voice = (bossDef(b.id) || EMPTY).mountVoice || 'boss_warn';
       cutBlow(c, b);
       c.move = t => {
@@ -3697,7 +4372,7 @@ window.G = window.G || {};
       cutAt('call', callAt, () => { sceneCaption(sceneText('mount', b.id), 2.1, true); sfx('mount_call', panOpts(b.x, b.y)); }, true);
       cutAt('come', comeAt, () => sfx(voice, panOpts(b.x + 200, b.y, { vol: 0.7 })), true);
       cutAt('near', sad, () => { if (G.ART && typeof G.ART.relockBucket === 'function') safe('ART.relockBucket', G.ART.relockBucket, G.ART, 'b:'); }, true);   // the mount has come close: draw it at the fight's size, not the size it had far up the road
-      cutAt('saddle', sad + 0.28, () => { sfx('slam_land', panOpts(b.x, b.y)); sceneShake(0.4); addEffect('slam', b.x, b.y, { life: 0.5, r: 80 }); }, true);
+      cutAt('saddle', sad + 0.28, () => { sfx('slam_land', panOpts(b.x, b.y)); sceneShake(0.4); addEffect('slam', b.x, b.y, { life: 0.5, r: 80, ground: true }); }, true);
       cutAt('roar', roar, () => { sfx(voice, panOpts(b.x, b.y)); addEffect('phase_change', b.x, b.y, { life: 0.6, r: 110, h: 70 }); if (!c.reduced) zoomHold(1.06, 0.6, b); }, true);
       void r;
     },
@@ -3715,7 +4390,7 @@ window.G = window.G || {};
         b.attack = t >= 0.45 && t < hitAt + 0.2 ? killAttack(b) : null; b.telegraph = t < hitAt ? clamp01((t - 0.45) / (hitAt - 0.45)) : 0; b.attackT = t >= hitAt ? clamp01((t - hitAt) / 0.2) : 0;
       };
       c.place = () => { b.x = holdSpot(b); b.y = y0; };
-      cutAt('strike', hitAt, () => { sfx('slam_land', panOpts(b.x, b.y)); sceneShake(0.35); addEffect('slam', b.x - 30, b.y, { life: 0.5, r: 70 }); }, true);
+      cutAt('strike', hitAt, () => { sfx('slam_land', panOpts(b.x, b.y)); sceneShake(0.35); addEffect('slam', b.x - 30, b.y, { life: 0.5, r: 70, ground: true }); }, true);
       cutAt('roar', roar, () => { sceneCaption(sceneText('enrage', b.id), 1.8, true); sfx('atk_war_shout', panOpts(b.x, b.y)); addEffect('phase_change', b.x, b.y, { life: 0.6, r: 110, h: 70, color: '#FF8A3A' }); }, true);
       void r;
     },
@@ -3723,7 +4398,7 @@ window.G = window.G || {};
     phase3(c, b, r) { finalScene(c, b); void r; },
   };
   /** How far up the road his mount still is while it runs in. */
-  function mountGap(c, t) { const D0 = c.data; return num(D0.from, 520) * (1 - smooth(clamp01((t - D0.comeAt) / Math.max(0.1, D0.sad - D0.comeAt)))); }
+  function mountGap(c, t) { const D0 = c.data; const u = clamp01((t - D0.comeAt) / Math.max(0.1, D0.sad - D0.comeAt)); return num(D0.from, 520) * Math.pow(1 - smooth(u), 2.1); }   // (ANIM: it comes out of the end of the road, solid, not out of the air)
   /** The blow that ends the phase: a freeze, a flash, the numbers of RESTYLE's phase change. */
   function cutBlow(c, b) {
     cutAt('blow', 0, () => {
@@ -3854,6 +4529,7 @@ window.G = window.G || {};
     // PLAYTEST3 C3: a final boss holds his guard longer (BOSSES[id].poiseMult when data.js gives one)
     if (b.final) pm *= num(dget('BOSSES.' + b.id + '.poiseMult', FINAL_POISE), FINAL_POISE);
     b.poiseMax = pm; b.poise = pm; b.poiseIdle = 0; b.broken = num(b.broken, 0); b.breaks = num(b.breaks, 0); b.hitT = 0;
+    if (marchOn()) marchGuard(b);   // ROAD
   }
   /** The startTurning horde-flee: regular enemies leave (no drops); props too. */
   function hordeFlee(b, untarget) {
@@ -3886,7 +4562,7 @@ window.G = window.G || {};
         addTrauma(num(E.trauma, 0.3));
         const z = E.zoom || [1.10, 0.8];
         zoomHold(num(z[0], 1.1), num(z[1], 0.8), b);
-        addEffect('slam', b.x, b.y, { life: 0.5, r: 80 });
+        addEffect('slam', b.x, b.y, { life: 0.5, r: 80, ground: true });
       }
       if (d.enterT >= num(DU('entranceSec', 0.8), 0.8)) {
         d.phase = 'fight';
@@ -3921,7 +4597,8 @@ window.G = window.G || {};
     } else if (d.phase === 'fight') {
       b.poiseIdle = num(b.poiseIdle, 0) + dt;
       const P = DU('poise', EMPTY) || EMPTY;
-      if (b.poiseIdle >= num(P.regenDelay, 2) && b.poise < b.poiseMax) b.poise = Math.min(b.poiseMax, b.poise + num(P.regen, 10) * dt);
+      const cap = num(b.poiseCap, b.poiseMax);   // ROAD: a guard cracked by broken banners grows back only so far
+      if (b.poiseIdle >= num(P.regenDelay, 2) && b.poise < cap) b.poise = Math.min(cap, b.poise + num(P.regen, 10) * dt);
     }
     duelMoveCues(b, dt);
     duelClashCheck(b);
@@ -4395,6 +5072,7 @@ window.G = window.G || {};
     const ds = d.dash;
     ds.t = R.t; ds.until = R.t + num(D.dur, 0.2); ds.iUntil = R.t + num(D.iframes, 0.25); ds.cdUntil = R.t + num(D.cd, 0.7);
     ds.dx = wx * num(D.dist, 150); ds.dy = wy * num(D.dist, 150); ds.from = { x: r.x, y: r.y }; ds.trail = [];
+    clothDash(ds);   // ROAD
     ds.want = Math.abs(ds.dy); ds.got = 0; ds.y0 = r.y;   // BOSSES2 PC, item 9: how far aside it should go, and how far it went
     if (r.invuln !== true) r.invuln = Math.max(num(r.invuln, 0), num(D.iframes, 0.25));
     d.combo.recoverUntil = 0;
@@ -4544,6 +5222,7 @@ window.G = window.G || {};
     if (R.prologue) return;   // the prologue has its own cards
     const d = R.duel;
     const sv = getSave();
+    if (which === 'cloth') { emit({ type: 'duel_tip', tip: 'cloth', text: dget('MARCH.text.cracked', 'Rival\'s guard cracked') }); return; }   // ROAD: once ever, when he breaks his first banner (the UI writes save.tips.cloth)
     if (which === 'jump' || which === 'jumpRoad') {
       // PLAYTEST2 I13.7: from a boss's first low attack until the first jump, at most three times (save.tips.jump, the UI writes it)
       if (!d || R.jump.n > 0 || num(R.jumpsDone, 0) > 0 || num(S.jumpTips, 0) >= 3 || S.jumpLearnt || (sv && sv.tips && sv.tips.jump) || R.t - num(R.jumpTipT, -99) < 4) return;
@@ -4680,7 +5359,7 @@ window.G = window.G || {};
       if (p.dead || !p.low || p.x < r.x || Math.abs(p.y - r.y) > p.radius + rr) continue;
       go = soon(p.x - r.x - p.radius - rr, num(r.vx, 0) - num(p.vx, 0));
     }
-    if (go) jump();
+    if (go || marchJumpDue()) jump();   // marchJumpDue: ROAD
   }
   /** For the balance sim only (DUEL.auto.lapse, unset in the game): the share of a boss's warnings the autopilot does not see at
    *  all, so it neither walks nor dashes out of them. Without it AUTO's steering leaves every warning in time. */
@@ -5250,6 +5929,7 @@ window.G = window.G || {};
     // the event in progress ends
     if (R.stormT > 0) R.stormT = Math.min(R.stormT, 0.5);
     R.ambushT = 0; R.stampede = null;
+    if (marchOn()) marchSync(3);   // ROAD
     if (R.sirens) { R.sirens = null; sfxStop('siren_song'); sfxStop('atk_siren_song'); }
     flashSet(num(B.flash, 0.35), 0.35, '#FFF3C4');
     addTrauma(num(B.trauma, 0.55));
@@ -5432,7 +6112,7 @@ window.G = window.G || {};
   function checkpoint(why) { if (R && !R.prologue && !R.ended) emit({ type: 'checkpoint', why }); }
   // plain numbers and flags of R that go over as they are
   const RS_NUM = ['hurtDist', 'jumpClears', 'timeSec', 'distance', 'level', 'xp', 'coins', 'kills', 'turnings', 'rerolls', 'revives', 'revivesUsed', 'heartsGained', 'milestoneNext', 'mercyUsed', 'abilityUses', 'amphoraT', 'oasisRegenT',
-    'fate', 'fateDry', 'fateSpawned', 'fateFlushed', 'pickN', 'pickDry', 'pickSpawned', 'pickTaken', 'foxAt', 'foxEnd', 'foxDryLegs', 'foxDryKey', 'foxLegN', 'foxSpawns', 'foxCatches', 'foxEscapes'];
+    'fate', 'fateDry', 'fateSpawned', 'fateFlushed', 'pickN', 'pickDry', 'pickSpawned', 'pickTaken', 'foxAt', 'foxEnd', 'foxDryLegs', 'foxDryKey', 'foxLegN', 'foxSpawns', 'foxCatches', 'foxEscapes', 'marchTorn'];   // marchTorn: ROAD
   const RS_FLAG = ['cheatDeathUsed', 'mercyMinHp', 'firstLevelUpDone', 'bossIntroSeen', 'foxPending', 'foxCarry', 'roadJumpTip'];
   const RS_OBJ = ['tally', 'blessings', 'coinsBy', 'fateBy', 'fateLeg', 'healed', 'holds'];
   const RS_LIST = ['forms', 'losses', 'chain', 'chainSpans', 'met', 'plan', 'planState', 'beaten'];
@@ -5581,6 +6261,7 @@ window.G = window.G || {};
     R.biome = biomeFor(R.leg);
     R.legLen = G.DATA.legLength ? G.DATA.legLength(R.leg, R.firstRunEver) : R.legLen;
     R.legRoad = Math.min(num(copy.legRoad, 0), R.legLen); R.legStart = R.distance - R.legRoad;
+    { const q = num(R.marchTorn, 0); marchSheet(R.leg); R.marchTorn = R.march.torn = q; if (marchOn()) marchSync(3); }   // ROAD: the same sheet, the banners he broke; what is still 3 s away comes
     R.events = copy.events; R.lastEventType = copy.lastEventType || null; R.foxLegKey = String(R.leg);
     R.scrollX = R.scrollXPrev = R.scrollXDraw = num(copy.scrollX, 0);
     // who runs, with what
@@ -5669,9 +6350,10 @@ window.G = window.G || {};
     const cap = fxCap();
     if (R.fx.length >= cap) R.fx.splice(0, R.fx.length - cap + 1); // oldest recycled
     const e = { kind: String(kind), x: num(x, 0), y: num(y, 0), age: 0, life: Math.max(0.05, num(s.life, num(s.sec, 0.4))), s: {}, follow: s.follow || null, seed: (R.uid++ * 2654435761) >>> 0 };
-    for (const k in s) if (k !== 'follow') e.s[k] = s[k];
+    for (const k in s) if (k !== 'follow' && k !== 'on') e.s[k] = s[k];
     e.s.seed = e.seed;
     if (e.follow) { e.fx = num(s.fx, 0); e.fy = num(s.fy, 0); }
+    if (R.boss && !s.ground && !s.hostile) e.on = stuckTo(e.x, e.y, num(s.h, 0), e.follow && e.follow.isBoss ? e.follow : s.on || null);   // ANIM D6
     R.fx.push(e);
     const FL = R.fxLog || (R.fxLog = []);
     FL.push({ kind: e.kind, t: R.t });
@@ -5693,7 +6375,7 @@ window.G = window.G || {};
   }
   /** style: 'hit' | 'crit' | 'poison' | 'burn' | 'heal' | 'taken' | 'miss' | 'text'. */
   /** h: extra height (world units) above the point's own altitude; numbers draw at project(x, lat, alt + 46 + h + rise). */
-  function damageNumber(x, y, v, style, text, h) {
+  function damageNumber(x, y, v, style, text, h, on) {
     if (!R) return;
     const cap = num(dget('UI.damageNumbers.max', num(dget('CAPS.damageNumbers', 40), 40)), 40);
     if (R.nums.length >= cap) R.nums.shift();
@@ -5707,7 +6389,7 @@ window.G = window.G || {};
         if (style === 'taken') txt = '\u2212' + txt;
       }
     }
-    R.nums.push({ x: num(x, 0) + (R.rng() - 0.5) * 10, y: num(y, 0), h: num(h, 0), rise: 0, t: 0, life: num(dget('UI.damageNumbers.sec', 0.6), 0.6) * (style === 'crit' ? 1.3 : 1), text: String(txt), style: style || 'hit' });
+    R.nums.push({ x: num(x, 0) + (R.rng() - 0.5) * 10, y: num(y, 0), h: num(h, 0), rise: 0, t: 0, life: num(dget('UI.damageNumbers.sec', 0.6), 0.6) * (style === 'crit' ? 1.3 : 1), text: String(txt), style: style || 'hit', on: R.boss ? stuckTo(num(x, 0), num(y, 0), num(h, 0), on || null) : null });
   }
   function updateNumbers(dt) {
     const rise = num(dget('UI.damageNumbers.rise', 40), 40);
@@ -5806,7 +6488,7 @@ window.G = window.G || {};
     if (S.clock - num(R.slamAt, -9) < 0.15) { addTrauma(0); return; }
     R.slamAt = S.clock;
     juice('bossSlam', { trauma: Math.max(0.3, num(amount, 0.45)), x: x != null ? x : R.runner.x + 200, y: y != null ? y : 405 });
-    if (x != null) addEffect('slam', x, num(y, 405), { life: 0.5, r: 70 });
+    if (x != null) addEffect('slam', x, num(y, 405), { life: 0.5, r: 70, ground: true });
     sfx('slam_land', panOpts(x != null ? x : R.runner.x, y));
   }
   /** An enemy hit an ally, a summon or a Shade (RESTYLE §5 row): sprite flash, a small hit effect, hit_ally (throttled). */
@@ -5998,6 +6680,7 @@ window.G = window.G || {};
         if (t) { e = t.e; layer = t.layer; }
       }
     }
+    { const q = w && !b ? clothAim(a) : null; if (q) { e = q; layer = 'ground'; empty = false; } }   // ROAD
     n.e = e; n.uid = e ? e.uid : null; n.layer = layer; n.fixed = fixed; n.chosen = !!a && !fixed; n.empty = empty;
     W[key] = n;
     return n;
@@ -6034,6 +6717,7 @@ window.G = window.G || {};
     w.trigger = false;
     if (!wrld.isShade) tagVariant(w, n0);
     if (ok === false) return false;
+    if (!wrld.isShade) { const q = R.runner.act || (R.runner.act = {}); if (kind === 'special' || !(q.special && R.t - num(q.t0, -9) < 0.31)) { q.special = kind === 'special'; q.w = w.id; q.t0 = R.t; } }   /* ANIM: drawing only (B2: the arm that throws) */
     const rs = wrld.runner.stats;
     const cd = weaponCooldown(w, rs);
     R.fireLog[w.id] = (R.fireLog[w.id] || 0) + 1;
@@ -6102,7 +6786,7 @@ window.G = window.G || {};
     if (R.modal || busySeq() || R.runnerDead) return false;
     const w = btnWeapon(name);
     const b = R.btn[name];
-    if (name === 'attack') { b.held = true; if (R.aim) R.aim.fresh = true; duelPress(); }
+    if (name === 'attack') { b.held = true; if (R.aim) R.aim.fresh = true; duelPress(); clothPress(); }   // clothPress: ROAD
     if (!w) { if (name === 'special') deny(name); return false; }
     const buf = act('bufferSec', 0.15);
     const wait = Math.max(0, num(w.timer, 0));
@@ -6161,7 +6845,7 @@ window.G = window.G || {};
     if (!a.side && !b) {
       // no angle: the best target of the chosen layer
       const H = aimHelpers(), w = btnWeapon('attack'), t = H && w ? H.pickTarget(W, w, { layer: lay, keep: a.lock && a.lock.uid }) : null;
-      best = t && t.e;
+      best = clothAim(a) || (t && t.e);   // clothAim: ROAD
     } else
     for (let i = 0; i < R.enemies.length; i++) {
       const e = R.enemies[i];
@@ -6395,7 +7079,8 @@ window.G = window.G || {};
     return true;
   }
   function sideOf(id) { const d = enemyDef(id); return d ? d.side || 'ahead' : 'ahead'; }
-  function rollType() {
+  function rollType(maxCost) {   // maxCost > 0: only kinds up to that price (ROAD)
+    if (marchOn()) { const id = marchLeader(); if (id) return id; }   // ROAD
     let ws = null;
     try { ws = G.DATA.spawnWeights ? G.DATA.spawnWeights(dkmNow(), R.worldId) : null; } catch (err) { ws = null; }
     if (!ws) {
@@ -6406,7 +7091,7 @@ window.G = window.G || {};
     }
     let tot = 0;
     const c = [];
-    for (const id in ws) { if (ws[id] > 0 && typeAllowed(id)) { c.push([id, ws[id]]); tot += ws[id]; } }
+    for (const id in ws) { if (ws[id] > 0 && typeAllowed(id) && !(maxCost > 0 && num((enemyDef(id) || EMPTY).cost, 1) > maxCost) && (!marchOn() || marchAllows(id))) { c.push([id, ws[id]]); tot += ws[id]; } }
     if (!c.length) return null;
     let x = R.rng() * tot;
     for (let i = 0; i < c.length; i++) { x -= c[i][1]; if (x < 0) return c[i][0]; }
@@ -6430,6 +7115,7 @@ window.G = window.G || {};
     // PLAYTEST1 §1.3 / §1.10: the approach balance knob (the horde now walks in from ahead, in weapon range for longer)
     const AP = SP.approach || EMPTY, rg = Array.isArray(AP.budgetMultRange) ? AP.budgetMultRange : [0.5, 2];
     m *= clamp(num(AP.budgetMult, 1), num(rg[0], 0.5), num(rg[1], 2)) * worldDiff('budget');
+    if (marchOn()) m *= marchMult();   // ROAD
     return m;
   }
   /** The foes that climb out of the ground in a Grave Ambush, or whose behaviour is borrowed from one of them. */
@@ -6506,7 +7192,7 @@ window.G = window.G || {};
       d.roadTime += dt;
       const every = num(dget('SPAWN.surgeEvery', 45), 45);
       if (d.surgeLeft > 0) d.surgeLeft -= dt;
-      else if (d.roadTime >= every && !R.warned) {
+      else if (marchOn() ? marchSurgeDue(d, every) : d.roadTime >= every && !R.warned) {   // ROAD
         d.roadTime -= every;
         d.surgeLeft = num(dget('SPAWN.surgeSec', 8), 8);
         startSurge();
@@ -6517,7 +7203,7 @@ window.G = window.G || {};
     d.budget += rate * budgetMult(dt) * dt;
     const bank = num(dget('CAPS.bankedBudgetMax', 40), 40);
     if (!d.pending) {
-      d.pending = rollType();
+      d.pending = rollType(marchOn() ? marchMaxCost() : 0);   // ROAD
       d.touched = false;
       if (d.pending) {
         const def = enemyDef(d.pending);
@@ -6531,15 +7217,16 @@ window.G = window.G || {};
       }
     }
     d.budget = Math.min(d.budget, Math.max(bank, num(d.pendingCost, 0)));
+    if (marchOn() && marchMult() <= 0) return;   // ROAD: nothing is bought from the bank either
     if (!d.pending || d.budget < d.pendingCost) return;
     // spawns that would pass the enemy cap stay banked
     const def = enemyDef(d.pending);
     const pack = Math.max(1, num(def.pack, 1));
     if (countEnemies() + incomingCount() + pack > S.enemyCap) return;
-    if (!typeAllowed(d.pending)) { d.pending = null; return; }
+    if (!typeAllowed(d.pending) || (marchOn() && !marchAllows(d.pending))) { d.pending = null; return; }   // marchAllows: ROAD
     d.budget -= d.pendingCost;
     if (R.ambushT > 0 && risesInAmbush(d.pending)) ambushSpawn(d.pending, pack, d.touched);
-    else queueSideSpawn(d.pending, pack, d.touched);
+    else queueSideSpawn(d.pending, pack, d.touched, marchOn() ? marchPlace(d.pending) : undefined);   // marchPlace: ROAD
     d.pending = null;
   }
   function incomingCount() { let n = 0; for (let i = 0; i < R.incoming.length; i++) n += R.incoming[i].n; return n; }
@@ -6679,6 +7366,7 @@ window.G = window.G || {};
     const every = num(dget('ROAD.milestoneEvery', 500), 500);
     let guard = 0;
     while (R.distance >= R.milestoneNext && guard++ < 50) {
+      if (marchOn() && marchCoins()) { R.milestoneNext += every; continue; }   // ROAD: the coins on the road pay it
       let c = 10;
       try { c = G.DATA.milestoneCoins(R.milestoneNext / 1000); } catch (err) { c = 10 * coinScale(R.milestoneNext / 1000); }
       c *= num(R.runner.stats.coinMult, 1) * chainMult();
@@ -6928,14 +7616,23 @@ window.G = window.G || {};
     }
     R.lastEvent = id;
   }
+  /** Is he over (or just down from) something low that lies on the road? From clearFrom after the take-off to the end of the landing grace, without a gap (ROADPLAN B3). */
+  function overLow(source) {
+    if (airClears(LOW, source)) return true;
+    const j = R.jump;
+    if (!j) return false;
+    if (j.on) return !(j.fallT > 0) && R.t - j.t0 >= JC('clearFrom', 0.04) - 1e-6;
+    return R.t - j.landT < JC('landGraceSec', 0.35);
+  }
   /** Roadblock columns: touching one deals 15 × Dm(D) and pushes back (DESIGN §8.4). */
   function propContact(e, dt) {
     e.contactT = num(e.contactT, 0) - dt;
     if (!e.tipDone && e.x < V().w - 60) { e.tipDone = true; if (!R.roadJumpTip) { R.roadJumpTip = true; duelTip('jumpRoad'); } }
     if (e.contactT > 0 || R.turning) return;
     const r = R.runner;
-    const rr = e.radius + r.radius;
-    if (Math.abs(e.x - r.x) <= rr && Math.abs(e.y - r.y) <= rr * 0.8) {
+    const rr = e.radius + r.radius, fix = !!dget('JUMP.graceFix', false);   // graceFix: 14 u deep instead of 35 (at 120 u/s a jump does not last as long as a deep one is touched), and no gap at the end of the jump
+    if (Math.abs(e.x - r.x) <= (fix ? 14 + r.radius : rr) && Math.abs(e.y - r.y) <= rr * 0.8) {
+      if (fix && overLow(e.killerId || e.id)) return;
       // PLAYTEST2 item 13: a column is low; coming down on one is free for landGraceSec
       if (airClears(LOW, e.killerId || e.id) || (R.jump && R.t - R.jump.landT < num(dget('JUMP.landGraceSec', 0.35), 0.35))) return;
       e.contactT = 0.5;
@@ -6964,6 +7661,7 @@ window.G = window.G || {};
         const ys = st.ys;
         for (let i = 0; i < ys.length; i++) queueSideSpawn(st.id, 1, false, { side: 'ahead', y: ys[i], stripeY: ys[i], stampede: true });
         st.wave++;
+        if (marchOn()) st.ys = null;   // ROAD: a new gap for every wave
         st.t = st.gap;
         if (st.wave >= st.waves) R.stampede = null;
       }
@@ -7160,6 +7858,7 @@ window.G = window.G || {};
   function updateOffers(dtReal) {
     if (!R.offers.length || R.modal || busySeq() || R.ended || R.runnerDead) { R.levelEase = -1; return; }
     if (R.offerDelay > 0) { R.offerDelay -= dtReal; return; }
+    if (R.levelEase < 0 && marchOn() && marchCardWait()) return;   // ROAD
     if (R.levelEase < 0) { R.levelEase = num(dget('LEVELUP.slowmoSec', 0.15), 0.15); return; }
     R.levelEase -= dtReal;
     if (R.levelEase > 0) return;
@@ -7322,7 +8021,7 @@ window.G = window.G || {};
     const dk = R.death ? R.death.kind : null;
     const end = reason === 'quit' || reason === 'world_clear' || reason === 'final_loss' ? reason : dk === 'boss' ? 'boss_out' : 'road_out';
     R.modal = null;
-    R.cut = null; R.turning = null; R.death = null; R.victory = null; R.boom = null; R.rise = null; R.flung.length = 0;
+    R.cut = null; R.turning = null; R.death = null; R.victory = null; R.boom = null; R.rise = null; R.flung.length = 0; if (R.corpses) R.corpses.length = 0;
     resetDuel();
     R.duel.camBlend = 0; R.duelCam = null;
     R.jump = newJump(); R.tapMove = null; S.drag = null; S.gest = null; clearButtons();
@@ -7942,6 +8641,7 @@ window.G = window.G || {};
       const d = dist(x, y, rg.x, rg.y);
       if (rg.r <= d + 12 && rg.r + rg.speed * win >= d - 12 && !inGap(rg, Math.atan2(y - rg.y, x - rg.x))) s += num(DG.ring, 150);
     }
+    s += marchDanger(x, y);   // ROAD
     return s;
   }
   /**
@@ -8106,7 +8806,7 @@ window.G = window.G || {};
     const from = R.prologue.from;
     R.ended = true;
     R.modal = null;
-    R.cut = null; R.turning = null; R.death = null; R.victory = null; R.boom = null; R.rise = null; R.flung.length = 0;
+    R.cut = null; R.turning = null; R.death = null; R.victory = null; R.boom = null; R.rise = null; R.flung.length = 0; if (R.corpses) R.corpses.length = 0;
     resetDuel();
     R.duel.camBlend = 0; R.duelCam = null;
     R.jump = newJump(); R.tapMove = null; R.aim = null; W.aim = null; R.ultSeq = null; S.drag = null; S.gest = null; clearButtons();
@@ -8894,6 +9594,7 @@ window.G = window.G || {};
       sub('surge', updateSurge, sdt);
       sub('best', checkBest, sdt);
       sub('heartRunner', updateHeartRunner, sdt);
+      if (marchOn()) { sub('march', updateMarch, sdt); sub('rows', updateRows, sdt); sub('rivalAhead', updateRivalAhead, sdt); }   // ROAD
       if (R.stage === 'road' || R.stage === 'boss') sub('director', updateDirector, sdt);
     }
     sub('incoming', updateIncoming, sdt);
@@ -8988,6 +9689,7 @@ window.G = window.G || {};
       ultSeq: R.ultSeq ? { t01: clamp01(R.ultSeq.t / R.ultSeq.T), k: R.ultSeq.k } : null, aiming: !!(R.aim && R.aim.on),
       // BOSSES2 PB, B7.7: the enemies in the sky that are in sight ahead
       flyers: flyersAhead(),
+      stones: rowOnRoad() || !!(marchOn() && R.march.cloth && !R.march.cloth.over),   // ROAD: something to answer is in sight: no card about something else now
       // TUTORIAL D.3 (null in a normal run)
       prologue: prologueHud(),
     };
@@ -9311,8 +10013,33 @@ window.G = window.G || {};
       ctx.beginPath(); ctx.moveTo(s0, y0); ctx.lineTo(s1, y0); ctx.lineTo(t1, y1); ctx.lineTo(q1.sx, y1); ctx.closePath(); ctx.fill();
     }
   }
+  /* ANIM P3: what the enemies' art needs to know beside their words, all of it for drawing only (fields _g* on the enemy).
+   * B1: a warning counts only while it is live (e.tele01, foes.js), and a blow has a true progress; B5: the legs go by the ground covered;
+   * B7: a foe that only bumps into him raises its weapon just before and strikes as it touches; a hit makes it flinch 0.12 s, every 0.25 s at most */
+  const G_BLOW = { spartos: 1, vrykolakas: 1 }, G_ATK = { atk: 1, throw: 1, dive: 1, shoot: 1 };
+  function enemyMoves(e, s) {
+    const t = num(R.tDraw, 0), dt = clamp(t - num(e._gT, t), 0, 0.1), r = R.runner; e._gT = t;
+    if (e.tele01 != null) s.telegraph = num(e.tele01, 0);
+    if (e.riseT == null && e.animDur > 0) s.animT = clamp01(e.animT / e.animDur);
+    { const q = e.status, on = q && Math.abs(num(e.x, 0) - r.x) <= num(S.dotReach, 0); s.dot = on && q.burn && q.burn.sec > 0 ? 'burn' : on && q.poison && q.poison.sec > 0 ? 'poison' : null; }   // B10
+    s.rec = G_ATK[e.animWas] && !G_ATK[e.anim] && e.animT < 0.2 ? 1 - e.animT / 0.2 : 0;
+    s.gv = e.passed || R.turning ? null : Math.hypot(num(e.vx, 0) + num(R.scroll, 0), num(e.vy, 0));
+    const h = e.lastHit; if (h && !h.dot && h.t !== e._gHl) { e._gHl = h.t; if (!(t - e._gH < 0.25)) e._gH = t; }
+    s.hitAge = e._gH != null ? Math.max(0, t - e._gH) : null;
+    e._gB = num(e._gB, 0) + (clamp(num(e.vy, 0) / 220, -1, 1) - num(e._gB, 0)) * Math.min(1, dt * 7); s.bank = e.flying || e.behaviour === 'bone_chariot' ? e._gB : 0;
+    s.blow = 0;
+    if (!G_BLOW[e.behaviour] || e.passed || e.charmed || e.noContact || e.riseT != null || s.stunned) { e._gR = null; return; }
+    if (e._gR == null) {
+      const dx = e.x - r.x, dy = e.y - r.y, d = Math.hypot(dx, dy) || 1, gap = d - num(e.radius, 14) - num(r.radius, 16), v = -((num(e.vx, 0) - num(r.vx, 0)) * dx + (num(e.vy, 0) - num(r.vy, 0)) * dy) / d;
+      if (num(e.contactT, 0) <= 0.16 && !(t < num(e._gN, 0)) && (gap < 3 || (v > 20 && gap / v < 0.16))) { e._gR = t; e._gS = null; }
+      else return;
+    }
+    if (e._gS == null && ((e.touchedRunnerT != null && e.touchedRunnerT >= e._gR - 0.03) || t - e._gR > 0.32)) e._gS = t;   // it touched him, or swings at the air
+    if (e._gS == null) s.blow = clamp((t - e._gR) / 0.15, 0.05, 0.98) * 0.6;
+    else { const u = (t - e._gS) / 0.12; if (u < 1) s.blow = 0.6 + 0.4 * u; else if (u < 2.6) s.rec = 1 - (u - 1) / 1.6; else { e._gR = null; e._gN = t + 0.15; } }
+  }
   function enemyS(e) {
-    const s = e._s || (e._s = { uid: e.uid, seed: e.uid });
+    const s = e._s || (e._s = { uid: e.uid, seed: e.uid, live: true });   // live: the running game (ANIM P3: art_world.js standIn)
     s.t = R.tDraw; s.flash = e.flashT > 0 ? clamp01(e.flashT / num(dget('JUICE.hitFlashSec', 0.06), 0.06)) : 0; s.hp = e.maxHp > 0 ? clamp01(e.hp / e.maxHp) : 1;
     s.anim = e.anim || (e.riseT != null ? 'rise' : e.pig ? 'pig' : null); s.animT = e.riseT != null ? e.riseT : e.animT;
     s.facing = e.facing; s.vx = e.vx; s.telegraph = num(e.telegraph, 0); s.scale = num(e.scale, 1);
@@ -9320,6 +10047,7 @@ window.G = window.G || {};
     s.dive = !!e.diving; s.state = e.state; s.charmed = !!e.charmed; s.stunned = !!(e.status.stun || e.status.petrify);
     s.petrified = !!e.status.petrify; s.slowed = !!e.status.slow; s.poisoned = !!e.status.poison; s.burning = !!e.status.burn;
     s.pitch = e.pitch; s.used = e.used;
+    if (!e.prop && R.runner) enemyMoves(e, s);   // ANIM P3
     // D4: core has projected and scaled; the art draws at (0, 0) with no own depth scale or altitude lift
     s.depth = 1; s.alt = 0; s.bodyY = undefined;
     return s;
@@ -9355,6 +10083,13 @@ window.G = window.G || {};
     } else e._viewPend = null;
     return e._view || v;
   }
+  /** ANIM REPAIR (effects), drawing only: a flyer that turns round banks into it. The old picture narrows and tips, the new one opens out of it; 0.26 s. Reduced motion: at once. */
+  function bankTurn(ctx, e, s) {
+    const v = s.view, t = R.tDraw; if (e._bv == null || S.reducedMotion || t < num(e._bt, -9)) { e._bv = v; e._bt = -9; return; }
+    if (v !== e._bv) { if (t - num(e._bt, -9) > 0.26) { e._bt = t; e._bo = e._bv; } e._bv = v; }
+    const u = (t - num(e._bt, -9)) / 0.26; if (u < 0 || u >= 1) return; if (u < 0.5 && e._bo) s.view = e._bo;
+    const c = Math.max(0.32, Math.abs(Math.cos(u * Math.PI))), d = (e.uid & 1) ? 1 : -1; ctx.rotate(d * 0.75 * Math.sin(u * Math.PI)); ctx.scale(c, 1 + 0.12 * (1 - c));
+  }
   function groundYOf(e) {
     const VV = V();
     if (e.groundY != null) return e.groundY;
@@ -9363,7 +10098,9 @@ window.G = window.G || {};
     return VV.roadTop + 20 + k * (VV.roadBottom - VV.roadTop - 40);
   }
   /* ---- the DRAW list (RESTYLE §1.5 step 3): reused items, sorted by z descending */
+  const K_ROAD = 14, K_BREATH = 15, K_WFX = 21;               // ROAD: stones, walls, banners (roadItems, drawRoadItem); ANIM F1: the Drakon's stream of fire (drakonFire)
   const K_MOUNT = 11, K_RIVAL = 12, K_MARK = 13;   // BOSSES2 PA: a mount without its rider (running in, or left behind); a rival on his own feet in a scene
+  const K_CORPSE = 16;                             // ANIM B3: a foe that has just been killed falls down
   const K_PICKUP = 1, K_ENEMY = 2, K_BOSS = 3, K_CHARIOT = 4, K_ALLY = 5, K_PSHOT = 6, K_ESHOT = 7, K_FX = 8, K_LEAP = 9, K_SHADE = 10;
   const POOL = [], DRAW = [];
   let POOL_N = 0;
@@ -9387,9 +10124,102 @@ window.G = window.G || {};
     CAM().project(x, lat, alt, it); it.lat = lat; it.alt = alt; it.wx = x; it.r = 14; it.shadow = 2; it.ang = u;
   }
   function cullOut(it, W0) { const m = num(ccfg('cullMarginPx', 220), 220); return it.vis <= 0 || it.sx < -m || it.sx > W0 + m; }
+  /* ==== ANIM DRAKON PLACE BEGIN ==== where his picture stands, what is stuck to him, his shadow, his fire (ANIMATION.md D5, D6, F1). Drawing only, no rule reads it. */
+  /* ANIM D5, drawing only: the Drakon flies over us and out at the TOP of the screen, and comes back from there, seen from behind. The flight itself, and when he
+   * can be hit, is foes.js's and unchanged. Returns true while he is behind us (not drawn). */
+  function drakonOn(b) { return b.id === 'medea' && b.mounted !== false && !(num(b.mountGone, 0) > 0) && !b.defeated && num(b.form01, 1) >= 1; }
+  function drakonPass(b, it, x) {
+    const k0 = it.k * it.kMul, t = num(b.flyT, 0), P = b._pass || (b._pass = { u: 0, rear: false, k: k0 });
+    P.u = 0; P.rear = false;
+    if (!b.fly || S.bossAir !== b) { if (S.bossAir === b) P.k = k0; return false; }
+    if (!(t > 0)) return false;
+    const rx = num(R.runner.x, 200), back = t >= 0.6;
+    P.u = back ? 1 - smooth(clamp01((x - (rx - 20)) / 170)) : smooth(clamp01((rx + 90 - x) / 190)); P.rear = back;
+    const k = lerp(Math.min(k0, P.k * 1.35), P.k * (back ? 1.2 : 1.35), P.u);
+    it.kMul = k / Math.max(1e-4, it.k); it.sy = lerp(it.sy, -40, P.u); it.vis = 1;
+    return P.u >= 1;
+  }
+  /* ANIM D6, drawing only: ONE RULE for whatever is stuck to him. BODY is where the picture of the flying Drakon stands in this frame and how big it is; a cloud,
+   * a flame, a spark, a damage number, a star, the target mark, a shot that has reached him: each asks onBody() for its place and takes nothing else. So all
+   * of it leaves by the top edge with him, grows with him, is gone while he is gone and comes back with him. Out of the air (or for another boss) BODY.b is null and everything stands
+   * where projB puts it. */
+  const BODY = { b: null, hidden: false, u: 0, sx: 0, sy: 0, k: 1, z: 0, zr: 0, lat: 405, alt: 0, nx: 0, ny: 0, nk: 1 };
+  /** buildDraw, as soon as his own place is known. n = his place before the fly-over moved it (what has not reached him yet comes from there). */
+  function bodySet(b, it, nx, ny, km, hidden) {
+    const B = BODY; B.b = b; B.hidden = hidden; B.u = b._pass ? b._pass.u : 0; B.sy = it.sy; const P = b._pass, q = 1 / Math.max(1e-4, km); if (P && (!b.fly || !(P.q > 0))) P.q = q; B.k = it.k * it.kMul * (P ? Math.min(q, P.q) : q);   // in the same measure to him as when he hovers
+     B.z = it.z; B.zr = it.zr; B.lat = it.lat; B.alt = it.alt; B.nx = nx; B.ny = ny; B.nk = it.k;
+    if (!hidden) B.sx = it.sx;
+  }
+  /** The body of e, if e is him and he is in the air; else null. */
+  function bodyOf(e) { return e && BODY.b === e ? BODY : null; }
+  /** The one place: lat = u to his side (plus = to the right), up = u above his feet. Writes the same fields as projW; vis 0 while he is out of the picture. */
+  function onBody(B, lat, up, out) {
+    out.sx = B.sx + lat * num(S.lay && S.lay.latMul, 1.15) * B.k; out.sy = B.sy - up * B.k; out.k = B.k; out.z = B.z - 0.5; out.zr = B.zr; out.lat = B.lat + lat; out.alt = B.alt + up; out.vis = B.hidden ? 0 : 1;
+    return out;
+  }
+  /** On its way to him (0 at the hand, 1 at his body): what flies at him is led over to where he is drawn. */
+  function toBody(B, u, out) { out.sx += (B.sx - B.nx) * u; out.sy += (B.sy - B.ny) * u; out.k *= lerp(1, B.k / Math.max(1e-4, B.nk), u); return out; }
+  /** How far a point of the world is on the way from the runner to him, 0..1. */
+  function wayTo(b, x, lat, alt) {
+    const r = R.runner, dx = b.x - r.x, dy = b.y - r.y, dz = num(b.alt, 0) + 10, all = Math.max(60, Math.sqrt(dx * dx + dy * dy + dz * dz)), ex = b.x - x, ey = b.y - lat, ez = num(b.alt, 0) + 56 - alt;
+    return smooth(clamp01(1.25 - Math.sqrt(ex * ex + ey * ey + ez * ez) / all * 1.25));
+  }
+  /** Something is put down at (x, y), h over that point: is it on his body? Then it remembers where: {b, lat, up}. on: the caller knows it is. */
+  function stuckTo(x, y, h, on) {
+    const b = R.boss; if (!b || !drakonOn(b) || (on && on !== b)) return null;
+    const w = wpt(x, y), lat = w.lat - b.y, up = w.alt + num(h, 0) - num(b.alt, 0), r = num(b.radius, 70);
+    if (!on) { const dx = x - b.x, rx = x - R.runner.x, ry = w.lat - R.runner.y; if (!(num(b.alt, 0) > 4) || !(num(h, 0) + w.alt > 8) || up > r * 3.5 || dx * dx + lat * lat > r * r * 1.2 || rx * rx + ry * ry < 1600) return null; }
+    return { b, lat, up };
+  }
+  /** A cloud that lies on him, or a shot on its way to him: after shotItem has put it where the rules have it. */
+  const BSH = {};
+  function bodyShot(it, p, a) {
+    const te = BODY.b && p.air ? p.fe || (p.af && p.af.e) : null, B = te ? bodyOf(te) : null; if (!B) return;
+    if (p.phase === 'zone') { onBody(B, 0, num(te.radius, 70) * 0.8, it); it.ang = 0; it.shadow = 0; return; }
+    const q = shotPlace(p, a, BSH), dt = 0.05, w = wayTo(te, q.x, q.gy, q.alt), vx = num(p.vx, 0), vy = num(p.vy, 0); toBody(B, w, it); if (B.hidden && w > 0.96) it.vis = 0;
+    if (B.u > 0 && vx * vx + vy * vy > 1) { const g = q.gy + vy * dt, h = q.alt + num(p.valt, 0) * dt, x = q.x + vx * dt; projB(x, g, h, PJ2, g); toBody(B, wayTo(te, x, g, h), PJ2); it.ang = Math.atan2(PJ2.sy - it.sy, PJ2.sx - it.sx); }
+  }
+  /** His shadow: a flat dragon on the road, as wide as his wings are open now. */
+  const DRK_SH = {};
+  function drakonShadow(ctx, c, latMul, a) {
+    const b = R.boss, s = DRK_SH;
+    if (!b || !drakonOn(b) || b.entering || num(b._s && b._s.form01, 1) < 1) return;
+    const g = b._s && b._s.rigOut;
+    s.view = 'back'; s.ground = true; s.depth = 1; s.alt = 0; s.alpha = BODY.b === b ? 1 - BODY.u : 1; s.t = 0.5; if (s.alpha < 0.02) return; s.span01 = g ? g.span01 : 0.7; s.h01 = clamp01(num(b.alt, 0) / 230) * (b === S.bossAir ? 1 : 0); s.rear = !!(b._pass && b._pass.rear);
+    groundCall(ctx, c, latMul, ip(b, a, 'x'), ip(b, a, 'y'), s, 'drawEffect', 'drakon_shadow');
+  }
+  /** The fire he breathes: from the mouth the art just drew to the road points foes.js names (b.breath). */
+  const BRO = { a: [0, 0, 1], b: [0, 0, 1], L: null, R: null }, BRL = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]];
+  function drakonFire(ctx, it) {
+    const b = it.ref, B = b.breath, m = b._s && b._s.mouthOut, fn = art('drawBreath');
+    if (!B || !B.on || !m || !fn || R.death || R.cut) return;
+    const k = it.k * it.kMul, o = BRO, lm = num(S.lay && S.lay.latMul, 1.15);
+    o.mx = it.sx + m.x * k * it.sqx; o.my = it.sy + m.y * k * it.sqy; o.kM = num(m.k, 1) * k;
+    for (let i = 0; i < 2; i++) { const q = B.foot[i], e = i ? o.b : o.a; projW(Math.max(q[0], R.runner.x - 120), q[1], 0, PJ2); if (!(PJ2.vis > 0)) return; e[0] = PJ2.sx; e[1] = PJ2.sy; e[2] = PJ2.k * lm; }
+    o.vx = B.vy * (o.a[2] + o.b[2]) / 2; o.age = B.t; o.lead = B.lead; o.cut = B.cut; o.L = o.R = null; o.loose = B.loose; o.wild = B.wild;
+    for (let i = 0; i < 2; i++) { const l = B.lim[i], q = BRL[i]; if (!l) continue; const n = Math.max(l[2], R.runner.x - 120); projW(Math.max(l[0], n + 20), l[1], 0, PJ2); if (!(PJ2.vis > 0)) continue; q[0] = PJ2.sx; q[1] = PJ2.sy; projW(n, l[3], 0, PJ2); if (!(PJ2.vis > 0)) continue; q[2] = PJ2.sx; q[3] = PJ2.sy; const dy = q[1] - q[3]; q[4] = clamp((q[0] - q[2]) / (dy || -1), -3, 3); if (B.cone01) q[0] = q[2] + clamp(q[4], -0.3, 0.3) * dy; if (i) o.R = q; else o.L = q; }
+    if (b.fly === 'dive' && o.cut < 0) { const d = R.runner.x + 60 - (b.x - 60); if (d > 0) o.cut = d / 750; }   // over our heads he shuts his jaw: the last of it runs out past us
+    o.t = R.tDraw; o.reduced = !!S.reducedMotion; o.px = S.dpr * XF.Z;
+    try { fn.call(G.ART, ctx, o); } catch (err) { warn('art.drawBreath', err); }
+  }
+  /** What only his picture needs to know: how far he is over our heads, seen from behind or not, where the runner is, the fire on him, and the move that flies him (the duel code says 'recover' long before it is over). */
+  function drakonState(s, b) {
+    const P = b._pass; s.passU = P ? P.u : 0; s.rear = !!(P && P.rear); s.lookY = num(R.runner.y, 405) - num(b.y, 405); s.onFire = !!(b.status && b.status.burn && b.status.burn.sec > 0);
+    if (b.fly) { s.attack = 'strafing_run'; s.attackT = clamp01(num(b.flyT, 0)); if (s.duelPose === 'recover') s.duelPose = 'idle'; }
+  }
+  /* ==== ANIM DRAKON PLACE END ==== */
   /** Builds DRAW from the run's things. */
+  /** ANIM P3, B10 (drawing only): how far the tenth nearest burning or poisoned foe stands; flames and bubbles are shown up to there. */
+  const DOTD = [];
+  function dotReach() {
+    DOTD.length = 0; const r = R.runner; if (!r || !W.enemies) return 0;
+    for (const e of W.enemies) { const q = e && !e.prop && e.status; if (q && ((q.burn && q.burn.sec > 0) || (q.poison && q.poison.sec > 0))) DOTD.push(Math.abs(num(e.x, 0) - r.x)); }
+    if (DOTD.length <= 10) return 1e6;
+    DOTD.sort((p, q) => p - q); return DOTD[9];
+  }
   function buildDraw(a) {
-    POOL_N = 0; DRAW.length = 0; REAR_N = 0; CHAR_IT = null;
+    S.dotReach = dotReach();
+    POOL_N = 0; DRAW.length = 0; REAR_N = 0; CHAR_IT = null; BODY.b = null;
     PT1F.frames++; if (PT1F.below > 0) PT1F.framesBelow++; if (PT1F.nearPlane > PT1F.nearMax) PT1F.nearMax = PT1F.nearPlane;
     PT1F.below = 0; PT1F.nearPlane = 0; PT1F.enemies = 0;
     const c = CAM();
@@ -9424,7 +10254,7 @@ window.G = window.G || {};
       }
       const it = item(K_SHADE, sh);
       const bob = num(dget('SHADES.bob', 2), 2) * (0.5 + 0.5 * Math.sin(R.tDraw * 3 + i * 2.1));
-      projW(ip(sr, a, 'x'), ip(sr, a, 'y'), bob, it);
+      projW(ip(sr, a, 'x'), ip(sr, a, 'y'), bob + roadHop(ip(sr, a, 'x'), ip(sr, a, 'y'), 14, R.scroll), it);   // roadHop: ROAD
       it.r = 20; it.shadow = 1; it.ang = i;
       it.k *= num(dget('SHADES.scale', 0.9), 0.9);
       sh.drawn = { sx: it.sx, sy: it.sy };
@@ -9442,6 +10272,7 @@ window.G = window.G || {};
         if (it.vis <= 0) POOL_N--; else DRAW.push(it);
       }
     }
+    roadItems(a);   // ROAD: stones, walls, banners
     // pickups
     for (let i = 0; i < R.pickups.length; i++) {
       const p = R.pickups[i];
@@ -9468,30 +10299,35 @@ window.G = window.G || {};
         }
         // BOSSES2 PA: in the betrayal and after a win the rival is an item of his own; what is left here is his mount
         if (riderOff() && e.mounted === false) continue;
+        const run = !e.final && num(e.mountGone, 0) > 0 && e.id !== 'medea' && bossDef(e.id) && bossDef(e.id).freed === 'flee' ? clamp01(e.mountGone) : 0; e._gr = run; if (run > 0) { x += 1500 * run * run; y = lerp(y, 405, run); }   // ANIM: the freed mount runs up the road to where it ends, by the camera's own rule
         const it = item(K_BOSS, e);
         projB(x, y, 0, it, e.groundY, typeof e.alt === 'number' && e.alt > 0 ? e.alt : null);
         it.kMul = R.cut && R.cut.kind === 'catchup' && !R.cut.reduced ? aheadMul(e, y) : bossKMul(it, e); if (S.bossAir) S.bossAirK = it.kMul;
+        { const h = e._hi || (e._hi = {}); h.lat = it.lat; h.alt = it.alt; h.kMul = it.kMul; }   // ANIM: where he is drawn now, for what leaves his hand (handAt)
         it.r = num(e.radius, 40);
         it.sqx = 1 + num(e.sqv, 0); it.sqy = 1 - num(e.sqv, 0);
         it.shadow = it.alt > 4 ? 2 : 1;
+        if (drakonOn(e)) { const nx = it.sx, ny = it.sy, km = it.kMul, out = drakonPass(e, it, x); if (S.bossAir === e) { it.shadow = 0; bodySet(e, it, nx, ny, km, out); } if (out) { POOL_N--; continue; } }   // ANIM D5: over our heads and back
         if (it.vis <= 0) { POOL_N--; continue; }
         if (R.death && R.death.k) it.alpha = 0.72;   // the mount waits behind, dimmed
         if (R.cut && R.cut.kind === 'catchup') it.alpha = clamp01(cutTime(R.cut, a) / 0.2);   // he comes into view far up the road
         DRAW.push(it);
+        if (e.breath && e.breath.on) { const f = Object.assign(item(K_BREATH, e), { sx: it.sx, sy: it.sy, k: it.k, kMul: it.kMul, sqx: it.sqx, sqy: it.sqy, z: it.z - 1, zr: it.zr, vis: 1, r: it.r, lat: it.lat, alt: it.alt }); DRAW.push(f); }   // ANIM F1: just in front of him
         // BOSSES2 PA, A6: his mount comes down the road to him
         const cm = R.cut && R.cut.kind === 'mount' && !R.cut.reduced ? R.cut : null, ct = cm ? cutTime(cm, a) : 0;
         if (cm && ct >= cm.data.comeAt && ct < cm.data.sad) {
           const m = item(K_MOUNT, e), air = e.id === 'medea', u = clamp01((ct - cm.data.comeAt) / Math.max(0.1, cm.data.sad - cm.data.comeAt));
           const jar = e.id === 'pandora';
           const side = y > 400 ? -1 : 1;   // it comes past his shoulder, where it is seen, and slips in under him at the end
-          projW(x + (jar ? 30 : air ? mountGap(cm, ct) * 0.55 : mountGap(cm, ct)) + 6, y + side * (jar ? 96 : 104) * (1 - u * u * u * u), air ? 330 * (1 - u) * (1 - u) : 0, m);
-          m.kMul = it.kMul; m.r = it.r; m.ang = jar ? u : 1; m.shadow = m.alt > 4 ? 2 : 1; m.alpha = clamp01(u * 5);
+          projW(x + (jar ? 30 : air ? mountGap(cm, ct) * 0.55 : mountGap(cm, ct)) + 6, y + side * (jar ? 96 : 104) * (1 - u * u * u * u), air ? 760 * (1 - u) * (1 - u) : 0, m);   // (ANIM: the Drakon drops out of the sky, from over the top edge)
+          m.kMul = it.kMul; m.r = it.r; m.ang = jar ? u : 1; m.shadow = m.alt > 4 ? 2 : 1; m.alpha = 1;
           DRAW.push(m);
         }
         continue;
       }
       const it = item(K_ENEMY, e);
-      const own = typeof e.alt === 'number' && e.alt > 0 ? e.alt : null;
+      let own = typeof e.alt === 'number' && e.alt > 0 ? e.alt : null;
+      if (!e.flying && !e.prop) { const h = roadHop(x, y, e.radius, num((enemyDef(e.id) || EMPTY).speed, 160) - R.scroll); if (h > num(own, 0)) own = h; }   // ROAD
       projS(x, y, 0, it, e.groundY, own);
       // portrait phones: a pursuer in the rear band is drawn no bigger than rearKCap (1.2) x the runner's scale, so the
       // nearest ones do not fill the lower third under the buttons (it stays anchored at its ground point)
@@ -9545,7 +10381,8 @@ window.G = window.G || {};
       const p = R.pshots[i];
       if (p.dead || p.hidden || p.noDraw || ((p.phase === 'zone' || p.ground) && !p.air)) continue;   // BOSSES2 PB: what lies on the road is drawn with the ground
       const it = item(K_PSHOT, p);
-      shotItem(it, p, a, shotAlt, lobPeak);
+      shotItem(it, p, a, shotAlt, lobPeak); bodyShot(it, p, a);   // ANIM D6
+      if (p.kind === 'helios_serpents') { it.kind = K_WFX; it.wk = p.kind; it.wm = 2; }   // ANIM P2, ULTIMATES: a serpent whose body lies along its way
       it.vis *= clamp01((vw + 300 - p.x) / band);
       if (p._fade != null) it.vis *= clamp01(p._fade / num(dget('HANDOFF.fadeOutSec', 0.3), 0.3));
       if (cullOut(it, W0)) { POOL_N--; continue; }
@@ -9553,23 +10390,27 @@ window.G = window.G || {};
     }
     for (let i = 0; i < R.eshots.length; i++) {
       const p = R.eshots[i];
-      if (p.dead || p.hidden || p.noDraw) continue;
+      if (p.dead || p.hidden || p.noDraw || FLAT_SHOT[p.kind]) continue;
       const it = item(K_ESHOT, p);
       shotItem(it, p, a, shotAlt, lobPeak);
       if (cullOut(it, W0)) { POOL_N--; continue; }
       DRAW.push(it);
     }
+    pushSky();   // ANIM P2, ULTIMATES
     // point effects
     for (let i = 0; i < R.fx.length; i++) {
       const e = R.fx[i];
-      if (flatFx(e)) continue;
+      if (flatFx(e) && !UP_FX[e.kind]) continue;   // ANIM P2, ULTIMATES: these have a flat part and a part that stands
       const it = item(K_FX, e);
       const fw = e.follow;
-      (e.s.hostile || (fw && fw.isBoss) ? projB : projS)(e.x, e.y, fw && fw.flying && !fw.isBoss && num(fw.alt, 0) > 0 ? fw.alt + 8 : num(e.s.h, 0), it);   // BOSSES2 PB: a status on a flyer rides on its body, not on its shadow
+      (e.s.hostile || (fw && fw.isBoss) ? projB : projS)(e.x, e.y, fw && fw.flying && !fw.isBoss && num(fw.alt, 0) > 0 ? fw.alt + 8 : num(e.s.h, 0), it);
+      const bd = e.on ? bodyOf(e.on.b) : null; if (bd) { if (bd.hidden) { POOL_N--; continue; } onBody(bd, e.on.lat, e.on.up, it); }   // ANIM D6
+        // BOSSES2 PB: a status on a flyer rides on its body, not on its shadow
       if (it.vis <= 0) it.vis = 0.0001;   // an effect behind the near plane still plays (clamped to zMin)
       // fixer (verify6): the ultimate's rays and release flash sit just behind the runner, so the release and
       // follow-through poses stay readable instead of washed out under the glow
       if (e.kind === 'ult_burst' || e.kind === 'ult_release') it.z += 2;
+      if (UP_FX[e.kind]) { it.kind = K_WFX; it.wk = e.kind; wfxZ(it, UP_FX[e.kind]); }   // ANIM P2, ULTIMATES
       DRAW.push(it);
     }
     // BOSSES2 PA: the betrayer beside the runner (A7), the beaten rival on his knee (A9)
@@ -9592,6 +10433,7 @@ window.G = window.G || {};
       leapItem(it, w.x, w.lat, w.alt + (L.run ? 0 : 70 * L.scale), ip(r, a, 'x'), ip(r, a, 'y'), clamp01(dl.t / LEAP_SEC), L.run ? 0 : 55);
       DRAW.push(it);
     }
+    corpseItems(W0);   // ANIM B3
     for (let i = 0; i < R.flung.length; i++) {
       // the boom's foes, flying off
       const e = R.flung[i], it = item(K_ENEMY, e);
@@ -9647,15 +10489,66 @@ window.G = window.G || {};
     out.length = w.length;
     for (let i = 0; i < w.length; i++) {
       projS(w[i][0], w[i][1], num(w[i][2], 0), PJ2, w[i][1]);
+      if (BODY.b && num(w[i][2], 0) > 8) toBody(BODY, wayTo(BODY.b, w[i][0], w[i][1], num(w[i][2], 0)), PJ2);   // ANIM D6: the points of a bolt or a stab near the flying Drakon stand where he is drawn
       const q = out[i] || (out[i] = [0, 0]);
       q[0] = (PJ2.sx - it.sx) / k; q[1] = (PJ2.sy - it.sy) / k;
     }
     return out;
   }
+  /* ANIM P2, S6: the last places a shot really was (world points, newest first, at least 0.02 s of the run's time apart), for the ribbon behind it.
+   * Projected anew every frame, so the ribbon stays in the air where the shot flew while the camera moves on. Drawing only. */
+  const TR_N = 6, BHP = {};
+  /* ANIM P2, S5: what overtakes the hero. It is shown from his side on, out of the dust (1) or out of the road before him (2), never at the camera; the rules keep its own x, y */
+  const SIDE_RUN = { amazon_riders: 1, ghost_bull: 1, stolen_cattle: 1, cattle: 1, hind_of_ceryneia: 1, hind: 1, tidal_wave: 2, wave_sweep: 2 };
+  function shotTrail(p, x, y, alt, pr) {
+    const t = num(p.t, num(p._age, 0)), T = p._tr || (p._tr = { n: 0, at: -9, q: [], pr: 0 }), L = T.q;
+    T.pr = pr === projS ? 1 : pr === projB ? 2 : 0;
+    if (t < T.at) T.n = 0;   // the clock went back: a new flight
+    if (T.n && t - T.at < 0.02) return;
+    if (T.n && Math.abs(x - L[0][0]) > 160) T.n = 0;   // it was put somewhere else: no streak across the road
+    const v = L.length < TR_N ? [0, 0, 0] : L.pop(); v[0] = x; v[1] = y; v[2] = alt; L.unshift(v); T.n = Math.min(TR_N, T.n + 1); T.at = t;
+  }
+  /** ... in the item's own units, from the shot itself backwards: s.trail = [[0, 0], [x, y], ...], s.trailN of them count. */
+  function trailPts(it, p, s) {
+    const T = p._tr, k = Math.max(1e-4, it.k * it.kMul), out = p._trl || (p._trl = [[0, 0]]), pr = T && T.pr === 1 ? projS : T && T.pr === 2 ? projB : projW;
+    let n = 1;
+    if (T) for (let i = 0; i < T.n; i++) {
+      pr(T.q[i][0], T.q[i][1], T.q[i][2], PJ2, p.hostile && !T.g ? undefined : T.q[i][1]);
+      const q = out[n] || (out[n] = [0, 0]); q[0] = (PJ2.sx - it.sx) / k; q[1] = (PJ2.sy - it.sy) / k;
+      if (n > 1 || q[0] * q[0] + q[1] * q[1] > 1) n++;   // the newest one can be this very place
+    }
+    s.trail = out; s.trailN = n;
+  }
+  /* ANIM repair: a boss's shot leaves the hand that throws it. The rules keep their start beside him (its height is folded into y); only the picture starts where the art last drew
+   * that hand (b._s.handOut, in the units of his drawing) and runs over into the true way long before the runner: near him it is always exactly where it hurts. w = the weapon hand, o = the other, m = between them. */
+  const HAND_SHOT = { arrow_stream: 'w', quick_shot: 'w', wand_bolts: 'w', whirling_labrys: 'w', dart_fan: 'o', pelta_throw: 'o', hex_bolts: 'm', hecate_orbs: 'm', star_shards: 'm', chaos_spirits: 'm', jar_wisps: 'w', ills_burst: 'w', skipping_note: 'm', robe_toss: 'o', black_blood: 'o', sown_teeth: 'w', kykeon_spill: 'o' }, HPT = { lat: 0, alt: 0 };
+  function handAt(b, which) {
+    const h = b._s && b._s.handOut, P = b._hi; if (!h || !P || Math.abs(num(R.tDraw, 0) - h.t) > 0.25) return null;
+    const x = which === 'w' ? h.wx : which === 'o' ? h.ox : (h.wx + h.ox) / 2, y = which === 'w' ? h.wy : which === 'o' ? h.oy : Math.min(h.wy, h.oy);
+    HPT.lat = P.lat + x * P.kMul / Math.max(0.5, num(S.lay && S.lay.latMul, 1.15)); HPT.alt = P.alt + Math.max(0, -y) * P.kMul; return HPT;
+  }
+  function handShare(q, p, x, y) {   // 1 in the hand, 0 from six tenths of its way on and within 50 u of the runner
+    const r = R.runner, D = Math.hypot(q.x0 - r.x, q.y0 - r.y), w = clamp01(1 - Math.hypot(x - q.x0, y - q.y0) / Math.max(70, 0.6 * D)); return smooth(w) * clamp01((Math.hypot(x - r.x, y - r.y) - 50 - num(p.radius, 5)) / 60);
+  }
+  /** it is at the shot's true place: moves it towards the hand; true when it did (its angle and trail are done too). */
+  function fromHand(it, p, x, y, extra, pr) {
+    const b = p.owner, held = num(p.harmlessT, 0) > 0 && !p.armed; let q = p._hand;
+    if (!q) { if (!held && num(p.t, 0) > 0.1) return false; q = p._hand = { lat: 0, alt: 0, x0: x, y0: y, got: false, on: false }; }
+    if (!q.on) { const H = handAt(b, HAND_SHOT[p.kind]), f = p.fan; if (H) { const K = b._hi.kMul; q.lat = H.lat - it.lat + (f ? f[0] * K * 0.8 : 0); q.alt = H.alt - it.alt + (f ? f[1] * K * 0.8 : 0); q.got = true; } q.x0 = x; q.y0 = y; q.on = !held; }
+    if (!q.got) return false; const w = held ? 1 : handShare(q, p, x, y); if (w <= 0) return false;
+    const lat = it.lat + q.lat * w, alt = it.alt + q.alt * w, wx = it.wx, dt = 0.04, vx = num(p.vx, 0), vy = num(p.vy, 0); pr(wx, lat, alt, it, lat); it.z -= 34 * w; shotTrail(p, wx, lat, alt, pr); p._tr.g = true;
+    if (vx * vx + vy * vy > 1) { const x2 = x + vx * dt, y2 = y + vy * dt; pr(x2, y2, extra, PJ2); const w2 = handShare(q, p, x2, y2), l2 = PJ2.lat + q.lat * w2, a2 = PJ2.alt + q.alt * w2; pr(PJ2.wx, l2, a2, PJ2, l2); const dx = PJ2.sx - it.sx, dy = PJ2.sy - it.sy; it.ang = dx * dx + dy * dy > 1e-6 ? Math.atan2(dy, dx) : num(p.angle, 0); } else it.ang = num(p.angle, 0);
+    return true;
+  }
   function shotItem(it, p, a, shotAlt, lobPeak) {
     if (!p.hostile) {
-      const q = shotPlace(p, a, SPL), dt = 0.05, vx = num(p.vx, 0), vy = num(p.vy, 0), x = q.x, gy = q.gy, alt = q.alt, pr = p.air ? (p.af && p.af.e && p.af.e.isBoss ? projB : projS) : projW;
-      pr(x, gy, alt, it, gy);
+      const q = shotPlace(p, a, SPL), dt = 0.05, vx = num(p.vx, 0), vy = num(p.vy, 0), alt = q.alt, sr = p.air ? 0 : SIDE_RUN[p.kind]; let x = q.x, gy = q.gy;
+      if (sr && R.runner) {
+        const rx = ip(R.runner, a, 'x') + (sr === 2 ? 48 : 16), ry = ip(R.runner, a, 'y'), d = p._sd = x - rx; if (d < 0) x = rx;
+        if (sr === 1 && Math.abs(gy - ry) < 44) gy = clamp(gy + (gy - ry > 0 || (gy - ry === 0 && ry < 405) ? 1 : -1) * 48 * (1 - smooth(clamp01((d - 30) / 150))), 306, 504);
+      }
+      const pr = p.air ? (p.af && p.af.e && p.af.e.isBoss ? projB : projS) : projW;
+      pr(x, gy, alt, it, gy); shotTrail(p, x, gy, alt, pr);
       if (vx * vx + vy * vy > 1) {
         const g2 = p.air ? gy + vy * dt : clamp(gy + vy * dt, 306, 504);
         pr(x + vx * dt, g2, p.air ? alt + num(p.valt, 0) * dt : roadShotAlt(p, num(p.t, 0) + dt), PJ2, g2);
@@ -9672,7 +10565,27 @@ window.G = window.G || {};
     let u = 0;
     if (num(p.ay, 0) > 0 && life0 > 0) { u = clamp01(age / life0); extra += 4 * lobPeak * num(p.scale, 1) * u * (1 - u); }
     const pr = p.owner && p.owner.isBoss ? projB : p.owner && p.owner.flying ? projS : projW;   // BOSSES2 PB: a feather leaves the bird where it is drawn
+    /* ANIM P2, S1: a boss's lob is drawn along its own arc (foes.js lob: dy across, dalt up); its x, y stay what the rules know */
+    if (p.flying === true && p.dy != null) {
+      const dt = 0.05, b = p.sky ? null : p.owner, T = num(p.flyT, 1), hold = b && b.isBoss && HAND_SHOT[p.kind] && p.dH != null ? Math.min(0.15, 0.2 * T) / T : 0;
+      let u1 = clamp01(num(p.u01, 0)), y1 = ip(p, a, 'dy'), h1 = ip(p, a, 'dalt') + 5, xx = x;
+      if (hold > 0) { const u0 = u1; u1 = u0 < hold ? 0 : (u0 - hold) / (1 - hold); xx = x + num(p.dvx, 0) * T * (u1 - u0); y1 += num(p.dvy, 0) * T * (u1 - u0); h1 = 5 + num(p.dh0, 0) * (1 - u1) + p.dH * 4 * u1 * (1 - u1); }   // he draws his arm back first: until then it is in his hand
+      let lx = 0;
+      if (b && b.isBoss && u1 < 1) {   // it leaves the hand of the boss as he is drawn
+        const q = p._hand || (p._hand = { lat: 0, alt: 0, got: false }); if (HAND_SHOT[p.kind] && (hold > 0 ? u1 <= 0 : u1 <= 0.02 && !q.got)) { const H = handAt(b, HAND_SHOT[p.kind]); if (H) { q.lat = H.lat - y1; q.alt = H.alt - h1; q.got = true; } }
+        const e = (1 - u1) * (1 - u1); if (q.got) { lx = q.lat * e; h1 += q.alt * e; } else { projW(b.x, b.y, 0, BHP, b.groundY); h1 += (bossKMul(BHP, b) - 1) * num(p.dh0, 0) * e; }
+      }
+      pr(xx + num(p.dvx, 0) * dt, y1 + lx * 0.9 + num(p.dvy, 0) * dt, h1 + num(p.dvh, 0) * dt, PJ2);
+      const ax = PJ2.sx, ay = PJ2.sy;
+      pr(xx, y1 + lx, h1, it);
+      it.ang = Math.atan2(ay - it.sy, ax - it.sx); it.r = Math.max(2, num(p.radius, 4)); it.shadow = 3;
+      if (u1 < 0.4 && !p.sky) it.z -= 30 * (1 - u1 / 0.4);   // before his body, not behind it
+      shotTrail(p, xx, y1 + lx, h1, pr);
+      return;
+    }
     pr(x, y, extra, it);
+    if (p.owner && p.owner.isBoss && HAND_SHOT[p.kind]) { if (fromHand(it, p, x, y, extra, pr)) { it.r = Math.max(2, num(p.radius, 4)); it.shadow = it.alt > num(ccfg('shadowAltMin', 4), 4) ? 3 : 0; return; } if (p._tr && p._tr.g) { p._tr.g = false; p._tr.n = 0; } }
+    shotTrail(p, x, y, extra, pr);
     // screen angle from two projections a moment apart
     const dtA = 0.05, vx = num(p.vx, 0), vy = num(p.vy, 0);
     if (vx * vx + vy * vy > 1) {
@@ -9683,6 +10596,7 @@ window.G = window.G || {};
       it.sx = sx; it.sy = sy; it.k = k; it.z = z; it.zr = zr; it.vis = vis; it.lat = lat; it.alt = alt; it.wx = wx;
       const dx = PJ2.sx - sx, dy = PJ2.sy - sy;
       it.ang = dx * dx + dy * dy > 1e-6 ? Math.atan2(dy, dx) : num(p.angle, 0);
+      if (PJ2.zr < PJ2.z - 0.01 && p._ang != null) it.ang = p._ang; else p._ang = it.ang;   // ANIM REPAIR (effects): the point ahead lies behind the near plane and is held there, so it would swing sideways; it flies out as it came
     } else it.ang = num(p.angle, 0);
     it.r = Math.max(2, num(p.radius, 4));
     it.shadow = it.alt > num(ccfg('shadowAltMin', 4), 4) ? 3 : 0;
@@ -9690,6 +10604,7 @@ window.G = window.G || {};
   /** An effect with ground: true lies on the road (these few were drawn for the upright pass and stay there). */
   const UPRIGHT_FX = { jump_dust: 1, land_dust: 1, jump_clear: 1, tap_mark: 1, ult_release: 1 };
   function flatFx(e) { return !!(e.s && e.s.ground) && !UPRIGHT_FX[e.kind]; }
+  const FLAT_SHOT = { skipping_note_burst: 1 };   // hostile shots that are places on the road (drawGround)
   /** Step 2: the ground layer (zones, landed player zones, rings, telegraphs) and the batched contact shadows. */
   function drawGround(ctx, a) {
     const c = CAM();
@@ -9701,6 +10616,7 @@ window.G = window.G || {};
       const tot = z.life === Infinity ? 0 : z.t + z.life;
       s.t = tot > 0 ? clamp01(z.t / tot) : 0.5; s.r = num(z.r, 40); s.look = look; s.hostile = true; s.w = z.w; s.h = z.h; s.angle = z.angle; s.spread = z.spread; s.len = z.len || z.r;
       s.view = 'back'; s.ground = true; s.depth = 1; s.alt = 0;
+      s.kind = z.kind; s.rim = z.rim; s.age = z.t + num(z.pre, 0); s.left = z.life === Infinity ? 9 : z.life; s.lit = z.lit;   // ANIM P2, F2, V3
       const gx = z.shape === 'rect' && z.x0 != null ? (z.x0 + z.x1) / 2 : z.x, gy = z.shape === 'rect' && z.y0 != null ? (z.y0 + z.y1) / 2 : z.y;
       groundCall(ctx, c, latMul, gx, gy, s, 'drawEffect', z.effect || 'zone');
     }
@@ -9709,7 +10625,17 @@ window.G = window.G || {};
       if (!(p.phase === 'zone' || p.ground) || p.air || p.hidden || p.noDraw || p.dead) continue;
       const s = p._ds || (p._ds = Object.create(p));
       s.view = 'back'; s.ground = true; s.depth = 1; s.alt = 0; s.alpha = p._fade != null ? clamp01(p._fade / 0.3) : 1;
+      if (p.phase === 'zone') { const k = zoneSunk(p); if (k >= 1) continue; s.fxLeft = k > 0 ? 0.4 * (1 - k) : null; s.fxAge = num(p.zAge, 1); if (k > 0.5) s.alpha *= 2 - 2 * k; }
       groundCall(ctx, c, latMul, ip(p, a, 'x'), clamp(ip(p, a, 'y'), 306, 504), s, 'drawProjectile', p.kind, num(p.angle, 0));
+    }
+    for (let i = 0; i < R.eshots.length; i++) {   // ANIM REPAIR (effects): the blast under a skipping note is a place on the road
+      const p = R.eshots[i]; if (!FLAT_SHOT[p.kind] || p.dead || p.hidden || p.noDraw) continue; const s = p._ds || (p._ds = Object.create(p));
+      s.view = 'back'; s.ground = true; s.hostile = true; s.depth = 1; s.alt = 0; s.alpha = 1; groundCall(ctx, c, latMul, ip(p, a, 'x'), ip(p, a, 'y'), s, 'drawProjectile', p.kind, 0);
+    }
+    // ANIM P2, F1: while the Drakon breathes along the lanes the road there burns (b.breath, foes.js drakonBreath); drawing only
+    const br = R.boss && R.boss.breath; if (br) {
+      const F = br.foot, hot = br.on && br.cut < 0 && br.t >= br.lead;
+      for (let i = 0; i < br.lanes.length; i++) { const l = br.lanes[i]; l.view = 'back'; l.ground = true; l.hostile = true; l.t = l.out > 0 ? l.out : 0.5; l.seed = i; l.hx = hot ? F[0][0] : null; l.hy = (F[0][1] + F[1][1]) / 2; l.hw = (F[1][1] - F[0][1]) / 2; groundCall(ctx, c, latMul, l.x, l.y, l, 'drawEffect', l.out > 0 ? 'burnout' : 'burnlane'); }
     }
     // BOSSES2 PB, B2 rule 10: effects that lie on the road
     for (let i = 0; i < R.fx.length; i++) {
@@ -9731,10 +10657,14 @@ window.G = window.G || {};
     for (let i = 0; i < R.tgs.length; i++) {
       const tg = R.tgs[i];
       if (tg.wait > 0 || tg.hidden) continue;
+      if (tg.shape === 'glow' && tg.follow && tg.follow._hand && tg.follow._hand.got && Math.hypot(num(tg.follow.x, 0) - R.runner.x, num(tg.follow.y, 0) - R.runner.y) > 80) continue;   // it glows in his hand; the place on the road is marked only for someone who stands there
       let scr = null;
       try { scr = typeof c.tgShape === 'function' ? c.tgShape(tg) : null; } catch (err) { warn('CAM.tgShape', err); scr = null; }
       if (!scr || !drawCall('drawTelegraph', ctx, tg, scr)) fallbackTelegraph(ctx, tg, scr);
     }
+    if (br && br.cone) { const q = br.cone; q.view = 'back'; q.ground = true; q.hostile = true; q.t = 0.5; groundCall(ctx, c, latMul, q.x, q.y, q, 'drawEffect', 'burncone'); }   // ANIM P2, F1: the burning cone, over its red mark
+    if (G.ART && G.ART.warmFx) { try { G.ART.warmFx(R.boss && R.boss.id, R.weapons, S.dpr, R.tDraw); } catch (err) { warn('ART.warmFx', err); } }   // ANIM P2, F3: the flames and puffs of this fight are ready before they are needed
+    if (R.boss) { try { drakonShadow(ctx, c, latMul, a); } catch (err) { warn('draw.drakonShadow', err); } }   // ANIM P2, D5
     // contact shadows (ink ellipses at alpha 0.28), batched in one path
     const ra = num(ccfg('shadowRadiusMul', 1.1), 1.1);
     const jz = jumpZDraw();
@@ -9744,14 +10674,16 @@ window.G = window.G || {};
     for (let i = 0; i < DRAW.length; i++) {
       const it = DRAW[i];
       if (!it.shadow || it.vis <= 0.02 || (it.kind === K_CHARIOT && jz > 0)) continue;
-      let rr = it.shadow === 3 ? clamp(it.r * 0.8, 3, 18) : it.r * ra * (it.kind === K_BOSS ? it.kMul : 1);
-      if (it.kind === K_CHARIOT && R.death && R.death.kind !== 'road') { rr *= num(R.death.shadowK, 1); if (rr < 1) continue; }
+      let rr = it.shadow === 3 ? clamp(it.r * 0.8, 3, 18) * clamp01((it.z - 135) / 90) : it.r * ra * (it.kind === K_BOSS ? it.kMul : 1);   // ANIM REPAIR (effects): the shadow of a shot goes with it before the camera
+      if (rr < 0.5) continue;
+      let offL = 0, offW = 1; if (it.kind === K_CHARIOT && R.death) { const d = R.death; if (d.kind !== 'road') { rr *= num(d.shadowK, 1); if (rr < 1) continue; } offL = num(d.shadowX, 0) / 1.15; offW = 1 + 0.45 * num(d.lie01, 0); }   // ANIM REPAIR (effects): his shadow lies under his body, wherever he falls
       // (a shot's shadow is capped: a swing's or a slam's radius is its reach, not its size)
       // a beaten boss's mount runs off or crumbles: its shadow goes with it (what is left is the rider's own)
       if (it.kind === K_BOSS && R.boss && !R.boss.final && (R.boss.mounted === false || (R.cut && R.cut.kind !== 'catchup' && num(R.boss.form01, 1) <= 0))) rr = Math.min(rr, 30);   // BOSSES2 PA: on his own feet
       if (it.kind === K_BOSS && R.boss && num(R.boss.mountGone, 0) > 0) rr = lerp(rr, Math.min(rr, R.boss.final ? 60 : 24), clamp01(R.boss.mountGone));
-      const ge = c.groundEllipse(it.wx, it.lat, rr * (it.shadow === 2 ? 0.8 : 1), GE);
+      const ge = c.groundEllipse(it.wx, it.lat + offL, rr * (it.shadow === 2 ? 0.8 : 1), GE);
       if (ge.vis <= 0 || ge.rx < 0.3) continue;
+      if (offW > 1) ge.rx *= offW;
       ctx.moveTo(ge.cx + ge.rx, ge.cy);
       ctx.ellipse(ge.cx, ge.cy, ge.rx, Math.max(0.2, ge.ry), 0, 0, TAU);
     }
@@ -9809,7 +10741,8 @@ window.G = window.G || {};
     ctx.translate(p.sx, p.sy);
     ctx.scale(sc, sc * c.flat(p.z));
     ctx.rotate(-Math.PI / 2);
-    s.px = p.k * S.dpr * XF.Z;
+    s.px = p.k * S.dpr * XF.Z; drawInfo(s, p.k, p.z, true);
+    s.roadX = R.scrollXDraw; s.wx = x; s.ry0 = 300 - y; s.ry1 = 510 - y;   // ANIM P2, F2, V3, drawing only: how far the road has run, where the middle of the drawing lies on it, its two edges
     s.flat = c.flat(p.z);   // BOSSES2 PB: lets the art stand a note or an eye upright inside a flat drawing
     GW.c = c; GW.x = x; GW.y = y; GW.sx = p.sx; GW.sy = p.sy; GW.k = p.k; GW.sc = sc; GW.sf = Math.max(1e-6, sc * s.flat); s.warp = groundWarp;
     let ok;
@@ -9867,7 +10800,9 @@ window.G = window.G || {};
     buildDraw(a);
     try { drawGate(ctx); drawDrain(ctx); } catch (err) { warn('draw.gate', err); }
     try { drawBestLine(ctx); } catch (err) { warn('draw.bestLine', err); }
+    try { drawRoadFlat(ctx, a); } catch (err) { warn('draw.roadFlat', err); }   // ROAD: the blue strip before a low wall
     drawGround(ctx, a);
+    S.bossRig = null;                                                          // ANIM: filled again by drawBossItem
     try { drawSurgeLine(ctx); } catch (err) { warn('draw.surgeLine', err); }
     if (R.prologue) { try { proDrawGround(ctx); } catch (err) { warn('draw.prologue', err); } }
     if (R.boom) { try { drawBoomRing(ctx); } catch (err) { warn('draw.boom', err); } }
@@ -9931,11 +10866,12 @@ window.G = window.G || {};
       }
     } else {
       (e.isBoss ? projB : projS)(ex, ey, 0, PJ2, e.groundY, typeof e.alt === 'number' ? e.alt : null);
+      const bd = bodyOf(e); if (bd) onBody(bd, 0, 0, PJ2);   // ANIM D6
       if (PJ2.vis > 0.05) {
         const k = PJ2.k, q = Math.max(13, rad * 1.35 * k), cx = PJ2.sx, cy = PJ2.sy - rad * 0.8 * k, c = q * 0.42;
         // down to its shadow: how high it is, and where it stands over the road
         const ge = CAM().groundEllipse(ex, PJ2.lat, rad, GE);
-        ctx.setLineDash([2, 6]); ctx.beginPath(); ctx.moveTo(cx, cy + q + 4); ctx.lineTo(ge.cx, Math.max(cy + q + 5, ge.cy)); ctx.strokeStyle = MARK_COL.air; ctx.lineWidth = 2.6; ctx.stroke(); ctx.setLineDash([]);
+        if (!(bd && bd.u > 0)) { ctx.setLineDash([2, 6]); ctx.beginPath(); ctx.moveTo(cx, cy + q + 4); ctx.lineTo(ge.cx, Math.max(cy + q + 5, ge.cy)); ctx.strokeStyle = MARK_COL.air; ctx.lineWidth = 2.6; ctx.stroke(); ctx.setLineDash([]); }
         ctx.beginPath();
         for (let i = 0; i < 4; i++) { const sx = i & 1 ? 1 : -1, sy = i & 2 ? 1 : -1; ctx.moveTo(cx + sx * q, cy + sy * (q - c)); ctx.lineTo(cx + sx * q, cy + sy * q); ctx.lineTo(cx + sx * (q - c), cy + sy * q); }
         const ty = cy - q - 15;
@@ -9961,6 +10897,7 @@ window.G = window.G || {};
     for (let i = 1; i <= 8; i++) {
       const u = i / 8.6, gy = lerp(y0, y1, u);
       (lk && lk.isBoss ? projB : projS)(lerp(x0, x1, u), gy, lerp(h0, h1, u) + 4 * pk * u * (1 - u), PJ2, gy);
+      const bd = lk ? bodyOf(lk) : null; if (bd) toBody(bd, u * u, PJ2);   // ANIM D6
       if (PJ2.vis <= 0) continue;
       const q = clamp(4.6 * PJ2.k, 2.6, 5);
       ctx.moveTo(PJ2.sx + q, PJ2.sy); ctx.arc(PJ2.sx, PJ2.sy, q, 0, TAU);
@@ -10075,6 +11012,9 @@ window.G = window.G || {};
     ctx.strokeStyle = '#FFC83D'; ctx.lineWidth = 6; ctx.beginPath(); ctx.ellipse(ge.cx, ge.cy, ge.rx, Math.max(1, ge.ry), 0, 0, TAU); ctx.stroke(); ctx.restore();
   }
   /** One DRAW item: save, alpha, translate to the projected ground point, scale by k (x squash), art at (0, 0), restore. */
+  /* ANIM shared points (ANIMATION.md E): what every drawn thing is told. s.cssK = css px of one unit of the art (without the camera's zoom), s.z = s.camZ = its depth in front
+   * of the camera, s.now = the drawn clock, s.reduced = reduced motion (an effect that came with reduced: true keeps it: sticky). Drawing only. */
+  function drawInfo(s, k, z, sticky) { s.reduced = !!S.reducedMotion || (!!sticky && !!s.reduced); s.cssK = k; s.z = s.camZ = z; s.now = R.tDraw; return s; }
   function drawItem(ctx, it, a) {
     const vis = clamp01(it.vis);
     if (vis <= 0) return;
@@ -10090,8 +11030,8 @@ window.G = window.G || {};
       case K_SHADE: drawShadeItem(ctx, it, px); drawWade(ctx, 20, num(R.phaseDraw, 0) + 0.5); break;
       case K_ENEMY: {
         const e = it.ref, s = enemyS(e);
-        s.view = enemyView(e);
-        s.lean = clamp(num(e.vy, 0) / 300, -1, 1); s.px = px; s.alpha = it.alpha; s.noOutline = it.noK;
+        s.view = enemyView(e); if (e.flying) bankTurn(ctx, e, s); s.mir = e.id === 'khalkeos' && !!e.mem && e.mem.open === 0;   // ANIM REPAIR (effects): he strikes with the arm on the side of the open lane
+        s.lean = clamp(num(e.vy, 0) / 300, -1, 1); s.px = px; s.alpha = it.alpha; s.noOutline = it.noK; drawInfo(s, k, it.z);
         // GODS §4.1: the heart runner has its own art (it draws its heart, glow and HP bar itself)
         const hr = !!(e.def && e.def.heartRunner);
         // FIX round: drawn larger (1.35x on a phone-width screen, 1.15x else) so it reads far up the road
@@ -10108,23 +11048,26 @@ window.G = window.G || {};
         // how far the screen reaches on each side of him, in his own units: his companions stay inside it (js/art_chars.js)
         const Z = Math.max(1, XF.Z), l = XF.fx - XF.fx / Z, kx = Math.max(1e-3, k * it.sqx);
         it.ref._roomL = (it.sx - l) / kx; it.ref._roomR = (l + (S.cssW || 960) / Z - it.sx) / kx;
-        drawBossItem(ctx, it.ref, px, a); break;
+        drawBossItem(ctx, it.ref, px, a, it); break;
       }
       case K_MOUNT: drawMountItem(ctx, it, px); break;
       case K_RIVAL: drawRivalItem(ctx, it, px); break;
       case K_ALLY: {
         const al = it.ref;
         const s = al._ds || (al._ds = Object.create(al));
-        s.view = 'back'; s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1; s.lean = clamp(num(al.vy, 0) / 300, -1, 1); s.flash = S.clock < num(al._flashUntil, 0) ? 1 : num(al.flash, 0);
+        s.view = 'back'; s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1; s.lean = clamp(num(al.vy, 0) / 300, -1, 1); s.flash = S.clock < num(al._flashUntil, 0) ? 1 : num(al.flash, 0); drawInfo(s, k, it.z);
         if (!drawCall('drawAlly', ctx, al.kind, 0, 0, s)) { ctx.fillStyle = '#FFE9A8'; ctx.beginPath(); ctx.arc(0, -10, 8, 0, TAU); ctx.fill(); }
         break;
       }
       case K_MARK: drawBestArch(ctx, it); break;
+      case K_CORPSE: { const c = it.ref, s = c.s; s.t = R.tDraw; s.px = px; if (!c.fox) s.lean = 0; s.alpha = c.fox ? clamp01((1 - c.u) / 0.16) : 1; drawInfo(s, k, it.z); if (c.fox) drawCall('drawHeartRunner', ctx, c.id, 0, 0, s); else drawCall('drawCorpse', ctx, c.id, c.u, s); break; }   // ANIM B3
+      case K_ROAD: drawRoadItem(ctx, it, px); break;
       case K_PSHOT: case K_ESHOT: {
         const p = it.ref;
         const s = p._ds || (p._ds = Object.create(p));
-        s.view = it.kind === K_PSHOT ? 'back' : 'front'; s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1; s.ground = false;
+        s.view = it.kind === K_PSHOT ? 'back' : 'front'; s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1; s.ground = false; drawInfo(s, k, it.z);
         if (p.wpts) { s.lp = localPts(it, p.wpts, p._lp || (p._lp = [])); s.u1 = 1 / Math.max(1e-4, it.k); }   // BOSSES2 PB, rule 11: the points in this item's units; u1 = one screen px
+        trailPts(it, p, s);   // ANIM S6
         if (!drawCall('drawProjectile', ctx, p.kind, 0, 0, it.ang, s)) {
           ctx.fillStyle = it.kind === K_PSHOT ? '#FFE9A8' : '#FF2E88'; ctx.strokeStyle = INK; ctx.lineWidth = 2;
           ctx.beginPath(); ctx.arc(0, 0, Math.max(2, num(p.radius, 3)), 0, TAU); ctx.fill(); ctx.stroke();
@@ -10137,7 +11080,7 @@ window.G = window.G || {};
         if (kd === 'merged_coin') kd = 'coin_big';
         else if (kd === 'urn') kd = 'chest';
         const s = PK_S;
-        s.view = 'front'; s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1; s.uid = p.uid;
+        s.view = 'front'; s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1; s.uid = p.uid; drawInfo(s, k, it.z);
         if (!drawCall('drawPickup', ctx, kd, 0, 0, R.tDraw + (p.t || 0), s)) { ctx.fillStyle = p.coin ? '#FFC83D' : '#4DA3FF'; ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, -6, p.coin ? 5 : 4, 0, TAU); ctx.fill(); ctx.stroke(); }
         break;
       }
@@ -10146,13 +11089,15 @@ window.G = window.G || {};
         const q = it.ref, id = q.join ? q.runnerId : q.toId;
         const fs = R._ls || (R._ls = {});
         fs.t = R.tDraw; fs.flash = 0; fs.anim = 'freed'; fs.animT = it.ang < 1 ? 0.25 : 1; fs.facing = 1; fs.onFoot = true; fs.speed = Math.max(150, num(R.scroll, 0));
-        fs.view = it.ang < 0.5 ? 'front' : 'back'; if ((q.join || q.leap || EMPTY).run) { fs.view = 'back'; fs.anim = 'run'; fs.animT = 1; } fs.ghost = !!(q.join && q.join.run); fs.depth = 1; fs.alt = 0; fs.px = px; fs.alpha = 1; fs.lean = 0;
+        fs.view = it.ang < 0.5 ? 'front' : 'back'; if ((q.join || q.leap || EMPTY).run) { fs.view = 'back'; fs.anim = 'run'; fs.animT = 1; } fs.ghost = !!(q.join && q.join.run); fs.depth = 1; fs.alt = 0; fs.px = px; fs.alpha = 1; fs.lean = 0; drawInfo(fs, k, it.z);
         if (!drawCall('drawRunner', ctx, id, 0, 0, fs)) { ctx.fillStyle = '#E0A040'; ctx.fillRect(-6, -56, 12, 30); }
         break;
       }
       default: break;
     }
     ctx.restore();
+    if (it.kind === K_WFX) worldFx(ctx, it);   // ANIM P2, S7, ULTIMATES: the same
+    if (it.kind === K_BREATH) drakonFire(ctx, it);   // ANIM F1: in css px, outside his own scale
   }
   /** The flooded road of Poseidon's last third: water round the feet of whoever runs on it (js/art_world.js). */
   function drawWade(ctx, w, ph) {
@@ -10170,13 +11115,40 @@ window.G = window.G || {};
     ctx.restore();
   }
   const PK_S = {};
+  /* ANIM P2, S7 and the ULTIMATES: what stands or flies over the road (a gust, a flood, a storm) is drawn in css px, outside any item's scale, and asks where a place of the world is on
+   * the screen: s.P(x along the road, y across it, alt over it, out) = [sx, sy, css px a unit]. Drawing only, no rule reads it. UP_FX, by kind of effect: 1 just behind the hero, 2 at
+   * its own depth, 3 behind everyone; UP_AB, by ultimate: [the same, or 4: one part behind the hero and one before him; seconds it goes on after the cast (longer while it is active)] */
+  const UP_FX = { wing_gust: 1, quake_ring: 3, flood: 3, rift: 2, lightning_strike: 2, nessus_mark: 2 }, WFQ = {};
+  const UP_AB = { wrath_of_olympus: [3, 0], nemean_roar: [1, 1.45], swift_foot: [1, 1.5], swinefall: [1, 1.35], amazon_charge: [1, 1.1], open_the_lid: [1, 2.2], song_of_stillness: [1, 1], noonday_sun: [3, 1.9], moonfall: [3, 1],
+    gorgons_gaze: [1, 1.65], gorgon_shriek: [1, 1.6], owl_strategy: [4, 0.5], bloodlust: [4, 0.7], wrath_of_achilles: [4, 0.7], winged_sprint: [4, 0.4] };
+  function wfxP(x, y, alt, out) { projW(x, y, num(alt, 0), WFQ, y); out[0] = WFQ.sx; out[1] = WFQ.sy; out[2] = WFQ.k; return out; }
+  function wfxZ(it, m) { it.wm = m; if (m === 3) it.z = 9000; else if ((m === 1 || m === 4) && R.runner) { projW(num(R.runner.x, 200), num(R.runner.y, 405), 0, WFQ); it.z = WFQ.z + (m === 4 ? -3 : 3); } it.vis = 1; return it; }
+  function worldFx(ctx, it) {
+    const e = it.ref, s = e._w || (e._w = Object.create(e.s || e)), t = R.tDraw;
+    if (s.t0 == null) { s.t0 = t; s.rx0 = R.scrollXDraw; s.x0 = num(e.x, 0); s.y0 = num(e.y, 405); if (s.seed == null) s.seed = num(e.uid, 1); }
+    s.lifeS = num(e.life, 1); s.t = e.s ? clamp01(e.age / e.life) : num(e.t01, 0); s.age = e.s ? e.age : t - num(e.use, s.t0); s.left = e.s ? e.life - e.age : num(e.left, 9);
+    if (e.follow && (e.follow.dead || e.follow.dying)) { if (s.offT == null) s.offT = t; s.left = Math.min(s.left, 0.45 - (t - s.offT)); }
+    s.P = wfxP; s.ox = ip(e, 1, 'x'); s.oy = ip(e, 1, 'y'); s.sx = it.sx; s.sy = it.sy; s.sk = it.k * num(it.kMul, 1); s.hx = ip(R.runner, 1, 'x'); s.hy = ip(R.runner, 1, 'y'); s.hz = jumpZDraw();
+    s.run = R.scrollXDraw - s.rx0; s.lat = num(S.lay && S.lay.latMul, 1.15); s.W = S.cssW || 390; s.H = S.cssH || 844; s.px = S.dpr * XF.Z; s.front = it.wm === 4; s.ab = R.ability; drawInfo(s, 1, 400, true); s.view = 'back'; s.ground = false;
+    drawCall('drawWorldFx', ctx, it.wk, 0, 0, s);
+  }
+  /** What an ultimate does to the air round the hero and to the sky: from the cast on, for as long as it is active and a little longer (o.left below 0: how long it is over). */
+  function pushSky() {
+    const ab = R.ability, m = ab && UP_AB[ab.id]; if (!m || !R.runner) return;
+    const t = R.tDraw, q = R.ultSeq, o = ab._w3 || (ab._w3 = { x: 0, y: 0, left: -9, uid: 7, off: -9, use: q && q.fired ? t - num(q.t - q.releaseAt, 0) : -99, n: R.abilityUses });
+    if (o.n !== R.abilityUses) { o.n = R.abilityUses; o.use = t; o._w = null; }
+    if (ab.active) { o.off = null; o.left = Math.max(0.001, num(ab.timeLeft, 1)); }
+    else { if (o.off === null) o.off = t; o.left = o.off - t; if (!(o.left > -0.6) && !(t - o.use < m[1])) return; }
+    o.x = R.runner.x; o.y = R.runner.y; o.px = R.runner.px; o.py = R.runner.py;
+    for (let i = m[0] === 4 ? 0 : 1; i < 2; i++) { const it = item(K_WFX, o); it.wk = 'ab_' + ab.id; projW(o.x, o.y, 0, it); wfxZ(it, m[0] === 4 ? (i ? 4 : 1) : m[0]); DRAW.push(it); }
+  }
   function drawFxItem(ctx, it, px) {
     const e = it.ref;
     const s = e.s;
     s.t = clamp01(e.age / e.life);
     s.life = e.life;
     if (e.kind === 'betray_flash' && !flashesOn()) s.reduced = true;
-    s.view = 'back'; s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1;
+    s.view = 'back'; s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1; drawInfo(s, it.k * it.kMul, it.z, true); s.tilt = CAM().flat(it.z);   // ANIM P2, V2 (tilt: how flat the road lies there)
     // two-point effects (lightning, clews, the thread): the far end as a local offset in this item's units
     if (e._x2 == null && s.x2 != null) { e._x2 = num(s.x2, e.x); e._y2 = num(s.y2, e.y); }
     if (e._x2 != null) {
@@ -10207,26 +11179,31 @@ window.G = window.G || {};
   function drawMountItem(ctx, it, px) {
     const b = it.ref, s = b._ms || (b._ms = {});
     Object.assign(s, b._s || EMPTY, { uid: b.uid + 0.5, t: R.tDraw, rider: false, mounted: true, form01: 1, scene: null, mountGone: 0, flash: 0, telegraph: 0, attack: null, duelPose: 'run', anim: null, rise01: it.ang, px: px, alpha: it.alpha,
-      airborne: b.id === 'medea' && it.alt > 12 ? 1 : 0, alt: 0, facing: 1, thrall: 1 });
+      airborne: b.id === 'medea' && it.alt > 12 ? 1 : 0, alt: 0, facing: 1, thrall: 1, mouthOut: null, rigOut: null, br: null });
+    { const c = R.cut, D0 = c && c.data; s.come01 = D0 && D0.sad > 0 ? clamp01((c.t - D0.comeAt) / Math.max(0.1, D0.sad - D0.comeAt)) : 1; s.speed = Math.max(260, num(R.scroll, 0)); }   // ANIM M4: how far it has come (it brakes beside him)
+    drawInfo(s, it.k * it.kMul, it.z);
     if (b.id === 'medea') s.bodyY = null;
     drawCall('drawBoss', ctx, b.id, 0, 0, s);
   }
   /** A rival on his own feet in a scene (A7, A9): art's drawRival poses him from the scene's time. */
   function drawRivalItem(ctx, it, px) {
     const q = it.ref, d = R.death, tr = R.turning, s = R._rv || (R._rv = {});
-    s.t = R.tDraw; s.px = px; s.alt = num(q.alt, 0); s.reduced = !!S.reducedMotion; s.facing = 1; s.speed = Math.max(150, num(R.scroll, 0)); s.flash = 0;
+    s.t = R.tDraw; s.px = px; s.alt = num(q.alt, 0); drawInfo(s, it.k * it.kMul, it.z); s.facing = 1; s.speed = Math.max(150, num(R.scroll, 0)); s.flash = 0;
     if (d) { s.scene = 'betray'; s.sceneT = q.st; s.hitAt = q.hitAt; s.full = q.full; s.dirX = projW(q.x, q.y, 0, PJ).sx - projW(R.runner.x, R.runner.y, 0, PJ2).sx; s.killId = d.killId; s.rise = 0; }
     else { s.scene = 'join'; s.sceneT = tr ? tr.T : 0; s.kneelAt = winCfg('kneelAt', 0.3); s.riseAt = winCfg('riseAt', 1); s.joinAt = winCfg('joinAt', 1.6); s.rise = num(q.rise, 0); s.side = 1; s.killId = null; }
     if (!drawCall('drawRival', ctx, q.id, 0, 0, s)) { ctx.fillStyle = '#E0A040'; ctx.fillRect(-6, -56, 12, 56); }
   }
-  function drawBossItem(ctx, b, px, a) {
+  function drawBossItem(ctx, b, px, a, it) {
     const s = b._s || (b._s = { uid: b.uid, seed: b.uid });
+    drawInfo(s, it.k * it.kMul, it.z); s.br = b.breath || null;   // ANIM: the stream he breathes (foes.js drakonBreath)
     // a hit flashes the boss at 55% so a stream of hits never strobes; phase changes and the defeat flash fully
     s.t = R.tDraw; s.flash = b.flashT > 0.1 ? 1 : b.flashT > 0 ? 0.55 * clamp01(b.flashT / num(dget('JUICE.hitFlashSec', 0.06), 0.06)) : 0; s.hp = clamp01(b.hp / b.maxHp); s.anim = b.anim || null; s.facing = b.facing; s.telegraph = num(b.telegraph, 0);
-    s.scale = num(b.scale, 1); s.phase = b.phase; s.attack = b.attack; s.attackT = clamp01(num(b.attackT, 0)); s.thrall = clamp01(num(b.thrall, 1));
-    s.mountGone = clamp01(num(b.mountGone, 0)); s.airborne = typeof b.airborne === 'number' ? clamp01(b.airborne) : (bossAirborne(b) ? 1 : 0);
+    s.scale = num(b.scale, 1); s.phase = b.phase; s.attack = b.attack && b.duelMove && b.duelMove.id ? b.duelMove.id : b.attack; s.attackT = clamp01(num(b.attackT, 0)); s.thrall = clamp01(num(b.thrall, 1));
+    s.goneRoad = num(b._gr, 0) > 0; s.mountGone = clamp01(num(b.mountGone, 0)); s.airborne = typeof b.airborne === 'number' ? clamp01(b.airborne) : (bossAirborne(b) ? 1 : 0);
+    s.aimPt = null; if (b.aimXY && s.attack === 'swine_hex' && s.telegraph > 0) { projW(b.aimXY.x, b.aimXY.y, 8, PJ2); const k = Math.max(1e-4, it.k * it.kMul); s.aimPt = [(PJ2.sx - it.sx) / k, (PJ2.sy - it.sy) / k]; }
     s.enraged = !!b.enraged; s.vx = b.vx; s.escal = b.escal || null; s.pos = num(b.pos, R.leg); s.heads = b.heads; s.state = b.state; s.status = b.status;
-    s.view = 'front'; s.lean = clamp(num(b.mvy, num(b.vy, 0)) / 300, -1, 1); s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1;
+    s.speed = num(R.scroll, 0); s.roadX = num(b.x, 438); s.roadY = num(b.y, 405); s.runX = num(R.runner.x, 288);   // ANIM M1, M5: the steps follow the road; where he and the runner are, for what reaches out to him
+    s.view = 'front'; s.lean = clamp(num(b.mvy, num(b.vy, 0)) / 300, -1, 1); s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1; s.dim = !!(R.death && R.death.k);   // (dim: his mount waits behind the betrayal, in the shade)
     // the freed rider leaves the mount (drawn as its own leap item from then on)
     s.rider = riderOff() ? false : undefined;
     // BOSSES2 PA, A5: his form in this phase, and the scene that changes it (art draws the change from the kind and its time)
@@ -10246,6 +11223,7 @@ window.G = window.G || {};
     if (R.victory && b.final && b.duelPose === 'broken') { s.duelPose = 'broken'; s.broken01 = 1; s.anim = null; }   // C3.7: down on one knee
     if (R.death && b.duelPose === 'victory') { s.duelPose = undefined; s.anim = 'victory'; }   // C1.4: he holds the road
     s.hound = b.linkN != null ? b.linkN % 2 : undefined;
+    if (b.id === 'medea') drakonState(s, b);   // ANIM D1, D5
     s.hitI = num(b.hitI, 0); s.veil01 = b.defeated ? 0 : clamp01(num(b.veil01, 0));   // WORLDS C.1
     if (!drawCall('drawBoss', ctx, b.id, 0, 0, s)) {
       ctx.globalAlpha *= 1 - 0.9 * s.veil01;
@@ -10253,12 +11231,14 @@ window.G = window.G || {};
       ctx.beginPath(); ctx.arc(0, -b.radius, b.radius, 0, TAU); ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#5CF2D6'; ctx.beginPath(); ctx.arc(-b.radius * 0.35, -b.radius * 1.3, 5, 0, TAU); ctx.arc(b.radius * 0.35, -b.radius * 1.3, 5, 0, TAU); ctx.fill();
     }
+    // ANIM: how far a live rig spans now, for its shadow on the road (drawGround runs first, so it reads the picture before this one). null = no live rig on the screen
+    if (s.rigOut) { const q = S.bossRig = b._rig || (b._rig = { span01: 1, roll: 0, h01: 0 }); q.span01 = num(s.rigOut.span01, 1); q.roll = num(s.rigOut.roll, 0); q.h01 = clamp01(num(it.alt, 0) / 230); }
   }
   /** BOSSES2 PA, A3: the rival far ahead, seen from behind, running for Olympus. */
   function drawAheadItem(ctx, b, px, s0) {
     const s = b._as || (b._as = {}), k = num((bossDef(b.id) || EMPTY).footScale, 1.7);
     s.t = R.tDraw; s.flash = 0; s.facing = 1; s.onFoot = true; s.speed = Math.max(200, num(R.scroll, 0)); s.view = 'back'; s.lean = 0; s.depth = 1; s.alt = 0; s.alpha = 1; s.rim = 0; s.anim = 'run'; s.animT = 0; s.guard = false;
-    s.runPhase = (num(R.phaseDraw, 0) + 0.4) % 1; s.px = px * k; void s0;
+    s.runPhase = (num(R.phaseDraw, 0) + 0.4) % 1; s.px = px * k; drawInfo(s, num(s0 && s0.cssK, 1) * k, num(s0 && s0.z, 400));
     ctx.save(); ctx.scale(k, k);
     s.scene = 'ahead';
     if (!drawCall('drawRival', ctx, b.runnerId || b.id, 0, 0, s)) { ctx.fillStyle = '#5CF2D6'; ctx.fillRect(-8, -70, 16, 70); }
@@ -10277,7 +11257,7 @@ window.G = window.G || {};
     const sh = it.ref, i = num(it.ang, 0);
     const ss = sh._ds || (sh._ds = {});
     ss.t = R.tDraw; ss.flash = 0; ss.facing = 1; ss.onFoot = true; ss.speed = Math.max(150, num(R.scroll, 0)); ss.view = 'back'; ss.lean = clamp(num(R.runner.vy, 0) / 300, -1, 1) * 0.6;
-    ss.depth = 1; ss.alt = 0; ss.px = px; ss.alpha = 1; ss.rim = 0; ss.runPhase = (num(R.phaseDraw, 0) + 0.5 + 0.17 * i) % 1;
+    ss.depth = 1; ss.alt = 0; ss.px = px; ss.alpha = 1; ss.rim = 0; ss.runPhase = (num(R.phaseDraw, 0) + 0.5 + 0.17 * i) % 1; drawInfo(ss, it.k * it.kMul, it.z);
     // BOSSES2 A9: the one who has just joined is drawn nearly solid while the scene plays, then fades to a Shade's usual 0.55
     if (R.turning && !R.turning.final && R.turning.freed === sh.runnerId) sh.freshT = R.tDraw;
     if (sh.freshT != null) ss.alpha = 1 + 0.62 * clamp01(1 - (R.tDraw - sh.freshT) / 1.5);
@@ -10290,6 +11270,24 @@ window.G = window.G || {};
   }
   /** The runner on foot (DUEL §1.4): dash afterimages, the runner; the Turning's freed runner
    *  lands on foot at lateral +40 beside it. The item kind keeps the name K_CHARIOT. */
+  /** ANIM P3, B2: the throw in his draw state: {special, w, tau: seconds since the shot left}. Before a shot that is sure to come (the button wants it, something is there to hit, its cooldown ends within the wind-up) tau is below 0. */
+  const RACT = { special: false, w: null, tau: 0 };
+  function runnerAct() {
+    const r = R.runner, q = r.act, t = num(R.tDraw, R.t);
+    if (q && q.t0 != null) { const u = t - q.t0; if (u > -0.05 && u < (q.special ? 0.31 : 0.2)) { RACT.special = q.special; RACT.w = q.w; RACT.tau = Math.max(0, u); if (r.actPre) { r.actPre.v = 0; r.actPre.t = t; } return RACT; } }
+    const p = r.actPre || (r.actPre = { v: 0, t: t, special: false, w: null, hold: 0, lost: 0 }), dt = clamp(t - p.t, 0, 0.1); p.t = t;   /* ANIM: drawing only: how far the arm is drawn back; a target that goes lets it sink */
+    let goal = 0;
+    if (!(R.modal || R.cut || R.turning || !R.btn || S.reducedMotion || duelOnNow())) for (const kind of ['special', 'attack']) {
+      const w = btnWeapon(kind), b = R.btn[kind], pre = kind === 'special' ? 0.12 : 0.07, left = w ? num(w.timer, 0) - Math.max(0, t - R.t) : 0;
+      if (!w || !(left <= pre) || !(left > 0 || (p.v > 0 && p.w === w.id)) || !(num(w.cd0, 0) > 0.3)) continue;
+      const n = kind === 'special' ? R.aimNextSp : R.aimNext, want = kind === 'attack' ? autoFireOn() || b.held || b.queued >= 0 : b.queued >= 0 || (autoFireOn() && !!(n && n.e));
+      if (left > 0) p.hold = 0; else if ((p.hold += dt) > 0.25) continue;   // ready, but nothing goes out: the arm comes down
+      if (want && n && !n.empty && (n.e ? !n.e.dead : (weaponDef(w.id) || EMPTY).archetype === 'pulse')) { goal = Math.max(p.w === w.id ? p.v : 0, 1 - Math.max(0, left) / pre); if (p.w !== w.id) { p.w = w.id; p.v = 0; } p.special = kind === 'special'; break; }
+    }
+    p.lost = goal > 0 ? 0 : p.lost + dt; if (goal > 0 || p.lost > 0.08) p.v += clamp(goal - p.v, -dt / 0.12, dt / (p.special ? 0.09 : 0.05));
+    if (!(p.v > 0.02)) { p.v = 0; return null; }
+    RACT.special = p.special; RACT.w = p.w; RACT.tau = -(1 - p.v) * (p.special ? 0.12 : 0.07) - 1e-4; return RACT;
+  }
   function drawChariotItem(ctx, it, a, px, xray) {
     const r = R.runner;
     const tr = R.turning;
@@ -10305,7 +11303,7 @@ window.G = window.G || {};
     const speed = Math.max(150, num(R.scroll, 0));
     const rs = R._rs || (R._rs = {});
     rs.t = R.tDraw; rs.flash = hitFl; rs.facing = 1; rs.onFoot = true; rs.speed = speed; rs.guard = false; rs.step = 1; rs.dashDir = 0;
-    rs.view = 'back'; rs.lean = lean; rs.depth = 1; rs.alt = 0; rs.px = px; rs.alpha = 1; rs.rim = rim;
+    rs.view = 'back'; rs.lean = lean; rs.depth = 1; rs.alt = 0; rs.px = px; rs.alpha = 1; rs.rim = rim; drawInfo(rs, it.k * it.kMul, it.z);
     rs.tint = null; rs.relic = null; rs.gear = false;
     rs.aimUp = clamp01(num(r.aimUp, 0));   // BOSSES2 PB: 1 as a throw goes up at a flyer, back to 0 in 0.35 s
     // PLAYTEST1 §4.1: the interpolated run phase (16 frames + continuous body offsets in art)
@@ -10330,8 +11328,15 @@ window.G = window.G || {};
         rs.tint = tn; rs.relic = rl; rs.gear = !!R.prologue;
       }
       const anim = r.anim === 'ride' || r.anim === 'attack' ? 'run' : (r.anim || 'run');
+      rs.act = xray || R.prologue ? null : runnerAct();   // ANIM B2
       rs.anim = anim; rs.animT = clamp01(r.animT / Math.max(0.05, animHold(r)));
       rs.step = num(r.animStep, 1);
+      // ANIM P3, B12: a hit does not stop his legs (only a knock does), and between two blows of a duel he runs on; a shot is thrown on the run, by the live arm
+      if (!R.prologue && !R.death && !R.ultSeq && !(jumpZDraw() > 0)) {
+        const at = num(r.animT, 0), sw = anim === 'cast' ? 0 : Math.max(0.24, 0.4 * animHold(r) + 0.12), A = R._ra || (R._ra = { special: false, w: null, tau: 0, hurt: null });
+        if (anim === 'hurt') { rs.anim = 'run'; A.hurt = clamp01(at / 0.4); A.special = false; A.w = null; A.tau = 0; rs.act = A; }
+        else if ((anim === 'cast' || anim === 'strike') && at >= sw && wa) { rs.anim = 'run'; A.hurt = null; A.special = false; A.w = wa.id; A.tau = at - sw + (anim === 'cast' ? 0 : 0.05); A.keep = anim !== 'cast'; rs.act = A; }
+      }
       // PLAYTEST1 §5.1 / §5.3: the ultimate's 4 pose keys replace the run frames during the sequence
       const uq = R.ultSeq;
       if (uq) { rs.anim = 'ult'; rs.ultK = uq.k; rs.ultU = uq.u; }
@@ -10383,17 +11388,37 @@ window.G = window.G || {};
     ctx.save(); ctx.globalAlpha *= al; ctx.fillStyle = g; ctx.fillRect(-30, -420, 60, 424); ctx.restore();
   }
   const VICTIM = {};
+  /** ANIM REPAIR (effects): beaten on the road. Thrown back by the blow, down on his knees, over on his side towards the middle of the road, where he lies in the dust. t: seconds since the blow; 9: he lies; -1..0: the light lifts him up again. */
+  function roadFall(ctx, d, rs, t) {
+    const sd = d.fallSide || (d.fallSide = R.runner.y > 405 ? -1 : 1), up = t < 0 ? smooth(clamp01(-t)) : 0, k = t < 0 ? 1 - up : clamp01((t - 0.46) / 0.24), red = !!S.reducedMotion;
+    let rot = 0, dy = 0, sx = 1, sy = 1, dx = 0; rs.view = 'back';
+    if (t >= 0 && t < 0.14) { rs.anim = 'hurt'; rs.animT = 0; dy = red ? 0 : -9 * Math.sin(t / 0.14 * Math.PI * 0.5); rot = -0.1 * sd * t / 0.14; }
+    else if (t >= 0 && t < 0.46) { const u = clamp01((t - 0.14) / 0.12), v = Math.max(0, t - 0.26), q = red ? 0 : Math.exp(-v * 16) * Math.cos(v * 34) * (t > 0.26 ? 1 : 0); rs.anim = 'kneel'; rs.animT = 0; dy = red ? 0 : -9 * (1 - u * u); sy = 1 - 0.13 * q; sx = 1 + 0.08 * q; rot = sd * (-0.1 * (1 - u) + 0.16 * smooth(clamp01((t - 0.3) / 0.16))); }
+    else {
+      const v = t > 0 ? t - 0.7 : 0, b = red || v <= 0 ? 0 : Math.exp(-v * 9) * Math.sin(Math.min(Math.PI, v / 0.13 * Math.PI)); rs.anim = k < 0.62 ? 'kneel' : 'killed'; rs.animT = 0;
+      rot = sd * (0.16 + 1.2 * k * (t < 0 ? 1 : k)) - sd * 0.1 * b; dy = -6 * k - 5 * b; dx = -sd * 14 * k;
+    }
+    d.lie01 = k; d.shadowX = dx + Math.sin(rot) * 40;
+    ctx.save(); ctx.translate(dx, dy); if (rot) ctx.rotate(rot); if (sx !== 1 || sy !== 1) ctx.scale(sx, sy); drawCall('drawRunner', ctx, d.fromId, 0, 0, rs); ctx.restore();
+    const pf = artOf('puff'); if (pf && t > 0 && t < 2) {   // dust where the knees land and all along him when he goes down
+      const p1 = (t - 0.24) / 0.4, p2 = (t - 0.68) / 0.6;
+      try {
+        if (p1 > 0 && p1 < 1) for (let i = 0; i < 4; i++) { const a = i < 2 ? -1 : 1, q = i % 2; pf.call(G.ART, ctx, a * (15 + 9 * q + 20 * p1), 1 - 4 * p1 - q * 3, (6 + 2 * q) * Math.sin(Math.PI * Math.min(1, 0.25 + p1 * 0.75)), i, p1, 'dust'); }
+        if (p2 > 0 && p2 < 1) for (let i = 0; i < 6; i++) { const f = i / 5, w = Math.max(0, p2 - 0.05 * (i % 3)); pf.call(G.ART, ctx, dx + sd * (4 + 92 * f + 10 * w * (f - 0.3)), 5 - 11 * w - (i % 2) * 2, (8 + 3 * (i % 3)) * Math.sin(Math.PI * Math.min(1, 0.22 + w * 0.78)), i + 5, w, 'dust'); }
+      } catch (err) { warn('art.puff', err); }
+    }
+  }
   /** The fallen runner in every phase of a death: lying on the road, rising again, or at the boss's hands. */
   function drawDeathRunner(ctx, it, rs, px, xray) {
     const d = R.death, r = R.runner, p = d.phase;
     void it;
     if (d.kind === 'road') {
-      if (p !== 'rise') { rs.anim = 'killed'; rs.animT = p === 'fall' ? Math.min(0.72, d.t / 1.2) : 0.72; drawCall('drawRunner', ctx, d.fromId, 0, 0, rs); return; }
+      if (p !== 'rise') { roadFall(ctx, d, rs, p === 'fall' ? d.t : 9); return; }
       const t = d.t, at = num(dget('BOOM.atSec', 0.8), 0.8), u = smooth(clamp01((t - 0.45) / Math.max(0.05, at - 0.45)));
       if (!xray) drawRiseLight(ctx, px);
       ctx.save();
-      if (t < 0.45) { rs.anim = 'killed'; rs.animT = 0.72; }
-      else { rs.anim = t < at ? 'victory' : 'run'; rs.animT = 0.5; rs.flash = t < at ? 1 - 0.7 * u : 0; ctx.translate(0, t < at ? -num(dget('BOOM.liftU', 26), 26) * u : 0); }
+      if (t < 0.45) { ctx.restore(); roadFall(ctx, d, rs, t < 0.28 ? 9 : -(t - 0.28) / 0.17); return; }
+      else { d.lie01 = d.shadowX = 0; rs.anim = t < at ? 'victory' : 'run'; rs.animT = 0.5; rs.flash = t < at ? 1 - 0.7 * u : 0; ctx.translate(0, t < at ? -num(dget('BOOM.liftU', 26), 26) * u : 0); }
       drawCall('drawRunner', ctx, R.runnerId, 0, 0, rs);
       ctx.restore();
       return;
@@ -10420,14 +11445,15 @@ window.G = window.G || {};
     const kv = artOf('killVictim');
     let v = null;
     if (kv) { try { v = kv.call(G.ART, d.killId, t01, s); } catch (err) { warn('art.killVictim', err); } }
-    if (v && typeof v === 'object') Object.assign(VICTIM, { dx: 0, dy: 0, rot: 0, sx: 1, sy: 1, alpha: 1, sil: null, silColor: null, anim: null, animT: 0, hide: false }, v);
+    if (v && typeof v === 'object') Object.assign(VICTIM, { dx: 0, dy: 0, rot: 0, sx: 1, sy: 1, alpha: 1, sil: null, silColor: null, anim: null, animT: 0, hide: false, view: null }, v);
     else {
       const w = Math.max(0, t - num(K.hitAt, 0.8));
-      Object.assign(VICTIM, { dx: 0, dy: 0, rot: 0, sx: 1, sy: 1, alpha: 1, sil: null, silColor: null, anim: null, animT: 0, hide: false });
+      Object.assign(VICTIM, { dx: 0, dy: 0, rot: 0, sx: 1, sy: 1, alpha: 1, sil: null, silColor: null, anim: null, animT: 0, hide: false, view: null });
       if (w > 0) { rs.anim = 'killed'; rs.animT = Math.min(d.final ? 0.72 : 1, w / 1.1); }
     }
     // his shadow goes with him: thrown off, sunk or faded away, he leaves no dark spot on the empty road
-    d.shadowK = VICTIM.hide ? 0 : clamp01(num(VICTIM.alpha, 1)) * clamp01(1 - (Math.hypot(num(VICTIM.dx, 0), num(VICTIM.dy, 0)) - 24) / 46) * (p === 'takeover' ? num(rs.alpha, 1) : 1);
+    d.shadowK = VICTIM.hide ? 0 : clamp01(num(VICTIM.alpha, 1)) * clamp01(1 - (Math.abs(num(VICTIM.dy, 0)) - 24) / 46) * (p === 'takeover' ? num(rs.alpha, 1) : 1);
+    d.lie01 = clamp01((Math.abs(num(VICTIM.rot, 0)) - 0.3) / 0.9) * (Math.abs(num(VICTIM.rot, 0)) < 1.6 ? 1 : 0); d.shadowX = num(VICTIM.dx, 0) + (Math.abs(num(VICTIM.rot, 0)) < 1.6 ? Math.sin(num(VICTIM.rot, 0)) * 40 : 0);   // ANIM REPAIR (effects): it goes with him
     if (!VICTIM.hide && VICTIM.alpha > 0.01) {
       ctx.save();
       ctx.globalAlpha *= clamp01(num(VICTIM.alpha, 1));
@@ -10435,9 +11461,9 @@ window.G = window.G || {};
       if (VICTIM.rot) ctx.rotate(VICTIM.rot);
       ctx.scale(num(VICTIM.sx, 1), num(VICTIM.sy, 1));
       if (VICTIM.sil) { rs.sil = VICTIM.sil; rs.silColor = VICTIM.silColor || null; rs.flash = Math.max(rs.flash, num(VICTIM.sil, 1) * (!VICTIM.silColor || /^#fff(fff)?$/i.test(VICTIM.silColor) ? 1 : 0.6)); }
-      if (VICTIM.anim) { rs.anim = VICTIM.anim; rs.animT = num(VICTIM.animT, 0); }
+      if (VICTIM.anim) { rs.anim = VICTIM.anim; rs.animT = num(VICTIM.animT, 0); } if (VICTIM.view) rs.view = VICTIM.view;
       drawCall('drawRunner', ctx, d.fromId, 0, 0, rs);
-      rs.sil = null; rs.silColor = null;
+      rs.sil = null; rs.silColor = null; rs.view = 'back';
       ctx.restore();
     }
     if (!xray) drawCall('drawBossKill', ctx, d.killId, 'front', 0, 0, t01, s);
@@ -10596,7 +11622,7 @@ window.G = window.G || {};
       const n = R.nums[i];
       const st = NUM_STYLE[n.style] || NUM_STYLE.hit;
       const k = n.t / n.life;
-      const p = projS(n.x, n.y, 46 + num(n.h, 0) + num(n.rise, 0), PJ);
+      const bd = n.on ? bodyOf(n.on.b) : null, p = bd ? onBody(bd, n.on.lat, n.on.up + 46 + num(n.rise, 0), PJ) : projS(n.x, n.y, 46 + num(n.h, 0) + num(n.rise, 0), PJ);   // ANIM D6
       if (p.vis <= 0) continue;
       ctx.globalAlpha = k > 0.7 ? (1 - k) / 0.3 : 1;
       const pop = (n.style === 'crit' ? 1 + 0.35 * Math.max(0, 1 - k * 5) : 1) * num(n.k, 1);
@@ -11160,6 +12186,18 @@ window.G = window.G || {};
     /** RESUME: the snapshot of this moment (see snapshot()), and whether this build would take one. */
     snapshot() { return snapshot(); },
     canResume(s) { return snapOk(s); },
+    /** ROAD: march({ on: true }) switches the new road on (MARCH.on), march({ on: false }) off; every other field is laid onto R.march as it is, so that a test can build
+     *  any moment by hand, for example march({ on: true, cloth: {...} }). Returns R.march (live), or null without a run. */
+    march(o) {
+      o = o || EMPTY;
+      if (o.on != null && G.DATA.MARCH) G.DATA.MARCH.on = !!o.on;
+      if (!R) return null;
+      if (o.learnt != null) S.clothLearnt = !!o.learnt;           // has he broken a banner before?
+      if (!R.march || (o.on && !R.march.sheet && !R.prologue)) { marchSheet(R.leg); if (marchOn() && R.stage === 'road') { R.events = marchEvents(R.leg) || R.events; marchSync(0); } }   // switched on in the middle of a run: the stage's sheet from here on
+      for (const k in o) if (k !== 'on' && k !== 'learnt' && k !== 'len') R.march[k] = o[k];
+      if (num(o.len, 0) > 0) R.legLen = num(o.len, 0);            // a road without an end, for drills
+      return R.march;
+    },
     /** Every field of the live run as plain data ('[live]' where it holds the game's own objects): a test compares it before and after a resume,
      *  so that a field added to R later and forgotten in the snapshot shows up. */
     runFields() {

@@ -17,7 +17,7 @@
  *  - anything else (other hosts) is left to the network.
  */
 'use strict';
-const VERSION = 'chariot-2026-12-25-00e711a6';
+const VERSION = 'chariot-2026-12-26-b56c9d88';
 const GAME_CACHE = VERSION + '-game';
 const FONT_CACHE = 'chariot-fonts-v2';
 // must match index.html's <link rel="stylesheet"> exactly (test/qa_app_native.js checks it)
@@ -30,6 +30,7 @@ const FILES = [
   'js/art_world.js',
   'js/art_chars.js',
   'js/art_fx.js',
+  'js/art_road.js',
   'js/audio.js',
   'js/weapons.js',
   'js/foes.js',

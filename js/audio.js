@@ -1394,6 +1394,17 @@ window.G = window.G || {};
       b.tone({ type: 'triangle', f: 3960, d: 0.12, g: 0.2, a: 0.001 });
     }, { vol: 0.4, prio: 3, gap: 0.2 }],
     stare_whoosh: [(b) => b.noise({ d: 0.26, g: 1.0, a: 0.04, sh: 'lin', filt: BP(3000, 1.4, 400) }), { vol: 0.5, prio: 3, gap: 0.3 }],
+    cloth_rip: [(b) => { // the rival's banner tears (ROADPLAN B7): 250 ms of cloth, coarse and rising, over seven quick ticks of threads; a low flap at the end
+      b.noise({ d: 0.23, g: 0.9, a: 0.006, sh: 'lin', filt: BP(1100, 1.1, 3600) });
+      b.noise({ d: 0.16, t: 0.03, g: 0.45, a: 0.004, sh: 'lin', filt: HP(4200) });
+      for (let i = 0; i < 7; i++) b.noise({ d: 0.012, t: 0.012 + i * 0.027 + (i % 3) * 0.004, g: 0.85 - i * 0.05, a: 0.0005, filt: BP(1500 + 320 * i, 3) });
+      b.tone({ f: 150, f1: 70, d: 0.09, t: 0.16, g: 0.4, a: 0.004 });
+    }, { vol: 0.75, prio: 4, gap: 0.08, jitter: 0.04 }],
+    rope_snap: [(b) => { // a rope under load gives way: the whip crack of combo_final alone, with the twang of what is left of it
+      b.noise({ d: 0.018, g: 1.0, a: 0.0005, filt: HP(4200) });
+      b.noise({ d: 0.05, g: 0.5, a: 0.001, filt: BP(1500, 1.6) });
+      b.tone({ type: 'triangle', f: 330, f1: 140, d: 0.1, g: 0.4, a: 0.001 });
+    }, { vol: 0.8, prio: 4, gap: 0.08, jitter: 0.03 }],
     combo_swish: [(b) => b.noise({ d: 0.11, g: 1.0, a: 0.02, sh: 'lin', filt: BP(800, 1.6, 2400) }), { vol: 0.45, prio: 2, gap: 0.05, dens: 'h' }],
     combo_final: [(b) => { // sub('hit_boss_big') + a whip crack (noise HP 5 kHz 15 ms)
       b.sub('hit_boss_big', 0);

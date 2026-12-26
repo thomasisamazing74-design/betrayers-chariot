@@ -4026,7 +4026,7 @@ window.G = window.G || {};
       this.lastCheck = t;
       let n = 0;
       try { const st = G.Game && typeof G.Game.getState === 'function' ? G.Game.getState() : null; n = st ? num(st.enemies, 0) : 0; } catch (e) { n = 0; }
-      if (n < 5) return;
+      if (n < 5 || h.stones) return;
       this.show();
     },
     show() {
@@ -4116,13 +4116,13 @@ window.G = window.G || {};
       const a = h && hudButtons(h) && h.buttons.attack;
       if (this.node) {
         if (a && a.chosen && a.layer === 'air') this.slid();
-        else if (this.busy(h)) this.hide();
+        else if (this.busy(h) || (h && h.stones && now() - this.t0 >= 1000 * num(this.conf().seenSec, 3))) this.hide();      // read by now: out of the way of a row
         return;
       }
       if (!save || !run.active || run.prologue || curScreen !== 'run' || !h || h.paused || hfx.playing || aimTip.node) return;
       if (this.busy(h) || (h.stage && h.stage !== 'road') || hudEl.querySelector('.ctl-hint')) return;
       if (!(num(h.flyers, 0) > 0) || (isObj(save.tips) && save.tips.flyer === true)) return;
-      if (aimTip.shownRun === run.id || now() - this.lastHide < 1500) return;
+      if (aimTip.shownRun === run.id || now() - this.lastHide < 1500 || h.stones) return;      // stones: a row, a wall or a banner is in sight, and the card would lie over a lane
       this.show();
     },
     show() {
@@ -5264,6 +5264,62 @@ window.G = window.G || {};
     if (isFinite(sx) && isFinite(sy) && (sx !== 0 || sy !== 0)) return { x: clamp(ox + sx, 24, W - 24), y: clamp(oy + sy, 24, H - 24) };
     return { x: W * 0.5, y: H * 0.55 };
   }
+  /** ROAD: a piece of the rival's torn banner flies to his face on the road card, folding over on its way (0.5 s). Not while a heart is on its way. */
+  function clothFly(evt) {
+    const RD = G.ART_ROAD, to = (hud.pips && hud.pips.querySelector('.pip.now canvas')) || hud.bossptCv;
+    if (!hudEl || !to || hga.playing || hfx.playing || reducedMotion() || !RD || typeof RD.drawScrap !== 'function') return;
+    const r = to.getBoundingClientRect(), a = hudEl.getBoundingClientRect(), A = gainStartPoint(evt);
+    if (!(r.width > 0)) return;
+    const B = { x: r.left + r.width / 2, y: r.top + r.height / 2 }, C = { x: (A.x + B.x) / 2 + (A.x < appBox().w / 2 ? -70 : 70), y: (A.y + B.y) / 2 }, d = Math.min(2, Math.max(1, window.devicePixelRatio || 1)), Z = 72;
+    const c = el('canvas'), x = c.getContext('2d'), t0 = performance.now();
+    c.width = c.height = Math.round(Z * d); c.setAttribute('aria-hidden', 'true');
+    c.style.cssText = 'position:absolute;left:0;top:0;width:' + Z + 'px;height:' + Z + 'px;pointer-events:none;z-index:6;will-change:transform';
+    hudEl.appendChild(c);
+    const step = () => {
+      const u = clamp((performance.now() - t0) / 520, 0, 1), e = u * u * (3 - 2 * u), v = 1 - e, s = 1.35 - 0.85 * e;
+      if (u >= 1 || !c.parentNode) { c.remove(); if (typeof to.animate === 'function') to.animate([{ transform: 'none' }, { transform: 'scale(1.4) rotate(-8deg)', offset: 0.3 }, { transform: 'scale(.92) rotate(4deg)', offset: 0.65 }, { transform: 'none' }], { duration: 300, easing: 'ease-out' }); return; }
+      c.style.transform = 'translate(' + (v * v * A.x + 2 * v * e * C.x + e * e * B.x - a.left - Z / 2).toFixed(1) + 'px,' + (v * v * A.y + 2 * v * e * C.y + e * e * B.y - a.top - Z / 2).toFixed(1) + 'px)';
+      x.setTransform(d * s, 0, 0, d * s, c.width / 2, c.height / 2); x.clearRect(-Z, -Z, Z * 2, Z * 2);
+      try { RD.drawScrap(x, { u, color: evt.color }); } catch (err) { warn('cloth', err); }
+      requestAnimationFrame(step);
+    };
+    step();
+  }
+  /** ROAD: what the broken banners were good for. A scrap of the rival's cloth flies off him to his guard bar and lands there when the piece falls (evt.sec); the bar flashes in the cloth's colour, and the piece breaks off and drops. */
+  function guardTear(evt) {
+    const bar = hud.poise, RD = G.ART_ROAD;
+    if (!hudEl || !bar || !(num(evt.part, 0) > 0)) return;
+    const calm = reducedMotion(), sec = clamp(num(evt.sec, 0.3), 0.1, 1), t0 = performance.now(), a = hudEl.getBoundingClientRect(), A = gainStartPoint(evt), d = Math.min(2, Math.max(1, window.devicePixelRatio || 1)), Z = 72;
+    let c = null, x = null;
+    if (!calm && RD && typeof RD.drawScrap === 'function') {
+      c = el('canvas'); x = c.getContext('2d'); c.width = c.height = Math.round(Z * d); c.setAttribute('aria-hidden', 'true');
+      c.style.cssText = 'position:absolute;left:0;top:0;width:' + Z + 'px;height:' + Z + 'px;pointer-events:none;z-index:6;will-change:transform';
+      hudEl.appendChild(c);
+    }
+    const land = () => {
+      const r = bar.getBoundingClientRect(), f = clamp(num(hud.poiseLast, 1), 0, 1), w = r.width * clamp(num(evt.part, 0.15), 0, 1);
+      if (c) c.remove();
+      if (!(r.width > 0) || !bar.parentNode || typeof bar.animate !== 'function') return;
+      const n = el('div'); n.setAttribute('aria-hidden', 'true');
+      n.style.cssText = 'position:absolute;box-sizing:border-box;pointer-events:none;z-index:6;border:2px solid #1A1020;border-radius:3px;background:' + evt.color + ';left:' + (r.left - a.left + r.width * f - w).toFixed(1) + 'px;top:' + (r.top - a.top - 4).toFixed(1) + 'px;width:' + Math.max(10, w).toFixed(1) + 'px;height:' + (r.height + 8).toFixed(1) + 'px';
+      hudEl.appendChild(n);
+      const go = n.animate(calm ? [{ opacity: 1 }, { opacity: 1, offset: 0.7 }, { opacity: 0 }] : [{ transform: 'scale(1.25, 1.7)', background: '#FFFFFF' }, { transform: 'none', background: evt.color, offset: 0.25 }, { transform: 'none', opacity: 1, offset: 0.45 }, { transform: 'translate(7px, 30px) rotate(24deg)', opacity: 0 }], { duration: 620, easing: 'ease-in' });
+      go.onfinish = () => n.remove(); setTimeout(() => n.remove(), 900);
+      bar.animate([{ boxShadow: '0 0 0 3px ' + evt.color, backgroundColor: evt.color }, { boxShadow: '0 0 0 3px ' + evt.color, backgroundColor: evt.color, offset: 0.5 }, { boxShadow: '0 0 0 0 ' + evt.color }], { duration: 420 });
+    };
+    const step = () => {
+      const u = clamp((performance.now() - t0) / (1000 * sec), 0, 1), r = bar.getBoundingClientRect();
+      if (u >= 1 || !hudEl.contains(bar)) { land(); return; }
+      if (c) {
+        const B = { x: r.left + r.width * (clamp(num(hud.poiseLast, 1), 0, 1) - num(evt.part, 0.15) / 2), y: r.top + r.height / 2 }, C = { x: (A.x + B.x) / 2 + 60, y: Math.min(A.y, B.y) + 30 }, e = u * u * (3 - 2 * u), v = 1 - e, s = 1.5 - 0.8 * e;
+        c.style.transform = 'translate(' + (v * v * A.x + 2 * v * e * C.x + e * e * B.x - a.left - Z / 2).toFixed(1) + 'px,' + (v * v * A.y + 2 * v * e * C.y + e * e * B.y - a.top - Z / 2).toFixed(1) + 'px)';
+        x.setTransform(d * s, 0, 0, d * s, c.width / 2, c.height / 2); x.clearRect(-Z, -Z, Z * 2, Z * 2);
+        try { RD.drawScrap(x, { u: u * 0.9, color: evt.color }); } catch (err) { warn('guardTear', err); }
+      }
+      requestAnimationFrame(step);
+    };
+    step();
+  }
   /** heart_gained: queue it behind a heart-lost shatter, else fly now. */
   function heartGained(evt) {
     const max = Math.max(1, Math.floor(num(evt.heartsMax, HEARTS_MAX())));
@@ -5761,6 +5817,10 @@ window.G = window.G || {};
       case 'heart_runner_spawned':
         if (evt.firstTip) foxTip();
         break;
+      // ROAD (ROADPLAN B6, B7): a banner of the rival is torn; "RIVAL AHEAD" is gone before his next banner opens
+      case 'cloth_torn': clothFly(evt); break;
+      case 'guard_tear': guardTear(evt); break;
+      case 'banner_short': hudEl.querySelectorAll('.hud-banner.thrall').forEach((n) => { n.style.animationDuration = clamp(num(evt.sec, 1.8), 0.6, 2.4).toFixed(2) + 's'; }); break;
       case 'heart_gained':
         ensureRun();
         heartGained(evt);
@@ -5878,7 +5938,8 @@ window.G = window.G || {};
       case 'duel_tip': {
         const T = (D().DUEL && D().DUEL.tips) || {};
         if (evt.tip === 'jump' && save && save.tips && save.tips.jump) break;
-        hudBanner(String(evt.text || ''), 'tip', 1000 * num(T.sec, 1.6));
+        if (evt.tip === 'cloth' && save) { if (save.tips && save.tips.cloth) break; save.tips = isObj(save.tips) ? save.tips : {}; save.tips.cloth = true; commit(false); }   // ROAD: once ever
+        hudBanner(String(evt.text || ''), evt.tip === 'cloth' ? 'thrall small' : 'tip', 1000 * (evt.tip === 'cloth' ? 2.2 : num(T.sec, 1.6)));      // cloth: up where RIVAL AHEAD stands; at a tip's place it lay on the hero's feet
         { const n = hudEl.querySelector('.hud-banner.tip'); if (n) n.setAttribute('data-tip', String(evt.tip)); }
         if (save && evt.text && String(evt.text) === String(T.clash || 'Tap ATTACK on the GOLD RING to CLASH!') && !save.seenDuelTip) { save.seenDuelTip = true; commit(false); }
         break;

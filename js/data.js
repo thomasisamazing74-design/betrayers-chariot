@@ -175,6 +175,7 @@ window.G = window.G || {};
     cd: 0.95, afterDash: 0.60, dashAfterLand: 0.10, bufferSec: 0.20,
     steerMult: 0.7, passMaxSize: 64, landGraceSec: 0.35, landSec: 0.12,
     perfectSec: 0.25, sector: 35, shadowMin: 0.55,
+    graceFix: true,                 // ROADPLAN B3: the repair of the roadblock jump (propContact; false = before it: no take-off moment got him over unhurt)
   };
 
   /* Runner rig and the rules for the runner taking damage (DESIGN §4.0) */
@@ -4591,6 +4592,56 @@ window.G = window.G || {};
     breakText: 'THE LINE BREAKS!', wordSec: 1.2, wordSize: 1.7, wordColor: '#FFC83D',
     tip: 'Beat the one with the flag: the others fall too.', tipAt: 2.2,
   };
+  /* MARCH: the road between the bosses (ROADPLAN.md; core.js, the block "ROAD"). on: false = the road without it, step for step. */
+  const MARCH = {
+    on: true,                       // (tests: __GAME_DEBUG.march({ on: false }), or G.DATA.MARCH.on = false before the run)
+    loose: 0.35,                    // share of the points that still trickles in between waves (surges: 1; ambush: looseAmbush)
+    looseAmbush: 0.75,
+    waveSec: [9.0, 8.4, { a: 6.8, b: 6.0 }, 7.9, 7.2, 8.6],   // a wave is worth this many seconds of the road's points. Index 0 = first run ever, else the stage
+    appr: 6.2, firstBuy: 8.3,       // s from buying a walker to its contact; s into a stage before the first foe is bought
+    letIn: 1.5, maxFoes: 20, maxRoad: 36, drip: 0.6,        // a wave comes in over letIn s; with maxFoes of its own, or maxRoad on the road in all, the rest goes into the trickle, at drip x the road's points a second
+    fastMax: 200, dearest: 0.9,     // behind stones only kinds up to fastMax u/s; a kind may cost at most this share of what the wave has left
+    waveK: { olympus: 0.85 },       // x waveSec in that world. With the next line: what the capped archers and riders leave over buys guards, and those pay more, so the crowds are worth a little less
+    alone: { olympus: 1 },          // how many of each kind that comes without a pack (centaur, pegasos, monokeros, khalkeos) may be on the road at once in that world: beside a whole crowd, two or three archers left no lane to go to (they stood there together twice as long as on the old road)
+    cardWait: 3.3,                  // cards wait while a row, wall or banner is due within this many s, and until 1 s after a banner's end
+    /* Contact in seconds at the stage's speed. waves: [s, rows of stones 2 s before it]. surge: contact (begins appr before). course: [first row, end].
+     * gift, hazard: the moment startEvent is called. b: banner B, [go, over]. wall: the last low wall (null = none). len, warn: the stage and its warning. */
+    sheet: {
+      first: { len: 83, warn: 71, waves: [[14.5, 0], [19.9, 0], [37, 0], [42.4, 0], [48.5, 1], [63.2, 0]], surge: [51.2], course: [23.4, 31.8], gift: [31.5, 54], hazard: null, b: [72.9, 76.1], wall: 78.2 },
+      '1a': { len: 117, warn: 104, waves: [[14.5, 0], [19.9, 0], [38, 0], [47.7, 1], [63.2, 1], [69, 0], [76, 0], [84, 1], [91.5, 1]], surge: [51.2, 96.2], course: [23.4, 33.8], gift: [33.3, 69], hazard: null, b: [106.2, 109.4], wall: 111.5 },
+      '1b': { len: 117, warn: 104, waves: [[14.5, 0], [32, 0], [38, 0], [45, 1], [63.2, 1], [69, 0], [79, 1], [85, 0], [91.5, 1]], surge: [51.2, 96.2], course: [18, 28.4], gift: [28, 63], hazard: null, b: [106.2, 109.4], wall: 111.5 },
+      '2a': { len: 128, warn: 116, waves: [[14.5, 0], [19.9, 0], [41, 0], [48.9, 1], [63.2, 1], [79.3, 0], [87, 2], [92.5, 1], [109, 0]], surge: [51.2, 96.2], course: [23.4, 35.4], gift: [34.8, 99], hazard: 64, b: [117.7, 120.9], wall: 123.0 },
+      '2b': { len: 128, warn: 116, waves: [[14.5, 0], [33.5, 0], [39.5, 0], [46.4, 1], [62, 0], [70, 1], [87, 0], [92.5, 1], [108.2, 1], [113.6, 0]], surge: [51.2, 96.2], course: [18, 30], gift: [29.5, 53.4], hazard: 71, b: [117.7, 120.9], wall: 123.0 },
+      '3a': { len: 138, warn: 127, waves: [[14.5, 0], [19.9, 0], [43.5, 0], [63.2, 1], [78, 0], [88.5, 2], [108, 0], [115.5, 2], [121.5, 0]], surge: [51.2, 96.2], course: [23.4, 39.6], gift: [39, 99], hazard: 62, b: [128.4, 131.6], wall: 133.7 },
+      '3b': { len: 138, warn: 127, waves: [[14.5, 0], [38, 0], [47.7, 1], [63.2, 1], [69, 0], [78, 2], [84, 0], [92.9, 2], [122, 1]], surge: [51.2, 96.2], course: [18, 34.2], gift: [33.6, 62], hazard: 104.5, b: [128.4, 131.6], wall: 133.7 },
+      '4a': { len: 148, warn: 137, waves: [[14.5, 0], [19.9, 0], [43.5, 0], [63.2, 1], [78, 0], [88.5, 2], [108, 0], [115.5, 2], [125.4, 2]], surge: [51.2, 96.2, 128.2], course: [23.4, 39.2], gift: [38.7, 99], hazard: 62, b: [138.3, 141.5], wall: 143.6 },
+      '4b': { len: 148, warn: 137, waves: [[14.5, 0], [38, 0], [47.7, 1], [63.2, 1], [69, 0], [78, 2], [84, 0], [92.9, 2], [122, 1]], surge: [51.2, 96.2, 128.2], course: [18, 33.8], gift: [33.3, 62], hazard: 104.5, b: [138.3, 141.5], wall: 143.6 },
+      '5a': { len: 157, warn: 146, waves: [[14.5, 0], [19.9, 0], [45.5, 0], [63.2, 1], [78, 0], [88.5, 2], [108, 0], [115.5, 2], [121, 0], [133.5, 2]], surge: [51.2, 96.2, 138.2], course: [23.4, 41], gift: [40.5, 99], hazard: 62, b: [124.5, 127.7], wall: null },
+      '5b': { len: 157, warn: 146, waves: [[14.5, 0], [40, 0], [49, 1], [63.2, 1], [69, 0], [78, 2], [84, 0], [92.9, 2], [121, 1], [133.5, 2]], surge: [51.2, 96.2, 138.2], course: [18, 35.6], gift: [35, 62], hazard: 104.5, b: [124.5, 127.7], wall: null },
+    },
+    rows: { share: [0.03, 0.04, 0.06, 0.07, 0.08, 0.08],   // of his full health, per hit. Index 0 = first run ever
+      course: [[3], [4], [5], [4, 2], [4, 2], [5, 2]],     // rows, then a low wall; two numbers = twice
+      gap: [2.6, 2.4, 2.2, 1.9, 1.8, 1.8], wallGap: 3.2, afterWall: 2.2, farGap: 0.5,
+      half: 4, edge: 4, push: 90, wallPush: 40, h: 30, wallH: 24, twoOpen: 0.25 },   // twoOpen: share of the rows with two lanes open
+    /* Trails of coins; together they pay what the 500 m marks pay on the old road, times pay (he does not take them all).
+     * n: coins of a trail that leads to a banner, more: of the others; step: u between two; lead: s before the banner's go that the last one lies; quiet: trails in the longest quiet stretches of a stage (every third of them hangs in the air), air: s of peace round them;
+     * arc: how high the coins over a wall hang (he runs under them, he is 60 high; a jump goes up 58), arcStep: u between those; reachX, reachY, reachZ: how close is touched. */
+    coins: { n: 6, more: 4, step: 60, lead: 0.85, quiet: 9, air: 1, arc: [80, 98, 80], arcStep: 26, reachX: 22, reachY: 30, reachZ: 66, pay: 1.2 },
+    purse: { mortal_road: 1.03, underworld: 1.09, ocean: 1.16, olympus: 1.08 },      // x what a foe on the road drops, so that a run pays what it paid before (crowds are cheaper foes); road_pace.js M11
+    text: { cracked: 'Rival\'s guard cracked' },   // once ever: after the first banner he breaks (save.tips.cloth)
+    rival: { crack: 0.15, crackGod: 0.06,            // share of the first guard per banner: two = 30%, gods 12%
+      prep: 210, wall: 62,                            // m before the end: ART.prepareBoss, so that his pictures are ready; the last wall
+      lead: 600, far: 1250, awaySec: 3,
+      banner: { a: 6.5, bWall: 5.3, b5: 124.5,        // go, s: A; B so long before the last wall; B in stage 5
+        near: 130, end: 36, win: 3.2, winFirst: 4.0,  // u ahead of him at go and at the end; s from go to the end
+        swing: 0.3, half: 34, ready: 0.05, lastReady: 0.42,            // s the swing takes; u beside its lane's middle in which it can be hit; s until ATTACK is ready then
+        need: [2.2, 2.05, 2.45, 2.17, 2.21, 2.16], open: 0.35,   // health, in s behind it with ATTACK held: the first of his life, then stages 1 to 5 (from 3 on it swings twice, so there is less time); what the first throw is worth
+        special: 0.8, ult: 1.5, early: 1,             // SPECIAL and ULTIMATE count from 1 s before go
+        tap: 0.05, tapRate: 5, tapStore: 2, keep: 2, maxHit: 0.5,
+        dodge: { stage: 3, at: 1.3, sec: 0.5 }, passSec: 0.5 },
+      cloth: { deianira: '#4B3B9A', atalanta: '#C96A1E', medea: '#8E1B2C', circe: '#EFE3C8', penthesilea: '#1E3F7A', ariadne: '#D9A441',
+        pandora: '#6B2348', orpheus: '#C9CED6', ares: '#9E2A2A', hades: '#2C2A33', poseidon: '#1F4E8C', zeus: '#F4D35E' } },
+  };
   const SETTINGS_DEFAULTS = {
     sfx: 0.8, music: 0.7, shake: 'on', flashes: 'on', shortTurnings: false, autopilot: false, touchSens: 1.25, damageNumbers: true,
     autoFire: false,                // RESTYLE §3.2: "Auto-attack" (manual ATTACK/SPECIAL fire by themselves when a target is in range)
@@ -5378,7 +5429,7 @@ window.G = window.G || {};
     DUEL, STAREDOWN, GACHA, VARIANTS: GACHA.variants, CHARMS: GACHA.charms, VARIANT_ON_HIT_KINDS,
     AUDIO, MUSIC, SOUNDS,
     FONTS, PALETTE, UI, TELEGRAPH, SCREENS, SETTINGS_DEFAULTS, SETTINGS_OPTIONS, JUICE, PERF, SAVE,
-    STREAK, BEST_MARK, SURGE, ROAD_MEMORY, RESUME, ROAD_SOUNDS,   // ONE MORE RUN
+    STREAK, BEST_MARK, SURGE, MARCH, ROAD_MEMORY, RESUME, ROAD_SOUNDS,   // ONE MORE RUN, ROADPLAN
     // helpers (pure)
     clamp, depthScale, computeView, holdOffsetScale,
     legLength, roadSpeed, scrollSpeed, roadStart,

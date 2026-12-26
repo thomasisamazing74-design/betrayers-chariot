@@ -400,13 +400,26 @@ window.G = window.G || {};
     RB.t = nowMs();
     MISS.keys.push(key); if (MISS.keys.length > 40) MISS.keys.shift();
     try { extra = render(c) || null; } catch (err) { report(err); }
-    e = { cv, x0: box.x0 - 1 / b, y0: box.y0 - 1 / b, w: W / b, h: H / b, px: W * H, extra, sil: null };
+    e = { cv, x0: box.x0 - 1 / b, y0: box.y0 - 1 / b, w: W / b, h: H / b, px: W * H, extra, sil: null, cut: W * H > 24000 ? cutOf(box, b, W, H, render) : null };
     cachePut(key, e);
     return e;
   }
+  /** SPEED: a large picture is mostly empty border (a rider's body fills two fifths of its box), and an empty dot costs as much as a painted one. The drawing is asked once more with the
+   *  pen of art_world.js that draws nothing and only notes how far its lines reach: [x, y, w, h] in dots, or null = the whole picture. */
+  function cutOf(box, b, W, H, render) {
+    const B = ART._reach ? ART._reach((c) => { c.lineJoin = 'round'; c.lineCap = 'round'; render(c); }) : null; if (!B) return null;
+    const x = Math.max(0, Math.floor((B[0] - box.x0) * b) - 2), y = Math.max(0, Math.floor((B[1] - box.y0) * b) - 2), w = Math.min(W, Math.ceil((B[2] - box.x0) * b) + 4) - x, h = Math.min(H, Math.ceil((B[3] - box.y0) * b) + 4) - y;
+    return w > 0 && h > 0 && w * h < 0.85 * W * H ? [x, y, w, h] : null;
+  }
+  /** The picture cv of e (r: dots of rim round it) at (x, y), scaled by s, without its empty border. */
+  function put9(c, e, cv, x, y, s, r) {
+    const q = e.cut, u = e.w / e.cv.width * s;
+    if (q) c.drawImage(cv, q[0], q[1], q[2] + 2 * r, q[3] + 2 * r, x + e.x0 * s + (q[0] - r) * u, y + e.y0 * s + (q[1] - r) * u, (q[2] + 2 * r) * u, (q[3] + 2 * r) * u);
+    else c.drawImage(cv, x + e.x0 * s - r * u, y + e.y0 * s - r * u, e.w * s + 2 * r * u, e.h * s + 2 * r * u);
+  }
   function blit(c, e, x, y, s) {
     if (!e.cv.width) return;   // released by trimCharsCaches while a stale reference still held it
-    c.drawImage(e.cv, x + e.x0 * s, y + e.y0 * s, e.w * s, e.h * s);
+    put9(c, e, e.cv, x, y, s, 0);
   }
   function silOf(e) {
     if (!e.sil) {
@@ -430,9 +443,9 @@ window.G = window.G || {};
     const ga = c.globalAlpha, op = c.globalCompositeOperation;
     c.globalCompositeOperation = 'lighter';
     c.globalAlpha = ga * clamp(a, 0, 1);
-    c.drawImage(e.cv, x + e.x0 * s, y + e.y0 * s, e.w * s, e.h * s);
+    put9(c, e, e.cv, x, y, s, 0);
     c.globalAlpha = ga * clamp(a * 0.7, 0, 1);
-    c.drawImage(e.cv, x + e.x0 * s, y + e.y0 * s, e.w * s, e.h * s);
+    put9(c, e, e.cv, x, y, s, 0);
     c.globalAlpha = ga; c.globalCompositeOperation = op;
   }
   function blitSil(c, e, x, y, s, a) {
@@ -479,8 +492,7 @@ window.G = window.G || {};
     const sp = e.cv.width / e.w;                       // sprite px per unit
     const rp = clamp(Math.round(css * 0.8 * sp), 1, 12);
     const rc = rimOf(e, rp);
-    const ru = rp / sp;                                // the rim in units
-    c.drawImage(rc, x + (e.x0 - ru) * s, y + (e.y0 - ru) * s, (e.w + 2 * ru) * s, (e.h + 2 * ru) * s);
+    put9(c, e, rc, x, y, s, rp);
     return true;
   }
   function pxScale(ctx) {
@@ -499,19 +511,20 @@ window.G = window.G || {};
   }
 
   const GLOWS = new Map();
-  function glowSprite(col) {
-    let g = GLOWS.get(col);
+  function glowSprite(col, size) {
+    const n = size || 64, key = size ? col + size : col;
+    let g = GLOWS.get(key);
     if (g) return g;
-    g = makeCanvas(64, 64);
+    g = makeCanvas(n, n);
     const c = g.getContext('2d');
-    const gr = c.createRadialGradient(32, 32, 0, 32, 32, 32);
+    const gr = c.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2);
     gr.addColorStop(0, rgba(col, 1));
     gr.addColorStop(0.3, rgba(col, 0.5));
     gr.addColorStop(0.65, rgba(col, 0.14));
     gr.addColorStop(1, rgba(col, 0));
     c.fillStyle = gr;
-    c.fillRect(0, 0, 64, 64);
-    GLOWS.set(col, g);
+    c.fillRect(0, 0, n, n);
+    GLOWS.set(key, g);
     return g;
   }
   let glowCount = 0; // per-frame budget (DESIGN 14.7: at most 40 glows a frame)
@@ -529,6 +542,16 @@ window.G = window.G || {};
     c.globalCompositeOperation = op;
     c.globalAlpha = ga;
   }
+  /** Two eyes E = [x, y, x, y] (times k) that glow alike: one picture of both, so a pair costs one draw. */
+  const GLOW2 = new Map();
+  function glow2(c, E, k, r, col, a) {
+    const dx = (E[2] - E[0]) * k, dy = (E[3] - E[1]) * k, d = Math.hypot(dx, dy), n = Math.round(d / r * 8);
+    if (E.length !== 4 || !(r > 0) || !(n > 0) || n > 32) { for (let i = 0; i < E.length; i += 2) glow(c, E[i] * k, E[i + 1] * k, r, col, a); return; }
+    if (a <= 0.01) return; const key = col + n; let g = GLOW2.get(key);
+    if (!g) { if (GLOW2.size > 60) GLOW2.clear(); const q = glowSprite(col); g = makeCanvas(64 + n * 4, 64); const cc = g.getContext('2d'); cc.globalCompositeOperation = 'lighter'; cc.drawImage(q, 0, 0); cc.drawImage(q, n * 4, 0); GLOW2.set(key, g); }
+    const now = nowMs(); if (now - glowFrameT > 8) { glowFrameT = now; glowCount = 0; } if (glowCount >= 40) return; glowCount++;
+    const kx = d / (n / 8 * r), w = g.width / 32 * r * kx; c.save(); c.globalCompositeOperation = 'lighter'; c.globalAlpha *= clamp(a, 0, 1); c.translate((E[0] + E[2]) / 2 * k, (E[1] + E[3]) / 2 * k); if (Math.abs(dy) > 0.02 * d || dx < 0) c.rotate(Math.atan2(dy, dx)); c.drawImage(g, -w / 2, -r, w, 2 * r); c.restore();
+  }
   // a big glow (a boss's thrall aura covers a third of a phone screen): only the texture's inner 82% is drawn, the
   // outer ring being under 2.5% of the colour, so the blended area is a third smaller and the look the same
   const GLOW_CROP = 0.82;
@@ -537,8 +560,11 @@ window.G = window.G || {};
     const op = c.globalCompositeOperation, ga = c.globalAlpha;
     c.globalCompositeOperation = 'lighter';
     c.globalAlpha = ga * clamp(a, 0, 1);
-    const g = glowSprite(col), h = 32 * GLOW_CROP, rr = r * GLOW_CROP;
-    c.drawImage(g, 32 - h, 32 - h, 2 * h, 2 * h, x - rr, y - rr, rr * 2, rr * 2);
+    // SPEED: from a picture four times as fine and without smoothing. Its steps are far below one shade of colour, and it takes a third of the time
+    const g = glowSprite(col, 256), h = 128 * GLOW_CROP, rr = r * GLOW_CROP, sm = c.imageSmoothingEnabled;
+    c.imageSmoothingEnabled = false;
+    c.drawImage(g, 128 - h, 128 - h, 2 * h, 2 * h, x - rr, y - rr, rr * 2, rr * 2);
+    c.imageSmoothingEnabled = sm;
     c.globalCompositeOperation = op;
     c.globalAlpha = ga;
   }
@@ -5220,6 +5246,7 @@ window.G = window.G || {};
     const base = { onFoot: true, tint: fo && fo.tint, decal: fo && fo.decal };
     const add = (anim, k, guard) => WARM.q.push(() => toonFig(id, view, anim, k, b, mode, false, PROP_ANIMS[anim] ? Object.assign({}, base, { guard: !!guard }) : { onFoot: true }));
     if (set === 'run') for (let k = 0; k < RUN_N; k++) add('run', k);
+    else if (set === 'act') for (let k = 0; k < RUN_N; k += 2) WARM.q.push(() => toonFig(id, view, 'run', k, b, mode, false, { onFoot: true, nb: true }));   // ANIM B2
     else if (set === 'ult') for (let k = 0; k < 4; k++) add('ult', k);
     else if (set === 'shade') for (let k = 0; k < RUN_N; k += 2) add('shade', k);
     else if (set === 'jump') for (let k = 0; k < 4; k++) add('jump', k);
@@ -5236,10 +5263,11 @@ window.G = window.G || {};
     const f = WARM.q.shift();
     try { f(); } catch (err) { report(err); }
   }
-  function warmNote(id, view, b, mode, fo) {
+  function warmNote(id, view, b, mode, fo, arm) {
     WARM.last = { id, view, b, mode, fo };
-    warmEnqueue(id, view, b, mode, fo, 'run');
+    warmEnqueue(id, view, b, mode, fo && fo.nb ? null : fo, 'run');
     if (view === 'back') warmEnqueue(id, view, b, mode, null, 'jump');   // PLAYTEST2 I13.5: no frame is built during the first jump
+    if (view === 'back' && arm) warmEnqueue(id, view, b, mode, null, 'act');   // ANIM B2: only for a caller that shows the live arm (s.act given, null or not)
     // fixer: in a duel, a runner drawn at a new bucket (the lock's one move up once the duel camera has settled) warms
     // its whole duel set there at once, one sprite a frame, instead of rendering each strike frame on first use
     if (LOCK.on) warmEnqueue(id, view, b, mode, fo, 'duel');
@@ -5863,7 +5891,7 @@ window.G = window.G || {};
       const gY = -(P.by || 0) / ((D.h || 1) * (P.sy || 1));
       for (const side of [-1, 1]) {
         const L = legGeo(P, side, bw, gY, back);
-        if (!L) continue;
+        if (!L) continue; if (P.under) L[7] = false;   // ANIM M3: a long skirt covers the lifted foot
         if (L.length > 9 && L[7]) {
           // PLAYTEST1 §4.1: a run leg whose heel kicks toward the camera: the thigh stays under the skirt, the shin and
           // the sole are drawn over it
@@ -6320,10 +6348,10 @@ window.G = window.G || {};
         if (layer === 'back') {
           const L = front ? -30 : -27;
           toon(c, (cc) => {
-            cc.moveTo(-12.6, -70); cc.quadraticCurveTo(-17, -50, -16 + sw * 0.5, L);
+            cc.moveTo(-9, -69); cc.quadraticCurveTo(-17.5, -58, -16 + sw * 0.5, L);
             cc.quadraticCurveTo(-11, L + 3, -8, L - 1); cc.quadraticCurveTo(-4, L + 3, 0 + sw * 0.3, L - 1);
             cc.quadraticCurveTo(4, L + 3, 8, L - 1); cc.quadraticCurveTo(11, L + 3, 16 + sw * 0.5, L);
-            cc.quadraticCurveTo(17, -50, 12.6, -70); cc.closePath();
+            cc.quadraticCurveTo(17.5, -58, 9, -69); cc.closePath();
           }, D.hair, { sh: 2.6, hl: front ? null : [-6, -50, 1.6, 7] });
           if (!front && !TV.far) tLine(c, (cc) => { cc.moveTo(-5, -54); cc.quadraticCurveTo(-6, -42, -4, -31); cc.moveTo(5, -54); cc.quadraticCurveTo(6, -42, 4, -31); }, '#D8A830', 1.2);
         } else if (layer === 'over') {
@@ -6679,7 +6707,7 @@ window.G = window.G || {};
       toonArm(c, D, A, bw, front, P);
       if (A === shieldArm || (P.lord && A === arms[1])) { const g = armGeo(A, bw); if (P.lord) { if (P.shield > 0) lordShield(c, g.hx, g.hy - 1, 11.4 * P.shield); } else drawRoundShield(c, g.hx, g.hy - 1, 9.2, D.offProp); }
     };
-    if (front) toonKey(c, D, id, 'back', true, P);
+    if (front) { const hd = P.seated || P.drop ? P.headDrop || 0 : 0; if (hd) c.translate(0, hd); toonKey(c, D, id, 'back', true, P); if (hd) c.translate(0, -hd); }
     if (front) slungKit(c, D, P, true);
     for (const A of arms) if (before(A)) armDraw(A);
     if (!P.ghost && !P.closeup) toonLegs(c, D, P, bw, 'under', !front);
@@ -6944,6 +6972,7 @@ window.G = window.G || {};
     const guardOn = !!(o && o.guard);
     const P = toonPose(id, anim, k, view, { onFoot: true, guard: guardOn, up: !!(o && o.up), armed: !!(o && o.armed) });
     if (o && o.armed) { if (anim === 'strike' && k < 6) P.duelProp = false; return P; }   // BOSSES2 PA: a boss's figure has the larger box and needs no fitting; Penthesilea swings the axe, and only bashes with the shield
+    if (o && o.nb) { P.arms = []; P.slung = P.slungClub = false; }   // ANIM B2: no arms and nothing on his back: drawn live
     if (anim === 'run' || anim === 'shade' || !TOON[id]) return P;   // the run cycle is drawn to fit
     const fk = id + '|' + view + '|' + anim + '|' + k + '|' + (guardOn ? 1 : 0);
     let F = FIT.get(fk);
@@ -6989,7 +7018,7 @@ window.G = window.G || {};
   function figKey(id, view, anim, k, b, mode, seated, o) {
     const onFoot = !!(o && o.onFoot), guardOn = !!(o && o.guard), tint = o && o.tint, decal = o && o.decal;
     return (onFoot ? 'toon:' : 'toon:runner:') + id + ':' + view + ':' + anim + ':' + k + ':' + b + ':' + mode +
-      (seated ? ':S' : '') + (onFoot ? ':F' : '') + (guardOn ? ':g' : '') + (o && o.up ? ':U' : '') + (o && o.armed ? ':A' : '') + (o && o.gear ? ':G' : '') + (tint || decal ? ':' + (tint || '') + '/' + (decal || '') : '');
+      (seated ? ':S' : '') + (onFoot ? ':F' : '') + (guardOn ? ':g' : '') + (o && o.up ? ':U' : '') + (o && o.armed ? ':A' : '') + (o && o.nb ? ':B' : '') + (o && o.gear ? ':G' : '') + (tint || decal ? ':' + (tint || '') + '/' + (decal || '') : '');
   }
   // PLAYTEST1 §4.1: a live run draw (core passes s.runPhase) never renders more than one sprite per display frame: a
   // missing frame within RB_GAP_MS of another render draws the nearest cached frame (k ± 1, then further) and is
@@ -6997,12 +7026,12 @@ window.G = window.G || {};
   function runFigNear(id, view, anim, k, b, mode, fo) {
     const key = figKey(id, view, anim, k, b, mode, false, fo);
     if (CACHE.has(key) || nowMs() - RB.t >= RB_GAP_MS) return toonFig(id, view, anim, k, b, mode, false, fo);
-    const st = anim === 'shade' ? 2 : 1;
+    const st = anim === 'shade' || (fo && fo.nb) ? 2 : 1;
     for (let d = st; d <= RUN_N / 2; d += st) {
       for (const kk of [k - d, k + d]) {
         const k2 = ((kk % RUN_N) + RUN_N) % RUN_N;
         const e = cacheGet(figKey(id, view, anim, k2, b, mode, false, fo));
-        if (e) { RB.near++; warmEnqueue(id, view, b, mode, fo, anim === 'shade' ? 'shade' : 'run'); warmStep(); return e; }
+        if (e) { RB.near++; warmEnqueue(id, view, b, mode, fo, anim === 'shade' ? 'shade' : fo && fo.nb ? 'act' : 'run'); warmStep(); return e; }
       }
     }
     return toonFig(id, view, anim, k, b, mode, false, fo);
@@ -7062,6 +7091,130 @@ window.G = window.G || {};
     if (!onFoot && anim === 'freed' && k0 != null) k = k0 ? 4 : 1;
     return { anim, k, at, t, phi, land, guard: guardOn && anim === 'pose' && k === 0 };
   }
+  /* ANIM P3, B2: the arm that throws. While he attacks (s.act: {special, w: the weapon, tau: seconds since the shot left, below 0 = the
+   * wind-up before it}) his run pictures are drawn without arms and without the kit on his back ('nb', 8 a stride), and both arms and the
+   * weapon live over them: the legs run on. v: 0..1 back, 1..2 the throw, 2..3 follow-through and back into the stride. Drawing only. */
+  const ACT_OF = {
+    nemean_club: ['swing', 'club', 1], hoplite_javelin: ['throw', 'spear', 1], olympic_discus: ['throw', 'disc', 1], hoplon_bash: ['pulse', 'pelta'], robe_of_nessus: ['throw', 'robe', 1], hydra_darts: ['throw', 'spear', 1], centaur_blood: ['throw', 'vial', 1], pyre_of_oeta: ['pulse', 'robe'],
+    calydonian_bow: ['bow', 'bow'], boar_tusk_spear: ['throw', 'spear', 1], golden_apples: ['throw', 'apple', 1], hunters_mark: ['bow', 'bow'], dragon_teeth: ['throw', 'vial', 1], hecates_bolt: ['cast', 'flame', 1], cauldron_splash: ['throw', 'vial', 1], fleece_ward: ['pulse', 'flame'],
+    swine_wand: ['cast', 'wand'], kykeon_goblet: ['throw', 'vial', 1], loom_threads: ['cast', 'wand'], moly_bloom: ['pulse', 'wand'], labrys_whirl: ['swing', 'labrys'], pelta_rush: ['throw', 'pelta', 1], amazon_riders: ['pulse', 'labrys'], war_cry: ['pulse', 'labrys'],
+    red_thread: ['throw', 'spool'], corona_burst: ['throw', 'spool'], ghost_bull: ['pulse', 'spool'], dionysus_vine: ['cast', 'spool'], jar_of_ills: ['cast', 'jar'], swarm_of_woes: ['cast', 'jar'], borrowed_gift: ['throw', 'jar'], hopes_light: ['pulse', 'jar'],
+    lyre_pulse: ['pulse', 'lyre'], skipping_song: ['pulse', 'lyre'], lament: ['pulse', 'lyre'], echo_choir: ['pulse', 'lyre'], thunderbolt_cast: ['throw', 'bolt', 1], chain_lightning: ['throw', 'bolt', 1], trident_throw: ['throw', 'trident', 1], tidal_wave: ['pulse', 'trident'],
+    bident_strike: ['stab', 'bident'], soul_reap: ['cast', 'bident'], owl_spear: ['throw', 'spear', 1], aegis_bash: ['pulse', 'spear'], ares_sword: ['swing', 'sword'], phobos_deimos: ['pulse', 'sword'], sun_arrows: ['bow', 'sun_bow'], plague_volley: ['bow', 'sun_bow'],
+    pelian_spear: ['stab', 'spear'], myrmidons: ['pulse', 'spear'], caduceus_bolt: ['cast', 'caduceus'], stolen_cattle: ['pulse', 'caduceus'], silver_arrows: ['bow', 'silver_bow'], hind_of_ceryneia: ['pulse', 'silver_bow'], harpe_slash: ['swing', 'harpe', 1], mirror_shield: ['pulse', 'harpe'],
+    serpent_spit: ['cast', 'gaze'], stone_gaze: ['cast', 'gaze'] };
+  const ACT_KIND = { club: 'swing', labrys: 'swing', sword: 'swing', harpe: 'swing', bow: 'bow', sun_bow: 'bow', silver_bow: 'bow', flame: 'cast', wand: 'cast', bident: 'cast', caduceus: 'cast', gaze: 'cast', jar: 'cast', lyre: 'pulse' };
+  // rows: v, weapon hand x y (from his middle, + = the weapon's side; y up from the road), the weapon's angle and size, 1 over the body / 0 under it, the other hand x y, over / under. The first and the last row are the stride
+  const ACT_KEYS = {
+    swing: [[0, 0], [0.5, 21, -61, -2.1, 1, 1, -17, -47, 1], [1, 13, -76, -2.75, 1, 1, -21, -60, 0], [1.3, 17, -80, -1.7, 0.95, 1, -21, -56, 0], [1.6, 5, -78, -1.9, 0.8, 0, -20, -44, 1], [2, -16, -46, -3.75, 0.95, 0, -19, -34, 1], [2.45, -12, -37, -3.6, 1, 0, -19, -33, 1], [3, 0]],
+    throw: [[0, 0], [0.5, 22, -57, -0.9, 1, 1, -18, -58, 0], [1, 19, -71, -1.1, 1, 1, -16, -73, 0], [1.3, 14, -80, -1.45, 0.9, 1, -20, -62, 0], [1.6, 5, -76, -1.6, 0.75, 0, -22, -47, 1], [2, -5, -46, -2.3, 0.8, 0, -20, -35, 1], [2.5, 3, -33, -2.4, 0.8, 0, -18, -34, 1], [3, 0]],
+    stab: [[0, 0], [0.5, 22, -58, -1.2, 1, 1, -17, -50, 1], [1, 22, -64, -1.3, 1, 1, -14, -62, 0], [1.3, 13, -75, -1.4, 0.95, 1, -20, -45, 1], [2.1, 14, -74, -1.4, 0.95, 1, -20, -42, 1], [2.55, 19, -60, -1.25, 1, 1, -18, -36, 1], [3, 0]],   // ANIM REPAIR (effects): the spear goes forward out of his hand (stabShaft)
+    cast: [[0, 0], [0.5, 21, -45, -0.8, 1, 1, -17, -42, 1], [1, 23, -57, -0.45, 1, 1, -19, -35, 1], [1.35, 17, -77, -1.35, 0.85, 1, -21, -41, 1], [1.7, 12, -79, -1.5, 0.75, 0, -21, -40, 1], [2.2, 13, -78, -1.5, 0.75, 0, -20, -37, 1], [2.6, 18, -60, -1.2, 0.92, 1, -18, -34, 1], [3, 0]],
+    pulse: [[0, 0], [0.5, 21, -40, -1.1, 0.95, 1, -21, -40, 1], [1, 17, -51, -1.35, 0.9, 1, -17, -51, 1], [1.4, 20, -70, -1.2, 1, 1, -20, -70, 1], [2, 25, -61, -0.85, 1, 1, -25, -61, 1], [2.5, 22, -45, -0.9, 1, 1, -22, -45, 1], [3, 0]],
+    hurt: [[0, 0], [0.3, 27, -61, -0.5, 1, 1, -27, -63, 1], [0.9, 26, -66, -0.35, 1, 1, -26, -67, 1], [1.7, 22, -46, -0.9, 1, 1, -21, -44, 1], [3, 0]],
+    bow: [[0, 0], [0.45, 5, -72, -1.5, 1, 0, 1, -80, 0], [1, 17, -62, -1.5, 1, 1, 3, -86, 0], [1.15, 24, -52, -1.5, 1.04, 1, 3, -88, 0], [1.7, 25, -43, -1.5, 1, 1, 1, -85, 0], [2.3, 20, -36, -1.6, 1, 1, -10, -66, 0], [3, 0]]
+  };
+  const ACT_GLOW = { flame: '#D9A2FF', wand: '#7CFFE6', bident: '#8CF5E4', caduceus: '#FFE07A', gaze: '#D8FF8A', jar: '#FFB0DC', spear: '#FFF2D8', spool: '#FF8A8A' };
+  const ACT_UP = { flame: 1, spool: 1, jar: 1, lyre: 1, robe: 1, gaze: 1, vial: 1, apple: 1, pelta: 1, disc: 1 };   // carried upright, whatever the arm does
+  const ACT_BOX = { x0: -32, y0: -32, w: 72, h: 64 };
+  const AP = [0, 0, 0, 1, 1, 0, 0, 1], AQ = [0, 0];
+  const ACTN = { v: 0, kind: 'throw', prop: 'spear', leave: 0, special: false, w: null, am: 1 };
+  /** The attack of this draw as ACTN, or null: which motion, how far. s.act as core gives it. */
+  function actOf(id, s) {
+    const a = s && s.act, D = TOON[id]; if (!a || !D) return null;
+    if (a.hurt != null) { const v = 0.3 + 2.7 * num(a.hurt, 0); if (v >= 2.99) return null; ACTN.v = v; ACTN.kind = 'hurt'; ACTN.prop = D.prop; ACTN.leave = 0; ACTN.special = false; ACTN.w = null; ACTN.am = s.reduced ? 0.5 : 1; return ACTN; }   // B12: hit, he runs on: both arms fly up
+    const M = ACT_OF[a.w] || [ACT_KIND[D.prop] || 'throw', D.prop], T = a.special ? [0.12, 0.06, 0.25] : [0.07, 0.05, 0.15], t = num(a.tau, 0), v = t < 0 ? 1 + t / T[0] : t < T[1] ? 1 + t / T[1] : 2 + (t - T[1]) / T[2];
+    if (!(v > 0) || v >= 3) return null;
+    ACTN.v = v; ACTN.kind = M[0]; ACTN.prop = M[1]; ACTN.leave = a.keep ? 0 : M[2] || 0; ACTN.special = !!a.special; ACTN.w = a.w; ACTN.am = s.reduced ? 0.5 : 1; return ACTN;
+  }
+  function actAt(kind, v) {
+    const K = ACT_KEYS[kind] || ACT_KEYS.throw; let i = 0; while (i < K.length - 2 && v >= K[i + 1][0]) i++;
+    const A = K[i], B = K[i + 1], u = clamp((v - A[0]) / (B[0] - A[0]), 0, 1), e = B[0] > 1 && B[0] <= 1.7 ? u : ease(u), last = i === K.length - 2, a = i ? A : B, b = last ? A : B;
+    for (let k = 0; k < 8; k++) AP[k] = k === 4 || k === 7 ? (u < 0.5 ? a : b)[k + 1] : lerp(a[k + 1], b[k + 1], e);
+    return i === 0 ? e : last ? 1 - e : 1;   // how much of it is the attack; the rest is the stride
+  }
+  function actElbow(x0, y0, x1, y1, side) {
+    const dx = x1 - x0, dy = y1 - y0, d = Math.hypot(dx, dy) || 1, k = Math.max(1, d / 23.4), a = clamp((12 * 12 - 11 * 11) * k * k / (2 * d) + d / 2, 0, 12 * k), h = Math.sqrt(Math.max(0, 144 * k * k - a * a)), ux = dx / d, uy = dy / d;
+    const ax = x0 + ux * a - uy * h, ay = y0 + uy * a + ux * h, bx = x0 + ux * a + uy * h, by = y0 + uy * a - ux * h; if (side * ax + ay * 0.5 > side * bx + by * 0.5) { AQ[0] = ax; AQ[1] = ay; } else { AQ[0] = bx; AQ[1] = by; } return AQ;
+  }
+  function actProp(prop, b, mode, tint, decal, w, f) {
+    return sprite('toon:act:' + prop + ':' + (prop === 'vial' ? w : '') + ':' + (tint || '') + '/' + (decal || '') + ':' + f + ':' + b + ':' + mode, ACT_BOX, b, (c) => withToon(mode, TOL, () => {
+      if (prop === 'vial') { const q = tint || (w === 'cauldron_splash' ? '#7ED957' : w === 'kykeon_goblet' ? '#F2C14E' : w === 'dragon_teeth' ? '#F4F1EA' : '#D0304A'); toon(c, (cc) => { cc.moveTo(-2.4, -13); cc.lineTo(2.4, -13); cc.lineTo(2.6, -8); cc.quadraticCurveTo(8, -5, 7, 1); cc.quadraticCurveTo(5, 6, 0, 6); cc.quadraticCurveTo(-5, 6, -7, 1); cc.quadraticCurveTo(-8, -5, -2.6, -8); cc.closePath(); }, q, { sh: 2, hl: [-3, -2, 1.4, 2.2] }); toon(c, (cc) => cc.rect(-2.8, -16, 5.6, 3.6), '#B5773A', { sh: 0, lw: 1.3 }); return null; }
+      if (prop === 'apple') { toon(c, (cc) => circ(cc, 0, -3, 6), tint || '#FFD23F', { sh: 1.8, hl: [-2, -5, 1.8, 1.4] }); tLine(c, (cc) => { cc.moveTo(0, -8.6); cc.lineTo(1.4, -12); }, TINK, 1.6, true); return null; }
+      if (prop === 'disc') { toon(c, (cc) => circ(cc, 0, -2, 8.6), tint || '#E0A63A', { sh: 2.2, hl: [-3, -5, 2, 1.6] }); tLine(c, (cc) => circ(cc, 0, -2, 4.6), TINK, 1.1, true); return null; }
+      if (f && (prop === 'bow' || prop === 'sun_bow' || prop === 'silver_bow')) {   // drawn: the limbs bent, the string a V to the cheek, the arrow on it
+        const q = tint || (prop === 'bow' ? '#B87A3A' : prop === 'sun_bow' ? '#F2C14E' : '#C9D6E8'), x = -12;
+        tInkLine(c, (cc) => { cc.moveTo(-6, -14); cc.quadraticCurveTo(9, -8, 3, 0); cc.quadraticCurveTo(9, 8, -6, 14); }, q, 2.4); tLine(c, (cc) => { cc.moveTo(-6, -14); cc.lineTo(x, 0); cc.lineTo(-6, 14); }, '#F4F1EA', 0.9, true);
+        tInkLine(c, (cc) => { cc.moveTo(x, 0); cc.lineTo(13, 0); }, '#E8D2A0', 1.3); toon(c, (cc) => { cc.moveTo(11, -3); cc.lineTo(18, 0); cc.lineTo(11, 3); cc.closePath(); }, prop === 'sun_bow' ? '#FFD23F' : '#E8EEF5', { sh: 0, lw: 1.2 }); if (decal && !TV.far) drawDecal(c, decal, 4, 0, 3.4); return null;
+      }
+      toonProp(c, { prop, key: '' }, { hx: 0, hy: 0, ex: -6, ey: 0, ang: 0 }, false, { propTint: tint, decal }); return null;
+    }));
+  }
+  function actOff(prop, b, mode) { return sprite('toon:act:off:' + prop + ':' + b + ':' + mode, { x0: -14, y0: -14, w: 28, h: 28 }, b, (c) => withToon(mode, TOL, () => { drawRoundShield(c, 0, 0, 9.2, prop); return null; })); }
+  const ACTF = new Map();
+  // the body transform of a run picture (kept: it never changes)
+  function actFrame(id, k, view) { const q = id + view + k; let P = ACTF.get(q); if (!P) { P = toonPose(id, 'run', k, view, { onFoot: true }); ACTF.set(q, P); } return P; }
+  const AR = { ex: 0, ey: 0, hx: 0, hy: 0, sx: 0, sy: 0, x: 0, y: 0, pa: 0, pk: 1, w: 0, over: 1 }, AO = { ex: 0, ey: 0, hx: 0, hy: 0, sx: 0, sy: 0, x: 0, y: 0, w: 0, over: 1 };
+  /** Both arms of attack A in body units into AR (weapon) and AO (the other): shoulder, elbow, hand, the weapon's place. */
+  function actPose(D, A, phi, front) {
+    const m = actAt(A.kind, A.v), bw = D.build, ws = front ? -1 : 1, kx = 0.7 + 0.3 * bw, hR = legAt(phi).h, hL = legAt(phi + 0.5).h, sR = clamp(-(hR - hL) / 2 / 26, -1, 1);
+    for (const Q of [AR, AO]) {
+      const wp = Q === AR, sd = wp ? ws : -ws, R = runArm(sd, wp ? sR : -sR, !front, 1), o = wp ? 0 : 5, ov = AP[wp ? 4 : 7]; Q.sx = sd * 11.2 * bw; Q.sy = -46.5;
+      const tx = AP[o] * kx * (front ? -1 : 1), ty = AP[o + 1] + (front && !ov ? 15 : 0), q = actElbow(Q.sx, Q.sy, tx, ty, sd);
+      Q.ex = lerp(Q.sx + R.ex, q[0], m); Q.ey = lerp(Q.sy + R.ey, q[1], m); Q.hx = lerp(Q.sx + R.hx, tx, m); Q.hy = lerp(Q.sy + R.hy, ty, m); Q.over = m > 0.4 ? (front ? !ov : !!ov) : !R.under; Q.w = 5.8 * Math.sqrt(bw);
+    }
+    const B = A.kind === 'bow' ? AO : AR; AR.x = B.hx; AR.y = B.hy; AR.pk = lerp(0.9, AP[3], m); AR.pa = lerp(-1.3, AP[2], m); if (front) AR.pa = Math.PI - AR.pa;
+    return m;
+  }
+  function actLimb(c, Q) { c.beginPath(); c.moveTo(Q.sx, Q.sy); c.lineTo(Q.ex, Q.ey); c.lineTo(Q.hx, Q.hy); }
+  function actRim(c, Q, r) { c.lineJoin = c.lineCap = 'round'; actLimb(c, Q); c.strokeStyle = 'rgba(255,255,255,0.92)'; c.lineWidth = Q.w + TOL * 2 + r * 2; c.stroke(); }
+  // one live arm: ink, cel tone, light; the shoulder in the cloth's colour, the hand
+  function actArm(c, D, Q, far) {
+    const w = Q.w, k = D.skin, cap = typeof D.cuirass === 'string' ? D.cuirass : D.cuirass ? D.cloth2 : D.cloth; c.lineJoin = c.lineCap = 'round';
+    actLimb(c, Q); c.strokeStyle = TINK; c.lineWidth = w + TOL * 2; c.stroke(); c.strokeStyle = far ? k : celOf(k); c.lineWidth = w; c.stroke();
+    if (!far) { c.save(); c.translate(-w * 0.13, -w * 0.15); actLimb(c, Q); c.strokeStyle = k; c.lineWidth = w * 0.66; c.stroke(); c.restore(); }
+    c.lineWidth = TOL; c.strokeStyle = TINK; c.beginPath(); circ(c, Q.sx, Q.sy + 0.6, w * 0.8); c.fillStyle = cap; c.fill(); c.stroke(); c.beginPath(); circ(c, Q.hx, Q.hy, w * 0.64); c.fillStyle = k; c.fill(); c.stroke();
+  }
+  /* ANIM REPAIR (effects). The stab (Achilles, Hades): art_fx (PB_stab) says where the point of the blow is on the canvas (STABP, device px); the one weapon there is runs out of this live hand
+   * to it and back. The swing: a short trail behind the head of the weapon, through the places it has just been. */
+  const STABP = { x: 0, y: 0, k: 1, at: -9, run: -9, on: false }, TRL = [];
+  G.ART.stabPoint = STABP;
+  function actTrail(A, front) {   // tip and heel of the blade over the last 0.4 of a throw, before actPose (it uses the same scratch)
+    TRL.length = 0; if (A.kind !== 'swing' || !(A.v > 1.06 && A.v < 2.3)) return; const v1 = Math.min(2, A.v), v0 = Math.max(1, A.v < 2 ? v1 - 0.55 : lerp(1.45, 2, (A.v - 2) / 0.3));
+    for (let i = 0; i <= 6; i++) { actAt('swing', lerp(v0, v1, i / 6)); const a = front ? Math.PI - AP[2] : AP[2], x = AP[0] * (front ? -1 : 1), y = AP[1] + (front && !AP[4] ? 15 : 0); TRL.push(x + Math.cos(a) * 27 * AP[3], y + Math.sin(a) * 27 * AP[3], x + Math.cos(a) * 11 * AP[3], y + Math.sin(a) * 11 * AP[3]); }
+  }
+  function drawTrail(c, col) {
+    const n = TRL.length / 4; if (n < 3) return; c.beginPath(); for (let i = 0; i < n; i++) if (i) c.lineTo(TRL[i * 4], TRL[i * 4 + 1]); else c.moveTo(TRL[0], TRL[1]);
+    for (let i = n - 1; i > 0; i--) { const w = Math.pow(i / (n - 1), 1.3), k = i * 4; c.lineTo(lerp(TRL[k], TRL[k + 2], w), lerp(TRL[k + 1], TRL[k + 3], w)); } c.closePath(); c.lineJoin = 'round'; c.strokeStyle = TINK; c.lineWidth = 1.5; c.stroke(); c.fillStyle = col; c.fill();
+  }
+  function stabShaft(c, two, v, tint) {
+    const m = c.getTransform ? c.getTransform() : null, a0 = AR.pa; let px = AR.x + Math.cos(a0) * 24, py = AR.y + Math.sin(a0) * 24, kt = 1; const f = v < 1 ? 0 : v < 1.4 ? ease((v - 1) / 0.4) : v < 2.2 ? 1 : 1 - ease((v - 2.2) / 0.8);
+    if (m && STABP.on && f > 0) { const d = m.a * m.d - m.b * m.c; if (Math.abs(d) > 1e-9) { const X = STABP.x - m.e, Y = STABP.y - m.f, qx = (m.d * X - m.c * Y) / d, qy = (m.a * Y - m.b * X) / d; px = lerp(px, qx, f); py = lerp(py, qy, f); kt = lerp(1, clamp(STABP.k, 0.3, 1), f); } }
+    const dx = px - AR.x, dy = py - AR.y, L = Math.hypot(dx, dy) || 1, bt = 13 - 5 * f, w0 = 1.9, w1 = Math.max(1, 1.8 * kt), h = Math.min(L * 0.5, (two ? 15 : 12) * kt), hb = (two ? 4.6 : 3.8) * kt, head = tint || (two ? '#E8DCFF' : '#FFE9A8');
+    c.save(); c.translate(AR.x, AR.y); c.rotate(Math.atan2(dy, dx)); c.lineJoin = c.lineCap = 'round'; c.strokeStyle = TINK;
+    if (v > 1.05 && v < 1.95) { const g = (v - 1.05) / 0.9, x0 = lerp(0.05, 0.75, g) * L, w = 7.5 * Math.sin(Math.min(1, 0.35 + g * 0.65) * Math.PI) + 0.5; c.beginPath(); c.moveTo(x0, 0); c.quadraticCurveTo(lerp(x0, L, 0.6), -w * 1.25, L + 2, 0); c.quadraticCurveTo(lerp(x0, L, 0.6), w * 1.25, x0, 0); c.closePath(); c.lineWidth = 1.4; c.stroke(); c.fillStyle = tint || (two ? '#A98AF0' : '#FFD766'); c.fill(); c.lineWidth = TOL; }   // the light of the thrust, along the shaft
+    c.beginPath(); c.moveTo(-bt, -w0); c.lineTo(L - h * 0.8, -w1); c.lineTo(L - h * 0.8, w1); c.lineTo(-bt, w0); c.closePath(); c.lineWidth = TOL * 1.7; c.stroke(); c.fillStyle = two ? '#5A4A66' : '#9A6532'; c.fill();
+    c.beginPath(); if (two) { for (const z of [-1, 1]) { c.moveTo(L - h, z * hb * 0.2); c.quadraticCurveTo(L - h * 0.9, z * hb * 1.15, L - h * 0.4, z * hb); c.lineTo(L, z * hb * 0.75); c.lineTo(L - h * 0.4, z * hb * 0.35); c.quadraticCurveTo(L - h * 0.75, z * hb * 0.35, L - h * 0.72, 0); c.lineTo(L - h, 0); c.closePath(); } } else { c.moveTo(L, 0); c.quadraticCurveTo(L - h * 0.55, -hb * 1.3, L - h, -w1 * 0.7); c.lineTo(L - h, w1 * 0.7); c.quadraticCurveTo(L - h * 0.55, hb * 1.3, L, 0); c.closePath(); }
+    c.lineWidth = TOL * 1.7; c.stroke(); c.fillStyle = head; c.fill(); c.restore();
+  }
+  function actPut(c, e, rim) { if (!(rim > 0 && blitRim(c, e, 0, 0, 1, rim))) blit(c, e, 0, 0, 1); }
+  /** One layer (over: 1 in front of the body as we see it, 0 behind it) of the attack posed by actPose. */
+  function actDraw(c, id, D, A, over, b, mode, rim, tint, decal) {
+    const far = mode === 'f', bow = A.kind === 'bow', show = !(A.leave && A.v > 1.25) && A.prop !== 'gaze', PQ = bow ? AO : AR, sh = D.offProp;
+    const prop = () => {
+      if (A.kind === 'stab') { stabShaft(c, A.prop === 'bident', A.v, tint); return; }
+      if (TRL.length) drawTrail(c, tint || (A.prop === 'sword' ? '#FFD9C0' : '#FFF3D0'));
+      const f = bow && A.v > 0.35 && A.v < 1.03 ? 1 : 0, e = actProp(A.prop, b, mode, tint, decal, A.w, f), up = ACT_UP[A.prop]; c.save(); c.translate(AR.x, AR.y); c.rotate(up ? (AR.pa + 1.4) * 0.3 : AR.pa); if (AR.pk !== 1 && !up) c.scale(AR.pk, 1); actPut(c, e, over ? 0 : rim); c.restore();
+      if (A.kind === 'cast' && A.v > 1 && A.v < 2.5) {   // sparks fly from its tip
+        const u = (A.v - 1) / 1.5, ang = up ? -Math.PI / 2 : AR.pa, x0 = AR.x + Math.cos(ang) * (up ? 10 : 22) * AR.pk, y0 = AR.y + Math.sin(ang) * (up ? 10 : 22) * AR.pk, r = 4.4 * Math.sin(Math.min(1, u * 1.15 + 0.1) * Math.PI) + 0.4;
+        c.beginPath(); for (let i = 0; i < 4; i++) { const q = i * 1.7 + 0.5, R = 4 + u * 13; star(c, x0 + Math.cos(q) * R, y0 + Math.sin(q) * R - u * 5, r * (i % 2 ? 0.7 : 1), r * 0.35, 4); } c.fillStyle = ACT_GLOW[A.prop] || '#FFF2C0'; c.strokeStyle = TINK; c.lineWidth = 1.1; c.lineJoin = 'round'; c.fill(); c.stroke();
+      }
+    };
+    if (AO.over === !!over) { actArm(c, D, AO, far); if (sh && !bow) { const e = actOff(sh, b, mode); c.save(); c.translate(AO.hx, AO.hy - 1); actPut(c, e, 0); c.restore(); } if (bow && show) prop(); }
+    if (AR.over === !!over) { if (!bow && show && over) prop(); actArm(c, D, AR, far); if (!bow && show && !over) prop(); }
+    void PQ; void id;
+  }
+
   function drawToonRunner(ctx, id, x, y, s) {
     const view = s.view === 'front' ? 'front' : 'back';
     const onFoot = s.onFoot !== false;           // DUEL: on foot whenever a view is set, unless told otherwise
@@ -7108,16 +7261,19 @@ window.G = window.G || {};
     const seated = !!s.seated && !onFoot;
     // BOSSES2 PA: a throw that goes up at a flyer (s.aimUp 1 -> 0): the arm raised, the upper body leaning back
     const aimUp = onFoot && !ghost && (anim === 'run' || anim === 'cast' || anim === 'strike') ? clamp(num(s.aimUp, 0), 0, 1) : 0;
-    if (aimUp > 0.12 && anim === 'run') { fo.up = true; if (s.tint && typeof s.tint.attack === 'string') fo.tint = s.tint.attack; if (s.relic && typeof s.relic.attack === 'string') fo.decal = s.relic.attack; }
+    const act = onFoot && !ghost && anim === 'run' && s.act && !s.exact ? actOf(id, s) : null, D2 = act ? TOON[id] : null; let actM = 0;   // ANIM B2
+    if (onFoot && !ghost && anim === 'run' && s.act !== undefined) { STABP.run = num(s.now, t); STABP.on = !!act && act.kind === 'stab' && Math.abs(STABP.run - STABP.at) < 0.06; }   // ANIM REPAIR (effects): his own hand holds what he stabs with
+    TRL.length = 0; if (act) { actTrail(act, view === 'front'); fo = { onFoot: true, nb: true }; actM = actPose(D2, act, F.phi, view === 'front'); }
+    else if (aimUp > 0.12 && anim === 'run' && s.act === undefined) { fo.up = true; if (s.tint && typeof s.tint.attack === 'string') fo.tint = s.tint.attack; if (s.relic && typeof s.relic.attack === 'string') fo.decal = s.relic.attack; }
     const liveRun = onFoot && (anim === 'run' || anim === 'shade') && typeof s.runPhase === 'number' && !s.exact;
-    const e = fo && fo.up ? toonFig(id, view, anim, k & ~3, b, mode, false, fo) : liveRun ? runFigNear(id, view, anim, k, b, mode, fo) : toonFig(id, view, anim, k, b, mode, seated, fo);
+    const ka = act ? k & ~1 : k, e = fo && fo.up ? toonFig(id, view, anim, k & ~3, b, mode, false, fo) : liveRun ? runFigNear(id, view, anim, ka, b, mode, fo) : toonFig(id, view, anim, k, b, mode, seated, fo);
     const vh = onDeck && anim !== 'shade' ? toonVehAt(ctx, x, y) : null;
     // PLAYTEST1 §4.1 / §5.3: continuous draw-time motion on top of the cached frame (body units, about the feet)
     let rdx = 0, rdy = 0, rrot = 0, rsy = 1, ultBlend = 0, ultAura = 0;
     const wsg = view === 'back' ? 1 : -1;
     // (only for a continuous phase from core, s.runPhase: a sheet or a t-driven draw shows the cached frame as it is)
     if (onFoot && F.phi != null && s.smooth !== false && typeof s.runPhase === 'number') {
-      const Rz = runResidual(F.phi, k);
+      const Rz = runResidual(F.phi, ka);
       rdx = Rz.dx * wsg; rdy = Rz.dy; rrot = Rz.rot * wsg; rsy = Rz.sy;
     } else if (onFoot && anim === 'ult') {
       const u = clamp(num(s.ultU, 0), 0, 1);
@@ -7129,6 +7285,8 @@ window.G = window.G || {};
       ultAura = (K.aura ? 1 : k === 1 ? 0.5 : 0) * (k === 3 ? 1 - u : 1);
     }
     let rsx = 1;
+    if (act && act.kind === 'hurt') { const h = Math.max(0, 1 - act.v / 1.7), q = h * h * act.am * Math.min(1, act.v * 4); rrot -= 0.13 * wsg * q; rsy *= 1 - 0.1 * q; }
+    else if (act) { const v = act.v, q = act.am * actM, tw = v < 1 ? ease(v) * 0.8 : v < 1.7 ? 0.8 - 1.8 * ease((v - 1) / 0.7) : -1 * (1 - ease((v - 1.7) / 1.3)); rrot += 0.105 * tw * wsg * q * (act.kind === 'bow' ? 0.5 : act.kind === 'pulse' ? 0 : 1); rsy *= 1 + (v < 1 ? -0.035 * ease(v) : 0.045 * Math.sin(clamp((v - 1) / 1.2, 0, 1) * Math.PI)) * q; }   // the body goes with the arm: 6 degrees back, 6 degrees into it
     if (aimUp > 0) { rrot -= 0.09 * aimUp * wsg; rsy *= 1 + 0.03 * aimUp; }
     if (anim === 'jump' && onFoot) {   // continuous stretch over the 4 cached frames; the landing squash 1.15 x 0.85 springs back
       if (F.land) { const q = 1 - ease(at); rsx = 1 + 0.15 * q; rsy = 1 - 0.15 * q; }
@@ -7156,15 +7314,19 @@ window.G = window.G || {};
       const phi = runPhaseOf(s), kr = Math.floor(phi * RUN_N) % RUN_N;
       const er = toonFig(id, view, 'run', kr, b, mode, false, { onFoot: true });
       const ga = ctx.globalAlpha;
-      ctx.globalAlpha = ga * ultBlend; blit(ctx, er, 0, 0, 1);
-      ctx.globalAlpha = ga * (1 - ultBlend); blit(ctx, e, 0, 0, 1);
+      blit(ctx, ultBlend > 0.5 ? er : e, 0, 0, 1);   // ANIM REPAIR (effects): from one picture to the next, no two half-clear ones (he was see-through for a moment)
       ctx.globalAlpha = ga;
     } else if (anim === 'ability') {
       const p = 0.5 + 0.5 * Math.sin(t * 9);
       glow(ctx, 0, -48, 52 + p * 8, bannerOf(id), 0.55);
       glow(ctx, 0, -48, 30, '#FFF6D0', 0.35 + p * 0.2);
     }
-    if (!ultBlend && !(s.rim > 0 && !ghost && blitRim(ctx, e, 0, 0, 1, num(s.rim, 0)))) blit(ctx, e, 0, 0, 1);
+    if (act) {   // ANIM B2: what is behind him, he, what is before him
+      const P0 = actFrame(id, ka, view), rim = num(s.rim, 0), bt = act.special ? 'special' : 'attack', tn = s.tint && typeof s.tint[bt] === 'string' ? s.tint[bt] : null, dc = s.relic && typeof s.relic[bt] === 'string' ? s.relic[bt] : null, into = () => { ctx.save(); ctx.translate(P0.bx || 0, P0.by || 0); if (P0.tilt) ctx.rotate(P0.tilt); ctx.scale(D2.h * (P0.sx || 1), D2.h * (P0.sy || 1)); };
+      into(); if (rim > 0) { actRim(ctx, AO, rim * 0.8); actRim(ctx, AR, rim * 0.8); } actDraw(ctx, id, D2, act, 0, b, mode, rim, tn, dc); ctx.restore();
+      if (!(rim > 0 && blitRim(ctx, e, 0, 0, 1, rim))) blit(ctx, e, 0, 0, 1);
+      into(); actDraw(ctx, id, D2, act, 1, b, mode, rim, tn, dc); ctx.restore(); TRL.length = 0; STABP.on = false;
+    } else if (!ultBlend && !(s.rim > 0 && !ghost && blitRim(ctx, e, 0, 0, 1, num(s.rim, 0)))) blit(ctx, e, 0, 0, 1);
     const thr = clamp(num(s.thrall, 0), 0, 1);
     if (thr > 0.01 && !ghost) {
       const et = toonFig(id, view, anim, k, b, far ? 'tf' : 't', seated, fo);
@@ -7187,7 +7349,7 @@ window.G = window.G || {};
     }
     ctx.restore();
     if (vh && (anim !== 'killed' || at < 0.3)) drawToonCarRail(ctx, vh);
-    if (onFoot && !ghost) { if (!far) { WARM.far = null; warmNote(id, view, b, mode, fo); } else { if (view === 'back') WARM.far = { id, b, fo }; warmStep(); } }   // on a phone held sideways he is always 'far' on the road: the queue goes on there too, or the boss scene pays for it
+    if (onFoot && !ghost) { if (!far) { WARM.far = null; warmNote(id, view, b, mode, fo, s.act !== undefined); } else { if (view === 'back') WARM.far = { id, b, fo }; warmStep(); } }   // on a phone held sideways he is always 'far' on the road: the queue goes on there too, or the boss scene pays for it
   }
 
   // ---- the chariot from behind: bronze car, two automaton horses ahead ------------------------------
@@ -7747,39 +7909,18 @@ window.G = window.G || {};
   }
   // PLAYTEST2 §4.3: from the third boss of a run on, a red ember rim behind the pair: flat flame tongues licking up round the
   // silhouette, and rising embers (4, 6, 8). lv 1..3 = boss 3, 4, 5 and later.
+  /* ANIM REPAIR (effects): he is so angry that the ground at his feet burns: single flames in a row to both sides of him and behind his heels, none as high as his knee, nothing in the air. lv: 1..3 */
   function emberRim(ctx, t, MT, lv) {
-    const W = MT.h * (0.5 + 0.04 * lv), by = MT.h * 0.2, ga = ctx.globalAlpha, n = 11;
-    for (const q of [['#D81430', 0.4 + 0.12 * lv, 1.04 + 0.08 * lv, 1, 0], ['#FF7A2A', 0.36 + 0.12 * lv, 0.94 + 0.05 * lv, 0.88, 1.9]]) {
-      ctx.globalAlpha = ga * q[1]; ctx.fillStyle = q[0]; ctx.beginPath(); ctx.moveTo(-W * q[3], -by);
-      // n tongues from left to right; the envelope is a dome, each tongue leans and flickers
-      for (let i = 0; i < n; i++) {
-        const u0 = i / n * 2 - 1, u1 = (i + 1) / n * 2 - 1, um = (u0 + u1) / 2, env = (u) => MT.h * q[2] * Math.pow(Math.max(0, 1 - u * u * 0.82), 0.6);
-        const tip = env(um) * (1 + 0.1 * Math.sin(t * 6.5 + i * 2.1 + q[4])) + MT.h * 0.1, x0 = u0 * W * q[3], x1 = u1 * W * q[3], xt = (um * 1.08 + 0.05 * Math.sin(t * 5 + i * 1.7 + q[4])) * W * q[3], base = i === n - 1 ? env(0.98) * 0.7 : env(u1) * 0.8;
-        if (i === 0) ctx.lineTo(x0 * 1.03, -env(0.98) * 0.7);
-        ctx.quadraticCurveTo(lerp(x0, xt, 0.1), -tip * 0.86, xt, -tip);
-        ctx.quadraticCurveTo(lerp(x1, xt, 0.1), -tip * 0.86, x1, -base);
-      }
-      ctx.lineTo(W * q[3], -by); ctx.bezierCurveTo(W * 0.8 * q[3], 2, -W * 0.8 * q[3], 2, -W * q[3], -by); ctx.closePath(); ctx.fill();
-    }
-    const m = 2 + lv * 2;
-    for (let i = 0; i < m; i++) {
-      const p = fract(t * 0.55 + i / m + hash(i) * 0.4), x = (i / (m - 1) * 2 - 1) * W * 1.08 + Math.sin(t * 3 + i) * 4, y = -MT.h * (0.2 + 1.25 * p), r = (2.6 + lv * 0.5) * (1.15 - p);
-      ctx.globalAlpha = ga * Math.sin(p * Math.PI); ctx.fillStyle = TINK; ctx.beginPath(); circ(ctx, x, y, r + 1.1); ctx.fill(); ctx.fillStyle = i % 2 ? '#FFC04A' : '#FF5A2E'; ctx.beginPath(); circ(ctx, x, y, r); ctx.fill();
-    }
-    ctx.globalAlpha = ga;
+    const F = ART.flame; if (!F) return; const H = MT.h, n = 3 + Math.min(3, lv);
+    const row = (c, T, px) => { for (let i = 0; i < n; i++) for (const sd of [-1, 1]) {   // the outer ones stand nearer to us than those at his heels
+      const u = (i + 0.5) / n, j = i * 2 + (sd > 0 ? 1 : 0), h = H * (0.15 + 0.035 * lv) * (1 - 0.5 * u) * (0.8 + 0.35 * hash(j * 3.1)) * (0.92 + 0.1 * Math.sin((px ? T * 9.42 : T * 3.4) + j * 2.3));
+      F(c, sd * H * (0.13 + (0.38 + 0.04 * lv) * u + 0.03 * hash(j)), H * (0.02 - 0.075 * (1 - u) + 0.03 * hash(j * 1.7)), h, j * 0.23, T, 'fire', (i + (sd > 0 ? 1 : 0)) % 3, sd * (0.03 + 0.14 * u), px);
+    } };
+    const Hq = Math.round(H * 10), b = lockedHob('ember' + Hq, num(MT.ps, pxScale(ctx)) / 1.08), f = Math.floor(Math.abs(t) * 12) % 8, w = H * 0.72, key = 'ember:' + Hq + ':' + lv + ':' + b.toFixed(2) + ':' + f;   // the eight pictures of the whole row: one draw instead of up to twelve
+    if (!(b > 0.1 && b < 6) || (!cacheGet(key) && nowMs() - RB.t < 8)) { row(ctx, t); return; }
+    blit(ctx, sprite(key, { x0: -w, y0: -H * 0.42, w: 2 * w, h: H * 0.5 }, b, (c) => { row(c, (f + 0.02) / 12, b); return null; }), 0, 0, 1);
   }
   /* ================================================================== BOSSES2 PA: a rival on foot (A5), his mount's coming (A6) */
-  // which two frames of the figure an on-foot attack shows: [anim, wind-up frame, active frame]
-  const FOOT_ATK = {
-    robe_lash: ['strike', 0, 1], venom_ring: ['strike', 4, 5], dart_fan: ['cast', 1, 0],
-    spear_jab: ['strike', 2, 3], low_shaft: ['cast', 1, 0], quick_shot: ['cast', 1, 0], thrall_dash: ['dash', 1, 0],
-    hex_bolts: ['cast', 1, 0], poison_ring: ['strike', 4, 5], hecate_orbs: ['strike', 6, 7],
-    wand_strike: ['strike', 0, 1], swine_ripple: ['strike', 4, 5], kykeon_spill: ['strike', 6, 7],
-    labrys_chop: ['strike', 4, 5], axe_sweep: ['strike', 0, 1], pelta_bash: ['strike', 6, 7],
-    thread_whip: ['strike', 0, 1], thread_trip: ['strike', 2, 3], star_shards: ['cast', 1, 0],
-    jar_swing: ['strike', 0, 1], ills_burst: ['strike', 6, 7], jar_wisps: ['cast', 1, 0],
-    string_slash: ['strike', 2, 3], low_chord: ['strike', 6, 7], skipping_note: ['cast', 1, 0]
-  };
   const FOOT_O = { onFoot: true, armed: true }, FOOT_BARE = { onFoot: true };   // bare: the runner's own smaller sprites, weapon as he runs
   // a rival on foot is drawn 1.7 times as large as a runner: his sprites stay a bucket smaller, or two halves of a fight would not fit the cache
   function footB(id, ps) { return Math.min(2 * Math.SQRT2, lockedHob('foot:' + id, ps * 0.84)); }
@@ -7807,25 +7948,9 @@ window.G = window.G || {};
     return e;
   }
   function footShadow(ctx, sc, a) { ctx.save(); ctx.globalAlpha *= a; ctx.fillStyle = 'rgba(26,16,32,0.32)'; ctx.beginPath(); ell(ctx, 0, 0, 17 * sc, 4.6 * sc, 0); ctx.fill(); ctx.restore(); }
-  // the frame a rival's state asks for: [anim, k]
-  function footFrame(id, s, dp, att, at, tel, t) {
-    const FA = FOOT_ATK[att] || (att ? ['strike', 6, 7] : null);
-    if (dp === 'broken') return ['kneel', 0];
-    if (dp === 'clash') return ['knock', 0];
-    if (dp === 'hit') return ['hurt', s.hitT != null && num(s.hitT, 0) > 0.08 ? 0 : 1];
-    if (dp === 'recover') return ['hurt', 1];
-    if (tel > 0 || dp === 'windup') return FA ? [FA[0], FA[1]] : ['strike', 6];
-    if (dp === 'active' || (att && at < 0.9)) return FA ? [FA[0], FA[2]] : ['strike', 7];
-    return ['run', Math.floor(fract(t * 1.7) * 8) * 2 % RUN_N];
-  }
   function drawFootBoss(ctx, id, s, alpha) {
-    const t = num(s.t, 0), dp = typeof s.duelPose === 'string' && s.duelPose !== 'idle' ? s.duelPose : null, thr = clamp(num(s.thrall, 1), 0, 1), sc = footKOf(id);
-    const att = s.attack || null, at = clamp(num(s.attackT, 0), 0, 1), flash = clamp(num(s.flash, 0), 0, 1), st = num(s.sceneT, 0);
-    let tel = clamp(num(s.telegraph, 0), 0, 1); if (dp === 'windup' && tel <= 0) tel = 1; if (dp && dp !== 'windup') tel = 0;
-    let F = footFrame(id, s, dp, att, at, tel, t), dy = 0, rot = 0, sx = 1, sy = 1;
-    if (s.scene === 'mount' && dp !== 'broken') F = ['pose', 1];                      // the weapon up: he calls
-    else if (s.scene === 'enrage' && st >= num(s.sceneCfg && s.sceneCfg.roarAt, 1.2) && !dp) { F = ['pose', 1]; rot = Math.sin(t * 70) * 0.012; }
-    else if (s.scene === 'catchup') { const u = clamp((st - num(s.sceneCfg && s.sceneCfg.turnAt, 1.7)) / 0.22, 0, 1); F = u < 1 ? ['dash', 1] : ['strike', 6]; sx = 0.35 + 0.65 * ease(u); }   // he spins round to face you
+    const t = num(s.t, 0), thr = clamp(num(s.thrall, 1), 0, 1), sc = footKOf(id);
+    const flash = clamp(num(s.flash, 0), 0, 1), st = num(s.sceneT, 0), turn = s.scene === 'catchup' ? 0.35 + 0.65 * ease(clamp((st - num(s.sceneCfg && s.sceneCfg.turnAt, 1.7)) / 0.22, 0, 1)) : 1;   // turn: he spins round to face you
     ctx.save(); ctx.globalAlpha *= alpha;
     const p = 0.5 + 0.5 * Math.sin(t * 3), fury = !!s.fury && (s.scene !== 'enrage' || num(s.form01, 1) > 0), H = 72 * sc;
     if (thr > 0.01) { glowCore(ctx, 0, -H * 0.5, H * (0.8 + 0.05 * p), '#7B3FF2', 0.3 * thr); glowCore(ctx, 0, -H * 0.46, H * 0.58, TEAL, (0.2 + 0.08 * p) * thr); }
@@ -7834,18 +7959,1763 @@ window.G = window.G || {};
       // (his fire dies down as he calls: it would hide the mount that runs in behind him; it is back when he sits in the saddle)
       const ca = num(s.sceneCfg && s.sceneCfg.callAt, 0.4), fire = s.scene === 'mount' ? 1 - seg(st, ca, ca + 0.35) : 1;
       if (esc >= 3 && fire > 0.01) { ctx.save(); ctx.globalAlpha *= fire; emberRim(ctx, t, { h: H * 0.94 }, esc - 2); ctx.restore(); } }
-    if (tel > 0) { ctx.translate(Math.sin(t * 60) * 0.6, 0); sx *= 1 + 0.04 * tel; sy *= 1 - 0.06 * tel; }
-    else if (dp === 'active') { sx *= 1.05; sy *= 1.06; }
-    else if (F[0] === 'run') dy = -Math.abs(Math.sin(t * 1.7 * TAU)) * 1.5;
-    const lean = clamp(s.lean != null ? num(s.lean, 0) : num(s.vx, 0) / 300, -1, 1);
-    if (lean && !dp) rot += lean * 0.08;
-    footFig(ctx, id, F[0], F[1], sc, { thrall: thr, flash, tel, dy, rot, sx, sy });
+    ctx.save(); if (turn < 1) ctx.scale(turn, 1); ftFigure(ctx, id, s, sc, thr, flash); ctx.restore();   // ANIM M3: the body with live arms and what she holds
     if (!isFar(pxScale(ctx)) && thr > 0.01) { ctx.strokeStyle = 'rgba(92,242,214,' + (0.3 * thr) + ')'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(0, -H * 1.12); ctx.lineTo(0, -H * 1.12 - 300); ctx.stroke(); }
     if (s.scene === 'mount' && st >= num(s.sceneCfg && s.sceneCfg.callAt, 0.4)) {   // his call goes out up the road
       const q = fract((st - num(s.sceneCfg && s.sceneCfg.callAt, 0.4)) * 1.8); ctx.strokeStyle = 'rgba(92,242,214,' + (0.75 * (1 - q)) + ')'; ctx.lineWidth = 3; ctx.beginPath(); ctx.ellipse(0, -H * 1.02, 18 + 60 * q, 8 + 26 * q, 0, 0, TAU); ctx.stroke();
     }
     ctx.restore();
   }
+  /* ==== ANIM RIG KIT BEGIN ==== mounts as live figures (ANIMATION.md E): a few pieces are cached pictures, joints computed from the time turn them; what bends (wings, necks,
+   * tails, legs, cloth) is drawn live. A mount = one row in RIG: a table of pieces and two functions, aim (which joints the move wants) and draw (puts the pieces).
+   *   RIG.<mountId> = { h, seat: [x, y], lw, pieces: { name: { box: {x0, y0, w, h}, draw(c) } }, rest: { channel: value, … }, tau: { channel: s }, own: { attack: 1 }, crumble,
+   *     aim(s, A, Q), draw(ctx, id, s, A, R, o), mode(s, A) (optional), rider(s, A) (optional), render(ctx, id, mid, x, y, s, leapU, calm) (optional: does it all itself) }
+   * As long as a mount has no row here it is drawn as before. Drawing only: no rule, no random generator. How to use it: RIGKIT.md of the builders. */
+  const RIG = {}, RIG_ST = new WeakMap(), RIG_COL = new Map(), RIG_D = Math.PI / 180;
+  /** Column j of the table K = [[phase, a, b, …], …] at phase p (0..1): a smooth closed curve through keys that need not be evenly spaced. */
+  function rigKey(K, p, j) {
+    const n = K.length; let i = n - 1; if (p >= K[0][0]) while (i > 0 && K[i][0] > p) i--;
+    const a = K[(i + n - 1) % n], b = K[i], c = K[(i + 1) % n], d = K[(i + 2) % n];
+    const ta = a[0] - (i === 0 ? 1 : 0), tb = b[0], tc = c[0] + (i === n - 1 ? 1 : 0), td = d[0] + (i >= n - 2 ? 1 : 0), h = tc - tb;
+    const u = ((p < tb ? p + 1 : p) - tb) / h, u2 = u * u, u3 = u2 * u, mb = (c[j] - a[j]) / (tc - ta) * h, mc = (d[j] - b[j]) / (td - tb) * h;
+    return (2 * u3 - 3 * u2 + 1) * b[j] + (u3 - 2 * u2 + u) * mb + (3 * u2 - 2 * u3) * c[j] + (u3 - u2) * mc;
+  }
+  /** The cached picture of a piece at bucket b. While another picture was made less than 8 ms ago an older size of the piece stands in, so a change of size never costs one frame them all. */
+  function rigPiece(mid, name, b, far) {
+    const D = RIG[mid], P = D.pieces[name], md = far ? 'f' : 'n', key = 'toon:boss:' + mid + ':rig:' + name + ':' + b + ':' + md, L = P.last;
+    if (L && L.key !== key && !CACHE.has(key) && nowMs() - RB.t < 8 && L.cv.width && cacheGet(L.key) === L) return L;
+    P.last = sprite(key, P.box, b, (c) => withToon(md, num(D.lw, TOL_BOSS), () => P.draw(c)));
+    if (P.one && L && L.key !== key && L.key.endsWith(':' + md) && CACHE.get(L.key) === L) { CACHE.delete(L.key); pxAdd(L.key, -L.px); }   // one: true: this piece has one size at a time, the size before is not kept
+    return P.last;
+  }
+  /** The bucket at or above the size needed (a piece is never blown up more than 1.08 times); it steps down only when far too large. H holds it: A, or an object of its own for a piece that grows. */
+  function rigBucket(H, ps) {
+    const need = clamp(ps / 1.08, 0.25, 4);
+    if (!H.b || need > H.b || need < H.b / 2.9) H.b = Math.pow(2, Math.ceil(2 * Math.log2(need * 4) - 1e-6) / 2) / 4;
+    return H.b;
+  }
+  /** Colour h whitened by the hit flash fl 0..1 (6 steps): for everything drawn live. */
+  function rigCol(h, fl) { if (!(fl > 0.03)) return h; const q = Math.min(6, Math.ceil(fl * 6)), k = h + q; let v = RIG_COL.get(k); if (!v) { if (RIG_COL.size > 300) RIG_COL.clear(); v = mix(h, '#FFFFFF', q / 6 * 0.8); RIG_COL.set(k, v); } return v; }
+  /** What the size on screen asks for, once a frame and after every scaling: R = {mid, ps, far, b: bucket, flash 0..1 (pieces), fl (live colours)}. */
+  function rigPen(ctx, mid, s, A) {
+    const R = A.R || (A.R = { mid, ps: 1, far: false, b: 1, flash: 0, fl: 0 });
+    R.mid = mid; R.ps = pxScale(ctx); R.far = isFar(R.ps); R.b = rigBucket(A, R.ps); R.flash = clamp(num(s.flash, 0), 0, 1); R.fl = R.flash * 0.9; return R;
+  }
+  /** Puts a piece with its joint on (x, y), turned by rot, scaled by k (kx: across only), with its white flash. big: an object kept in A, when k goes well above 1 (sharp at any size). Returns the picture (extra.eyes …). */
+  function rigPut(ctx, R, name, x, y, rot, k, kx, big) {
+    k = k == null ? 1 : k; const e = rigPiece(R.mid, name, big ? rigBucket(big, R.ps * Math.max(1, k)) : R.b, R.far);
+    ctx.save(); ctx.translate(x, y); if (rot) ctx.rotate(rot); if (k !== 1 || kx != null) ctx.scale(kx == null ? k : kx, k);
+    blit(ctx, e, 0, 0, 1);
+    if (R.flash > 0.01) { if (RIG[R.mid].pieces[name].small) { ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha *= clamp(R.flash, 0, 1); blit(ctx, e, 0, 0, 1); } else blitFlash(ctx, e, 0, 0, 1, R.flash); }   // (small: true on a paw or a hoof: one white pass instead of two)
+    ctx.restore(); return e;
+  }
+  /** Path of a tapering band through P = [[x, y, half width], …]: neck, tail, tentacle. k = share of the width, off = shifted across (shade, belly). Fill it once with k 1 and widths + lw in ink, then in colour. */
+  function rigBand(c, P, k, off, grow) {
+    const n = P.length, L = [], Q = []; k = k == null ? 1 : k; off = off || 0; grow = grow || 0;
+    for (let i = 0; i < n; i++) { const a = P[Math.max(0, i - 1)], b = P[Math.min(n - 1, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / l, ny = (b[0] - a[0]) / l, h = P[i][2] + grow; L.push([P[i][0] + nx * h * (off + k), P[i][1] + ny * h * (off + k)]); Q.push([P[i][0] + nx * h * (off - k), P[i][1] + ny * h * (off - k)]); }
+    c.moveTo(L[0][0], L[0][1]);
+    for (let i = 1; i < n - 1; i++) c.quadraticCurveTo(L[i][0], L[i][1], (L[i][0] + L[i + 1][0]) / 2, (L[i][1] + L[i + 1][1]) / 2);
+    c.lineTo(L[n - 1][0], L[n - 1][1]); c.lineTo(Q[n - 1][0], Q[n - 1][1]);
+    for (let i = n - 2; i > 0; i--) c.quadraticCurveTo(Q[i][0], Q[i][1], (Q[i][0] + Q[i - 1][0]) / 2, (Q[i][1] + Q[i - 1][1]) / 2);
+    c.lineTo(Q[0][0], Q[0][1]); c.closePath();
+  }
+  /** Two bones: the knee (or elbow) between the hip (hx, hy) and the foot (fx, fy). bend 1 or -1 = which way it bends. out = [knee x, knee y, turn of the upper bone, turn of the lower bone, foot x, foot y (pulled in when out of reach)]. */
+  const RIG_KN = [0, 0, 0, 0, 0, 0];
+  function rigKnee(hx, hy, fx, fy, l1, l2, bend, out) {
+    const o = out || RIG_KN, dx = fx - hx, dy = fy - hy, d0 = Math.hypot(dx, dy) || 1, d = clamp(d0, Math.abs(l1 - l2) + 0.5, l1 + l2 - 0.5), a = Math.atan2(dy, dx), k = Math.acos(clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1));
+    o[2] = a + bend * k; o[0] = hx + Math.cos(o[2]) * l1; o[1] = hy + Math.sin(o[2]) * l1; o[4] = hx + dx / d0 * d; o[5] = hy + dy / d0 * d; o[3] = Math.atan2(o[5] - o[1], o[4] - o[0]); return o;
+  }
+  /** A leg or arm of two bones drawn live, ink round it, w wide; paw = the piece at its end (null: none), turned by rot, scaled by k. */
+  function rigLeg(ctx, R, hx, hy, fx, fy, l1, l2, bend, w, col, paw, rot, k) {
+    const q = rigKnee(hx, hy, fx, fy, l1, l2, bend), x = q[4], y = q[5], kx = q[0], ky = q[1], lw = num(RIG[R.mid].lw, TOL_BOSS);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(kx, ky); ctx.lineTo(x, y); ctx.strokeStyle = TINK; ctx.lineWidth = w + lw * 2; ctx.stroke(); ctx.strokeStyle = rigCol(col, R.fl); ctx.lineWidth = w; ctx.stroke();
+    if (!R.far) { ctx.beginPath(); ctx.moveTo(hx + w * 0.24, hy); ctx.lineTo(kx + w * 0.24, ky); ctx.lineTo(x + w * 0.2, y); ctx.strokeStyle = rigCol(celOf(col), R.fl); ctx.lineWidth = w * 0.36; ctx.stroke(); }
+    if (paw) rigPut(ctx, R, paw, x, y, rot, k);
+  }
+  /** Which move is running: 'freed' | 'broken' | an attack of D.own | attack + ':windup' | ':active' | ':recover' | 'roar' | 'hover' | 'ground'. */
+  function rigMode(D, s, A) {
+    const dp = s.duelPose, a = s.attack;
+    if (num(s.mountGone, 0) > 0) return 'freed';
+    if (dp === 'broken') return 'broken';
+    if (a && D.own && D.own[a]) return a;
+    if (a && (dp === 'windup' || dp === 'active' || dp === 'recover')) return a + ':' + dp;
+    if (a) return a + (num(s.telegraph, 0) > 0 ? ':windup' : ':active');
+    if (A.roar < 0.9 || (s.scene === 'mount' && num(s.sceneT, 0) >= num(s.sceneCfg && s.sceneCfg.roarAt, 2))) return 'roar';
+    return num(s.airborne, 0) > 0.5 ? 'hover' : 'ground';
+  }
+  /** The state of one figure, moved on to s.t. One per draw state s; safe to call twice a frame, on cards (no uid) and after a jump of the clock (it settles at once).
+   * A = {t, dt, ph: phase of the beat 0..1 (runs with v.rate, starts at a place of its own per uid), gait: phase of the steps (v.step, default 1.25 a second), M: the move, M0: the one before,
+   *  T: s since it began (9 = settled), v: the smoothed channels of rest, and v.lean, v.look -1..1, hitK: the shake of a hit 1 → 0 with its side hitS, sq: the squash of a landing, blink < 0: eyes shut,
+   *  breath -1..1, slow: 0.5 with reduced motion, seed}. */
+  function rigUpdate(mid, s) {
+    const D = RIG[mid], t = num(s.t, 0); let A = RIG_ST.get(s), first = false;
+    if (!A || A.mid !== mid) { const u = num(+s.uid, 1); A = { mid, t, ph: hash(u * 7.3 + 3), gait: hash(u * 5.9 + 1), T: 0, M: null, M0: null, v: {}, Q: {}, hit: 9, hitI: 0, land: 9, roar: 9, phase: s.phase, blink: 2, air: 0, seed: hash(u * 3.1) * 9 }; RIG_ST.set(s, A); first = true; }
+    let dt = t - A.t; A.t = t;
+    if (dt < 0 || dt > 0.6) { dt = 0; first = true; }
+    A.dt = dt; A.first = first; A.slow = s.reduced ? 0.5 : 1;
+    if (s.phase !== A.phase) { A.phase = s.phase; A.roar = first ? 9 : 0; } else A.roar += dt;
+    const M = (D.mode && D.mode(s, A)) || rigMode(D, s, A);
+    if (M !== A.M) { A.M0 = A.M; A.M = M; A.T = first ? 9 : 0; } else A.T += dt;
+    const v = A.v, Q = A.Q, N = D.rest, go = (k, q, tau) => { v[k] = first || v[k] == null ? q : v[k] + (q - v[k]) * (1 - Math.exp(-dt / Math.max(0.004, tau))); };
+    for (const k in N) Q[k] = N[k]; Q.fast = false; Q.beat0 = null;
+    D.aim(s, A, Q);
+    for (const k in N) go(k, num(Q[k], 0), num(D.tau && D.tau[k], 0.075) * (Q.fast ? 0.5 : 1));
+    A.ph = fract(A.ph + dt * num(v.rate, 1.3)); if (Q.beat0 != null) { if (!first && A.beatM !== M) A.ph = Q.beat0; A.beatM = M; } else A.beatM = null;   // a move may ask for its own start of the beat
+    A.gait = fract(A.gait + dt * num(v.step, 1.25));
+    go('lean', clamp(s.lean != null ? num(s.lean, 0) : num(s.vx, 0) / 300, -1, 1), 0.09); go('look', clamp(num(s.lookY, 0) / 70, -1, 1), 0.18);
+    const air = clamp(num(s.airborne, 0), 0, 1); if (!first && A.air > 0.02 && air <= 0.02) A.land = 0; else A.land += dt; A.air = air;
+    const on = s.duelPose === 'hit' || s.duelPose === 'clash'; if (on && !A.hitOn) { A.hit = 0; A.hitI++; } else A.hit += dt; A.hitOn = on;
+    A.blink -= dt; if (A.blink < -0.1) A.blink = 2.5 + 1.5 * hash(Math.floor(t * 3) + A.seed);
+    A.hitK = A.hit < 0.3 ? Math.exp(-A.hit * 13) * Math.cos(A.hit * 26) * A.slow : 0; A.hitS = A.hitI % 2 ? 1 : -1;
+    A.sq = A.land < 0.42 ? Math.exp(-A.land * 11) * Math.cos(A.land * 21) : 0; A.breath = Math.sin(t * TAU * 0.45 + A.seed);
+    return A;
+  }
+  /** Tells core and the elements where the mouth is: s.mouthOut = {x, y, k: its scale, t}, in the units drawBoss was called in. (x, y) in the units of ctx now; o.m0 comes from drawRigBoss. */
+  function rigMouth(ctx, s, o, x, y) {
+    const q = o && o.m0; if (!q || !ctx.getTransform) return null;
+    const m = ctx.getTransform(), D = q.a * q.d - q.b * q.c, X = m.a * x + m.c * y + m.e - q.e, Y = m.b * x + m.d * y + m.f - q.f, r = s.mouthOut || (s.mouthOut = { x: 0, y: 0, k: 1, t: 0 }); if (!D) return null;
+    r.x = (q.d * X - q.c * Y) / D; r.y = (q.a * Y - q.b * X) / D; r.k = Math.hypot(m.a, m.b) / Math.hypot(q.a, q.b); r.t = num(s.t, 0); return r;
+  }
+  /** For the shadow on the road: how wide the figure spreads now (1 = its widest) and its bank in radians. core makes S.bossRig from it. */
+  function rigOut(s, span01, roll) { const r = s.rigOut || (s.rigOut = { span01: 1, roll: 0, t: 0 }); r.span01 = clamp(num(span01, 1), 0.2, 1.1); r.roll = num(roll, 0); r.t = num(s.t, 0); return r; }
+  /** The eyes of a piece just put (its draw returned {eyes: [x, y, x, y]}): call inside the same transform. */
+  function rigEyes(ctx, e, s, r) { const E = e && e.extra && e.extra.eyes; if (!E) return; const th = clamp(num(s.thrall, 1), 0, 1), tel = clamp(num(s.telegraph, 0), 0, 1); glow2(ctx, E, 1, num(r, 5) + tel * 6, th > 0.5 ? TEAL : '#FFD54A', Math.max(th, 0.25) * (0.7 + 0.3 * tel)); }
+  /** The rider as [figure, frame]; a mount may give its own in D.rider(s, A). */
+  function rigRiderFrame(s, A) {
+    const t = A.t, tel = clamp(num(s.telegraph, 0), 0, 1), M = A.M;
+    if (s.duelPose === 'hit' || s.duelPose === 'clash') return ['hurt', A.hit > 0.08 ? 1 : 0];
+    if (M === 'broken') return ['hurt', 0];
+    if (/:recover$/.test(M)) return ['hurt', 1];
+    if (M === 'roar' || /:windup$/.test(M) || tel > 0.4) return ['ability', 1 + (Math.floor(t * 6) % 2)];
+    if (/:active$/.test(M) || (s.attack && num(s.attackT, 0) < 0.9)) return ['attack', 2];
+    return ['ride', (Math.floor(fract(A.ph) * 2) % 2) * 4];
+  }
+  /** Draws the rider with his feet on (0, 0) of ctx: with thrall, eyes and flash. Translate to the seat first: D.seat, 25 * TOON[id].h down. view 'front' (default) | 'back'. */
+  function rigRider(ctx, id, s, A, R, view) {
+    if (TOON[id] === undefined) return;
+    if (FT[id] && view !== 'back') { sdRider(ctx, id, s, A, R, view > 0 || view < 0 ? view : 0); return; }   // ANIM repair: live arms
+    const F = (RIG[R.mid].rider || rigRiderFrame)(s, A), fb = rigBucket(A.rb || (A.rb = {}), R.ps), th = clamp(num(s.thrall, 1), 0, 1), v = view || 'front';
+    const fig = (m) => { const e = toonFig(id, v, F[0], F[1], fb, m, true); blit(ctx, e, 0, 0, 1); if (R.flash > 0.01) blitFlash(ctx, e, 0, 0, 1, R.flash); return e; };
+    if (!(typeof s.duelPose === 'string' && th >= 0.99)) fig(R.far ? 'f' : 'n');
+    if (th <= 0.01) return;
+    const ga = ctx.globalAlpha; ctx.globalAlpha = ga * th; const e = fig(R.far ? 'tf' : 't'), E = e.extra && e.extra.eyes; ctx.globalAlpha = ga;
+    if (E && v === 'front') for (let i = 0; i < E.length; i += 2) glow(ctx, E[i], E[i + 1], 6 + clamp(num(s.telegraph, 0), 0, 1) * 4, TEAL, th);
+    if (!R.far) { ctx.strokeStyle = 'rgba(92,242,214,' + (0.35 * th) + ')'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, -96); ctx.lineTo(0, -400); ctx.stroke(); }
+  }
+  /** Asks for all pieces of a mount at the size px (device px per unit) ahead of time: one a frame through the WARM queue. */
+  function rigWarm(mid, px) {
+    const D = RIG[mid]; if (!D || !D.pieces) return 0;
+    const b = rigBucket({}, px), far = isFar(px), tag = 'rig|' + mid + '|' + b + '|' + far; if (WARM.seen.has(tag)) return WARM.q.length;
+    WARM.seen.add(tag); for (const n in D.pieces) WARM.q.push(() => rigPiece(mid, n, b, far)); return WARM.q.length;
+  }
+  /** Everything round the figure that all mounts share: thrall glow, ember rim, the jar's rising (s.rise01), the way he goes when beaten, the leap into the saddle, the rage. Then D.draw(ctx, id, s, A, R, o),
+   * o = {m0, rear: seen from behind, rider: is he in the saddle, gone 0..1}. The caller has already drawn a rival on foot. */
+  function drawRigBoss(ctx, id, mid, x, y, s, leapU, calm) {
+    const D = RIG[mid], A = rigUpdate(mid, s), t = A.t, thrall = clamp(num(s.thrall, 1), 0, 1), gone = clamp(num(s.mountGone, 0), 0, 1), sc = num(s.scale, 1), H = D.h, seat = D.seat;
+    if (gone >= 1) return;
+    const m0 = ctx.getTransform ? ctx.getTransform() : null; let fa = 1, rear = !!s.rear;
+    ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc);
+    if (calm) { drawFootBoss(ctx, id, s, 1 - leapU); ctx.globalAlpha *= leapU; }   // reduced motion: the two cross-fade
+    if (s.rise01 != null && num(s.rise01, 1) < 1) {
+      const u = clamp(num(s.rise01, 1), 0, 1); ctx.fillStyle = TINK; ctx.beginPath(); ell(ctx, 0, 0, H * 0.5 * Math.min(1, u * 3), H * 0.1 * Math.min(1, u * 3), 0); ctx.fill();
+      dustPuffs(ctx, t, 0.2 + u * 0.6, H * 0.7, true); ctx.beginPath(); ctx.rect(-400, -600, 800, 600); ctx.clip(); ctx.translate(0, H * 1.05 * (1 - ease(u)));
+    }
+    if (gone > 0) {
+      if (D.crumble) { dustPuffs(ctx, t, gone, H, true); fa = 1 - seg(gone, 0.85, 1); ctx.beginPath(); ctx.rect(-400, -400, 800, 400); ctx.clip(); ctx.translate(0, ease(gone) * H * 1.05); }
+      else { const u = ease(seg(gone, 0.14, 1)); if (gone < 0.3) dustPuffs(ctx, t, gone * 3, H, false); if (!s.goneRoad) { ctx.translate(0, -110 * u); ctx.scale(1 - 0.74 * u, 1 - 0.74 * u); } fa = 1 - seg(gone, 0.86, 1); rear = rear || (!!D.rear && u > 0); }
+    }
+    if (thrall > 0.01) glowCore(ctx, 0, -H * 0.55, H * (0.88 + 0.03 * Math.sin(t * 3)), '#7B3FF2', 0.32 * thrall * fa);
+    const esc = s.escal ? clamp(num(typeof s.escal === 'object' ? s.escal.n : s.escal, 0), 0, 5) : 0;
+    if (esc >= 3 && gone <= 0) { ctx.save(); if (s.scene === 'mount') ctx.globalAlpha *= clamp(num(s.form01, 1), 0, 1); const k = 1 - clamp(num(s.airborne, 0) * 4, 0, 1); if (k > 0.02) { const ps = pxScale(ctx); ctx.scale(k, k); emberRim(ctx, t, { h: H, ps }, esc - 2); } ctx.restore(); }   // the fire is on the road: none while he flies
+    ctx.globalAlpha *= fa;
+    ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    D.draw(ctx, id, s, A, rigPen(ctx, mid, s, A), { m0, rear, gone, rider: s.rider !== false && TOON[id] !== undefined && (leapU == null || !!calm) }); if (A.post) { A.post(); A.post = null; }
+    ctx.restore();
+    if (leapU != null && !calm && s.rider !== false && TOON[id]) {   // the leap into the saddle: up from where she stood, over the top, down
+      const h = TOON[id].h, k = lerp(footKOf(id), 1, ease(leapU)), u = Math.pow(leapU, 0.85);
+      ctx.save(); ctx.translate(lerp(0, seat[0], ease(u)), lerp(0, seat[1] + 25 * h, ease(u)) - Math.sin(u * Math.PI) * H * 0.62); ctx.rotate(-0.12 * Math.sin(u * Math.PI)); s.leap01 = leapU; ftFigure(ctx, id, s, k, thrall, 0); s.leap01 = null; ctx.restore();
+    }
+    if (s.enraged) glowCore(ctx, 0, -H * 0.5, H * 0.7, '#FF2E88', 0.12 + 0.08 * Math.sin(t * 10));
+    ctx.restore();
+  }
+  /** A mount that is only half there: the whole figure first, as one picture, and then that, thinned; piece by piece every overlap would show. dim: it waits behind the betrayal,
+   * solid but in the shade (thinned he was a ghost with trees in his belly). */
+  let RIG_FADE = null;
+  function rigFaded(ctx, H, dim, draw) {
+    const al = ctx.globalAlpha, m = al < 0.97 && ctx.getTransform ? ctx.getTransform() : null; if (!m || al < 0.02) { draw(ctx); return; }
+    const k = Math.hypot(m.a, m.b) || 1, x0 = Math.floor(clamp(m.e - H * 1.5 * k, 0, ctx.canvas.width)), y0 = Math.floor(clamp(m.f - H * 1.7 * k, 0, ctx.canvas.height)), x1 = Math.ceil(clamp(m.e + H * 1.5 * k, 0, ctx.canvas.width)), y1 = Math.ceil(clamp(m.f + H * 0.4 * k, 0, ctx.canvas.height)), w = x1 - x0, h = y1 - y0;
+    if (w < 2 || h < 2) return;
+    let c = RIG_FADE; if (!c || c.width < w || c.height < h) { c = RIG_FADE = makeCanvas(Math.max(w, c ? c.width : 0), Math.max(h, c ? c.height : 0)); }
+    const g = c.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.clearRect(0, 0, w, h); g.setTransform(m.a, m.b, m.c, m.d, m.e - x0, m.f - y0); draw(g);
+    if (dim) { g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-atop'; g.globalAlpha = 1; g.fillStyle = 'rgba(52,40,74,0.4)'; g.fillRect(0, 0, w, h); g.globalCompositeOperation = 'source-over'; }
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); if (dim) ctx.globalAlpha = 1; ctx.drawImage(c, 0, 0, w, h, x0, y0, w, h); ctx.restore();
+  }
+  /* ==== ANIM RIG KIT END ==== */
+  /* ==== ANIM P1 MOUNTS BEGIN ==== the seven mounts besides the Drakon as live figures (ANIMATION.md M1, M2, M4). Drawing only: no rule, no random generator.
+   * Every joint is a point in space: x across the road, y down (0 = the road, minus = up), z towards us. mtS puts it on the screen; what is nearer is larger and lower, so a
+   * galloping leg, a rearing body or a head that lunges at us foreshortens by itself. Limbs, trunks, necks and tails are drawn live round balls (mtLimb); heads, hooves and
+   * the like are cached pieces. mtAim gives every blow its four parts from the mount's own table of poses (moves): w wind-up, s the strike's first picture, c the contact,
+   * f follow-through, r how he stands while he is open. Each mount has its own gait, poses and way to go. */
+  const MT_TL = 0.3, MT_D = 400;
+  /** Space to screen: [x, y, how large]. */
+  function mtS(p, o) { const k = MT_D / (MT_D - clamp(p[2], -300, 190)); o = o || [0, 0, 1]; o[0] = p[0] * k; o[1] = p[1] * k + p[2] * MT_TL; o[2] = k; return o; }
+  /** A frame: the place and turn of a trunk or torso. pitch: + lifts its front (+z) end, roll: + leans to the right of the screen, yaw: + turns its front to the right of the screen. */
+  function mtSet(F, x, y, z, pitch, roll, yaw) { F.x = x; F.y = y; F.z = z; F.cp = Math.cos(pitch); F.sp = Math.sin(pitch); F.cr = Math.cos(roll); F.sr = Math.sin(roll); F.cy = Math.cos(yaw); F.sy = Math.sin(yaw); F.roll = roll; F.yaw = yaw; return F; }
+  /** A point of a frame in space. */
+  function mtW(F, x, y, z) { const y1 = y * F.cp - z * F.sp, z1 = y * F.sp + z * F.cp, x2 = x * F.cr - y1 * F.sr, y2 = x * F.sr + y1 * F.cr; return [F.x + x2 * F.cy + z1 * F.sy, F.y + y2, F.z - x2 * F.sy + z1 * F.cy]; }
+  /** A point beside a frame that turns only with its yaw: where a foot stands. (cx, cz) = the middle it turns round. */
+  function mtG(F, cz, x, y, z) { const q = z - cz; return [x * F.cy + q * F.sy, y, cz - x * F.sy + q * F.cy]; }
+  /** The trunk of a four-legged one, L long, its hips at height -h: it turns round its middle, pitches round its hips. */
+  function mtTrunk(A, L, h, by, pitch, roll, yaw) { const v = A.v, c = L / 2; return mtSet(A.F || (A.F = {}), v.bx - Math.sin(yaw) * c, -h + by, v.bz - c - Math.cos(yaw) * c, pitch, roll, yaw); }
+  /** One path round a chain of balls [[x, y, radius], …]: k = share of the radius, grow = added to it, (ox, oy) shifts it. */
+  function mtChain(c, P, k, grow, ox, oy) {
+    for (let i = 0; i < P.length; i++) { const r = P[i][2] * k + grow, x = P[i][0] + ox * P[i][2], y = P[i][1] + oy * P[i][2]; c.moveTo(x + r, y); c.arc(x, y, r, 0, TAU);
+      if (!i) continue; const q = P[i - 1], a = q[2] * k + grow, X = q[0] + ox * q[2], Y = q[1] + oy * q[2], dx = x - X, dy = y - Y, l = Math.hypot(dx, dy); if (l <= Math.abs(a - r) + 0.01) continue;
+      const an = Math.atan2(dy, dx), b = Math.acos((a - r) / l), u0 = Math.cos(an - b), v0 = Math.sin(an - b), u1 = Math.cos(an + b), v1 = Math.sin(an + b);
+      c.moveTo(X + a * u0, Y + a * v0); c.lineTo(x + r * u0, y + r * v0); c.lineTo(x + r * u1, y + r * v1); c.lineTo(X + a * u1, Y + a * v1); c.closePath(); }
+  }
+  /** A limb or trunk drawn live: ink round it, the shade tone, the light tone towards the upper left (flat: one tone). */
+  function mtLimb(ctx, R, P, col, flat, more) {   // more: chains that do not touch P, in the same drawing
+    const all = (k, grow, ox, oy) => { ctx.beginPath(); mtChain(ctx, P, k, grow, ox, oy); if (more) for (const Q of more) mtChain(ctx, Q, k, grow, ox, oy); ctx.fill(); };
+    ctx.fillStyle = TINK; all(1, num(RIG[R.mid].lw, TOL_BOSS) * 0.94, 0, 0);
+    if (flat || R.far) { ctx.fillStyle = rigCol(col, R.fl); all(1, 0, 0, 0); return; }
+    ctx.fillStyle = rigCol(celOf(col), R.fl); all(1, 0, 0, 0); ctx.fillStyle = rigCol(col, R.fl); all(0.84, 0, -0.1, -0.13);
+  }
+  /** How far two limbs [x, y, x, y, x, y] are apart at their nearest (their middle lines). */
+  function chainGap(P, Q) {
+    let m = 1e9; const pt = (x, y, a, b, c, d) => { const u = c - a, w = d - b, t = clamp(((x - a) * u + (y - b) * w) / (u * u + w * w || 1), 0, 1); return Math.hypot(a + u * t - x, b + w * t - y); }, side = (a, b, c, d, x, y) => (c - a) * (y - b) - (d - b) * (x - a);
+    for (let i = 0; i < 4; i += 2) for (let j = 0; j < 4; j += 2) {
+      const a = P[i], b = P[i + 1], c = P[i + 2], d = P[i + 3], e = Q[j], f = Q[j + 1], g = Q[j + 2], h = Q[j + 3];
+      if (side(a, b, c, d, e, f) * side(a, b, c, d, g, h) < 0 && side(e, f, g, h, a, b) * side(e, f, g, h, c, d) < 0) return 0;
+      m = Math.min(m, pt(a, b, e, f, g, h), pt(c, d, e, f, g, h), pt(e, f, a, b, c, d), pt(g, h, a, b, c, d));
+    } return m;
+  }
+  /** Legs that wait in A.lq: neighbours in the order that do not touch each other become one drawing, then their feet; the picture is the same, the cost is half. */
+  function mtFlush(ctx, R, A) {
+    const L = A.lq; if (!L || !L.length) return; A.lq = null; const lw = num(RIG[R.mid].lw, TOL_BOSS) * 2;
+    for (let i = 0; i < L.length;) { const q = L[i], M = [q]; let j = i + 1; for (; j < L.length; j++) { const p = L[j]; if (p.col !== q.col || p.flat !== q.flat || M.some((m) => chainGap(m.c, p.c) < m.r + p.r + lw)) break; M.push(p); }
+      mtLimb(ctx, R, q.P, q.col, q.flat, M.length > 1 ? M.slice(1).map((m) => m.P) : null); for (const m of M) m.foot(); i = j; }
+  }
+  /** The knee between h and f in space, bones a and b long, bending towards g. Out of reach the limb stretches a little (st, default 1.12: a blow at us 1.5), then f is pulled in. */
+  function mtKnee(h, f, a, b, g, st) {
+    let x = f[0] - h[0], y = f[1] - h[1], z = f[2] - h[2], D = Math.hypot(x, y, z) || 1; { const q = clamp(D / (a + b - 0.4), 1, num(st, 1.12)); a *= q; b *= q; } const m = a + b - 0.4; if (D > m) { const q = m / D; x *= q; y *= q; z *= q; D = m; f[0] = h[0] + x; f[1] = h[1] + y; f[2] = h[2] + z; }
+    x /= D; y /= D; z /= D; const e = clamp((a * a - b * b + D * D) / (2 * D), -a, a), q = Math.sqrt(Math.max(0, a * a - e * e)), d = g[0] * x + g[1] * y + g[2] * z; let nx = g[0] - d * x, ny = g[1] - d * y, nz = g[2] - d * z; const n = Math.hypot(nx, ny, nz) || 1;
+    return [h[0] + x * e + nx / n * q, h[1] + y * e + ny / n * q, h[2] + z * e + nz / n * q];
+  }
+  /** A leg from hip h to foot f. o = {a, b: bones, r: [hip, knee, ankle] thickness, g: where the knee points, col, foot: piece, sole: its underside (shown when it comes at us), flat: one tone}. Returns the foot on the screen. */
+  function mtLeg(ctx, R, A, h, f, o) {
+    const n = mtKnee(h, f, o.a, o.b, o.g, o.st), H = mtS(h), N = mtS(n), F = mtS(f), r = o.r; H[2] *= r[0]; N[2] *= r[1]; const kf = F[2]; F[2] *= r[2];
+    const dx = F[0] - N[0], dy = F[1] - N[1], l = Math.hypot(dx, dy);
+    if (l < o.b * 0.62 && f[2] < n[2] && !R.far) { if (A.lq) { mtFlush(ctx, R, A); A.lq = []; } mtFoot(ctx, R, A, o, n, f, F, kf, dx, dy); mtLimb(ctx, R, [N, F], celOf(o.col), true); mtLimb(ctx, R, [H, N], o.col, o.flat); return F; }   // folded: the shank lies behind the knee
+    if (A.lq && f[2] - n[2] < o.b * 0.5) { const S0 = F.slice(); A.lq.push({ P: [H, N, F], c: [H[0], H[1], N[0], N[1], F[0], F[1]], r: Math.max(H[2], N[2], F[2], 10.5 * kf), col: o.col, flat: !!o.flat, foot: () => mtFoot(ctx, R, A, o, n, f, S0, kf, dx, dy) }); return F; }
+    if (A.lq) { mtFlush(ctx, R, A); A.lq = []; } mtLimb(ctx, R, [H, N, F], o.col, o.flat); mtFoot(ctx, R, A, o, n, f, F, kf, dx, dy); return F;
+  }
+  function mtFoot(ctx, R, A, o, n, f, F, kf, dx, dy) {
+    if (!o.foot) return; const toUs = (f[2] - n[2]) / o.b, flat = clamp((f[1] + num(o.up, 4) + 5) / 5, 0, 1);
+    if (o.sole && toUs > 0.5 && flat < 0.5) { const k = kf * (1 + num(o.big, 0.6) * (toUs - 0.5)); rigPut(ctx, R, o.sole, F[0], F[1], Math.abs(dx) + Math.abs(dy) > 2 ? -Math.atan2(dx, Math.max(4, dy)) * 0.6 : 0, k, k, A.big || (A.big = {})); return; }
+    const k = kf * lerp(clamp(1.1 - Math.abs(toUs) * 0.45, 0.6, 1), 1, flat); rigPut(ctx, R, o.foot, F[0], F[1], -Math.atan2(dx, dy + 0.01) * (1 - flat), k, kf);
+  }
+  /** One foot of a gait at its own phase p: out = [how far to the front, lift (minus is up)]. duty: share of the cycle on the ground, reach: half the step, lift: how high it folds. */
+  function mtStep(p, duty, reach, lift, o) { p = fract(p); if (p < duty) { o[0] = lerp(reach, -reach, p / duty); o[1] = 0; } else { const u = (p - duty) / (1 - duty); o[0] = lerp(-reach, reach, ease(u)); o[1] = -lift * Math.sin(Math.PI * Math.pow(u, 0.82)); } return o; }
+  /** Channels P laid over Q by u 0..1. */
+  function mtMix(Q, P, u) { for (const k in P) Q[k] = lerp(num(Q[k], 0), P[k], u); }
+  /** A tail, ear band or rope through points of the screen [[x, y, half width], …]: ink and colour. */
+  function mtBand(ctx, R, P, col) { const lw = num(RIG[R.mid].lw, TOL_BOSS) * 0.9; ctx.beginPath(); rigBand(ctx, P, 1, 0, lw); ctx.fillStyle = TINK; ctx.fill(); ctx.beginPath(); rigBand(ctx, P, 1, 0, 0); ctx.fillStyle = rigCol(col, R.fl); ctx.fill(); }
+  /** Shut eyelids over the eyes of a head just put, in its own transform. */
+  function mtLids(ctx, R, e, col, r) { const E = e && e.extra && e.extra.eyes; if (!E) return; ctx.beginPath(); for (let i = 0; i < E.length; i += 2) ell(ctx, E[i], E[i + 1], r, r * 0.8, 0); ctx.fillStyle = rigCol(celOf(col), R.fl); ctx.fill(); ctx.beginPath(); for (let i = 0; i < E.length; i += 2) { ctx.moveTo(E[i] - r, E[i + 1] + 0.4); ctx.quadraticCurveTo(E[i], E[i + 1] + r * 0.7, E[i] + r, E[i + 1] + 0.4); } ctx.strokeStyle = TINK; ctx.lineWidth = 1.7; ctx.stroke(); }
+  /** An open mouth drawn live: dark, with teeth above and below. u 0..1. */
+  function mtMouth(ctx, R, x, y, w, h, u, teeth) {
+    if (!(u > 0.06)) return; const q = h * u; ctx.beginPath(); ell(ctx, x, y + q * 0.6, w * (1 - 0.12 * u), q, 0); ctx.fillStyle = '#5A1424'; ctx.fill(); ctx.strokeStyle = TINK; ctx.lineWidth = 2; ctx.stroke();
+    if (teeth && q > 2) { const t = q * 0.55; ctx.beginPath(); for (const s of [-1, 1]) for (const e of [0.62, 0.28]) { ctx.moveTo(x + s * w * (e + 0.12), y - q * 0.1); ctx.lineTo(x + s * w * e, y - q * 0.1 + t); ctx.lineTo(x + s * w * (e - 0.12), y - q * 0.16); } ctx.fillStyle = '#FFF6E6'; ctx.fill(); }
+  }
+  /** Dust from under feet or a body: n puffs that run apart along the road and rise; u 0..1. */
+  function mtDust(ctx, x, y, w, u, n, seed) { if (!(u > 0) || u >= 1 || !ART.puff) return; for (let i = 0; i < n; i++) { const h = hash(i * 3.7 + seed), a0 = (i + 0.5) / n * 2 - 1, a = (a0 < 0 ? -0.4 : 0.4) + a0 * 0.6; ART.puff(ctx, x + a * w * (0.45 + 0.75 * ease(u)), y - (4 + 16 * h) * u - (1 - Math.abs(a)) * 3, (5 + 6 * h) * (0.75 + 0.7 * u), i + seed, clamp(u + 0.1 * h, 0, 0.99), 'dust'); } }
+  /** The smear behind what strikes: streaks through its last places (0.09 s), thick where it is now, thin where it came from. Call it every frame, before the striking part is drawn, with on = is it striking. n: how many side by side (claws), gap apart. */
+  function mtTrail(ctx, R, A, key, on, x, y, r, col, n, gap) {
+    const L = A['tr_' + key] || (A['tr_' + key] = []); while (L.length && (A.t - L[0][2] > 0.09 || L[0][2] > A.t)) L.shift(); if (on && A.dt > 0) L.push([x, y, A.t]); if (L.length < 3 || A.slow < 1 || !on) return;
+    const a = L[0], b = L[L.length - 1], l = Math.hypot(b[0] - a[0], b[1] - a[1]); if (l < 12) return; const nx = -(b[1] - a[1]) / l, ny = (b[0] - a[0]) / l, ga = ctx.globalAlpha; n = n || 1; ctx.globalAlpha = ga * clamp((l - 12) / 20, 0, 0.85);
+    const M = []; for (let i = 0; i < n; i++) { const o = (i - (n - 1) / 2) * num(gap, 0); M.push(L.map((q, j) => { const u = j / (L.length - 1); return [q[0] + nx * o * (0.4 + 0.6 * u), q[1] + ny * o * (0.4 + 0.6 * u), Math.max(0.3, r * Math.sin(u * 1.75))]; })); }
+    ctx.beginPath(); for (const P of M) rigBand(ctx, P, 1, 0, 1.6); ctx.fillStyle = TINK; ctx.fill(); ctx.beginPath(); for (const P of M) rigBand(ctx, P, 1, 0, 0); ctx.fillStyle = col; ctx.fill(); ctx.globalAlpha = ga;
+  }
+  /** Glowing eyes of a head just put; they flare in the wind-up without washing out the face. one: one glow for both (a head among several). */
+  function mtEyes(ctx, e, s, r, one) { const E = e && e.extra && e.extra.eyes; if (!E) return; const th = clamp(num(s.thrall, 1), 0, 1), tel = clamp(num(s.telegraph, 0), 0, 1); if (one && E.length > 3) { glow(ctx, (E[0] + E[2]) / 2, (E[1] + E[3]) / 2, r * (1 + 0.7 * tel), th > 0.5 ? TEAL : '#FFD54A', Math.max(th, 0.25) * (0.6 + 0.3 * tel)); return; } glow2(ctx, E, 1, r * (1 + 0.7 * tel), th > 0.5 ? TEAL : '#FFD54A', Math.max(th, 0.25) * (0.6 + 0.3 * tel)); }
+  /** The parts of a figure that can turn round, put from far to near: mtPart(A, depth, draw) for each, then mtParts(A). */
+  function mtPart(A, z, f, leg) { (A.pa || (A.pa = [])).push([z, f, leg]); }   // leg: [ctx, R]: it draws one mtLeg and nothing after it
+  function mtParts(A) { const L = A.pa; A.pa = []; let g = null; L.sort((a, b) => a[0] - b[0]); for (const q of L) { if (q[2]) { g = q[2]; if (!A.lq) A.lq = []; } else if (g) { mtFlush(g[0], g[1], A); A.lq = null; g = null; } q[1](); } if (g) { mtFlush(g[0], g[1], A); A.lq = null; } }
+  /** Which part of which move runs. A hit in between (duelPose 'hit') does not restart or end a blow: the run's own time (attackT) says where it is. */
+  function mtMode(s, A) {
+    const a = s.attack, dp = s.duelPose; if (num(s.mountGone, 0) > 0 || (s.rider === false && num(s.thrall, 1) < 0.999)) return 'freed'; if (dp === 'broken') return 'broken';
+    if (!a && (dp === 'windup' || dp === 'active' || dp === 'recover')) return 'any:' + dp;   // a feint (and the plates of the tests): the pose without a blow
+    if (!a) return A.roar < 0.9 || (s.scene === 'mount' && num(s.sceneT, 0) >= num(s.sceneCfg && s.sceneCfg.roarAt, 2) && num(s.sceneT, 0) < num(s.sceneCfg && s.sceneCfg.roarAt, 2) + 1) || (s.anim === 'victory' && fract(A.t / 2.8) < 0.4) ? 'roar' : null; if (dp === 'windup' || dp === 'active' || dp === 'recover') return a + ':' + dp;
+    if (num(s.telegraph, 0) > 0) return a + ':windup'; if (A.M && A.M.indexOf(a + ':') === 0 && A.M !== a + ':windup') return num(s.attackT, 0) >= 0.5 ? a + ':recover' : A.M;
+    return a + ':active';
+  }
+  /** The four parts of the running blow, from the mount's table. Returns the part: 'w' | 's' | 'c' | 'f' | 'r' | null. A.u: how far the wind-up is; A.side: 1 or -1, changes with every blow of a string. */
+  function mtAim(D, s, A, Q) {
+    const M = A.M || '', i = M.indexOf(':'), id = i < 0 ? M : M.slice(0, i), st = i < 0 ? '' : M.slice(i + 1), T = A.T, tel = s.attack || st !== 'windup' ? clamp(num(s.telegraph, 0), 0, 1) : num(s.feint, 0) > 0 ? 0.85 * clamp(s.feint, 0, 1) : 0.6, was = A.tel0; A.tel0 = tel;
+    if (A.dt > 0 && tel > was) A.telV = lerp(num(A.telV, 1.3), (tel - was) / A.dt, 0.3);
+    const cont = A.M0 && A.M0.slice(0, i) === id && /:active$/.test(A.M0);   // the next blow of a string begins while the last one still swings through
+    if (!st) { A.part = null; A.since = 9; if (A.M0 && A.M0.indexOf(':') > 0 && T < 0.3) A.lazy = 0.45; return null; }
+    if (T <= 0.0001 && st === 'windup' && !cont) { A.odd = A.lastId === id && A.lastT > A.t - 2.4 ? !A.odd : false; A.lastId = id; } if (st === 'active') A.lastT = A.t; A.since = st === 'active' ? T : st === 'recover' ? num(A.since, 9) + A.dt : 9;
+    const K = D.moves[id] || D.moves[(D.kin && D.kin[id]) || 'rider'] || {}, side = A.side = K.turns && (num(s.hitI, 0) % 2 === 1) !== !!A.odd ? -1 : 1, put = (p, u) => { let q = K[p]; if (!q) return; if (typeof q === 'function') q = q(s, A); for (const k in q) { let n = k, v = q[k]; if (side < 0) { const w = MT_SWAP[k]; if (w) { n = w[0]; v *= w[1]; } } Q[n] = lerp(num(Q[n], 0), v, u); } };
+    if (K.cut && st !== 'windup') {   // the old kind of move (leaps, snaps in a row): its own clock says where it is, not the pose: contact until cut[0], follow-through until cut[1]
+      const at = clamp(num(s.attackT, 0), 0, 1), c = K.cut; Q.fast = at < c[1]; if (at < c[0]) { A.u = at / c[0]; put('c', 1); return (A.part = 'c'); }
+      if (A.part === 'c' || at < c[0] + 0.004) A.land2 = A.t; if (at < c[1]) { A.u = (at - c[0]) / (c[1] - c[0]); put('f', 1); return (A.part = 'f'); } A.lazy = at < c[1] + 0.12 ? 0.5 : 1; put('r', 1); return (A.part = 'r');
+    }
+    if (st === 'windup') {
+      if (cont && T < 0.13) { put('f', 1); Q.fast = true; return (A.part = 'f'); }
+      const left = (1 - tel) / Math.max(0.6, num(A.telV, 1.3)), u = tel < 0.3 ? ease(tel / 0.3) * 0.84 : 0.84 + 0.16 * (tel - 0.3) / 0.7; A.u = tel;
+      if (left < 0.05 && tel > 0.5) { put('s', 1); Q.fast = true; return (A.part = 's'); }
+      put('w', u); return (A.part = 'w');
+    }
+    if (st === 'active') { put('c', 1); Q.fast = true; return (A.part = 'c'); }
+    if (T < num(K.fs, 0.15)) { put('f', 1); Q.fast = true; return (A.part = 'f'); }
+    A.lazy = T < 0.45 ? 0.5 : 1; put('r', 1); return (A.part = 'r');
+  }
+  /** The channels every mount has: body (b*, pitch, roll, yaw in radians), head (q*), feet out of their gait (fl = fore foot on the left of the screen … hr = hind right: k how much, x y z where), step: strides a second, gait: how large they are. */
+  function mtRest(o) { const r = { rate: 1, step: 2, gait: 1, bx: 0, by: 0, bz: 0, pitch: 0, roll: 0, yaw: 0, sx: 1, sy: 1, qx: 0, qy: 0, qz: 0, qr: 0, qw: 0, jaw: 0 }; for (const p of ['fl', 'fr', 'hl', 'hr']) { r[p + 'k'] = 0; r[p + 'x'] = (p[1] === 'l' ? -1 : 1) * 12; r[p + 'y'] = 0; r[p + 'z'] = 0; } return Object.assign(r, o); }
+  const MT_SWAP = {};   // what a blow from the other side mirrors: [channel, sign]
+  for (const k of ['bx', 'roll', 'yaw', 'tr', 'tw', 'qx', 'qr', 'qw', 'tail']) MT_SWAP[k] = [k, -1];
+  for (const p of ['f', 'h', 'a']) for (const q of ['k', 'x', 'y', 'z']) { MT_SWAP[p + 'l' + q] = [p + 'r' + q, q === 'x' ? -1 : 1]; MT_SWAP[p + 'r' + q] = [p + 'l' + q, q === 'x' ? -1 : 1]; }
+  /** The end of every aim: the steps follow the speed of the road; running in to the rider (come01) he gallops and brakes with stiff legs, his back gives when the rider lands; after a blow all channels run lazily to rest (0.25 s) instead of snapping. */
+  function mtLazy(D, s, A, Q) {
+    Q.step *= clamp(num(s.speed, 260) / 260, 0.75, 1.25); const u = s.come01, B = D.brake || MT_BRAKE, up = s.scene === 'mount' ? clamp(num(s.form01, 1), 0, 1) : 1;
+    if (u != null) { Q.step *= 1.25; Q.gait = 1.2; A.brk = clamp((u - 0.68) / 0.3, 0, 1); if (u > 0.68) mtMix(Q, B, ease(clamp((u - 0.68) / 0.16, 0, 1))); } else if (up < 1) mtMix(Q, B, 1);
+    if (up < 0.86) A.sat = 0; else if (num(A.sat, 9) < 0.6) { A.sat = num(A.sat, 0) + A.dt; Q.by += 11 * Math.exp(-A.sat * 9) * Math.cos(A.sat * 17); Q.fast = true; }
+    const z = A.lazy; if (z != null && z < 1) for (const k in D.rest) if (A.v[k] != null) Q[k] = lerp(A.v[k], Q[k], z); A.lazy = null;
+  }
+  const MT_BRAKE = { gait: 0, pitch: 0.17, bz: -10, by: 7, flk: 1, flx: -15, fly: 0, flz: 24, frk: 1, frx: 15, fry: 0, frz: 20, hlk: 1, hlx: -17, hly: 0, hlz: -26, hrk: 1, hrx: 17, hry: 0, hrz: -30 };
+  /** What every mount leaves on the road: the skid when he brakes beside his rider, the dust of the landing in the saddle. */
+  function mtScene(ctx, s, A, w) { if (s.come01 != null && A.brk > 0 && A.brk < 1) mtDust(ctx, 0, 9, w, A.brk, 8, 9); else if (A.sat > 0 && A.sat < 0.45) mtDust(ctx, 0, 8, w * 1.2, A.sat / 0.45, 8, 3); }
+  /** Takes back the kit's way of going (off up the road, smaller): for a mount that falls to pieces where it stands. */
+  function mtStay(ctx, gone) { const u = ease(seg(gone, 0.14, 1)); ctx.scale(1 / (1 - 0.74 * u), 1 / (1 - 0.74 * u)); ctx.translate(0, 110 * u); }
+  /** The rider's figure for the running part: her own blows wind up behind the head, release and swing through; for the mount's blows she drives it on. */
+  function mtRider(s, A) {
+    const M = A.M || ''; if (s.duelPose === 'hit' || s.duelPose === 'clash') return ['hurt', A.hit > 0.08 ? 1 : 0]; if (M === 'broken') return ['hurt', 0];
+    const own = !RIG[A.mid].moves[M.slice(0, Math.max(0, M.indexOf(':')))] || (RIG[A.mid].hers && RIG[A.mid].hers[M.slice(0, M.indexOf(':'))]);
+    if (M === 'roar') return ['ability', 1 + (Math.floor(A.t * 6) % 2)];
+    if (A.part === 'w') return own ? ['attack', 0] : ['ability', 1]; if (A.part === 's' || A.part === 'c') return own ? ['attack', 2] : ['ability', 2]; if (A.part === 'f') return own ? ['attack', 3] : ['ability', 2];
+    if (A.part === 'r') return ['hurt', 1]; return ['ride', (Math.floor(fract(A.gait) * 2) % 2) * 4];
+  }
+  /** The rider in the saddle at p (space): follows its lift a little later and further, leans with rot. */
+  function mtSeat(ctx, id, s, A, R, p, rot, view, k) {
+    const q = mtS(p), S = A.st || (A.st = { x: q[0], y: q[1] }); if (A.first) { S.x = q[0]; S.y = q[1]; } const e = 1 - Math.exp(-A.dt / 0.06); S.x += (q[0] - S.x) * e; S.y += (q[1] - S.y) * e;
+    const h = TOON[id].h, c = clamp((q[1] - S.y) * 1.2, -7, 5); k = num(k, 1); if (A.M === 'broken') rot += 0.12;
+    ctx.save(); ctx.translate(q[0] + clamp(S.x - q[0], -8, 8) * 0.4, q[1] + Math.min(0, -c * 0.5 * A.slow)); ctx.rotate(rot + clamp((S.x - q[0]) * 0.012, -0.12, 0.12)); ctx.scale(num(A.rkx, 1) * k, k); ctx.translate(0, 25 * h); rigRider(ctx, id, s, A, R, view); ctx.restore();
+  }
+  /* ---- Nessus: a wild, uneven gallop; he fights like a horse with a man's arms */
+  RIG.nessus = {
+    h: 116, seat: [21, -62], tau: { step: 0.2, gait: 0.12, tail: 0.1 }, mode: mtMode, rider: mtRider,
+    HORSE: '#B07E52', SKIN: '#9DB48A', DARK: '#2A2228', HOOF: '#3A2A20',
+    pieces: {
+      torso: { box: { x0: -24, y0: -42, w: 48, h: 50 }, draw(c) {   // the waist on (0, 0), the neck on (0, -34)
+        const N = RIG.nessus; toon(c, (cc) => { cc.moveTo(-16, -33); cc.quadraticCurveTo(-19, -18, -11.4, -2); cc.quadraticCurveTo(-9, 4, 0, 4.6); cc.quadraticCurveTo(9, 4, 11.4, -2); cc.quadraticCurveTo(19, -18, 16, -33); cc.quadraticCurveTo(0, -38.6, -16, -33); cc.closePath(); }, N.SKIN, { sh: 3.2, hl: [-8, -27, 3.4, 2, -0.3] });
+        if (TV.far) return; const D = celOf(N.SKIN);
+        tLine(c, (cc) => { cc.moveTo(-12, -25); cc.quadraticCurveTo(-6, -20, -1, -24); cc.moveTo(12, -25); cc.quadraticCurveTo(6, -20, 1, -24); cc.moveTo(0, -23); cc.lineTo(0, -3); }, D, 1.6);
+        tLine(c, (cc) => { for (let i = 0; i < 3; i++) { const y = -17.6 + i * 5.2, w = 10 - i; cc.moveTo(-w, y - 1); cc.quadraticCurveTo(-6, y - 2.4, -2.6, y + 1); cc.moveTo(w, y - 1); cc.quadraticCurveTo(6, y - 2.4, 2.6, y + 1); } }, '#E8E2CC', 1.3);
+        toon(c, (cc) => { cc.moveTo(-10.6, -1); for (let i = 0; i <= 6; i++) cc.lineTo(-10.6 + i * 3.55, i % 2 ? 6.6 : 2.6); cc.lineTo(10.6, -1); cc.quadraticCurveTo(0, 2.6, -10.6, -1); cc.closePath(); }, N.HORSE, { sh: 0, lw: 1.8 });   // the hide begins
+      } },
+      head: { box: { x0: -20, y0: -44, w: 40, h: 54 }, draw(c) {   // the neck on (0, 0)
+        const N = RIG.nessus;
+        toon(c, (cc) => { cc.moveTo(-11, -6); cc.quadraticCurveTo(-16, -14, -12, -22); cc.lineTo(-15, -27); cc.lineTo(-9, -29); cc.lineTo(-9, -35); cc.lineTo(-3, -33); cc.lineTo(1, -38); cc.lineTo(5, -33); cc.lineTo(11, -34); cc.lineTo(10, -28); cc.lineTo(15, -25); cc.lineTo(12, -20); cc.quadraticCurveTo(16, -13, 11, -6); cc.closePath(); }, N.DARK, { sh: 1.8 });
+        toon(c, (cc) => circ(cc, 0, -13, 10.4), N.SKIN, { sh: 2.2, hl: [-4, -18.6, 2.6, 1.6] });
+        toon(c, (cc) => { cc.moveTo(-10.6, -17); cc.quadraticCurveTo(-7, -25, 0, -22); cc.quadraticCurveTo(7, -25, 10.6, -17); cc.quadraticCurveTo(6, -20.4, 0, -19.6); cc.quadraticCurveTo(-6, -20.4, -10.6, -17); cc.closePath(); }, N.DARK, { sh: 0, lw: 1.4 });
+        toon(c, (cc) => { cc.moveTo(-10, -10.6); cc.quadraticCurveTo(-10, 2, -4, 5); cc.lineTo(-2, 2.6); cc.lineTo(0.4, 7.6); cc.lineTo(3, 2.6); cc.quadraticCurveTo(10, 2, 10, -10.6); cc.quadraticCurveTo(6, -6.6, 0, -7.4); cc.quadraticCurveTo(-6, -6.6, -10, -10.6); cc.closePath(); }, N.DARK, { sh: 1.2, lw: 2.4 });
+        tLine(c, (cc) => { cc.moveTo(-3, -4.4); cc.quadraticCurveTo(0, -5.6, 3, -4.4); }, '#7A5A5A', 1.6);
+        tLine(c, (cc) => { cc.moveTo(-8, -18.4); cc.lineTo(-1.8, -15.4); cc.moveTo(8, -18.4); cc.lineTo(1.8, -15.4); }, TINK, 2, true);
+        toon(c, (cc) => { cc.moveTo(-1.8, -13); cc.lineTo(0, -8.6); cc.lineTo(1.8, -13); cc.closePath(); }, celOf(N.SKIN), { sh: 0, lw: 1 });
+        angryEye(c, -4.6, -13.4, 2.7, 1); angryEye(c, 4.6, -13.4, 2.7, -1); return { eyes: [-4.6, -13.4, 4.6, -13.4] };
+      } },
+      reed: { box: { x0: -9, y0: -18, w: 18, h: 20 }, draw(c) { tInkLine(c, (cc) => { cc.moveTo(-1, 0); cc.quadraticCurveTo(-3, -8, -7, -13); cc.moveTo(0, 0); cc.quadraticCurveTo(1, -9, 0, -16); cc.moveTo(1, 0); cc.quadraticCurveTo(4, -7, 7, -12); }, '#6E9F4A', 1.7); } },
+      hoof: { box: { x0: -9, y0: -7, w: 18, h: 17 }, draw(c) { const N = RIG.nessus; toon(c, (cc) => { cc.moveTo(-3.6, -1); cc.lineTo(3.6, -1); cc.lineTo(6.2, 6); cc.quadraticCurveTo(0, 7.6, -6.2, 6); cc.closePath(); }, N.HOOF, { sh: 1.2, lw: 2.4, hl: [-2.4, 2, 0.8, 1.8, 0.3] }); toon(c, (cc) => { cc.moveTo(-4.6, 0.6); cc.quadraticCurveTo(-5, -3.6, 0, -4); cc.quadraticCurveTo(5, -3.6, 4.6, 0.6); cc.lineTo(2, -0.4); cc.lineTo(0, 1.6); cc.lineTo(-2, -0.4); cc.closePath(); }, celOf(N.HORSE), { sh: 0, lw: 1.8 }); } },
+      sole: { box: { x0: -11, y0: -11, w: 22, h: 23 }, draw(c) { const N = RIG.nessus; toon(c, (cc) => { cc.moveTo(-5.6, 7); cc.quadraticCurveTo(-8.6, 2, -7.4, -3); cc.quadraticCurveTo(-5, -8, 0, -8); cc.quadraticCurveTo(5, -8, 7.4, -3); cc.quadraticCurveTo(8.6, 2, 5.6, 7); cc.quadraticCurveTo(0, 9, -5.6, 7); cc.closePath(); }, N.HOOF, { sh: 1.4, lw: 2.4 }); toon(c, (cc) => { cc.moveTo(-3.6, 6); cc.quadraticCurveTo(-6, 0, -4, -3); cc.quadraticCurveTo(0, -6.6, 4, -3); cc.quadraticCurveTo(6, 0, 3.6, 6); cc.lineTo(0, -0.4); cc.closePath(); }, '#8A6A50', { sh: 0.8, lw: 1.3 }); } },
+      arrow: { box: { x0: -5, y0: -34, w: 10, h: 52 }, draw(c) { tInkLine(c, (cc) => { cc.moveTo(0, 15); cc.lineTo(0, -24); }, '#C8B48A', 1.8); toon(c, (cc) => { cc.moveTo(0, -31); cc.lineTo(-3, -22.6); cc.lineTo(0, -24.4); cc.lineTo(3, -22.6); cc.closePath(); }, '#2A1A2A', { sh: 0, lw: 1.4 }); toon(c, (cc) => { for (const q of [9, 12.6]) { cc.moveTo(0, q); cc.lineTo(-3, q + 3.4); cc.lineTo(0, q + 2.6); cc.lineTo(3, q + 3.4); cc.closePath(); } }, '#7A5AA0', { sh: 0, lw: 1.1 }); } }
+    },
+    // tl: the man leans forward, tr: to a side, tw: he twists; al, ar: his hands from the shoulders; arm: how far out of their swing
+    rest: mtRest({ step: 2.2, tl: 0.05, tr: 0, tw: 0, alk: 0, alx: -20, aly: 0, alz: 14, ark: 0, arx: 20, ary: 4, arz: 14, spear: 0.12 }),
+    moves: {
+      // paws the air like a boxer, one hoof after the other
+      hoof_flurry: { turns: true, w: { pitch: 0.62, by: 3, tl: -0.12, gait: 0.45, step: 1.7, flk: 1, flx: -13, fly: -62, flz: 4, frk: 1, frx: 11, fry: -48, frz: 12, alk: 1, alx: -24, aly: 6, alz: 16, ark: 1, arx: 24, ary: 2, arz: 16, qr: 0.1, tr: -0.08, jaw: 0.35 },
+        s: { pitch: 0.6, bz: 6, tl: 0.1, flk: 1, flx: -14, fly: -74, flz: 40, frk: 1, frx: 12, fry: -44, frz: 4, jaw: 0.8, tr: 0.1, gait: 0.3 }, c: { pitch: 0.4, bz: 44, by: 9, tl: 0.34, tr: 0.2, tw: 0.25, flk: 1, flx: -3, fly: -30, flz: 108, frk: 1, frx: 15, fry: -52, frz: 0, jaw: 1, alk: 1, alx: -18, aly: 14, alz: -6, gait: 0.3 },
+        f: { pitch: 0.42, bz: 24, by: 5, tl: 0.2, tr: 0.1, flk: 1, flx: 5, fly: -6, flz: 66, frk: 1, frx: 13, fry: -58, frz: 6, jaw: 0.5, gait: 0.35 }, r: { gait: 0.7, step: 1.5, tl: 0.42, by: 3, qy: 4, jaw: 0.4 } },
+      // rises to his full height, both hooves together, arms wide, and comes down with everything he has
+      rear_stomp: { fs: 0.2, w: { pitch: 0.98, by: 2, tl: -0.3, gait: 0.2, step: 1.2, flk: 1, flx: -8, fly: -84, flz: 0, frk: 1, frx: 8, fry: -84, frz: 0, alk: 1, alx: -36, aly: -26, alz: 2, ark: 1, arx: 36, ary: -26, arz: 2, jaw: 0.7, qr: 0, spear: -0.5 },
+        s: { pitch: 0.4, tl: 0.3, flk: 1, flx: -11, fly: -34, flz: 34, frk: 1, frx: 11, fry: -34, frz: 34, alk: 1, alx: -28, aly: 0, alz: 20, ark: 1, arx: 28, ary: 0, arz: 20, jaw: 1, gait: 0.1 }, c: { pitch: -0.2, by: 5, bz: 10, tl: 0.62, sy: 0.93, sx: 1.05, flk: 1, flx: -14, fly: 0, flz: 20, frk: 1, frx: 14, fry: 0, frz: 20, alk: 1, alx: -22, aly: 22, alz: 22, ark: 1, arx: 22, ary: 22, arz: 22, jaw: 1, gait: 0 },
+        f: { pitch: -0.14, by: 6, bz: 8, tl: 0.7, sy: 0.96, flk: 1, flx: -14, fly: 0, flz: 18, frk: 1, frx: 14, fry: 0, frz: 18, jaw: 0.6, gait: 0, qy: 3 }, r: { gait: 0.45, step: 1.2, tl: 0.5, by: 4, qy: 6, jaw: 0.45, alk: 1, alx: -17, aly: 20, alz: 12, ark: 1, arx: 17, ary: 20, arz: 12 } },
+      // draws back over his hind legs like a bow, then the whole length of him flies at us
+      centaur_lunge: { fs: 0.2, w: { bz: -26, by: 9, pitch: 0.3, tl: -0.36, tr: 0.12, gait: 0, step: 1.6, flk: 1, flx: -10, fly: -8, flz: 12, frk: 1, frx: 13, fry: 0, frz: 2, hlk: 1, hlx: -17, hlz: -40, hrk: 1, hrx: 17, hrz: -44, alk: 1, alx: -31, aly: -34, alz: -10, ark: 1, arx: 9, ary: 6, arz: 34, tw: -0.4, qy: 3, qr: -0.1, jaw: 0.3, spear: 1.0 },
+        s: { bz: 6, by: 2, pitch: 0.18, tl: 0.5, flk: 1, flx: -10, fly: -24, flz: 40, frk: 1, frx: 10, fry: -18, frz: 36, alk: 1, alx: -22, aly: -8, alz: 26, jaw: 1, gait: 0.2, spear: 1.3 }, c: { bz: 30, by: 8, pitch: -0.05, tl: 1.02, tw: 0.35, flk: 1, flx: -11, fly: -12, flz: 52, frk: 1, frx: 11, fry: -4, frz: 44, hlk: 1, hlx: -15, hly: -7, hlz: -92, hrk: 1, hrx: 15, hry: -4, hrz: -86, alk: 1, alx: -10, aly: 2, alz: 36, ark: 1, arx: 26, ary: 8, arz: -16, jaw: 1, gait: 0, spear: 1.45 },
+        f: { bz: 20, by: 7, pitch: -0.1, tl: 0.8, flk: 1, flx: -13, fly: 0, flz: 24, frk: 1, frx: 13, fry: 0, frz: 30, alk: 1, alx: -12, aly: 14, alz: 24, jaw: 0.6, gait: 0.2, spear: 1.2 }, r: { gait: 0.6, step: 1.4, tl: 0.48, by: 3, qy: 5, jaw: 0.45 } },
+      charge: { w: { bz: -14, pitch: 0.1, tl: -0.1, gait: 0.8, step: 3 }, c: { tl: 0.85, by: 4, step: 3.2, gait: 1.25, jaw: 0.8, spear: 1.3, alk: 1, alx: -12, aly: 0, alz: 30 }, r: {} },
+      shout: { w: { pitch: 0.3, tl: -0.25, alk: 1, alx: -34, aly: -24, alz: 4, ark: 1, arx: 34, ary: -24, arz: 4, jaw: 0.5 }, c: { tl: 0.25, jaw: 1, alk: 1, alx: -30, aly: -6, alz: 24, ark: 1, arx: 30, ary: -6, arz: 24 }, r: {} },
+      // her own throw: he steadies himself, holds back with a hand up and turns his head out of her way
+      rider: { w: { step: 1.6, gait: 0.65, tw: -0.25, tr: -0.12, tl: 0.16, qr: -0.14, qx: -3, ark: 1, arx: 21, ary: 12, arz: 10, by: 2 }, c: { by: 4, tl: 0.26, tr: -0.18, step: 1.8, gait: 0.8, qr: -0.2 }, f: { by: 2, tl: 0.18, tr: -0.1 }, r: { tl: 0.24, gait: 0.75, step: 1.7, qy: 2 } }
+    },
+    kin: { nessus_trample: 'charge', dead_pack: 'shout' },
+    aim(s, A, Q) {
+      if (mtAim(this, s, A, Q)) { if (A.part === 'w' && A.u > 0.55) Q.qr += Math.sin(A.t * 34) * 0.03 * A.slow; if (A.part === 'w' && /^centaur/.test(A.M)) { const u = fract(A.u * 2.4); Q.flz = lerp(24, -10, ease(clamp(u * 1.5, 0, 1))); Q.fly = u > 0.66 ? -20 * Math.sin((u - 0.66) / 0.34 * Math.PI) : -5; } }
+      else if (A.M === 'broken') {   // on his fore knees, the man hangs over his hands and sways
+        const up = num(s.broken01, 0) > 0 && s.broken01 < 0.17; Object.assign(Q, up ? { gait: 0.3, tl: 0.5, by: 4 } : { gait: 0, by: 10, bz: 4, bx: 6, yaw: -0.6, pitch: -0.36, tl: 0.6 + 0.05 * Math.sin(A.t * 5), tr: 0.13 * Math.sin(A.t * 5.2), qr: 0.2 * Math.sin(A.t * 5.2 - 0.7), qy: 5, jaw: 0.3, flk: 1, flx: -22, fly: 0, flz: 8, frk: 1, frx: 21, fry: 0, frz: 20, hlk: 1, hlx: -18, hlz: -50, hrk: 1, hrx: 17, hrz: -44, alk: 1, alx: -19, aly: 22, alz: 14, ark: 1, arx: 17, ary: 22, arz: 14 });
+      } else if (A.M === 'freed') {   // the spell goes, and with it what held him up: a last look at the sky, his knees give, he falls on his side and is earth again
+        const u = num(s.mountGone, 0); Q.fast = u > 0.4; Object.assign(Q, u < 0.22 ? { gait: 0, pitch: 0.14, tl: -0.3, jaw: 1, alk: 1, alx: -26, aly: -34, alz: 10, ark: 1, arx: 26, ary: -34, arz: 10, qr: 0.2 } : u < 0.42 ? { gait: 0, by: 16, pitch: -0.26, tl: 0.4, jaw: 0.6, flk: 1, flx: -16, fly: 0, flz: -24, frk: 1, frx: 16, fry: 0, frz: -22, alk: 1, alx: -26, aly: 14, alz: 10, ark: 1, arx: 26, ary: 6, arz: 10, qr: -0.2 }
+          : { gait: 0, by: 29, bx: -14, roll: 1.2, pitch: -0.06, tl: 0.2, tr: 0.62, jaw: 0.3, qr: 0.3, flk: 1, flx: -40, fly: -4, flz: 0, frk: 1, frx: -34, fry: -16, frz: 6, hlk: 1, hlx: -40, hly: -3, hlz: -44, hrk: 1, hrx: -32, hry: -14, hrz: -40, alk: 1, alx: 4, aly: 40, alz: 10, ark: 1, arx: 20, ary: 26, arz: 14 }); }
+      else if (A.M === 'roar') { const q = Math.sin(A.t * 13); Object.assign(Q, { pitch: 0.46 + 0.04 * q, tl: -0.26 + 0.05 * q, jaw: 1, gait: 0.4, flk: 1, flx: -11, fly: -46 + 14 * q, flz: 14, frk: 1, frx: 11, fry: -46 - 14 * q, frz: 14, alk: 1, alx: -32, aly: -22 + 5 * q, alz: 6, ark: 1, arx: 32, ary: -22 - 5 * q, arz: 6, qr: 0.1 * q }); }
+      else { const q = fract(A.t / 4.2 + A.seed); if (q < 0.16) { const w = Math.sin(q / 0.16 * Math.PI); Q.qr += 0.24 * w * Math.sin(q / 0.16 * TAU * 1.5); Q.tr += 0.06 * w; Q.jaw = 0.5 * w; } }   // tosses his wild head now and then
+      mtLazy(this, s, A, Q);
+    },
+    draw(ctx, id, s, A, R, o) {
+      if (o.gone > 0) mtStay(ctx, o.gone);
+      const v = A.v, g = A.gait, sl = A.slow, amp = v.gait, L = 46, up = Math.cos(TAU * (g - 0.93)), F = mtTrunk(A, L, 50, -4.6 * up * amp * sl + v.by + (v.sy < 1 ? 50 * (1 - v.sy) : 0) + A.hitK * 5, v.pitch + 0.075 * Math.cos(TAU * (g - 0.24)) * amp * sl, v.roll + 0.1 * v.lean, v.yaw + 0.2 * v.lean + 0.08 * v.look);
+      const w = this._w || (this._w = [0, 0]), feet = [['hl', -1, 0, 0], ['hr', 1, 0.13, 0], ['fl', -1, 0.44, 1], ['fr', 1, 0.58, 1]], P = [], c = -L / 2;
+      for (const q of feet) {
+        const fore = q[3], sd = q[1]; mtStep(g - q[2], 0.36, (fore ? 17 : 16) * amp, (fore ? 19 : 12) * amp, w); const x0 = sd * (fore ? 9.4 : 16), z0 = fore ? 1 : -L - 1, k = v[q[0] + 'k'], f = [lerp(x0, v[q[0] + 'x'], k), lerp(w[1], v[q[0] + 'y'], k), lerp(z0 + w[0], v[q[0] + 'z'], k)];
+        P.push([mtW(F, sd * (fore ? 8.6 : 14), fore ? 8 : 4, fore ? 45 : 2), mtG(F, c, f[0], f[1] - 5, f[2]), fore]);
+      }
+      const rear = { a: 24, b: 23, r: [5.4, 3.7, 3.1], g: [0, 0.1, -1], col: celOf(this.HORSE), foot: 'hoof', sole: 'sole', flat: true }, front = { a: 22, b: 21, r: [4.8, 3.7, 3], g: [0, -0.15, 1], col: this.HORSE, foot: 'hoof', sole: 'sole', st: 1.5, big: 0.8 };
+      // the tail streams out beside him, a fifth of a stride late
+      { const a = mtS(mtW(F, 10, -10, -8)), t = TAU * (g - 0.2), p = [[a[0], a[1], 3.4]]; for (let i = 1; i < 5; i++) p.push([a[0] + i * 8.4 + Math.sin(t - i * 0.8) * 1.6 * i * sl, a[1] - 7 + i * i * 2.1 + Math.cos(t - i * 0.9) * 2.6 * i * sl * amp, [0, 5, 5.6, 4, 0.6][i]]); mtBand(ctx, R, p, '#3A2A2A'); }
+      A.lq = []; for (let i = 0; i < 2; i++) mtLeg(ctx, R, A, P[i][0], P[i][1], rear); mtFlush(ctx, R, A); A.lq = null;
+      const hip = mtS(mtW(F, 0, -2, 2)), mid = mtS(mtW(F, 0, 0, 22)), br = mtS(mtW(F, 0, 1, 42)); hip[2] *= 22.5; mid[2] *= 19; br[2] *= 16.6 * (1 + 0.02 * A.breath); mtLimb(ctx, R, [hip, mid, br], this.HORSE); if (F.sp > 0.25) { const q = mtS(mtW(F, 0, 13, 12)), q2 = mtS(mtW(F, 0, 10, 36)), a = clamp((F.sp - 0.25) * 4, 0, 1); q[2] *= 11 * a; q2[2] *= 9 * a; ctx.fillStyle = rigCol('#CBA078', R.fl); ctx.beginPath(); mtChain(ctx, [q, q2], 1, 0, 0, 0); ctx.fill(); }
+      if (o.rider) mtSeat(ctx, id, s, A, R, mtW(F, 21, -13, 18), v.roll * 0.5 + 0.06 * v.lean - v.pitch * 0.12);
+      const order = v.flz + v.frz > 40 ? 1 : 0, legs = () => { const j = P[2][1][2] <= P[3][1][2] ? [2, 3] : [3, 2]; A.lq = []; for (const i of j) mtLeg(ctx, R, A, P[i][0], P[i][1], front); mtFlush(ctx, R, A); A.lq = null; };
+      if (!order) legs();
+      // the man: his waist grows out of the withers
+      const wa = mtW(F, 0, -11, 42), M = mtSet(A.F2 || (A.F2 = {}), wa[0], wa[1], wa[2], -(v.tl + 0.06 * Math.sin(TAU * (g - 0.35)) * amp * sl + Math.min(0, F.sp) * 0), v.tr + v.roll * 0.5 + A.hitK * 0.2 * A.hitS + 0.05 * v.lean, F.yaw + v.tw * 0.5);
+      const B = mtS(wa), nk = mtW(M, 0, -34, 0), N = mtS(nk), len = Math.max(0.2, Math.hypot(N[0] - B[0], N[1] - B[1]) / 34 / B[2]) * (1 + 0.015 * A.breath);
+      const arms = (sd) => { const q = sd < 0 ? 'al' : 'ar', S0 = mtW(M, sd * 14, -30, -1), k = v[q + 'k'], sw = Math.sin(TAU * (g - 0.3) + (sd > 0 ? Math.PI : 0)) * amp * sl, h = mtW(M, lerp(sd * (20.5 + 1.5 * sw), v[q + 'x'], k), -30 + lerp((sd < 0 ? 17 : 23) + 5 * sw, v[q + 'y'], k), lerp(13 + 11 * sw, v[q + 'z'], k)), e = mtKnee(S0, h, 16, 15, [sd * 0.75, 0.75, -0.6], 1.2), a = mtS(S0), b = mtS(e), d = mtS(h);
+        const arrow = () => { const r = v.spear + 0.05 * sw, l = Math.max(0.35, Math.cos(Math.max(0, r - 0.3)) + 0.05); rigPut(ctx, R, 'arrow', d[0], d[1], r > 0.7 ? 2.8 : -r * 0.8 - 0.1, mtS(h)[2] * (r > 0.7 ? 0.8 : l), mtS(h)[2] * (r > 0.7 ? 1.5 : 1)); }; if (sd < 0 && v.spear < 0.7) arrow();
+        a[2] *= 4.2; b[2] *= 3.5; d[2] *= 3; mtLimb(ctx, R, [a, b, d, [d[0], d[1], d[2] * 1.45]], this.SKIN); if (sd < 0 && v.spear >= 0.7) arrow(); };
+      const back = [-1, 1].filter((sd) => v[(sd < 0 ? 'al' : 'ar') + 'k'] * v[(sd < 0 ? 'al' : 'ar') + 'z'] < -4); for (const sd of back) arms(sd);
+      rigPut(ctx, R, 'torso', B[0], B[1], Math.atan2(N[0] - B[0], Math.max(6, B[1] - N[1])), len * B[2], B[2] * (1 + 0.012 * A.breath));
+      if (order) legs();
+      const hz = v.tl > 0.6; if (hz) for (const sd of [-1, 1]) if (back.indexOf(sd) < 0) arms(sd);
+      ctx.save(); ctx.translate(N[0] + v.qx, N[1] + v.qy + 1.4 * Math.sin(TAU * (g - 0.05)) * amp * sl); ctx.rotate(M.roll * 0.5 + v.qr + A.hitK * 0.3 * A.hitS + 0.04 * Math.sin(TAU * (g - 0.15)) * amp); const hk = N[2] * (1 + 0.12 * clamp(v.tl, 0, 1)); ctx.scale(hk, hk);
+      rigPut(ctx, R, 'reed', 1, -30, 0.22 * Math.sin(TAU * (g - 0.3)) * sl - v.qr * 0.6, 1); const e = rigPut(ctx, R, 'head', 0, 0, 0, 1); mtMouth(ctx, R, 0, -4.6, 4, 3.6, v.jaw); if (A.blink < 0 || A.M === 'broken') mtLids(ctx, R, e, this.SKIN, 3); else mtEyes(ctx, e, s, 5); rigMouth(ctx, s, o, 0, -4); ctx.restore();
+      if (!hz) for (const sd of [-1, 1]) if (back.indexOf(sd) < 0) arms(sd);
+      if (/^rear_stomp/.test(A.M)) mtDust(ctx, 0, 6, 44, num(A.since, 9) / 0.5, 7, 3);
+      if (o.gone > 0.55) mtDust(ctx, 6, 4, 66, (o.gone - 0.55) / 0.55, 12, 4); mtScene(ctx, s, A, 44); rigOut(s, 0.62, v.roll);
+    }
+  };
+  /* ---- the Calydonian boar: short, bucketing gallop, everything goes through the head */
+  RIG.calydonian_boar = {
+    h: 84, seat: [0, -66], tau: { step: 0.2, gait: 0.12, bris: 0.09 }, mode: mtMode, rider: mtRider,
+    HIDE: '#86604E', BR: '#4A3430',
+    pieces: {
+      head: { box: { x0: -31, y0: -20, w: 62, h: 60 }, draw(c) {   // the neck behind (0, 0); snout and tusks hang below
+        const N = RIG.calydonian_boar;
+        toon(c, (cc) => { cc.moveTo(-22, -11); cc.bezierCurveTo(-31, 0, -25, 12, -16, 20); cc.quadraticCurveTo(0, 32, 16, 20); cc.bezierCurveTo(25, 12, 31, 0, 22, -11); cc.quadraticCurveTo(0, -23, -22, -11); cc.closePath(); }, N.HIDE, { sh: 3.4, hl: [-11, -9, 5, 2, -0.2] });
+        toon(c, (cc) => { cc.moveTo(-9, -16); for (let i = 0; i < 5; i++) { cc.lineTo(-7 + i * 3.4, i % 2 ? -8 : -1.6); cc.lineTo(-5 + i * 3.4, -15.6); } cc.lineTo(9, -16); cc.quadraticCurveTo(0, -20, -9, -16); cc.closePath(); }, N.BR, { sh: 0, lw: 1.7 });   // the forelock
+        if (!TV.far) tLine(c, (cc) => { cc.moveTo(-12, 7); cc.quadraticCurveTo(0, 11, 12, 7); cc.moveTo(-10, 11); cc.quadraticCurveTo(-13, 14, -13, 18); cc.moveTo(10, 11); cc.quadraticCurveTo(13, 14, 13, 18); }, celOf(N.HIDE), 1.7);
+        toon(c, (cc) => ell(cc, 0, 18, 12.8, 9.6, 0), '#E0A090', { sh: 1.8, hl: [-5, 13.4, 3, 1.4] });
+        c.fillStyle = '#4A2020'; c.beginPath(); ell(c, -4.5, 18.4, 2.1, 3.1, 0.1); ell(c, 4.5, 18.4, 2.1, 3.1, -0.1); c.fill();
+        for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 8, 24); cc.quadraticCurveTo(sd * 24, 23, sd * 26.4, -1); cc.quadraticCurveTo(sd * 18.4, 14, sd * 10, 18); cc.closePath(); }, '#FFF4D6', { sh: 1, lw: 2.1 });
+        tLine(c, (cc) => { cc.moveTo(-19, -7); cc.lineTo(-6.6, -1); cc.moveTo(19, -7); cc.lineTo(6.6, -1); }, TINK, 2.6, true);
+        angryEye(c, -12.4, 2, 3.5, 1); angryEye(c, 12.4, 2, 3.5, -1); return { eyes: [-12.4, 2, 12.4, 2] };
+      } },
+      headS: { box: { x0: -26, y0: -22, w: 66, h: 56 }, draw(c) {   // his profile, looking to the right
+        const N = RIG.calydonian_boar;
+        toon(c, (cc) => { cc.moveTo(-20, -14); cc.quadraticCurveTo(-4, -20, 8, -10); cc.quadraticCurveTo(20, -3, 31, 3); cc.lineTo(31, 16); cc.quadraticCurveTo(16, 24, 0, 21); cc.quadraticCurveTo(-14, 22, -20, 14); cc.closePath(); }, N.HIDE, { sh: 3, hl: [-6, -11, 5, 1.8, 0.2] });
+        toon(c, (cc) => ell(cc, 31, 9.4, 5, 7.6, 0.1), '#E0A090', { sh: 1.2 }); toon(c, (cc) => { cc.moveTo(16, 18); cc.quadraticCurveTo(26, 12, 24, -5); cc.quadraticCurveTo(34, 8, 24, 21); cc.closePath(); }, '#FFF4D6', { sh: 0.8, lw: 2 });
+        toon(c, (cc) => { cc.moveTo(-12, -13); cc.lineTo(-17, -26 + 5); cc.lineTo(-3, -15); cc.closePath(); }, celOf(N.HIDE), { sh: 0, lw: 2 }); tLine(c, (cc) => { cc.moveTo(0, -8); cc.lineTo(12, -1); }, TINK, 2.4, true); angryEye(c, 6, 0, 3.3, 1);
+      } },
+      headB: { box: { x0: -28, y0: -20, w: 56, h: 46 }, draw(c) { const N = RIG.calydonian_boar; toon(c, (cc) => { cc.moveTo(-22, -11); cc.bezierCurveTo(-29, 0, -24, 14, -12, 20); cc.lineTo(12, 20); cc.bezierCurveTo(24, 14, 29, 0, 22, -11); cc.quadraticCurveTo(0, -23, -22, -11); cc.closePath(); }, celOf(N.HIDE), { sh: 2 }); } },
+      jaw: { box: { x0: -14, y0: -8, w: 28, h: 23 }, draw(c) { const N = RIG.calydonian_boar; toon(c, (cc) => { cc.moveTo(-10, -6); cc.lineTo(-9.6, 4); cc.quadraticCurveTo(0, 15, 9.6, 4); cc.lineTo(10, -6); cc.closePath(); }, N.HIDE, { sh: 1.4 }); toon(c, (cc) => { cc.moveTo(-7.4, -6); cc.lineTo(-7, 2.4); cc.quadraticCurveTo(0, 10, 7, 2.4); cc.lineTo(7.4, -6); cc.closePath(); }, '#5A1424', { sh: 0, lw: 1.4 }); toon(c, (cc) => ell(cc, 0, 3, 4, 2.6, 0), '#E0707A', { sh: 0, lw: 0 }); toon(c, (cc) => { for (const q of [-5.6, 5.6]) { cc.moveTo(q - 1.4, 4.6); cc.lineTo(q, -0.6); cc.lineTo(q + 1.4, 4.6); cc.closePath(); } }, '#FFF6E6', { sh: 0, lw: 1, raw: true }); } },
+      ear: { box: { x0: -4, y0: -21, w: 23, h: 26 }, draw(c) { const N = RIG.calydonian_boar; toon(c, (cc) => { cc.moveTo(-1, 1); cc.quadraticCurveTo(0, -10, 14, -17); cc.quadraticCurveTo(15, -4, 7, 3); cc.closePath(); }, N.HIDE, { sh: 1.4 }); toon(c, (cc) => { cc.moveTo(3, -1); cc.quadraticCurveTo(4, -8, 11.4, -12.6); cc.quadraticCurveTo(12, -4, 7, 0); cc.closePath(); }, '#B07A68', { sh: 0, lw: 1 }); } },
+      trotter: { box: { x0: -9, y0: -8, w: 18, h: 17 }, draw(c) { toon(c, (cc) => { cc.moveTo(-5, -4); cc.lineTo(5, -4); cc.lineTo(6.4, 4.6); cc.quadraticCurveTo(3, 6.4, 0.8, 4.4); cc.lineTo(0, 0); cc.lineTo(-0.8, 4.4); cc.quadraticCurveTo(-3, 6.4, -6.4, 4.6); cc.closePath(); }, '#2A1A1A', { sh: 1, lw: 2.2, hl: [-3, -0.6, 0.9, 1.6, 0.2] }); } }
+    },
+    rest: mtRest({ step: 2.6, bris: 1, tail: 0 }),
+    moves: {
+      // scrapes the road with a hoof, the head low on one side; the tusk rips up across to the other
+      tusk_gore: { turns: true, fs: 0.2, w: { by: 2, bz: -8, pitch: -0.26, roll: -0.1, gait: 0.3, step: 1.4, qx: -16, qy: 14, qz: 4, qr: -0.62, bris: 1.35, jaw: 0.25, frk: 1, frx: 16, fry: -3, frz: 4 },
+        s: { by: 3, bz: 8, pitch: -0.2, roll: -0.04, qx: -11, qy: 19, qz: 24, qr: -0.4, jaw: 0.6, bris: 1.4, gait: 0.3 }, c: { by: -5, bz: 22, pitch: 0.36, roll: 0.16, qx: 11, qy: -10, qz: 26, qr: 0.6, jaw: 1, bris: 1.5, gait: 0.2, flk: 1, flx: -17, fly: -16, flz: 20, frk: 1, frx: 17, fry: -9, frz: 12 },
+        f: { by: -4, bz: 14, pitch: 0.42, roll: 0.2, qx: 17, qy: -20, qz: 10, qr: 0.86, jaw: 0.7, bris: 1.3, gait: 0.2, flk: 1, flx: -18, fly: -20, flz: 8, frk: 1, frx: 18, fry: -10, frz: 4 }, r: { gait: 0.5, step: 1.3, by: 4, qy: 9, qz: 4, jaw: 0.6, bris: 0.7 } },
+      // tucks himself in, every bristle on end and shaking, then the whole beast goes round once like a mace
+      bristle_spin: { fs: 0.34, w: (s, A) => { const e = clamp(num(s.telegraph, 0), 0, 1), z = e * A.slow; return { bx: 1.8 * Math.sin(A.t * 27) * z, by: 7 + 6 * e, gait: 0, qx: 3 * Math.sin(A.t * 7) * A.slow, qy: 10 + 5 * e, qz: -8, pitch: -0.06, roll: 0.05 * Math.sin(A.t * 7), bris: 1.4 + 0.9 * e + 0.25 * Math.sin(A.t * 19) * A.slow, yaw: -0.12 - 0.3 * e, flk: 1, flx: -24, flz: 4, frk: 1, frx: 24, frz: 4, hlk: 1, hlx: -26, hlz: -38, hrk: 1, hrx: 26, hrz: -38 }; }, s: { by: 4, qy: 8, qz: -4, bris: 2.3, gait: 0, flk: 1, flx: -18, fly: -6, flz: 2, frk: 1, frx: 18, fry: -6, frz: 2 },
+        c: { by: -3, bris: 2.3, qy: 4, gait: 0.4, step: 5, jaw: 0.6, sx: 1.08 }, f: { by: 2, bris: 1.9, qy: 6, gait: 0.5, step: 4, jaw: 0.6 }, r: { by: 6, gait: 0.15, bris: 0.8, qy: 10, jaw: 0.7, step: 1, flk: 1, flx: -22, flz: 12, frk: 1, frx: 22, frz: 12 } },
+      charge: { w: { by: 3, bz: -10, pitch: -0.24, qy: 14, qz: 4, bris: 1.4, gait: 0.35, step: 1.5, frk: 1, frx: 15, fry: -3, frz: 4 }, c: { by: 3, pitch: -0.1, qy: 13, qz: 14, bris: 1.2, gait: 1.35, step: 4, jaw: 0.4 }, r: { gait: 0.6, qy: 6, jaw: 0.5 } },
+      thrall_dash: { w: { by: 6, gait: 0.2 }, c: { by: -8, gait: 0.2, step: 3, roll: 0.16, flk: 1, flx: -20, fly: -14, flz: 12, frk: 1, frx: 20, fry: -14, frz: 12, hlk: 1, hlx: -20, hly: -10, hlz: -52, hrk: 1, hrx: 20, hry: -10, hrz: -52 }, r: {} },
+      // her shot: he plants his feet, drops his head out of the line and holds still under her
+      rider: { w: { by: 5, gait: 0.35, step: 1.5, qy: 9, qr: 0.12, qx: 3, pitch: -0.08 }, c: { by: 3, bz: -5, pitch: 0.1, gait: 0.4, qy: 5 }, f: { bz: -3, pitch: 0.04, gait: 0.6 }, r: { gait: 0.8, step: 2 } }
+    },
+    kin: { boar_rush: 'charge' },
+    aim(s, A, Q) {
+      const T = A.T, part = mtAim(this, s, A, Q);
+      if (part === 'w') { if (Q.frk > 0.5 && !/spin/.test(A.M)) { const u = fract(A.u * 2.2); Q.frz = lerp(18, -14, ease(u * 1.4)); Q.fry = u > 0.72 ? -9 : -1; } if (/spin/.test(A.M)) { Q.bx = Math.sin(A.t * 58) * 1.1 * A.slow; Q.bris += 0.12 * Math.sin(A.t * 47); } }
+      else if (part === 'r' && /spin/.test(A.M)) { Q.qr = 0.4 * Math.sin(T * 13) * Math.exp(-T * 2.2); Q.roll = 0.1 * Math.sin(T * 9) * Math.exp(-T * 2); }   // dizzy
+      else if (A.M === 'broken') { const up = num(s.broken01, 0) > 0 && s.broken01 < 0.17; Object.assign(Q, up ? { by: 6, gait: 0.3, qy: 6 } : { by: 6, gait: 0, pitch: -0.3, qy: 5 + 2 * Math.sin(A.t * 5), qz: 4, qr: 0.22 * Math.sin(A.t * 5.2), roll: 0.07 * Math.sin(A.t * 5.2 + 0.8), jaw: 0.5, bris: 0.45, flk: 1, flx: -22, fly: 0, flz: -20, frk: 1, frx: 22, fry: 0, frz: -18 }); }
+      else if (A.M === 'freed') Object.assign(Q, T < 0.15 ? { qr: 0.3 * Math.sin(T * 40), bris: 1.5, gait: 0.2 } : { yaw: Math.PI, gait: 1.4, step: 4, bris: 1.2 });
+      else if (A.M === 'roar') { const q = Math.sin(A.t * 14); Object.assign(Q, { pitch: 0.34 + 0.05 * q, by: 2, qy: -8 + 3 * q, qz: 8, qr: 0.16 * Math.sin(A.t * 9), jaw: 1, bris: 1.8 + 0.2 * Math.sin(A.t * 31), gait: 0.25, flk: 1, flx: -18, fly: -9 + 9 * q, flz: 8, frk: 1, frx: 18, fry: -9 - 9 * q, frz: 8 }); }
+      else if (!A.part) { const q = fract(A.t / 3.6 + A.seed); if (q < 0.15) { const w = Math.sin(q / 0.15 * Math.PI); Q.qy += 7 * w; Q.qr += 0.2 * w * Math.sin(q / 0.15 * TAU * 2); Q.bris += 0.5 * w; A.snort = q / 0.15; } else A.snort = 9; }
+      mtLazy(this, s, A, Q);
+    },
+    draw(ctx, id, s, A, R, o) {
+      const v = A.v, g = A.gait, sl = A.slow, amp = v.gait, L = 34, c = -L / 2, spin = /^bristle_spin/.test(A.M) && num(A.since, 9) < 0.42 ? TAU * (1 - Math.pow(1 - num(A.since, 0) / 0.42, 1.7)) : 0, rock = Math.cos(TAU * (g - 0.16));
+      const F = mtTrunk(A, L, 42, -4.6 * Math.cos(TAU * (g - 0.84)) * amp * sl + v.by + A.hitK * 4, v.pitch + 0.13 * rock * amp * sl, v.roll + 0.1 * v.lean + A.hitK * 0.1 * A.hitS, v.yaw + spin + 0.24 * v.lean + 0.1 * v.look), w = this._w || (this._w = [0, 0]), z0 = mtW(F, 0, 0, L / 2)[2], back = F.cy < -0.15;
+      for (const q of [['hl', -1, 0, 0], ['hr', 1, 0.08, 0], ['fl', -1, 0.46, 1], ['fr', 1, 0.55, 1]]) {
+        const fore = q[3], sd = q[1], k = v[q[0] + 'k']; mtStep(g - q[2], 0.34, 13 * amp, (fore ? 13 : 9) * amp, w);
+        const h = mtW(F, sd * (fore ? 15 : 17), fore ? 10 : 8, fore ? 30 : 2), f = mtG(F, c, lerp(sd * (fore ? 15 : 19), v[q[0] + 'x'], k), lerp(w[1], v[q[0] + 'y'], k) - 5, lerp((fore ? 0 : -L) + w[0], v[q[0] + 'z'], k));
+        mtPart(A, h[2] - 0.5, () => mtLeg(ctx, R, A, h, f, { a: 15, b: 15, r: [7.4, 5.6, 4.7], g: [0, 0, fore ? 1 : -1], col: fore ? this.HIDE : celOf(this.HIDE), foot: 'trotter', flat: !fore }), [ctx, R]);
+      }
+      // the little tail, late
+      { const a = mtS(mtW(F, 3, -14, -14)), t = TAU * (g - 0.2), sd = F.sy < -0.2 ? 1 : -1; mtPart(A, mtW(F, 0, 0, -16)[2], () => mtBand(ctx, R, [[a[0], a[1], 2.6], [a[0] + sd * 5, a[1] - 5 + Math.sin(t) * 2, 2.2], [a[0] + sd * 9 + Math.sin(t - 0.8) * 3, a[1] - 1, 1.9], [a[0] + sd * 8 + Math.sin(t - 1.4) * 5, a[1] + 6, 3.2], [a[0] + sd * 8 + Math.sin(t - 1.7) * 6, a[1] + 11, 0.6]], this.BR)); }
+      const B = [[-9, 1, 2, 18.5], [9, 1, 2, 18.5], [13, -4, 31, 21], [-13, -4, 31, 21], [-9, 1, 2, 18.5]].map((q) => { const p = mtS(mtW(F, q[0] * v.sx, q[1], q[2])); p[2] *= q[3] * (1 + 0.02 * A.breath); return p; });
+      mtPart(A, z0, () => mtLimb(ctx, R, B, this.HIDE));
+      // the crest: two rows of bristles down the back; a ripple runs through them, in a rage they stand up
+      const up = v.bris, tips = [], bristles = () => {
+        ctx.beginPath(); for (let i = 0; i < 12; i++) { const sd = i % 2 ? 1 : -1, x = sd * (3.4 + i * 2.05), b = mtW(F, x, -24 + i * 0.42 + Math.abs(x) * 0.12, 38 - i * 2.5), n = mtW(F, x * (1 + 0.3 * up * 0.5), -24 - (11 + (i % 3) * 3.4) * up * (1 - i * 0.02) + i * 0.42, 38 - i * 2.5 - 7 + 5 * up + Math.sin(TAU * (g * 2 - i * 0.12)) * 2.6 * sl), p = mtS(b), q = mtS(n), e = 3.3 * p[2]; ctx.moveTo(p[0] - e, p[1] + 3); ctx.lineTo(q[0], q[1]); ctx.lineTo(p[0] + e, p[1] + 3); ctx.closePath(); tips.push(q); }
+        ctx.strokeStyle = TINK; ctx.lineWidth = 5; ctx.stroke(); ctx.fillStyle = rigCol(this.BR, R.fl); ctx.fill(); ctx.fillStyle = '#5CF2D6'; ctx.beginPath(); for (const q of tips) circ(ctx, q[0], q[1] + 1, 1.1 + 0.6 * Math.max(0, up - 1)); ctx.fill(); };
+      mtPart(A, z0 + 0.1, bristles);
+      const sv = Math.abs(F.sy) > 0.74 ? Math.sign(F.sy) : 0; A.rkx = sv ? 0.86 + 0.14 * Math.abs(F.sy) : spin || Math.abs(v.yaw) > 0.8 ? Math.max(0.8, Math.abs(F.cy)) : 1;   // turned to the side she has a picture of her own
+      if (o.rider) mtPart(A, z0 + 0.2, () => mtSeat(ctx, id, s, A, R, mtW(F, 0, -26, 16), v.roll * 0.7 - 0.05 * v.lean + 0.1 * Math.sin(F.yaw) * (spin ? 1 : 0), sv || (back ? 'back' : 'front')));
+      const hp = mtW(F, v.qx, 0 + v.qy - 2.6 * Math.cos(TAU * (g - 0.3)) * amp * sl, 47 + v.qz), H = mtS(hp), hr = v.qr + v.roll * 0.6 + A.hitK * 0.3 * A.hitS + 0.04 * v.lean, face = Math.abs(F.sy) > 0.75 ? 'headS' : back ? 'headB' : 'head';
+      mtPart(A, hp[2] - 0.1, () => mtTrail(ctx, R, A, 'tusk', /^tusk_gore/.test(A.M) && A.part !== 'w' && A.part !== 'r', H[0] - A.side * 22 * Math.cos(hr) * H[2], H[1] + (4 - A.side * 22 * Math.sin(hr)) * H[2], 8, '#FFF4D6'));
+      mtPart(A, hp[2], () => {
+        const n = mtS(mtW(F, 0, -5, 34)); n[2] *= 19; mtLimb(ctx, R, [n, [lerp(n[0], H[0], 0.8), lerp(n[1], H[1], 0.8), 17 * H[2]]], this.HIDE);   // the neck
+        ctx.save(); ctx.translate(H[0], H[1]); ctx.rotate(hr); ctx.scale(H[2] * (face === 'headS' && F.sy < 0 ? -1 : 1), H[2]);
+        if (face !== 'headS') for (const sd of [-1, 1]) { ctx.save(); ctx.translate(sd * 17, -9); ctx.scale(sd, 1); rigPut(ctx, R, 'ear', 0, 0, 0.16 * Math.sin(TAU * (g - 0.42) + sd * 0.5) * sl * amp - 0.5 * v.jaw + (A.part === 'w' ? 0.5 : 0) + (A.blink < 0.15 && sd > 0 ? 0.5 : 0), 1); ctx.restore(); }
+        if (face === 'head' && v.jaw > 0.05) rigPut(ctx, R, 'jaw', 0, 17 + 11 * v.jaw, 0, 1);
+        const e = rigPut(ctx, R, face, 0, 0, 0, 1); if (face === 'head') { if (A.blink < 0 || A.M === 'broken') mtLids(ctx, R, e, this.HIDE, 3.6); else mtEyes(ctx, e, s, 5.5); rigMouth(ctx, s, o, 0, 22); } ctx.restore();
+        if (A.snort > 0.3 && A.snort < 1) for (const sd of [-1, 1]) ART.puff && ART.puff(ctx, H[0] + sd * (7 + 12 * A.snort), H[1] + 20 + 5 * A.snort, 3 + 3 * A.snort, 3 + sd, A.snort, 'smoke');
+      });
+      mtParts(A);
+      if (/^bristle_spin/.test(A.M)) mtDust(ctx, 0, 4, 52, num(A.since, 9) / 0.6, 8, 5); else if (/^tusk_gore|^boar_rush/.test(A.M) && A.part === 'w') mtDust(ctx, 18, 4, 14, fract(A.u * 2.2), 3, 2);
+      mtScene(ctx, s, A, 44); rigOut(s, 0.6, v.roll);
+    }
+  };
+  /* ---- Circe's lion: long, soft bounds; all of him is in the paws and the leap */
+  RIG.aiaian_lion = {
+    h: 80, seat: [0, -72], tau: { step: 0.2, gait: 0.12, puffm: 0.1, len: 0.06 }, mode: mtMode, rider: mtRider,
+    COAT: '#C8A06A', MANE: '#7A4E3A', MUZ: '#F4DDB4',
+    pieces: {
+      mane: { box: { x0: -36, y0: -37, w: 72, h: 76 }, draw(c) {   // round the skull, (0, 0) between the eyes; seen from behind it is the whole head
+        const N = RIG.aiaian_lion, ring = (r0, r1, n, off, col, o) => toon(c, (cc) => { for (let i = 0; i <= n * 2; i++) { const a = (i / (n * 2) + off) * TAU, r = i % 2 ? r1 * (1 + 0.08 * Math.sin(i * 2.3)) : r0, x = Math.cos(a) * r, y = Math.sin(a) * r * 1.02 + 2; if (!i) cc.moveTo(x, y); else { const m = ((i - 0.5) / (n * 2) + off) * TAU, q = (r0 + r1) / 2 * (i % 2 ? 1.12 : 0.94); cc.quadraticCurveTo(Math.cos(m) * q, Math.sin(m) * q * 1.02 + 2, x, y); } } cc.closePath(); }, col, o);
+        ring(23, 32, 13, 0.02, celOf(N.MANE), { sh: 2 }); ring(18, 26, 11, 0.05, N.MANE, { sh: 2, lw: 2, hl: [-10, -20, 4, 2, -0.5] });
+        if (!TV.far) { c.strokeStyle = '#5CF2D6'; c.lineWidth = 1.2; c.beginPath(); for (let i = 0; i < 13; i++) { const a = ((i + 0.5) / 13 + 0.02) * TAU; c.moveTo(Math.cos(a) * 25.6, Math.sin(a) * 25.6 + 2); c.lineTo(Math.cos(a) * 28.6, Math.sin(a) * 28.6 + 2); } c.stroke(); }
+      } },
+      face: { box: { x0: -24, y0: -27, w: 48, h: 50 }, draw(c) {
+        const N = RIG.aiaian_lion;
+        for (const sd of [-1, 1]) { toon(c, (cc) => circ(cc, sd * 15.4, -17.6, 5.6), N.COAT, { sh: 1 }); toon(c, (cc) => circ(cc, sd * 15, -16.8, 2.6), '#9A6A50', { sh: 0, lw: 0 }); }
+        toon(c, (cc) => { cc.moveTo(0, -14.6); cc.bezierCurveTo(12, -15, 18.6, -8, 17, 3); cc.quadraticCurveTo(16, 11, 9.6, 15); cc.lineTo(-9.6, 15); cc.quadraticCurveTo(-16, 11, -17, 3); cc.bezierCurveTo(-18.6, -8, -12, -15, 0, -14.6); cc.closePath(); }, N.COAT, { sh: 2.6, hl: [-7, -8, 3.6, 2] });
+        if (!TV.far) { c.fillStyle = tc(mix(N.COAT, '#FFFFFF', 0.2)); c.beginPath(); c.moveTo(-3, -9); c.lineTo(3, -9); c.lineTo(4.4, 6); c.lineTo(-4.4, 6); c.closePath(); c.fill(); }
+        for (const sd of [-1, 1]) toon(c, (cc) => ell(cc, sd * 5.4, 11.4, 7, 5.6, 0), N.MUZ, { sh: 1 });
+        toon(c, (cc) => { cc.moveTo(-4.6, 4.4); cc.quadraticCurveTo(0, 3, 4.6, 4.4); cc.lineTo(0, 9.6); cc.closePath(); }, '#3A2020', { sh: 0, lw: 1.4 });
+        if (!TV.far) tLine(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 6, 11); cc.lineTo(sd * 15, 9.4); cc.moveTo(sd * 6, 13); cc.lineTo(sd * 14.6, 13.6); } }, celOf(N.MUZ), 0.9);
+        toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 8.6, 15.4); cc.lineTo(sd * 7.2, 21); cc.lineTo(sd * 5, 16.4); cc.closePath(); } }, '#FFF6E6', { sh: 0, lw: 1.3, raw: true });
+        tLine(c, (cc) => { cc.moveTo(-13.4, -6); cc.lineTo(-3.4, -2); cc.moveTo(13.4, -6); cc.lineTo(3.4, -2); }, TINK, 2.2, true);
+        angryEye(c, -8, 0.6, 3.1, 1); angryEye(c, 8, 0.6, 3.1, -1); return { eyes: [-8, 0.6, 8, 0.6] };
+      } },
+      jaw: { box: { x0: -12, y0: -9, w: 24, h: 23 }, draw(c) { const N = RIG.aiaian_lion; toon(c, (cc) => { cc.moveTo(-8.6, -7); cc.quadraticCurveTo(-9.6, 4, -5, 9); cc.quadraticCurveTo(0, 12.6, 5, 9); cc.quadraticCurveTo(9.6, 4, 8.6, -7); cc.closePath(); }, N.MUZ, { sh: 1.4 }); toon(c, (cc) => { cc.moveTo(-6.6, -7); cc.quadraticCurveTo(-7, 2, -3.6, 5.6); cc.quadraticCurveTo(0, 7.6, 3.6, 5.6); cc.quadraticCurveTo(7, 2, 6.6, -7); cc.closePath(); }, '#5A1424', { sh: 0, lw: 1.4 }); toon(c, (cc) => ell(cc, 0, 1.6, 3.4, 4, 0), '#E0707A', { sh: 0, lw: 0 }); toon(c, (cc) => { for (const q of [-5, 5]) { cc.moveTo(q - 1.4, 5); cc.lineTo(q, -1); cc.lineTo(q + 1.4, 5); cc.closePath(); } }, '#FFF6E6', { sh: 0, lw: 1, raw: true }); } },
+      paw: { box: { x0: -11, y0: -8, w: 22, h: 17 }, draw(c) { const N = RIG.aiaian_lion; toon(c, (cc) => { cc.moveTo(-5.4, -4); cc.quadraticCurveTo(-9.6, -1, -8.6, 3.4); cc.quadraticCurveTo(-7, 6.8, 0, 6.4); cc.quadraticCurveTo(7, 6.8, 8.6, 3.4); cc.quadraticCurveTo(9.6, -1, 5.4, -4); cc.closePath(); }, N.COAT, { sh: 1.4, hl: [-3, -1, 2, 1] }); tLine(c, (cc) => { cc.moveTo(-3, 1); cc.lineTo(-3, 5.4); cc.moveTo(3, 1); cc.lineTo(3, 5.4); }, TINK, 1.3, true); } },
+      pad: { box: { x0: -14, y0: -19, w: 28, h: 32 }, draw(c) {   // the open paw, claws out
+        const N = RIG.aiaian_lion; toon(c, (cc) => { for (const q of [[-8, -5, -11.4, -14], [-2.9, -8, -3.6, -17], [2.9, -8, 3.6, -17], [8, -5, 11.4, -14]]) { cc.moveTo(q[0] - 1.8, q[1]); cc.lineTo(q[2], q[3]); cc.lineTo(q[0] + 1.8, q[1]); cc.closePath(); } }, '#FFF6E6', { sh: 0, lw: 1.5 });
+        toon(c, (cc) => { cc.moveTo(-10.4, 5); cc.quadraticCurveTo(-13.6, -2, -11, -6.6); cc.quadraticCurveTo(-8.4, -10, -5.4, -7.6); cc.quadraticCurveTo(-4.6, -12, -2.2, -11.6); cc.quadraticCurveTo(-0.4, -11.4, 0, -9); cc.quadraticCurveTo(0.4, -11.4, 2.2, -11.6); cc.quadraticCurveTo(4.6, -12, 5.4, -7.6); cc.quadraticCurveTo(8.4, -10, 11, -6.6); cc.quadraticCurveTo(13.6, -2, 10.4, 5); cc.quadraticCurveTo(0, 14.6, -10.4, 5); cc.closePath(); }, N.COAT, { sh: 1.8, lw: 2.2 });
+        const P = '#8E5A50'; c.fillStyle = P; c.beginPath(); ell(c, -8.2, -3.4, 2, 2.7, -0.3); ell(c, -2.8, -6.6, 1.9, 2.8, 0); ell(c, 2.8, -6.6, 1.9, 2.8, 0); ell(c, 8.2, -3.4, 2, 2.7, 0.3); c.moveTo(-6, 5.4); c.quadraticCurveTo(-4.4, -1, 0, -1); c.quadraticCurveTo(4.4, -1, 6, 5.4); c.quadraticCurveTo(0, 8.4, -6, 5.4); c.closePath(); c.fill(); } }
+    },
+    // puffm: how far the mane stands up, len: how long he stretches, lash: the tail
+    rest: mtRest({ step: 1.9, puffm: 1, len: 0, lash: 1 }),
+    moves: {
+      // one paw goes up and back, the shoulder with it; it sweeps across at us, claws out
+      paw_swipe: { turns: true, w: { by: 2, bz: -8, bx: 6, pitch: 0.2, roll: 0.13, gait: 0.22, step: 1.3, frk: 1, frx: 50, fry: -62, frz: 12, qx: -5, qy: 4, qr: 0.2, jaw: 0.35, puffm: 1.06, lash: 1.8 },
+        s: { bz: 6, pitch: 0.22, roll: 0.05, gait: 0.2, frk: 1, frx: 40, fry: -68, frz: 44, jaw: 0.9, puffm: 1.1 }, c: { bz: 16, bx: -4, pitch: 0.1, roll: -0.15, gait: 0.15, frk: 1, frx: -6, fry: -34, frz: 84, qx: 4, qr: -0.16, jaw: 1, puffm: 1.12 },
+        f: { bz: 10, bx: -7, pitch: 0.02, roll: -0.2, gait: 0.15, frk: 1, frx: -38, fry: -13, frz: 46, qx: 3, qr: -0.24, qy: 4, jaw: 0.6 }, r: { gait: 0.55, step: 1.4, by: 3, qy: 9, jaw: 0.55, puffm: 0.95 } },
+      // flat on the road, ears back; the paw rakes along the ground under everything
+      low_swipe: { turns: true, w: { by: 17, bz: -8, bx: 7, pitch: -0.05, roll: 0.05, gait: 0, qy: 10, qx: -5, qr: 0.1, flk: 1, flx: -20, frk: 1, frx: 50, fry: -9, frz: -6, jaw: 0.2, puffm: 0.92, lash: 2.4 },
+        s: { by: 17, bz: 4, gait: 0, qy: 11, flk: 1, flx: -20, frk: 1, frx: 42, fry: -6, frz: 34, jaw: 0.6 }, c: { by: 16, bz: 12, bx: -5, roll: -0.08, gait: 0, qy: 9, qr: -0.12, flk: 1, flx: -18, flz: -6, frk: 1, frx: -8, fry: -6, frz: 66, jaw: 1 },
+        f: { by: 15, bz: 6, bx: -9, roll: -0.14, gait: 0, qy: 9, qr: -0.2, flk: 1, flx: -17, flz: -8, frk: 1, frx: -44, fry: -3, frz: 32, jaw: 0.6 }, r: { by: 9, gait: 0.3, step: 1.1, qy: 9, jaw: 0.5, lash: 1.4 } },
+      // the leap: he winds himself up, hindquarters working; flies at full stretch; lands on his fore paws with all his weight
+      lion_pounce: { cut: [0.3, 0.375], w: (s, A) => ({ by: 18, bz: -20, bx: 2.6 * Math.sin(A.t * 19) * A.slow, roll: 0.05 * Math.sin(A.t * 19) * A.slow, pitch: -0.1, gait: 0, len: -9, qy: 12, qz: 4, flk: 1, flx: -17, flz: 2, frk: 1, frx: 17, frz: 2, jaw: 0.15, puffm: 0.9, lash: 3 }), s: { by: 6, pitch: 0.42, len: 4, gait: 0, flk: 1, flx: -24, fly: -34, flz: 34, frk: 1, frx: 24, fry: -38, frz: 34, jaw: 0.7 },
+        c: (s, A) => ({ by: -30 * Math.sin(Math.PI * Math.min(1, A.u * 1.02)) + 4, bz: 10, pitch: lerp(0.5, -0.36, A.u), len: 12, gait: 0, flk: 1, flx: -40, fly: lerp(-64, -16, A.u), flz: 52, frk: 1, frx: 40, fry: lerp(-60, -12, A.u), frz: 52, hlk: 1, hlx: -15, hly: lerp(-14, -40, A.u), hlz: -104, hrk: 1, hrx: 15, hry: lerp(-8, -44, A.u), hrz: -104, jaw: 0.5 + 0.5 * A.u, puffm: 1.08, qy: lerp(-4, 5, A.u) }),
+        f: { by: 17, bz: 10, pitch: -0.24, len: -6, sy: 0.9, sx: 1.08, gait: 0, flk: 1, flx: -25, flz: 16, frk: 1, frx: 25, frz: 16, qy: 13, jaw: 1, puffm: 1.16 }, r: { gait: 0.7, step: 1.5, by: 4, qy: 7, jaw: 0.6 } },
+      // her wand: he slows to a prowl, turns his head from the light, then growls with her
+      rider: { w: { gait: 0.45, step: 1.3, by: 6, qy: 7, qx: -5, qr: -0.14, lash: 1.8 }, c: { gait: 0.5, by: 2, pitch: 0.12, qy: -3, jaw: 0.85, puffm: 1.1 }, f: { gait: 0.6, pitch: 0.05, jaw: 0.5 }, r: { gait: 0.75, step: 1.6, qy: 3, jaw: 0.2 } }
+    },
+    aim(s, A, Q) {
+      const T = A.T;
+      if (mtAim(this, s, A, Q)) ;
+      else if (A.M === 'broken') { const up = num(s.broken01, 0) > 0 && s.broken01 < 0.17; Object.assign(Q, up ? { by: 9, gait: 0.2, qy: 5 } : { by: 21, gait: 0, pitch: -0.08, flk: 1, flx: -17, flz: 24, frk: 1, frx: 17, frz: 24, hlx: -26, hlk: 1, hlz: -34, hrx: 26, hrk: 1, hrz: -34, qy: 10 + 2.4 * Math.sin(A.t * 5), qx: 4 * Math.sin(A.t * 5.2 - 0.6), qr: 0.24 * Math.sin(A.t * 5.2), jaw: 0.35, puffm: 0.88, lash: 0.2 }); }
+      else if (A.M === 'freed') Object.assign(Q, T < 0.15 ? { gait: 0.1, qr: 0.4 * Math.sin(T * 42), puffm: 1.2 } : { yaw: Math.PI, gait: 1.25, step: 2.3 });
+      else if (A.M === 'roar') Object.assign(Q, { by: 4, bz: -6, pitch: 0.3, gait: 0.15, qy: -9, qz: 8, jaw: 1.05 + 0.15 * Math.sin(A.t * 24), puffm: 1.22 + 0.04 * Math.sin(A.t * 13), qx: 5 * Math.sin(A.t * 6.5), qr: 0.16 * Math.sin(A.t * 6.5), lash: 2 });
+      else { const q = fract(A.t / 4.4 + A.seed); if (q < 0.17) { const w = Math.sin(q / 0.17 * Math.PI); Q.qr += 0.3 * w * Math.sin(q / 0.17 * TAU * 2); Q.puffm += 0.1 * w; Q.jaw = 0.6 * w; } }   // shakes his mane
+      mtLazy(this, s, A, Q);
+    },
+    draw(ctx, id, s, A, R, o) {
+      const v = A.v, g = A.gait, sl = A.slow, amp = v.gait, fly = Math.cos(TAU * (g - 0.43)), L = 46 + 8 * fly * amp + v.len, c = -L / 2;
+      const F = mtTrunk(A, L, 44, -6 * fly * amp * sl + v.by + A.hitK * 4, v.pitch + 0.17 * Math.cos(TAU * (g - 0.27)) * amp * sl, v.roll + 0.1 * v.lean + A.hitK * 0.1 * A.hitS, v.yaw + 0.22 * v.lean + 0.1 * v.look), w = this._w || (this._w = [0, 0]), z0 = mtW(F, 0, 0, L / 2)[2], back = F.cy < -0.15, sh = [];
+      for (const q of [['hl', -1, 0, 0], ['hr', 1, 0.07, 0], ['fl', -1, 0.52, 1], ['fr', 1, 0.61, 1]]) {
+        const fore = q[3], sd = q[1], k = v[q[0] + 'k']; mtStep(g - q[2], 0.34, 19 * amp, (fore ? 14 : 12) * amp, w);
+        const lift = lerp(-3.4 * Math.cos(TAU * (g - q[2] - 0.17)) * amp, -5 * clamp(-v[q[0] + 'y'] / 40, 0, 1.2), k); if (fore) sh.push([sd, lift]);
+        const h = mtW(F, sd * (fore ? 11 : 13), (fore ? 4 : 6) + lift, fore ? L - 4 : 2), f = mtG(F, c, lerp(sd * (fore ? 14 : 17), v[q[0] + 'x'], k), lerp(w[1], v[q[0] + 'y'], k) - 5, lerp((fore ? 0 : -L) + w[0], v[q[0] + 'z'], k));
+        const strike = fore && k > 0.4 && A.part && A.part !== 'r' && (/swipe/.test(A.M) ? (A.side > 0) === (sd > 0) : /pounce/.test(A.M) && (A.part === 's' || A.part === 'c')), z = h[2] + (strike && A.part !== 'w' && /swipe/.test(A.M) ? 30 : -0.5);
+        if (fore) { const e = mtS(f); mtPart(A, z - 0.01, () => mtTrail(ctx, R, A, q[0], strike && A.part !== 'w' && /swipe/.test(A.M), e[0], e[1] - 6, 3, '#FFF6E6', 3, 8)); }
+        mtPart(A, z, () => { mtLeg(ctx, R, A, h, f, { a: fore ? 20 : 21, b: fore ? 20 : 21, r: [fore ? 8.6 : 9.4, 7.2, 6], g: [0, 0, fore ? 1 : -1], col: fore ? this.COAT : celOf(this.COAT), foot: 'paw', sole: fore ? 'pad' : null, flat: !fore, st: strike ? 1.45 : 1.1, big: 0.55 }); }, [ctx, R]);
+      }
+      { const a = mtS(mtW(F, 0, -8, -14)), t = TAU * (g - 0.25), sd = F.sy < -0.2 || back ? -1 : 1, P = [[a[0], a[1], 3.4]], l = Math.min(2.2, v.lash); for (let i = 1; i < 6; i++) P.push([a[0] + sd * (i * 9 - i * i * 0.5) + Math.sin(A.t * 4.2 * (0.6 + 0.4 * l) - i * 0.9) * i * 1.5 * l * sl, a[1] - i * 7.4 + i * i * 0.3 + Math.sin(t - i * 0.7) * i * 1.5 * amp * sl, 3.2 - i * 0.22]); mtPart(A, mtW(F, 0, 0, -16)[2], () => { mtBand(ctx, R, P, this.COAT); const e = P[5], d = P[4], an = Math.atan2(e[1] - d[1], e[0] - d[0]), ca = Math.cos(an), sa = Math.sin(an); mtBand(ctx, R, [[e[0] - ca * 3, e[1] - sa * 3, 3], [e[0] + ca * 4, e[1] + sa * 4, 6.4], [e[0] + ca * 11, e[1] + sa * 11, 4], [e[0] + ca * 17, e[1] + sa * 17, 0.6]], this.MANE); }); }
+      const B = [[0, 1, 2, 18], [0, 4, L * 0.5, 15.4], [sh[1][0] * 7, -2 + sh[1][1], L - 4, 14.4], [sh[0][0] * 7, -2 + sh[0][1], L - 4, 14.4], [0, 4, L * 0.5, 15.4]].map((q) => { const p = mtS(mtW(F, q[0] * v.sx, q[1], q[2])); p[2] *= q[3] * (1 + 0.025 * A.breath); return p; });
+      mtPart(A, z0, () => mtLimb(ctx, R, B, this.COAT));
+      A.rkx = Math.abs(F.sy) > 0.6 ? 0.8 : 1; if (o.rider) mtPart(A, z0 + 0.2, () => mtSeat(ctx, id, s, A, R, mtW(F, 0, -18, 16), v.roll * 0.7 - 0.05 * v.lean, back ? 'back' : 'front'));
+      const nod = Math.sin(TAU * (g - 0.55)) * amp * sl, hp = mtW(F, v.qx, -13 + v.qy + 2.2 * nod, L + 12 + v.qz), H = mtS(hp), hr = v.qr + v.roll * 0.6 + A.hitK * 0.3 * A.hitS + 0.05 * v.lean;
+      mtPart(A, hp[2], () => {
+        ctx.save(); ctx.translate(H[0], H[1]); ctx.rotate(hr); ctx.scale(H[2] * lerp(1, 0.8, Math.abs(F.sy)), H[2]);
+        const mk = v.puffm * (1 + 0.015 * A.breath); rigPut(ctx, R, 'mane', -Math.sin(TAU * (g - 0.7)) * 0.8 * amp - v.lean * 1.5, 1.6 * Math.sin(TAU * (g - 0.75)) * amp * sl, 0.045 * Math.sin(TAU * (g - 0.6)) * amp - v.qr * 0.3, mk * (1 + 0.03 * Math.sin(TAU * (g - 0.7)) * amp));
+        if (!back) { if (v.jaw > 0.05) rigPut(ctx, R, 'jaw', 0, 13 + 10 * v.jaw, 0, 1); const e = rigPut(ctx, R, 'face', F.sy * 9 + 1.4 * v.look, -0.6 * nod - 2.6 * v.jaw, 0, 1); ctx.translate(F.sy * 9 + 1.4 * v.look, -0.6 * nod - 2.6 * v.jaw); if (A.blink < 0 || A.M === 'broken') mtLids(ctx, R, e, this.COAT, 3.4); else mtEyes(ctx, e, s, 5.5); rigMouth(ctx, s, o, 0, 15); }
+        ctx.restore();
+      });
+      mtParts(A);
+      if (/^lion_pounce/.test(A.M) && A.part !== 'w' && A.part !== 'c') mtDust(ctx, 0, 9, 62, (A.t - num(A.land2, -9)) / 0.5, 8, 7);
+      mtScene(ctx, s, A, 44); rigOut(s, 0.6, v.roll);
+    }
+  };
+  /* ---- Penthesilea's warhorse: a proud canter under a high neck; she fights with her hind feet, her whole body and her weight */
+  RIG.amazon_warhorse = {
+    h: 96, seat: [0, -76], tau: { step: 0.2, gait: 0.12, na: 0.06 }, mode: mtMode, rider: mtRider,
+    COAT: '#8E8EA8', MANE: '#F2F6FC', CH: '#E0B050', CREST: '#E0303A',
+    pieces: {
+      head: { box: { x0: -20, y0: -22, w: 40, h: 78 }, draw(c) {   // hangs from the poll (0, 0)
+        const N = RIG.amazon_warhorse; for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 3.4, -2); cc.quadraticCurveTo(sd * 4.6, -14, sd * 10.6, -17); cc.quadraticCurveTo(sd * 13.4, -8, sd * 10.6, 1); cc.closePath(); }, N.COAT, { sh: 0.8, lw: 2.4 });
+        toon(c, (cc) => { cc.moveTo(-10.4, -1); cc.bezierCurveTo(-15.4, 8, -14, 20, -9.4, 30); cc.quadraticCurveTo(-11, 44, -6.6, 50); cc.quadraticCurveTo(0, 54, 6.6, 50); cc.quadraticCurveTo(11, 44, 9.4, 30); cc.bezierCurveTo(14, 20, 15.4, 8, 10.4, -1); cc.quadraticCurveTo(0, -6.4, -10.4, -1); cc.closePath(); }, N.COAT, { sh: 2.6, hl: [-6, 6, 2, 4] });
+        toon(c, (cc) => { cc.moveTo(-9, 37); cc.quadraticCurveTo(-10, 47, -5.6, 50); cc.quadraticCurveTo(0, 53, 5.6, 50); cc.quadraticCurveTo(10, 47, 9, 37); cc.quadraticCurveTo(0, 33.6, -9, 37); cc.closePath(); }, '#5A5A70', { sh: 1.2, lw: 1.8 });
+        c.fillStyle = TINK; c.beginPath(); ell(c, -4.6, 43, 1.7, 2.6, 0.3); ell(c, 4.6, 43, 1.7, 2.6, -0.3); c.fill(); tLine(c, (cc) => { cc.moveTo(-3.4, 48.6); cc.quadraticCurveTo(0, 47.4, 3.4, 48.6); }, TINK, 1.3, true);
+        toon(c, (cc) => { cc.moveTo(-8.6, 0.4); cc.quadraticCurveTo(0, -3.4, 8.6, 0.4); cc.lineTo(6, 22); cc.lineTo(0, 33); cc.lineTo(-6, 22); cc.closePath(); }, N.CH, { sh: 1.8, hl: [-3.4, 6, 1.4, 3.4] });
+        if (!TV.far) tLine(c, (cc) => { cc.moveTo(0, 17); cc.lineTo(0, 29); cc.moveTo(-6.6, 6); cc.quadraticCurveTo(0, 3, 6.6, 6); }, celOf(N.CH), 1.4);
+        toon(c, (cc) => circ(cc, 0, 11.4, 2.6), '#5CF2D6', { sh: 0, lw: 1.3, raw: true }); angryEye(c, -10, 13.6, 3.2, 1); angryEye(c, 10, 13.6, 3.2, -1); return { eyes: [-10, 13.6, 10, 13.6] };
+      } },
+      headS: { box: { x0: -14, y0: -20, w: 58, h: 56 }, draw(c) {   // in profile, looking to the right; the poll on (0, 0)
+        const N = RIG.amazon_warhorse; toon(c, (cc) => { cc.moveTo(-1, -2); cc.lineTo(-3, -16); cc.lineTo(7, -5); cc.closePath(); }, N.COAT, { sh: 0.6, lw: 2.2 });
+        toon(c, (cc) => { cc.moveTo(-9, 6); cc.quadraticCurveTo(-4, -6, 8, -5); cc.quadraticCurveTo(20, 2, 36, 19); cc.quadraticCurveTo(40, 27, 33, 31); cc.quadraticCurveTo(26, 32, 21, 25); cc.quadraticCurveTo(8, 24, -2, 19); cc.closePath(); }, N.COAT, { sh: 2.4 });
+        toon(c, (cc) => { cc.moveTo(29, 14); cc.quadraticCurveTo(40, 21, 38, 28); cc.quadraticCurveTo(34, 33, 27, 30); cc.closePath(); }, '#5A5A70', { sh: 0.8, lw: 1.8 }); toon(c, (cc) => { cc.moveTo(4, -5.6); cc.quadraticCurveTo(18, -1, 30, 13); cc.lineTo(24, 14); cc.quadraticCurveTo(12, 4, 3, 1); cc.closePath(); }, N.CH, { sh: 1, lw: 1.8 }); angryEye(c, 9, 7, 3, 1);
+      } },
+      headB: { box: { x0: -18, y0: -22, w: 36, h: 46 }, draw(c) { const N = RIG.amazon_warhorse; for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 3, -2); cc.lineTo(sd * 10, -17); cc.lineTo(sd * 10.6, 1); cc.closePath(); }, celOf(N.COAT), { sh: 0, lw: 2.4 }); toon(c, (cc) => { cc.moveTo(-10, -2); cc.bezierCurveTo(-14, 8, -12, 16, -7, 20); cc.lineTo(7, 20); cc.bezierCurveTo(12, 16, 14, 8, 10, -2); cc.quadraticCurveTo(0, -7, -10, -2); cc.closePath(); }, celOf(N.COAT), { sh: 1.6 }); } },
+      crest: { box: { x0: -10, y0: -34, w: 20, h: 38 }, draw(c) { const N = RIG.amazon_warhorse; toon(c, (cc) => { cc.moveTo(-3, 1); cc.quadraticCurveTo(-9.4, -12, -6, -23); cc.lineTo(-3.4, -20); cc.lineTo(0, -30); cc.lineTo(3.4, -20); cc.lineTo(6, -23); cc.quadraticCurveTo(9.4, -12, 3, 1); cc.closePath(); }, N.CREST, { sh: 1.8 }); if (!TV.far) tLine(c, (cc) => { cc.moveTo(0, -22); cc.lineTo(0, -4); }, celOf(N.CREST), 1.5); } },
+      hoof: { box: { x0: -10, y0: -9, w: 20, h: 19 }, draw(c) { const N = RIG.amazon_warhorse; toon(c, (cc) => { cc.moveTo(-3.8, -1); cc.lineTo(3.8, -1); cc.lineTo(6.8, 6); cc.quadraticCurveTo(0, 7.8, -6.8, 6); cc.closePath(); }, '#2A2A3A', { sh: 1.2, lw: 2.2, hl: [-2.6, 3, 0.9, 1.6, 0.3] }); toon(c, (cc) => { cc.moveTo(-5, -4); cc.quadraticCurveTo(-8.4, 0, -7, 3.4); cc.lineTo(-3.6, 1.2); cc.lineTo(-1.6, 3.6); cc.lineTo(0, 1.2); cc.lineTo(1.6, 3.6); cc.lineTo(3.6, 1.2); cc.lineTo(7, 3.4); cc.quadraticCurveTo(8.4, 0, 5, -4); cc.quadraticCurveTo(0, -6.4, -5, -4); cc.closePath(); }, N.MANE, { sh: 1, lw: 2 }); } },
+      sole: { box: { x0: -12, y0: -12, w: 24, h: 25 }, draw(c) {   // a shod hoof from below
+        toon(c, (cc) => { cc.moveTo(-6, 8); cc.quadraticCurveTo(-9.6, 2, -8, -3.4); cc.quadraticCurveTo(-5.4, -9, 0, -9); cc.quadraticCurveTo(5.4, -9, 8, -3.4); cc.quadraticCurveTo(9.6, 2, 6, 8); cc.quadraticCurveTo(0, 10, -6, 8); cc.closePath(); }, '#2A2A3A', { sh: 0, lw: 2.4 });
+        toon(c, (cc) => { cc.moveTo(-5.6, 7.4); cc.quadraticCurveTo(-8.4, 1, -6.4, -3.6); cc.quadraticCurveTo(-4, -7.6, 0, -7.6); cc.quadraticCurveTo(4, -7.6, 6.4, -3.6); cc.quadraticCurveTo(8.4, 1, 5.6, 7.4); cc.lineTo(2.8, 7); cc.quadraticCurveTo(5, 0, 3.4, -2.6); cc.quadraticCurveTo(0, -5.6, -3.4, -2.6); cc.quadraticCurveTo(-5, 0, -2.8, 7); cc.closePath(); }, '#DCE4F0', { sh: 1, lw: 1.3 }); c.fillStyle = TINK; c.beginPath(); for (const q of [[-5.6, 0], [5.6, 0], [-3.4, -5], [3.4, -5]]) circ(c, q[0], q[1], 0.7); c.fill(); toon(c, (cc) => { cc.moveTo(-2.4, 6.6); cc.lineTo(0, 0); cc.lineTo(2.4, 6.6); cc.closePath(); }, '#5A4A5A', { sh: 0, lw: 0 }); } }
+    },
+    // na: how far the neck lies forward (0 upright, 1.57 level)
+    rest: mtRest({ step: 2.2, na: 0.98, qx: 10, qr: 0.1 }),
+    moves: {
+      // she wheels round, gathers herself, both hind hooves fly out at us, and she comes round again
+      rear_kick: { fs: 0.17, w: { yaw: Math.PI, by: 4, bz: 6, pitch: 0.1, gait: 0, na: 0.2, qy: 0, hlk: 1, hlx: -13, hly: 0, hlz: -34, hrk: 1, hrx: 13, hry: 0, hrz: -34, flk: 1, flx: -12, flz: 0, frk: 1, frx: 12, frz: 0 },
+        s: { yaw: Math.PI, by: -4, pitch: -0.3, gait: 0, na: 0.75, hlk: 1, hlx: -13, hly: -36, hlz: -54, hrk: 1, hrx: 13, hry: -34, hrz: -54, flk: 1, flx: -13, flz: 2, frk: 1, frx: 13, frz: 2 }, c: { yaw: Math.PI, by: -3, bz: 38, pitch: -0.34, gait: 0, na: 0.95, hlk: 1, hlx: -19, hly: -50, hlz: -132, hrk: 1, hrx: 19, hry: -44, hrz: -132, flk: 1, flx: -13, flz: 0, frk: 1, frx: 13, frz: 0 },
+        f: { yaw: Math.PI, by: -1, bz: 16, pitch: -0.2, gait: 0, na: 0.8, hlk: 1, hlx: -16, hly: -16, hlz: -84, hrk: 1, hrx: 16, hry: -12, hrz: -80, flk: 1, flx: -13, frk: 1, frx: 13 }, r: { gait: 0.75, step: 1.8, na: 0.62, by: 2, jaw: 0.4 } },
+      // the queen lets her axe fly round while the mare spins on her hocks, three times
+      queen_whirl: { w: { yaw: -0.5, by: 5, pitch: 0.06, gait: 0.2, step: 1.4, na: 1.02, roll: -0.06, qx: 14, flk: 1, flx: -16, flz: -6, frk: 1, frx: 14, frz: -10 }, s: { yaw: -0.2, by: 1, pitch: 0.2, gait: 0.4, na: 0.8 }, c: { by: 1, pitch: 0.14, gait: 0.8, step: 3.4, na: 0.86, roll: 0.05 }, f: { by: 5, gait: 0, pitch: -0.06, na: 0.8, flk: 1, flx: -21, flz: 12, frk: 1, frx: 21, frz: 12 }, r: { gait: 0.4, step: 1.2, by: 4, na: 0.95, jaw: 0.5 } },
+      // neck level, ears flat, everything stretched forward
+      charge: { w: { bz: -12, by: 3, pitch: 0.06, na: 0.8, gait: 0.35, step: 1.6, frk: 1, frx: 12, fry: -16, frz: 16 }, c: { by: 4, pitch: -0.05, na: 1.18, gait: 1.4, step: 3.1, jaw: 0.5 }, f: { by: 2, na: 0.9, gait: 1 }, r: { na: 0.6, gait: 0.8, jaw: 0.4 } },
+      // up on her hind legs, pawing the air, for the queen's cry
+      cry: { w: { pitch: 0.42, by: 2, gait: 0.4, step: 1.6, na: 0.62, qx: 13, qr: 0.2, flk: 1, flx: -12, fly: -40, flz: 14, frk: 1, frx: 12, fry: -54, frz: 6, jaw: 0.4 }, c: (s, A) => ({ pitch: 0.66, by: 2, gait: 0.2, na: 0.5, qx: 15, qr: 0.28, flk: 1, flx: -13, fly: -64 + 14 * Math.sin(A.t * 15), flz: 24, frk: 1, frx: 13, fry: -64 - 14 * Math.sin(A.t * 15), frz: 24, jaw: 0.9 }), f: { pitch: 0.2, na: 0.4, by: 3 }, r: { na: 0.6, gait: 0.7, by: 3 } },
+      // the queen's own blows: the mare steps short, turns her head out of the way of the axe and leans into the swing
+      rider: { w: { step: 1.7, gait: 0.6, by: 3, roll: 0.07, na: 1.04, qx: 15, qr: 0.2, yaw: 0.14 }, c: { by: 5, bz: 8, roll: -0.1, na: 1.18, qx: 18, qr: 0.28, yaw: -0.12, gait: 0.7, step: 2 }, f: { by: 3, roll: -0.07, na: 1.12, qx: 16, qr: 0.2, yaw: -0.1, gait: 0.7 }, r: { na: 1.0, gait: 0.8, step: 1.8, jaw: 0.3 } }
+    },
+    kin: { warhorse_charge: 'charge', queens_cry: 'cry', spectral_riders: 'cry' }, hers: { queen_whirl: 1 },
+    aim(s, A, Q) {
+      if (mtAim(this, s, A, Q)) { if (A.part === 'w' && /^rear_kick/.test(A.M)) { const u = A.u; Q.yaw = Math.PI * ease(clamp(u / 0.42, 0, 1)); if (u > 0.5) { Q.hry = -7 * Math.max(0, Math.sin((u - 0.5) * 22)); Q.by += 2; } else Q.hlk = Q.hrk = Q.flk = Q.frk = 0, Q.gait = 0.7; } }
+      else if (A.M === 'broken') { const up = num(s.broken01, 0) > 0 && s.broken01 < 0.17; Object.assign(Q, up ? { by: 5, gait: 0.25, na: 0.6 } : { by: 11, gait: 0, pitch: -0.42, flk: 1, flx: -17, flz: -20, frk: 1, frx: 17, frz: -18, na: 1.0 + 0.05 * Math.sin(A.t * 5), qx: 4 * Math.sin(A.t * 5.2 - 0.5), qr: 0.16 * Math.sin(A.t * 5.2), roll: 0.05 * Math.sin(A.t * 5.2 + 0.6), jaw: 0.3 }); }
+      else if (A.M === 'freed') { Object.assign(Q, A.T < 0.18 ? { pitch: 0.5, gait: 0.2, na: -0.2, jaw: 1, flk: 1, flx: -12, fly: -50, flz: 14, frk: 1, frx: 12, fry: -40, frz: 22 } : { yaw: Math.PI, gait: 1.3, step: 2.8, na: 0.7 }); }
+      else if (A.M === 'roar') Object.assign(Q, { pitch: 0.6, by: 2, gait: 0.2, na: -0.2, jaw: 1, flk: 1, flx: -13, fly: -60 + 12 * Math.sin(A.t * 15), flz: 20, frk: 1, frx: 13, fry: -60 - 12 * Math.sin(A.t * 15), frz: 20 });
+      else { const q = fract(A.t / 3.9 + A.seed); if (q < 0.15) { const w = Math.sin(q / 0.15 * Math.PI); Q.na += (q < 0.07 ? -0.3 : 0.25) * w; Q.qr += 0.12 * w * Math.sin(q / 0.15 * TAU); } }   // tosses her head up
+      mtLazy(this, s, A, Q);
+    },
+    draw(ctx, id, s, A, R, o) {
+      const v = A.v, g = A.gait, sl = A.slow, amp = v.gait, L = 42, c = -L / 2, lift = Math.cos(TAU * (g - 0.9)), wh = /^queen_whirl/.test(A.M) && s.duelPose !== 'broken', spin = wh && A.part === 'c' ? TAU * 3 * clamp(num(s.attackT, 0) / 0.5, 0, 1) : 0;
+      const F = mtTrunk(A, L, 58, -5 * lift * amp * sl + v.by + A.hitK * 4, v.pitch + 0.09 * Math.cos(TAU * (g - 0.2)) * amp * sl, v.roll + 0.1 * v.lean + A.hitK * 0.08 * A.hitS, v.yaw + spin + 0.2 * v.lean + 0.1 * v.look), w = this._w || (this._w = [0, 0]), z0 = mtW(F, 0, 0, L / 2)[2], back = F.cy < -0.15, side = Math.abs(F.sy) > 0.72;
+      const kick = /^rear_kick/.test(A.M) && (A.part === 's' || A.part === 'c' || A.part === 'f');
+      for (const q of [['hl', -1, 0, 0], ['hr', 1, 0.2, 0], ['fl', -1, 0.42, 1], ['fr', 1, 0.56, 1]]) {
+        const fore = q[3], sd = q[1], k = v[q[0] + 'k']; mtStep(g - q[2], 0.36, (fore ? 17 : 15) * amp, (fore ? 23 : 13) * amp, w);
+        const h = mtW(F, sd * (fore ? 8.6 : 12), fore ? 7 : 6, fore ? L - 1 : 2), f = mtG(F, c, lerp(sd * (fore ? 10 : 14), v[q[0] + 'x'], k), lerp(w[1], v[q[0] + 'y'], k) - 6, lerp((fore ? 0 : -L) + w[0], v[q[0] + 'z'], k)), t = !fore && kick;
+        mtPart(A, h[2] + (t ? 40 : -0.5), () => mtLeg(ctx, R, A, h, f, { a: fore ? 25 : 26, b: fore ? 24 : 25, r: fore ? [5.8, 4.4, 3.4] : [6.8, 4.6, 3.6], g: t ? [Math.sign(h[0]) * 0.3, -0.4, 0.9 - 1.2 * clamp((f[2] - h[2]) / 30, 0, 1)] : [0, 0, fore ? 1 : -F.cy], col: fore || back ? this.COAT : celOf(this.COAT), foot: 'hoof', sole: 'sole', flat: !fore && !back, up: 5, st: t ? 1.4 : k > 0.5 && fore ? 1.3 : 1.12, big: t ? 1 : 0.7 }), [ctx, R]);
+      }
+      // tail and mane: white, streaming, late
+      { const a = mtW(F, 0, -14, -10), t = TAU * (g - 0.22), P = [], fl = 1 - 0.3 * Math.abs(F.sy), fall = clamp(-F.cy, 0, 1); for (let i = 0; i < 6; i++) { const p = mtS(mtW(F, lerp(1.9, 0.5, fall) * i * 2.4 * fl + Math.sin(t - i * 0.7) * i * 1.2 * sl, -14 + lerp(-(6 * i - i * i * 1.35) * 1.5, -5 * i + 2.5 * i * i, fall) + Math.cos(t - i * 0.8) * 1.3 * i * amp * sl, -10 - i * lerp(8, 3, fall))); P.push([p[0], p[1], [2.6, 5.6, 7.4, 7.6, 5.4, 0.6][i] * p[2]]); } mtPart(A, a[2] - (back ? -20 : 6), () => mtBand(ctx, R, P, this.MANE)); }
+      const B = [[0, 1, 2, 18], [0, 3, L * 0.5, 15.4], [0, 1, L - 2, 15.6]].map((q) => { const p = mtS(mtW(F, q[0], q[1], q[2])); p[2] *= q[3] * (1 + 0.02 * A.breath); return p; });
+      mtPart(A, z0, () => { mtLimb(ctx, R, B, this.COAT); if (F.sp > 0.3 && !back) { const q = mtS(mtW(F, 0, 12, 10)), q2 = mtS(mtW(F, 0, 9, L - 6)), a = clamp((F.sp - 0.3) * 4, 0, 1); q[2] *= 9 * a; q2[2] *= 8 * a; ctx.fillStyle = rigCol('#A6A6BE', R.fl); ctx.beginPath(); mtChain(ctx, [q, q2], 1, 0, 0, 0); ctx.fill(); } });
+      const sv = Math.abs(F.sy) > 0.74 ? Math.sign(F.sy) : 0; A.rkx = sv ? 0.86 + 0.14 * Math.abs(F.sy) : Math.max(0.8, Math.abs(F.cy)); if (o.rider) mtPart(A, z0 + (back ? 1 : 0.2), () => mtSeat(ctx, id, s, A, R, mtW(F, back ? 0 : -5 * F.cy, -24, 14), v.roll * 0.7 - 0.05 * v.lean - v.pitch * 0.1 * F.cy, sv || (back ? 'back' : 'front'), 1.08));
+      const na = v.na + 0.09 * Math.cos(TAU * (g - 0.32)) * amp * sl - F.sp * 0.5, N0 = mtW(F, 0, -4, L - 2), Nl = 38, hx = Math.sin(v.roll * 0.4) * 10 + v.qx, np = mtW(F, hx, -6 - Nl * Math.cos(na) + v.qy, L - 2 + Nl * Math.sin(na)), nm = [lerp(N0[0], np[0], 0.52), lerp(N0[1], np[1], 0.5) - 2, lerp(N0[2], np[2], 0.42)], a = mtS(N0), b = mtS(nm), H = mtS(np), lvl = clamp(na, 0, 1.4) * F.cy;
+      const mane = () => { const t = TAU * (g - 0.3), P = [], Q = [], by = -F.cy; for (let i = 0; i < 5; i++) { const u = i / 4, q = [lerp(H[0], a[0], u), lerp(H[1], a[1], u) - 2], wv = Math.sin(t - i * 0.9) * (1.5 + i) * sl; if (side) P.push([q[0] - Math.sign(F.sy) * (9 + 2 * i) + wv, q[1] + 1, [3, 6.6, 7.4, 6.4, 0.8][i]]); else { P.push([q[0] - (7.4 + i * 2.6) * (back ? 0.2 : 1) - wv, q[1] + i * 1.6, [2, back ? 9 : 5.6, back ? 10 : 6.4, back ? 8 : 5, 0.6][i]]); if (!back) Q.push([q[0] + 7 + i * 2.2 - wv, q[1] + i, [2, 4.8, 5.4, 4, 0.6][i]]); } } void by; mtBand(ctx, R, P, this.MANE); if (Q.length) mtBand(ctx, R, Q, this.MANE); };
+      a[2] *= 13; b[2] *= 11; const e2 = [H[0], H[1] + 5 * H[2], 9.4 * H[2]]; if (!back && !side) mtPart(A, nm[2] - 0.2, mane);
+      mtPart(A, nm[2], () => mtLimb(ctx, R, [a, b, e2], this.COAT)); if (back || side) mtPart(A, nm[2] + 0.1 + (back ? 6 : 0), mane);
+      mtPart(A, (back ? np[2] : Math.max(np[2], nm[2], N0[2])) + 0.2, () => {
+        ctx.save(); ctx.translate(H[0], H[1]); ctx.rotate(v.qr + v.roll * 0.5 + A.hitK * 0.25 * A.hitS + 0.04 * v.lean); ctx.scale(H[2] * (side && F.sy < 0 ? -1 : 1), H[2]);
+        rigPut(ctx, R, 'crest', 0, -2, -0.2 * v.lean + 0.14 * Math.sin(TAU * (g - 0.38)) * amp * sl - v.qr * 0.6, 1);
+        if (side) rigPut(ctx, R, 'headS', 0, 0, 0.1 - 0.3 * clamp(na - 0.6, 0, 1), 1); else if (back) rigPut(ctx, R, 'headB', 0, 0, 0, 1);
+        else { const ky = clamp(1 - 0.34 * clamp(lvl - 0.5, 0, 1) - 0.42 * clamp(F.sp - 0.1, 0, 1), 0.6, 1); ctx.scale(1, ky); if (v.jaw > 0.06) mtMouth(ctx, R, 0, 49, 5, 5.6, v.jaw, true); const e = rigPut(ctx, R, 'head', 0, 0, 0, 1); if (A.blink < 0 || A.M === 'broken') mtLids(ctx, R, e, this.COAT, 3.4); else mtEyes(ctx, e, s, 5); rigMouth(ctx, s, o, 0, 46); }
+        ctx.restore();
+      });
+      mtParts(A);
+      if (wh && (A.part === 'c' || A.part === 'f')) mtDust(ctx, 0, 6, 46, fract(num(A.since, 0) / 0.5), 7, 5); else if (/^rear_kick/.test(A.M) && A.part === 'w' && A.u < 0.6) mtDust(ctx, 0, 6, 40, A.u / 0.6, 6, 2);
+      mtScene(ctx, s, A, 40); rigOut(s, 0.5, v.roll);
+    }
+  };
+  /* ---- the Minotaur with Ariadne on his shoulder: two legs, all weight; every step shakes him, he fights with the horns and the hoof */
+  RIG.minotaur = {
+    h: 150, seat: [-27, -101], tau: { step: 0.2, gait: 0.12, cl: 0.16 }, mode: mtMode, rider: mtRider,
+    HIDE: '#8A5A44', MUZ: '#D8A888', HORN: '#F4E8CC', CL: '#3E6FC0', HOOF: '#2A1A1A',
+    pieces: {
+      torso: { box: { x0: -40, y0: -60, w: 80, h: 68 }, draw(c) {   // the belt on (0, 0), the neck on (0, -46)
+        const N = RIG.minotaur; toon(c, (cc) => { cc.moveTo(-31, -44); cc.quadraticCurveTo(-36, -24, -17, -1); cc.quadraticCurveTo(0, 5, 17, -1); cc.quadraticCurveTo(36, -24, 31, -44); cc.quadraticCurveTo(16, -55, 0, -54); cc.quadraticCurveTo(-16, -55, -31, -44); cc.closePath(); }, N.HIDE, { sh: 4, hl: [-18, -40, 6, 2.6, -0.4] });
+        if (!TV.far) { const D = celOf(N.HIDE); tLine(c, (cc) => { cc.moveTo(-25, -33); cc.quadraticCurveTo(-14, -22, -1, -29); cc.moveTo(25, -33); cc.quadraticCurveTo(14, -22, 1, -29); cc.moveTo(0, -38); cc.lineTo(0, -5); cc.moveTo(-9, -19); cc.quadraticCurveTo(-5, -17, -1, -19); cc.moveTo(9, -19); cc.quadraticCurveTo(5, -17, 1, -19); cc.moveTo(-8, -11); cc.quadraticCurveTo(-4, -9, -1, -11); cc.moveTo(8, -11); cc.quadraticCurveTo(4, -9, 1, -11); }, D, 1.9);
+          tLine(c, (cc) => { cc.moveTo(-23, -48); cc.lineTo(-26, -42); cc.moveTo(-18, -50); cc.lineTo(-20, -44); cc.moveTo(23, -48); cc.lineTo(26, -42); cc.moveTo(18, -50); cc.lineTo(20, -44); cc.moveTo(13, -37); cc.lineTo(20, -30); }, D, 1.6); }
+        toon(c, (cc) => { if (cc.roundRect) cc.roundRect(-18, -5, 36, 7, 3); else cc.rect(-18, -5, 36, 7); }, '#E0B050', { sh: 1, lw: 2 }); toon(c, (cc) => circ(cc, 0, -1.4, 4), '#5CF2D6', { sh: 0, lw: 1.8 });
+      } },
+      clout: { box: { x0: -20, y0: -4, w: 40, h: 34 }, draw(c) { const N = RIG.minotaur; toon(c, (cc) => { cc.moveTo(-16, -1); cc.lineTo(16, -1); cc.quadraticCurveTo(15, 12, 12, 22); cc.lineTo(5, 18); cc.lineTo(0, 26); cc.lineTo(-5, 18); cc.lineTo(-12, 22); cc.quadraticCurveTo(-15, 12, -16, -1); cc.closePath(); }, N.CL, { sh: 2.2 }); if (!TV.far) tLine(c, (cc) => { cc.moveTo(-6, 2); cc.lineTo(-7, 15); cc.moveTo(5, 2); cc.lineTo(6, 15); }, celOf(N.CL), 1.7); } },
+      head: { box: { x0: -46, y0: -48, w: 92, h: 66 }, draw(c) {   // the neck behind (0, 0)
+        const N = RIG.minotaur;
+        for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 11, -20); cc.bezierCurveTo(sd * 26, -17, sd * 40, -24, sd * 37, -42); cc.bezierCurveTo(sd * 33, -31, sd * 24, -29, sd * 12, -30); cc.closePath(); }, N.HORN, { sh: 1.8 });
+        if (!TV.far) tLine(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 17, -20.4); cc.lineTo(sd * 17, -28); cc.moveTo(sd * 23, -21.6); cc.lineTo(sd * 22, -28.6); } }, celOf(N.HORN), 1.5);
+        for (const sd of [-1, 1]) { toon(c, (cc) => { cc.moveTo(sd * 13, -16); cc.quadraticCurveTo(sd * 24, -20, sd * 30, -11); cc.quadraticCurveTo(sd * 22, -7, sd * 13, -9); cc.closePath(); }, N.HIDE, { sh: 1 }); }
+        toon(c, (cc) => { cc.moveTo(-17, -16); cc.quadraticCurveTo(-18, -31, 0, -31); cc.quadraticCurveTo(18, -31, 17, -16); cc.quadraticCurveTo(15, -4, 10, 4); cc.lineTo(-10, 4); cc.quadraticCurveTo(-15, -4, -17, -16); cc.closePath(); }, N.HIDE, { sh: 2.6, hl: [-8, -23, 3.4, 1.8] });
+        toon(c, (cc) => { cc.moveTo(-9, -29); cc.lineTo(-7, -19); cc.lineTo(-3.4, -24); cc.lineTo(0, -16); cc.lineTo(3.4, -24); cc.lineTo(7, -19); cc.lineTo(9, -29); cc.quadraticCurveTo(0, -34, -9, -29); cc.closePath(); }, '#4A2A22', { sh: 0, lw: 1.8 });
+        toon(c, (cc) => ell(cc, 0, 4, 12.4, 8.8, 0), N.MUZ, { sh: 1.8, hl: [-5, -0.4, 3, 1.4] }); c.fillStyle = '#3A1A1A'; c.beginPath(); ell(c, -4.8, 3, 2, 2.9, 0.2); ell(c, 4.8, 3, 2, 2.9, -0.2); c.fill(); tLine(c, (cc) => { cc.moveTo(-6, 9.6); cc.quadraticCurveTo(0, 8, 6, 9.6); }, TINK, 1.5, true);
+        tLine(c, (cc) => { cc.moveTo(-14, -17); cc.lineTo(-4, -11); cc.moveTo(14, -17); cc.lineTo(4, -11); }, TINK, 2.7, true); angryEye(c, -8.4, -9.4, 3.3, 1); angryEye(c, 8.4, -9.4, 3.3, -1); return { eyes: [-8.4, -9.4, 8.4, -9.4] };
+      } },
+      headH: { box: { x0: -44, y0: -28, w: 88, h: 62 }, draw(c) {   // the horns levelled at us: the crown of the skull, the points in front
+        const N = RIG.minotaur; for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 13, -13); cc.quadraticCurveTo(sd * 22, -22, sd * 28, -16); cc.quadraticCurveTo(sd * 24, -9, sd * 14, -5); cc.closePath(); }, N.HIDE, { sh: 1 });
+        toon(c, (cc) => { cc.moveTo(-8, 10); cc.lineTo(-9, 21); cc.quadraticCurveTo(0, 29, 9, 21); cc.lineTo(8, 10); cc.closePath(); }, N.MUZ, { sh: 1.6 }); c.fillStyle = '#3A1A1A'; c.beginPath(); ell(c, -4, 21.6, 1.7, 2.1, 0.2); ell(c, 4, 21.6, 1.7, 2.1, -0.2); c.fill();
+        toon(c, (cc) => { cc.moveTo(0, -24); cc.bezierCurveTo(15, -24, 21, -12, 18, 0); cc.quadraticCurveTo(14, 13, 8, 17); cc.lineTo(-8, 17); cc.quadraticCurveTo(-14, 13, -18, 0); cc.bezierCurveTo(-21, -12, -15, -24, 0, -24); cc.closePath(); }, N.HIDE, { sh: 2.8, hl: [-8, -16, 4, 2] });
+        toon(c, (cc) => { cc.moveTo(-10, -20); cc.lineTo(-7, -5); cc.lineTo(-3.4, -11); cc.lineTo(0, 2); cc.lineTo(3.4, -11); cc.lineTo(7, -5); cc.lineTo(10, -20); cc.quadraticCurveTo(0, -27, -10, -20); cc.closePath(); }, '#4A2A22', { sh: 0, lw: 1.8 });
+        for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 13, -13); cc.bezierCurveTo(sd * 31, -20, sd * 43, -4, sd * 34, 19); cc.quadraticCurveTo(sd * 31, 27, sd * 28, 29); cc.bezierCurveTo(sd * 31, 12, sd * 28, 1, sd * 14, -1); cc.closePath(); }, N.HORN, { sh: 2, lw: 3 });
+        if (!TV.far) tLine(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 20, -14); cc.lineTo(sd * 19, -3); cc.moveTo(sd * 27, -11); cc.lineTo(sd * 24.6, -1); } }, celOf(N.HORN), 1.5);
+        tLine(c, (cc) => { cc.moveTo(-14, 3); cc.lineTo(-4, 9); cc.moveTo(14, 3); cc.lineTo(4, 9); }, TINK, 2.7, true); angryEye(c, -8, 10, 2.9, 1); angryEye(c, 8, 10, 2.9, -1); return { eyes: [-8, 10, 8, 10] };
+      } },
+      headB: { box: { x0: -46, y0: -48, w: 92, h: 60 }, draw(c) { const N = RIG.minotaur; for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 11, -20); cc.bezierCurveTo(sd * 26, -17, sd * 40, -24, sd * 37, -42); cc.bezierCurveTo(sd * 33, -31, sd * 24, -29, sd * 12, -30); cc.closePath(); }, N.HORN, { sh: 1.8 }); toon(c, (cc) => { cc.moveTo(-17, -16); cc.quadraticCurveTo(-18, -31, 0, -31); cc.quadraticCurveTo(18, -31, 17, -16); cc.quadraticCurveTo(15, 2, 8, 6); cc.lineTo(-8, 6); cc.quadraticCurveTo(-15, 2, -17, -16); cc.closePath(); }, '#4A2A22', { sh: 2 }); } },
+      ring: { box: { x0: -8, y0: -3, w: 16, h: 14 }, draw(c) { tInkLine(c, (cc) => { cc.arc(0, 2.4, 4.6, 0, TAU); }, '#5CF2D6', 2); } },
+      fist: { box: { x0: -12, y0: -10, w: 24, h: 22 }, draw(c) { const N = RIG.minotaur; toon(c, (cc) => { cc.moveTo(-6, -6); cc.quadraticCurveTo(-10, -1, -8.6, 5); cc.quadraticCurveTo(0, 11, 8.6, 5); cc.quadraticCurveTo(10, -1, 6, -6); cc.closePath(); }, N.HIDE, { sh: 1.6, hl: [-4, -2, 2, 1.2] }); tLine(c, (cc) => { cc.moveTo(-4, 1.6); cc.lineTo(-4, 6.6); cc.moveTo(0, 1.6); cc.lineTo(0, 7.4); cc.moveTo(4, 1.6); cc.lineTo(4, 6.6); }, TINK, 1.4, true); toon(c, (cc) => { if (cc.roundRect) cc.roundRect(-7.4, -9, 14.8, 4.6, 2); else cc.rect(-7.4, -9, 14.8, 4.6); }, '#E0B050', { sh: 0, lw: 1.7 }); } },
+      hoof: { box: { x0: -13, y0: -11, w: 26, h: 24 }, draw(c) { const N = RIG.minotaur; toon(c, (cc) => { cc.moveTo(-6, -4); cc.lineTo(6, -4); cc.lineTo(9.6, 7); cc.quadraticCurveTo(5, 9.6, 1, 7); cc.lineTo(0, 0); cc.lineTo(-1, 7); cc.quadraticCurveTo(-5, 9.6, -9.6, 7); cc.closePath(); }, N.HOOF, { sh: 1.4, lw: 2.6, hl: [-4.4, 1, 1.2, 2.4, 0.3] }); toon(c, (cc) => { cc.moveTo(-7, -7); cc.lineTo(-9, 0); cc.lineTo(-5, -2); cc.lineTo(-3, 1.6); cc.lineTo(0, -2); cc.lineTo(3, 1.6); cc.lineTo(5, -2); cc.lineTo(9, 0); cc.lineTo(7, -7); cc.quadraticCurveTo(0, -10, -7, -7); cc.closePath(); }, '#5E3A2E', { sh: 0, lw: 2 }); } },
+      sole: { box: { x0: -15, y0: -13, w: 30, h: 28 }, draw(c) { const N = RIG.minotaur; toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 0.8, -8); cc.quadraticCurveTo(sd * 12, -11, sd * 11.4, 0); cc.quadraticCurveTo(sd * 11, 10, sd * 4, 9.6); cc.quadraticCurveTo(sd * 1.6, 2, sd * 0.8, -8); cc.closePath(); } }, N.HOOF, { sh: 1.4, lw: 2.8 }); toon(c, (cc) => { for (const sd of [-1, 1]) ell(cc, sd * 6, 0, 2.7, 5.4, -sd * 0.2); }, '#6A4A3E', { sh: 0, lw: 1.2 }); } }
+    },
+    brake: { gait: 0, tl: -0.24, by: 9, bz: -10, flk: 1, flx: -15, fly: 0, flz: 24, frk: 1, frx: 16, fry: 0, frz: 10, alk: 1, alx: -30, aly: 14, alz: 14, ark: 1, arx: 30, ary: 14, arz: 14 },
+    // tl: he bends forward (1.57 = level), tr: to a side; al, ar: his fists from the shoulders; horn 1: the horns are levelled; cl: the clout, late
+    rest: mtRest({ step: 1.6, tl: 0.1, tr: 0, alk: 0, alx: -12, aly: 34, alz: 10, ark: 0, arx: 12, ary: 34, arz: 10, horn: 0, cl: 0 }),
+    moves: {
+      // the head goes down to one side, then a horn rips up to the other: he comes up on his toes
+      horn_hook: { turns: true, w: { by: 7, bz: -8, tl: 0.86, tr: -0.34, qx: -12, qy: 10, qz: 12, qr: -0.66, gait: 0.25, step: 1.1, alk: 1, alx: -30, aly: 14, alz: -16, ark: 1, arx: 26, ary: 26, arz: -10, jaw: 0.2 }, s: { by: 5, bz: 6, tl: 0.7, tr: -0.12, qx: -5, qy: 6, qz: 18, qr: -0.3, gait: 0.2, jaw: 0.6 },
+        c: { by: -4, bz: 16, tl: 0.16, tr: 0.3, qx: 9, qy: -7, qz: 12, qr: 0.68, gait: 0.15, jaw: 1, alk: 1, alx: -32, aly: 20, alz: -12, ark: 1, arx: 30, ary: 4, arz: -14 }, f: { by: -5, bz: 9, tl: -0.12, tr: 0.36, qx: 11, qy: -9, qr: 0.92, gait: 0.15, jaw: 0.7, alk: 1, alx: -30, aly: 22, alz: -8, ark: 1, arx: 32, ary: 8, arz: -8 }, r: { gait: 0.5, step: 1.2, by: 5, tl: 0.4, qy: 5, jaw: 0.5, alk: 1, alx: -14, aly: 36, alz: 14, ark: 1, arx: 14, ary: 36, arz: 14 } },
+      // one knee to the chest, arms up, he leans back; the hoof comes down like a hammer
+      hoof_quake: { fs: 0.22, w: { by: -2, bz: -8, bx: -5, tl: -0.24, tr: -0.1, gait: 0, frk: 1, frx: 17, fry: -50, frz: 22, flk: 1, flx: -11, alk: 1, alx: -30, aly: -20, alz: 6, ark: 1, arx: 30, ary: -24, arz: 6, jaw: 0.5, qr: -0.08 }, s: { tl: 0.14, frk: 1, frx: 16, fry: -30, frz: 34, flk: 1, flx: -12, alk: 1, alx: -30, aly: 0, alz: 18, ark: 1, arx: 30, ary: 0, arz: 18, jaw: 0.9, gait: 0 },
+        c: { by: 13, bz: 12, tl: 0.5, frk: 1, frx: 17, fry: 0, frz: 26, flk: 1, flx: -17, flz: -10, alk: 1, alx: -26, aly: 30, alz: 24, ark: 1, arx: 26, ary: 30, arz: 24, jaw: 1, gait: 0, qy: 4 }, f: { by: 11, bz: 10, tl: 0.6, frk: 1, frx: 17, frz: 24, flk: 1, flx: -17, flz: -10, alk: 1, alx: -22, aly: 38, alz: 20, ark: 1, arx: 22, ary: 38, arz: 20, jaw: 0.6, gait: 0, qy: 5 }, r: { gait: 0.35, step: 1, by: 7, tl: 0.46, jaw: 0.5, alk: 1, alx: -12, aly: 36, alz: 20, ark: 1, arx: 12, ary: 36, arz: 20 } },
+      // scrapes, horns level, arms thrown back, and through
+      charge: { w: { by: 9, bz: -12, tl: 1.05, horn: 1, gait: 0, qz: 4, frk: 1, frx: 15, fry: -4, frz: 6, flk: 1, flx: -15, flz: 0, alk: 1, alx: -34, aly: 8, alz: -20, ark: 1, arx: 34, ary: 8, arz: -20, jaw: 0.2 }, s: { by: 8, bz: 4, tl: 1.2, horn: 1, gait: 0.8, step: 2.6, alk: 1, alx: -30, aly: 10, alz: -30, ark: 1, arx: 30, ary: 10, arz: -30 },
+        c: { by: 8, bz: 18, tl: 1.32, horn: 1, gait: 1.5, step: 2.9, qz: 6, alk: 1, alx: -30, aly: 6, alz: -34, ark: 1, arx: 30, ary: 6, arz: -34, jaw: 0.7 }, f: { by: 3, bz: 10, tl: 0.7, tr: 0.12, horn: 1, gait: 0.6, step: 2, alk: 1, alx: -36, aly: -4, alz: 4, ark: 1, arx: 36, ary: 6, arz: 0, jaw: 0.6 }, r: (s, A) => ({ gait: 0.45, step: 1.1, by: 5, tl: 0.32, tr: 0.13 * Math.sin(A.T * 6) * Math.exp(-A.T), qr: 0.2 * Math.sin(A.T * 6 - 0.6) * Math.exp(-A.T), jaw: 0.5 }) },
+      // for her labyrinth he lifts both fists and drives them into the road
+      pound: { w: { by: -3, bz: -6, tl: -0.24, gait: 0.1, alk: 1, alx: -16, aly: -36, alz: 6, ark: 1, arx: 16, ary: -36, arz: 6, jaw: 0.6 }, c: { by: 18, bz: 6, tl: 1.0, gait: 0, flk: 1, flx: -19, flz: -10, frk: 1, frx: 19, frz: -10, alk: 1, alx: -9, aly: 40, alz: 34, ark: 1, arx: 9, ary: 40, arz: 34, jaw: 1 }, r: { by: 6, tl: 0.4, gait: 0.5 } },
+      // her thread, her stars: he keeps his shoulder still for her, a fist up to steady her, and glares
+      rider: { w: { gait: 0.45, step: 1.3, tr: 0.1, by: 3, qx: 4, qr: 0.13, alk: 1, alx: -14, aly: 2, alz: 16 }, c: { by: 5, tr: -0.07, tl: 0.24, gait: 0.5, jaw: 0.7, alk: 1, alx: -14, aly: 4, alz: 16, ark: 1, arx: 26, ary: 18, arz: 22 }, f: { by: 3, tl: 0.16, gait: 0.6, alk: 1, alx: -14, aly: 6, alz: 14 }, r: { gait: 0.8, tl: 0.2, step: 1.4 } }
+    },
+    kin: { bull_rush: 'charge', horn_charge: 'charge', double_charge: 'charge', labyrinth_walls: 'pound' },
+    aim(s, A, Q) {
+      if (mtAim(this, s, A, Q)) { if (A.part === 'w' && Q.horn > 0.3) { const u = fract(A.u * 2.3); Q.frz = lerp(20, -16, ease(clamp(u * 1.5, 0, 1))); Q.fry = u > 0.68 ? -12 * Math.sin((u - 0.68) / 0.32 * Math.PI) : -1; Q.qy += 2 * Math.sin(A.t * 14); } if (A.part === 'w' && /quake/.test(A.M)) Q.fry += 2.4 * Math.sin(A.t * 22) * A.slow; }
+      else if (A.M === 'broken') { const up = num(s.broken01, 0) > 0 && s.broken01 < 0.17; Object.assign(Q, up ? { by: 9, gait: 0.2, tl: 0.5 } : { by: 25, gait: 0, tl: 0.62 + 0.05 * Math.sin(A.t * 5), tr: 0.1 * Math.sin(A.t * 5.2), flk: 1, flx: -18, flz: 14, frk: 1, frx: 16, frz: -34, qr: 0.24 * Math.sin(A.t * 5.2 - 0.7), qy: 7, jaw: 0.35, alk: 1, alx: -8, aly: 34, alz: 24, ark: 1, arx: 9, ary: 42, arz: 26 }); }
+      else if (A.M === 'freed') { Object.assign(Q, A.T < 0.18 ? { tl: -0.25, jaw: 1, gait: 0, alk: 1, alx: -36, aly: -10, alz: 4, ark: 1, arx: 36, ary: -10, arz: 4 } : { yaw: Math.PI, gait: 1.2, step: 2.2, tl: 0.3 }); }
+      else if (A.M === 'roar') { const q = Math.sin(A.t * 15), a = Math.max(0, q), b = Math.max(0, -q); Object.assign(Q, { tl: -0.24 + 0.05 * q, by: -2, tr: 0.05 * q, gait: 0, qy: -4, jaw: 1.2, alk: 1, alx: lerp(-30, 6, a), aly: lerp(2, 20, a), alz: 22, ark: 1, arx: lerp(30, -6, b), ary: lerp(2, 20, b), arz: 22, qr: 0.07 * q }); }   // drums on his chest
+      else { const q = fract(A.t / 4.6 + A.seed); if (q < 0.15) { const w = Math.sin(q / 0.15 * Math.PI); Q.qr += 0.2 * w * Math.sin(q / 0.15 * TAU * 1.5); Q.qy += 5 * w; A.snort = q / 0.15; } else A.snort = 9; }
+      mtLazy(this, s, A, Q);
+    },
+    draw(ctx, id, s, A, R, o) {
+      const v = A.v, g = A.gait, sl = A.slow, amp = v.gait, st2 = Math.cos(TAU * 2 * (g - 0.13)), sway = Math.sin(TAU * (g - 0.02)), yaw = v.yaw + 0.16 * v.lean + 0.1 * v.look, cy = Math.cos(yaw), back = cy < -0.15, w = this._w || (this._w = [0, 0]);
+      const F = mtSet(A.F || (A.F = {}), v.bx - 3.4 * sway * amp * sl, -54 + 4 * st2 * amp * sl + v.by + A.hitK * 4, v.bz - 4, 0, v.roll + 0.05 * sway * amp + 0.06 * v.lean, yaw);
+      const legs = [['fl', -1, 0], ['fr', 1, 0.5]].map((q) => { const sd = q[1], k = v[q[0] + 'k']; mtStep(g - q[2], 0.6, 17 * amp, 24 * amp, w); return [mtW(F, sd * 12, 3, 0), mtG(F, 0, lerp(sd * 13.5, v[q[0] + 'x'], k), lerp(w[1], v[q[0] + 'y'], k) - 7.5, lerp(w[0], v[q[0] + 'z'], k)), k]; }); legs.sort((a, b) => a[1][2] - b[1][2]);
+      const M = mtSet(A.F2 || (A.F2 = {}), F.x, F.y - 2, F.z, -(v.tl + 0.05 * st2 * amp * sl), v.tr + F.roll - 0.05 * sway * amp + A.hitK * 0.16 * A.hitS, F.yaw + 0.1 * sway * amp), B = mtS([F.x, F.y - 2, F.z]), nk = mtW(M, 0, -47, 0), N = mtS(nk), len = Math.max(0.34, Math.hypot(N[0] - B[0], N[1] - B[1]) / 47 / B[2]), low = v.tl > 0.7;
+      const arm = (sd) => { const q = sd < 0 ? 'al' : 'ar', S0 = mtW(M, sd * 27, -40, -1), k = v[q + 'k'], sw = Math.sin(TAU * (g - 0.02) + (sd < 0 ? Math.PI : 0)) * amp * sl, h = [S0[0] + lerp(sd * 11, v[q + 'x'], k) * cy, S0[1] + lerp(34 - 5 * Math.abs(sw), v[q + 'y'], k), S0[2] + lerp(8 + 17 * sw, v[q + 'z'], k) * cy], e = mtKnee(S0, h, 21, 20, [sd * 0.8, 0.5, -0.7], 1.25), a = mtS(S0), b = mtS(e), d = mtS(h), kf = d[2]; a[2] *= 8.4; b[2] *= 6.8; d[2] *= 5.6; mtLimb(ctx, R, [a, b, d], this.HIDE); rigPut(ctx, R, 'fist', d[0], d[1] + 1, -Math.atan2(d[0] - b[0], d[1] - b[1] + 0.01) * 0.9, kf * (h[2] - e[2] > 8 ? 1.15 : 1)); };
+      const beh = (sd) => v[(sd < 0 ? 'al' : 'ar') + 'k'] * v[(sd < 0 ? 'al' : 'ar') + 'z'] < -4 || back;
+      if (back || low) for (const sd of [-1, 1]) if (beh(sd)) arm(sd);
+      const leg = (q) => mtLeg(ctx, R, A, q[0], q[1], { a: 26, b: 24, r: [10, 7.4, 6.2], g: [0, -0.1, back ? -1 : 1], col: this.HIDE, foot: 'hoof', sole: 'sole', up: 7, st: 1.2, big: 0.7 }), high = legs.filter((q) => q[2] > 0.5 && q[1][1] < -24);
+      A.lq = []; for (const q of legs) if (high.indexOf(q) < 0) leg(q); mtFlush(ctx, R, A); A.lq = null;
+      if (!back && !low) for (const sd of [-1, 1]) if (beh(sd)) arm(sd);
+      A.cl = num(A.cl, 0) + (sway * amp - num(A.cl, 0)) * (1 - Math.exp(-A.dt / 0.09)); rigPut(ctx, R, 'clout', B[0], B[1] - 1, F.roll + 0.16 * A.cl * sl, B[2] * (1 + 0.07 * st2 * amp));
+      const rider = () => { if (!o.rider) return; const p = mtW(M, -31, -47, 0); if (low) p[1] -= 6; A.rkx = back ? 0.9 : 1; mtSeat(ctx, id, s, A, R, p, v.tr * 0.7 - 0.05 * v.lean, back ? 'back' : 'front'); };
+      if (back) rider();
+      const pr = Math.atan2(N[0] - B[0], Math.max(8, B[1] - N[1])); rigPut(ctx, R, 'torso', B[0], B[1], pr, len * B[2] * (1 + 0.015 * A.breath), B[2] * (1 + 0.012 * A.breath) * lerp(1, 0.8, Math.abs(F.sy)) * lerp(1, N[2] / B[2], 0.7));
+      for (const q of high) leg(q);
+      if (!back && low) rider();
+      const hp = mtW(M, v.qx, -50 + v.qy * (low ? 0.3 : 1), 6 + v.qz), H = mtS(hp); if (low) H[1] += 4 + v.qy; const hr = v.qr + v.tr * 0.7 + F.roll * 0.4 + A.hitK * 0.3 * A.hitS + 0.035 * sway * amp, nod = 2.4 * Math.cos(TAU * 2 * (g - 0.2)) * amp * sl;
+      const head = () => { ctx.save(); ctx.translate(H[0], H[1] + nod); ctx.rotate(hr); ctx.scale(H[2], H[2]);
+        if (back) rigPut(ctx, R, 'headB', 0, 0, 0, 1); else { const h = v.horn > 0.5, my = h ? 25 : 9; if (v.jaw > 0.06) mtMouth(ctx, R, 0, my, 6.6, 5.6, v.jaw, true); const e = rigPut(ctx, R, h ? 'headH' : 'head', 1.6 * v.look, 0, 0, 1, h ? 1.02 : null); A.rg = num(A.rg, 0) + (st2 * amp + hr * 2 - num(A.rg, 0)) * (1 - Math.exp(-A.dt / 0.08)); rigPut(ctx, R, 'ring', 0, h ? 25 : 8, -0.5 * A.rg, 1);
+          if (A.blink < 0 || A.M === 'broken') mtLids(ctx, R, e, this.HIDE, 3.6); else mtEyes(ctx, e, s, 5.5); rigMouth(ctx, s, o, 0, my); } ctx.restore(); };
+      if (!back) mtTrail(ctx, R, A, 'horn', /^horn_hook/.test(A.M) && A.part !== 'w' && A.part !== 'r', H[0] + (-A.side * 34 * Math.cos(hr) + 36 * Math.sin(hr)) * H[2], H[1] + (-A.side * 34 * Math.sin(hr) - 36 * Math.cos(hr)) * H[2], 6, this.HORN);
+      if (low) { head(); if (!back) for (const sd of [-1, 1]) if (!beh(sd)) arm(sd); } else { if (!back) for (const sd of [-1, 1]) if (!beh(sd)) arm(sd); head(); if (!back) rider(); }
+      if (/^hoof_quake|^labyrinth_walls/.test(A.M) && A.part !== 'w' && A.part !== 's') mtDust(ctx, 0, 7, 58, num(A.since, 9) / 0.55, 10, 3); else if (A.part === 'w' && v.horn > 0.5) mtDust(ctx, 4, 5, 26, fract(A.u * 2.3), 4, 2);
+      if ((A.snort > 0.4 && A.snort < 1) || (A.part === 'w' && v.horn > 0.6)) { const u = A.part === 'w' ? fract(A.t * 2.2) : A.snort; if (ART.puff) for (const sd of [-1, 1]) ART.puff(ctx, H[0] + sd * (6 + 12 * u), H[1] + (v.horn > 0.5 ? 24 : 6) + 6 * u, 3.4 + 3 * u, 3 + sd, u, 'smoke'); }
+      mtScene(ctx, s, A, 44); rigOut(s, 0.55, v.tr);
+    }
+  };
+  /* ---- Pandora's jar: scuttles on six legs, three down and three up; the lid is its mouth and she rides on it */
+  RIG.pithos_of_ills = {
+    h: 108, seat: [0, -104], tau: { step: 0.2, gait: 0.1, lu: 0.045 }, mode: mtMode, rider: mtRider,
+    TERRA: '#D2693A', BAND: '#2A1A20', LEGS: '#6A5884',
+    SHARD: [[-17, -78, 17, -78], [17, -78, 40, -34], [40, -34, 8, 8], [8, 8, -38, -8], [-38, -8, -17, -78]],   // the outline points between which the jar breaks; all cracks run to (2, -42)
+    pieces: {
+      body: { box: { x0: -46, y0: -82, w: 92, h: 86 }, draw(c) {   // the foot on (0, 0), the rim on (0, -78)
+        const N = RIG.pithos_of_ills; for (const sd of [-1, 1]) tInkLine(c, (cc) => { cc.moveTo(sd * 29, -67); cc.bezierCurveTo(sd * 46, -70, sd * 45, -52, sd * 33, -48); }, N.TERRA, 4.4);
+        toon(c, (cc) => { cc.moveTo(-17, -78); cc.quadraticCurveTo(-36, -72, -36, -44); cc.quadraticCurveTo(-35, -12, -15, -1); cc.quadraticCurveTo(0, 4, 15, -1); cc.quadraticCurveTo(35, -12, 36, -44); cc.quadraticCurveTo(36, -72, 17, -78); cc.closePath(); }, N.TERRA, { sh: 4.6, hl: [-19, -60, 4, 9, 0.25] });
+        const band = (y, d, h) => toon(c, (cc) => { const w = y < -40 ? 32.4 : 33.4; cc.moveTo(-w, y); cc.quadraticCurveTo(0, y + d, w, y); cc.lineTo(w - 0.8, y + h); cc.quadraticCurveTo(0, y + h + d, -w + 0.8, y + h); cc.closePath(); }, N.BAND, { sh: 0, lw: 0 });
+        band(-62, 6, 5); band(-21, 6, 7); if (!TV.far) tLine(c, (cc) => { for (let i = 0; i < 9; i++) { const x = -27 + i * 6.4, y = -18.6 + 3 * (1 - x * x / 900); cc.moveTo(x, y + 2.6); cc.lineTo(x, y); cc.lineTo(x + 3.6, y); cc.lineTo(x + 3.6, y + 2); } }, '#FFC89A', 1.2, true);
+        tLine(c, (cc) => { cc.moveTo(-29, -46); cc.lineTo(-22, -41); cc.lineTo(-26, -34); cc.lineTo(-19, -29); cc.moveTo(26, -54); cc.lineTo(20, -48); cc.lineTo(27, -41); cc.lineTo(23, -37); }, '#5CF2D6', 2, true);
+        toon(c, (cc) => { cc.moveTo(-13, -32); cc.lineTo(-8, -28); cc.lineTo(-4, -32); cc.lineTo(0, -28); cc.lineTo(4, -32); cc.lineTo(8, -28); cc.lineTo(13, -32); cc.lineTo(9, -24.4); cc.lineTo(5, -26.4); cc.lineTo(2, -23); cc.lineTo(-2, -26.4); cc.lineTo(-5, -23); cc.lineTo(-9, -25); cc.closePath(); }, '#1C3A3A', { sh: 0, lw: 1.8, raw: true });
+        tLine(c, (cc) => { cc.moveTo(-18, -53); cc.lineTo(-5, -46.4); cc.moveTo(18, -53); cc.lineTo(5, -46.4); }, TINK, 2.6, true); angryEye(c, -11, -43, 4, 1); angryEye(c, 11, -43, 4, -1); return { eyes: [-11, -43, 11, -43] };
+      } },
+      lid: { box: { x0: -31, y0: -20, w: 62, h: 29 }, draw(c) { const N = RIG.pithos_of_ills; toon(c, (cc) => { cc.moveTo(-27, -2); cc.quadraticCurveTo(-26, 6, 0, 6.6); cc.quadraticCurveTo(26, 6, 27, -2); cc.quadraticCurveTo(24, -6, 0, -6); cc.quadraticCurveTo(-24, -6, -27, -2); cc.closePath(); }, N.TERRA, { sh: 1.6 }); toon(c, (cc) => { cc.moveTo(-21, -3); cc.quadraticCurveTo(-17, -13, 0, -13.4); cc.quadraticCurveTo(17, -13, 21, -3); cc.quadraticCurveTo(0, 1.6, -21, -3); cc.closePath(); }, '#B0502A', { sh: 2, hl: [-11, -8, 4, 1.6] }); if (!TV.far) tLine(c, (cc) => { for (let i = 0; i < 6; i++) { const x = -21 + i * 8.4, y = 3.2 - x * x * 0.004; cc.moveTo(x - 2, y); cc.lineTo(x + 2, y); } }, N.BAND, 1.6); toon(c, (cc) => circ(cc, 0, -15, 3.2), N.BAND, { sh: 0, lw: 1.4 }); } },
+      wisp: { box: { x0: -11, y0: -20, w: 22, h: 32 }, draw(c) { toon(c, (cc) => { cc.moveTo(-7, 8); cc.quadraticCurveTo(-9.6, -3, -5, -8); cc.quadraticCurveTo(-3, -11, -1, -17); cc.quadraticCurveTo(3, -13, 3.4, -9.4); cc.quadraticCurveTo(9.6, -4, 7, 8); cc.quadraticCurveTo(4, 5, 2.4, 9); cc.quadraticCurveTo(0, 5, -2.4, 9); cc.quadraticCurveTo(-4, 5, -7, 8); cc.closePath(); }, '#7B6BD8', { sh: 1.6, lw: 2 }); c.fillStyle = '#EFFFFA'; c.beginPath(); ell(c, -2.8, -2, 1.9, 2.7, 0.2); ell(c, 3, -2, 1.9, 2.7, -0.2); c.fill(); c.fillStyle = TINK; c.beginPath(); circ(c, -2.4, -1.4, 0.9); circ(c, 2.8, -1.4, 0.9); ell(c, 0.2, 3.4, 1.6, 1.5, 0); c.fill(); } }
+    },
+    brake: { by: 3, gait: 0, sy: 0.96, tp: -0.12, flk: 1, flx: -34, flz: 34, frk: 1, frx: 34, frz: 34, mlk: 1, mlx: -56, mrk: 1, mrx: 56 },
+    /** The freed jar breaks: five shards of its own wall, the lid, the empty legs folding, and three wisps that are free. u 0..1. */
+    burst(ctx, R, A, u) {
+      const S = this.SHARD, V = [[-10, -96], [52, -60], [46, 6], [-22, 10], [-56, -52]], q = Math.min(1, u * 1.5);
+      for (let i = 0; i < 6; i++) { const sd = i % 2 ? 1 : -1, r = [28, 46, 27][i >> 1], z = [-26, 0, 24][i >> 1], hy = lerp(-36, -5, ease(q)), a = mtS([sd * lerp(20, r * 0.7, q), hy, z * 0.6]), b = mtS([sd * lerp(r * 0.9, r * 1.25, q), lerp(-44, -9 - 5 * (i >> 1), ease(q)), z]), c = mtS([sd * lerp(r, r * 1.75, q), -1, z]); a[2] *= 4.6; b[2] *= 4; c[2] *= 0.8; mtLimb(ctx, R, [a, b, c], this.LEGS, i < 4); }
+      const e = 1 - Math.pow(1 - u, 2.4);
+      for (let i = 0; i < 5; i++) { const cx = (S[i][0] + S[i][2] + 2) / 3, cy = (S[i][1] + S[i][3] - 42) / 3, x = cx + V[i][0] * e, y = Math.min(-8 - 3 * (i % 2), cy - 21 + V[i][1] * u * 1.5 + 270 * u * u); rigPut(ctx, R, 'sh' + i, x, y, (i % 2 ? 1 : -1) * 2.3 * e, 1); }
+      rigPut(ctx, R, 'lid', 34 * e, Math.min(-6, -103 - 130 * u + 290 * u * u), 5.6 * e, 1);
+      const ga = ctx.globalAlpha; ctx.globalAlpha = ga * (1 - seg(u, 0.55, 1)); for (let i = 0; i < 3; i++) rigPut(ctx, R, 'wisp', (i - 1) * (14 + 40 * u) + 5 * Math.sin(A.t * 8 + i * 2), -66 - 96 * u - (i === 1 ? 22 * u : 0), 0.3 * Math.sin(A.t * 7 + i), 1); ctx.globalAlpha = ga;
+      mtDust(ctx, 0, 5, 60, u, 9, 5);
+    },
+    // tp: it tips towards us (minus: back), lu: the lid is up, lr: and askew, peep: the wisps look out; legs: f fore, m middle, h hind
+    rest: mtRest({ step: 2.4, tp: 0, lu: 0, lr: 0, peep: 0, mlk: 0, mlx: -46, mly: 0, mlz: 0, mrk: 0, mrx: 46, mry: 0, mrz: 0 }),
+    moves: {
+      // the jar leans back, the lid flies up on one side, three wisps look out; it bites: tips over at us and the lid claps shut
+      lid_slam: { turns: true, fs: 0.2, w: { by: -5, bz: -8, tp: -0.3, roll: -0.16, lu: 1, lr: -0.42, peep: 1, gait: 0.3, step: 1.8, jaw: 0.2 }, s: { by: -4, bz: 6, tp: 0.35, roll: 0, lu: 1.15, lr: -0.5, peep: 0.7, gait: 0, jaw: 0.6 },
+        c: { by: 13, bz: 22, tp: 0.86, roll: 0.13, lu: 0, lr: 0.05, peep: 0, gait: 0, sy: 0.96, flk: 1, flx: -30, flz: 34, frk: 1, frx: 30, frz: 34 }, f: { by: 11, bz: 16, tp: 0.74, roll: 0.16, lu: 0.1, lr: 0.08, gait: 0, flk: 1, flx: -30, flz: 32, frk: 1, frx: 30, frz: 32 }, r: (s, A) => ({ by: 6, tp: 0.16, roll: 0.12 * Math.sin(A.T * 8) * Math.exp(-A.T * 1.4), lu: 0.12, lr: 0.12, gait: 0.35, step: 1.5, jaw: 0.4 }) },
+      // stands up on its hind legs with the others in the air, and comes down flat
+      burst: { fs: 0.24, w: { by: -20, bz: -10, tp: -0.5, gait: 0, lu: 0.3, peep: 0.6, flk: 1, flx: -44, fly: -112, flz: 30, frk: 1, frx: 44, fry: -112, frz: 30, mlk: 1, mlx: -72, mly: -84, mlz: 8, mrk: 1, mrx: 72, mry: -84, mrz: 8, jaw: 0.5 }, s: { by: -4, tp: 0, gait: 0, lu: 0.5, flk: 1, flx: -32, fly: -26, flz: 34, frk: 1, frx: 32, fry: -26, frz: 34, mlk: 1, mlx: -56, mly: -18, mrk: 1, mrx: 56, mry: -18, jaw: 1 },
+        c: { by: 17, bz: 8, tp: 0.24, sy: 0.88, sx: 1.08, gait: 0, lu: 0.95, peep: 1, flk: 1, flx: -36, flz: 34, frk: 1, frx: 36, frz: 34, mlk: 1, mlx: -58, mrk: 1, mrx: 58, jaw: 1 }, f: { by: 14, bz: 6, tp: 0.18, sy: 0.93, gait: 0, lu: 0.55, peep: 0.5, lr: 0.12, flk: 1, flx: -36, flz: 32, frk: 1, frx: 36, frz: 32, mlk: 1, mlx: -58, mrk: 1, mrx: 58, jaw: 0.6 }, r: { by: 8, gait: 0.3, step: 1.4, lu: 0.1, lr: -0.1, tp: 0.1, jaw: 0.4 } },
+      // runs at us sideways on quick feet, then the same stamp
+      scuttle_stomp: { cut: [0.35, 0.45], w: (s, A) => A.u < 0.62 ? { gait: 1.5, step: 5.4, by: 3, tp: 0.2, roll: 0.1 * Math.sin(A.t * 17), lu: 0.1 } : { by: -20, bz: -6, tp: -0.45, gait: 0, flk: 1, flx: -44, fly: -112, flz: 30, frk: 1, frx: 44, fry: -112, frz: 30, mlk: 1, mlx: -72, mly: -84, mlz: 8, mrk: 1, mrx: 72, mry: -84, mrz: 8, lu: 0.35, jaw: 0.6 },
+        c: (s, A) => { const u = A.u < 0.5 ? 1 : Math.sin(A.u * 13) * 0.2 + 0.8; return { by: 17 * u, bz: 8, tp: 0.22, sy: 0.88, sx: 1.08, gait: 0, lu: 0.4, flk: 1, flx: -36, flz: 34, frk: 1, frx: 36, frz: 34, mlk: 1, mlx: -58, mrk: 1, mrx: 58, jaw: 1 }; }, f: { by: 11, tp: 0.14, gait: 0, lu: 0.2, lr: 0.1, flk: 1, flx: -34, flz: 30, frk: 1, frx: 34, frz: 30 }, r: { gait: 0.9, step: 3, by: 2, lu: 0.06 } },
+      // the lid goes up by itself and stays up while the ills pour out
+      lift_the_lid: { w: (s, A) => { const e = clamp(num(s.telegraph, 0), 0, 1), k = Math.sin(A.t * 12) * A.slow; const m = Math.sin(A.t * 7.5) * (0.6 + 0.8 * e) * A.slow; return { bx: 3.4 * m, by: 3 + 3 * e + 1.6 * k, tp: 0.12, lu: 0.28 + 0.4 * e + 0.17 * k, lr: -0.1 - 0.1 * e + 0.11 * Math.sin(A.t * 9), peep: 0.3 + 0.6 * e, gait: 0, jaw: 0.1 + 0.3 * e, roll: 0.075 * m }; }, s: (s, A) => ({ by: 6 + Math.sin(A.t * 30) * A.slow, tp: 0.1, lu: 1.2 + 0.08 * Math.sin(A.t * 23), lr: -0.3 + 0.1 * Math.sin(A.t * 11), peep: 1, gait: 0, jaw: 0.8, roll: 0.03 * Math.sin(A.t * 27) }), c: (s, A) => { const e = Math.exp(-A.T * 8); return { by: 9 - 15 * e, lu: 1.05 + 0.5 * e + 0.09 * Math.sin(A.t * 23), lr: -0.26 - 0.16 * e, peep: 1, gait: 0, jaw: 0.8 + 0.4 * e, roll: 0.04 * Math.sin(A.t * 19) * A.slow }; }, f: { lu: 0.3 }, r: { lu: 0, gait: 0.6 } },
+      // she lets the wisps go: a squat, a hop that pops the lid
+      rider: { w: { by: 9, gait: 0.2, step: 1.6, sy: 0.95, sx: 1.03, tp: 0.05, lu: 0.05 }, c: { by: -8, lu: 0.55, lr: 0.2, peep: 0.8, gait: 0.2, tp: -0.08, jaw: 0.6 }, f: { by: 3, lu: 0.25, lr: 0.1, gait: 0.4 }, r: { gait: 0.8, step: 2, lu: 0.03 } }
+    },
+    kin: { ills_burst: 'burst' }, hers: {},
+    aim(s, A, Q) {
+      if (mtAim(this, s, A, Q)) { if (A.part === 'w' && Q.fly < -30) { Q.fly += 9 * Math.sin(A.t * 13); Q.fry += 9 * Math.sin(A.t * 13 + 2); Q.mly += 7 * Math.sin(A.t * 11 + 1); Q.mry += 7 * Math.sin(A.t * 11 + 3); } if (A.part === 'w' && Q.lu > 0.2) Q.lr += 0.05 * Math.sin(A.t * 31) * A.slow; }
+      else if (A.M === 'broken') { const up = num(s.broken01, 0) > 0 && s.broken01 < 0.17; Object.assign(Q, up ? { by: 8, gait: 0.3 } : { by: 19, tp: 0.2, roll: 0.12 * Math.sin(A.t * 5.2), gait: 0, lu: 0.16 + 0.08 * Math.sin(A.t * 5), lr: 0.24, peep: 0.35, flk: 1, flx: -42, flz: 34, frk: 1, frx: 44, frz: 30, mlk: 1, mlx: -62, mlz: 6, mrk: 1, mrx: 62, mrz: -2, jaw: 0.3 }); }
+      else if (A.M === 'freed') Object.assign(Q, { by: 3 + 2 * Math.sin(A.t * 60), bx: 2 * Math.sin(A.t * 71), lu: 0.4, lr: 0.3 * Math.sin(A.t * 50), peep: 1, tp: 0, gait: 0, jaw: 1 });
+      else if (A.M === 'roar') Object.assign(Q, { by: -14, tp: -0.4, lu: 1.1, lr: 0.2 * Math.sin(A.t * 26), peep: 1, gait: 0, flk: 1, flx: -46, fly: -108 + 9 * Math.sin(A.t * 13), flz: 28, frk: 1, frx: 46, fry: -108 - 9 * Math.sin(A.t * 13), frz: 28, jaw: 1 });
+      else { const q = fract(A.t / 3.4 + A.seed); if (q < 0.2) { const w = Math.sin(q / 0.2 * Math.PI); Q.lu += 0.3 * w; Q.peep = w; Q.lr += 0.14 * w; } }   // one of them looks out under the lid
+      if (s.rise01 != null && num(s.rise01, 1) < 1) { const u = num(s.rise01, 1), k = 1 - seg(u, 0.75, 1); mtMix(Q, { gait: 0, lu: 0.35 + 0.25 * Math.sin(A.t * 24), lr: 0.16 * Math.sin(A.t * 19), peep: 0.8, tp: -0.1, jaw: 0.8, flk: 1, flx: -52, fly: -50 - 26 * Math.sin(u * 12), flz: 26, frk: 1, frx: 52, fry: -50 + 26 * Math.sin(u * 12), frz: 26, mlk: 1, mlx: -66, mly: -40 + 22 * Math.sin(u * 12 + 1), mrk: 1, mrx: 66, mry: -40 - 22 * Math.sin(u * 12 + 1) }, k); }   // it claws its way out of the road
+      mtLazy(this, s, A, Q);
+    },
+    draw(ctx, id, s, A, R, o) {
+      if (o.gone > 0) { mtStay(ctx, o.gone); if (o.gone > 0.16) { this.burst(ctx, R, A, (o.gone - 0.16) / 0.84); return; } }
+      const v = A.v, g = A.gait, sl = A.slow, amp = v.gait, w = this._w || (this._w = [0, 0]), rk = Math.sin(TAU * g) * amp, hop = Math.cos(TAU * 2 * (g - 0.1)) * amp;
+      const F = mtSet(A.F || (A.F = {}), v.bx + rk * 1.6 * sl, -21 + v.by + 2.2 * hop * sl + A.hitK * 4, v.bz, 0, v.roll + 0.07 * rk * sl + 0.1 * v.lean + A.hitK * 0.14 * A.hitS, 0.25 * v.lean + 0.1 * v.look);
+      const Lg = [['hl', -1, 0, 18, -13, 28, -26], ['hr', 1, 0.5, 18, -13, 28, -26], ['ml', -1, 0.5, 29, 0, 46, 0], ['mr', 1, 0, 29, 0, 46, 0], ['fl', -1, 0.06, 16, 14, 27, 24], ['fr', 1, 0.56, 16, 14, 27, 24]], front = [];
+      const leg = (q) => { const sd = q[1], k = v[q[0] + 'k'] || 0; mtStep(g - q[2], 0.55, 11 * amp, 15 * amp, w); const h = mtW(F, sd * q[3], -15 + v.tp * q[4] * 0.6, q[4]), f = [lerp(sd * q[5], num(v[q[0] + 'x'], 0), k) + v.bx * 0.5, lerp(w[1], num(v[q[0] + 'y'], 0), k) - 1, lerp(q[6] + w[0], num(v[q[0] + 'z'], 0), k)], n = mtKnee(h, f, 23, 34, [sd * 0.75, -1, q[4] > 4 ? 0.5 : 0], 1.25), H = mtS(h), N = mtS(n), E = mtS(f), fore = q[4] > -5; H[2] *= 4.8; N[2] *= 4.2; E[2] *= 0.8; mtLimb(ctx, R, [H, N, E], fore ? this.LEGS : celOf(this.LEGS), !fore); };
+      for (const q of Lg) { if (q[4] > 4) front.push(q); else leg(q); }
+      const up = front.filter((q) => v[q[0] + 'k'] > 0.4 && v[q[0] + 'y'] < -20); for (const q of front) if (up.indexOf(q) < 0) leg(q);
+      const tp = v.tp, ky = clamp(Math.cos(tp) * v.sy * (1 + 0.012 * A.breath), 0.5, 1.1), b = mtS([F.x, F.y, F.z]), top = mtS([F.x + 78 * ky * F.sr, F.y - 78 * ky * F.cr, F.z + 78 * Math.sin(tp)]), k = b[2] * lerp(1, top[2] / b[2], 0.5), rot = Math.atan2(top[0] - b[0], b[1] - top[1]);
+      const lu = v.lu + (A.part ? 0 : 0.07 * Math.max(0, -Math.cos(TAU * 2 * (g - 0.2))) * amp), lx = -Math.sin(v.lr) * 10, ly = -24 * lu, yT = -78 * ky, ry = lerp(5.4, 17, clamp(Math.sin(Math.max(0, tp)), 0, 1)), front2 = tp > 0.45, H = Math.hypot(top[0] - b[0], b[1] - top[1]) / 78 / ky / k;
+      ctx.save(); ctx.translate(b[0], b[1]); ctx.rotate(rot); ctx.scale(k * v.sx, k * clamp(H, 0.6, 1.2));
+      const rider = () => { if (!o.rider) return; ctx.save(); ctx.translate(lx, yT + ly - 12); mtSeat(ctx, id, s, A, R, [0, 0, 0], -rot * 0.4 + v.lr * 0.5); ctx.restore(); }, lid = () => rigPut(ctx, R, 'lid', lx, yT + ly - 2 + (front2 ? ry * 0.5 : 0), v.lr + 0.06 * Math.sin(TAU * 2 * (g - 0.24)) * amp * sl, front2 && lu < 0.3 ? 1.08 : 1);
+      const e = rigPut(ctx, R, 'body', 0, 0, 0, ky, 1);
+      // the mouth of the jar: dark, lit from inside, with teeth round the rim
+      if (lu > 0.1 || front2) { const c1 = yT + 1; ctx.beginPath(); ell(ctx, 0, c1, 21.4, ry + 1.8, 0); ctx.fillStyle = TINK; ctx.fill(); ctx.beginPath(); ell(ctx, 0, c1, 18.6, ry - 0.8, 0); ctx.fillStyle = '#143034'; ctx.fill(); glow(ctx, 0, c1, 16 + 10 * clamp(lu, 0, 1.2), '#5CF2D6', 0.75 * clamp(lu, 0, 1)); }
+      const pw = clamp(v.peep, 0, 1); if (pw > 0.08 && lu > 0.15) for (let i = 0; i < 3; i++) { const p = Math.sin(A.t * 7 + i * 2.1), y = yT + 5 - (13 + 5 * p) * pw * clamp(lu * 1.4, 0, 1); ctx.save(); ctx.beginPath(); ctx.rect(-40, yT - 90, 80, 90 + ry * 0.5 + 1); ctx.clip(); rigPut(ctx, R, 'wisp', (i - 1) * 9.6 + 1.6 * Math.sin(A.t * 5 + i), y + (i === 1 ? -3 : 1), 0.16 * Math.sin(A.t * 6 + i * 2), 0.8); ctx.restore(); }
+      if (lu > 0.1 || front2) { const c1 = yT + 1; ctx.beginPath(); for (let i = 0; i < 6; i++) { const x = -15.5 + i * 6.2, y = c1 + (ry - 0.6) * Math.sqrt(Math.max(0, 1 - x * x / 350)); ctx.moveTo(x - 2.4, y); ctx.lineTo(x, y - 6.6); ctx.lineTo(x + 2.4, y); } ctx.closePath(); ctx.fillStyle = '#FFF6E6'; ctx.fill(); ctx.strokeStyle = TINK; ctx.lineWidth = 1.3; ctx.stroke(); }
+      lid();
+      ctx.save(); ctx.scale(1, ky); mtMouth(ctx, R, 0, -30, 10, 7.4, v.jaw * 0.9, true); if (A.blink < 0 || A.M === 'broken') mtLids(ctx, R, e, this.TERRA, 4.6); else mtEyes(ctx, e, s, 6); rigMouth(ctx, s, o, 0, -28); ctx.restore();
+      rider(); ctx.restore();
+      for (const q of up) leg(q);
+      if (/^(ills_burst|scuttle_stomp)/.test(A.M) && A.part && A.part !== 'w' && A.part !== 's') { if (/^ills/.test(A.M)) mtDust(ctx, 0, 6, 62, num(A.since, 9) / 0.5, 10, 4); else mtDust(ctx, 0, 6, 62, num(A.since, 9) / 0.5, 10, 4); }
+      mtScene(ctx, s, A, 56); rigOut(s, 0.7, v.roll);
+    }
+  };
+  for (let i = 0; i < 5; i++) RIG.pithos_of_ills.pieces['sh' + i] = { box: { x0: -34, y0: -34, w: 68, h: 68 }, draw(c) {   // a shard: the wall's own picture inside a jagged outline
+    const N = RIG.pithos_of_ills, S = N.SHARD[i], cx = (S[0] + S[2] + 2) / 3, cy = (S[1] + S[3] - 42) / 3, cut = (cc) => { cc.moveTo(2, -42); cc.lineTo(lerp(2, S[0], 0.4) + 3, lerp(-42, S[1], 0.4) - 2); cc.lineTo(lerp(2, S[0], 0.7) - 3, lerp(-42, S[1], 0.7)); cc.lineTo(S[0], S[1]); cc.lineTo((S[0] + S[2]) * 0.62, (S[1] + 42 + S[3] + 42) * 0.62 - 42); cc.lineTo(S[2], S[3]); cc.lineTo(lerp(2, S[2], 0.7) - 3, lerp(-42, S[3], 0.7)); cc.lineTo(lerp(2, S[2], 0.4) + 3, lerp(-42, S[3], 0.4) - 2); cc.closePath(); };
+    c.save(); c.translate(-cx, -cy); c.save(); c.beginPath(); cut(c); c.clip(); N.pieces.body.draw(c); c.beginPath(); cut(c); c.strokeStyle = TINK; c.lineWidth = 5; c.stroke(); c.restore(); c.restore();
+  } };
+  /* ---- Cerberus: a heavy rolling bound; three necks with a will of their own, and all his blows are made with them */
+  RIG.cerberus = {
+    h: 92, seat: [0, -80], tau: { step: 0.2, gait: 0.12, hack: 0.09 }, mode: mtMode, rider: mtRider,
+    BODY: '#5E4E78', MUZ: '#9A8AB4', HACK: '#3E7A6A', TAIL: '#3E8A4A',
+    pieces: {
+      head: { box: { x0: -21, y0: -27, w: 42, h: 46 }, draw(c) {   // (0, 0) in the middle of the skull
+        const N = RIG.cerberus; for (const sd of [-1, 1]) { toon(c, (cc) => { cc.moveTo(sd * 3.4, -9); cc.lineTo(sd * 11.6, -23); cc.quadraticCurveTo(sd * 16, -12, sd * 12.6, -4); cc.closePath(); }, N.BODY, { sh: 1 }); toon(c, (cc) => { cc.moveTo(sd * 7, -10); cc.lineTo(sd * 11, -17.4); cc.lineTo(sd * 11.4, -8); cc.closePath(); }, N.MUZ, { sh: 0, lw: 0 }); }
+        toon(c, (cc) => { cc.moveTo(0, -12); cc.bezierCurveTo(9, -12.6, 14.4, -7, 13.4, 1); cc.quadraticCurveTo(12.4, 8, 8.6, 12); cc.lineTo(-8.6, 12); cc.quadraticCurveTo(-12.4, 8, -13.4, 1); cc.bezierCurveTo(-14.4, -7, -9, -12.6, 0, -12); cc.closePath(); }, N.BODY, { sh: 2.6, hl: [-6, -6.4, 3, 1.7] });
+        toon(c, (cc) => { cc.moveTo(-5, 1); cc.quadraticCurveTo(-10.6, 6, -8.4, 11.4); cc.quadraticCurveTo(-4.6, 15, 0, 12.4); cc.quadraticCurveTo(4.6, 15, 8.4, 11.4); cc.quadraticCurveTo(10.6, 6, 5, 1); cc.quadraticCurveTo(0, -1.4, -5, 1); cc.closePath(); }, N.MUZ, { sh: 1.3 });
+        toon(c, (cc) => { for (const sd of [-1, 1]) { cc.moveTo(sd * 8, 11.6); cc.lineTo(sd * 6.6, 17.6); cc.lineTo(sd * 4.4, 13); cc.closePath(); } }, '#FFF6E6', { sh: 0, lw: 1.3, raw: true });
+        toon(c, (cc) => { cc.moveTo(-4.2, 1.4); cc.quadraticCurveTo(0, -0.6, 4.2, 1.4); cc.quadraticCurveTo(3, 5.6, 0, 5.8); cc.quadraticCurveTo(-3, 5.6, -4.2, 1.4); cc.closePath(); }, TINK, { sh: 0, lw: 0.8 }); tLine(c, (cc) => { cc.moveTo(0, 5.6); cc.lineTo(0, 11.6); }, TINK, 1.2, true);
+        tLine(c, (cc) => { cc.moveTo(-10.4, -8); cc.lineTo(-2, -4.4); cc.moveTo(10.4, -8); cc.lineTo(2, -4.4); }, TINK, 2.1, true); angryEye(c, -6, -2.4, 2.7, 1); angryEye(c, 6, -2.4, 2.7, -1); return { eyes: [-6, -2.4, 6, -2.4] };
+      } },
+      headB: { box: { x0: -21, y0: -27, w: 42, h: 44 }, draw(c) { const N = RIG.cerberus; for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 3.4, -9); cc.lineTo(sd * 11.6, -23); cc.quadraticCurveTo(sd * 16, -12, sd * 12.6, -4); cc.closePath(); }, celOf(N.BODY), { sh: 0 }); toon(c, (cc) => ell(cc, 0, 0, 13.4, 12, 0), celOf(N.BODY), { sh: 2 }); } },
+      jaw: { box: { x0: -11, y0: -8, w: 22, h: 21 }, draw(c) { const N = RIG.cerberus; toon(c, (cc) => { cc.moveTo(-7.8, -6); cc.quadraticCurveTo(-8.4, 4, -4.4, 8); cc.quadraticCurveTo(0, 11, 4.4, 8); cc.quadraticCurveTo(8.4, 4, 7.8, -6); cc.closePath(); }, N.MUZ, { sh: 1.2 }); toon(c, (cc) => { cc.moveTo(-6, -6); cc.quadraticCurveTo(-6, 2, -3, 5); cc.quadraticCurveTo(0, 6.6, 3, 5); cc.quadraticCurveTo(6, 2, 6, -6); cc.closePath(); }, '#5A1424', { sh: 0, lw: 1.2 }); toon(c, (cc) => ell(cc, 0.6, 1.6, 2.9, 3.8, 0.1), '#E0707A', { sh: 0, lw: 0 }); toon(c, (cc) => { for (const q of [-4.6, 4.6]) { cc.moveTo(q - 1.3, 4.6); cc.lineTo(q, -1.2); cc.lineTo(q + 1.3, 4.6); cc.closePath(); } }, '#FFF6E6', { sh: 0, lw: 1, raw: true }); } },
+      collar: { box: { x0: -15, y0: -5, w: 30, h: 14 }, draw(c) { toon(c, (cc) => { if (cc.roundRect) cc.roundRect(-11.6, -3, 23.2, 5, 2.4); else cc.rect(-11.6, -3, 23.2, 5); for (let i = 0; i < 4; i++) { const x = -8.2 + i * 5.5; cc.moveTo(x - 1.7, 2); cc.lineTo(x, 6.4); cc.lineTo(x + 1.7, 2); cc.closePath(); } }, '#E0B050', { sh: 0.8, lw: 1.7 }); } },
+      paw: { box: { x0: -12, y0: -9, w: 24, h: 18 }, draw(c) { const N = RIG.cerberus; toon(c, (cc) => { cc.moveTo(-6, -5); cc.quadraticCurveTo(-10.4, -1, -9.4, 3.6); cc.quadraticCurveTo(-7, 7, 0, 6.6); cc.quadraticCurveTo(7, 7, 9.4, 3.6); cc.quadraticCurveTo(10.4, -1, 6, -5); cc.closePath(); }, N.BODY, { sh: 1.4 }); toon(c, (cc) => { for (const q of [-6.4, 0, 6.4]) { cc.moveTo(q - 1.7, 3.6); cc.lineTo(q, 7.8); cc.lineTo(q + 1.7, 3.6); cc.closePath(); } }, '#F4E8CC', { sh: 0, lw: 1.2 }); } },
+      snake: { box: { x0: -10, y0: -9, w: 24, h: 18 }, draw(c) { const N = RIG.cerberus; tLine(c, (cc) => { cc.moveTo(6, 1); cc.lineTo(10, 1); cc.lineTo(12.4, -1); cc.moveTo(10, 1); cc.lineTo(12.4, 3); }, '#E0303A', 1.2, true); toon(c, (cc) => { cc.moveTo(-6, -3); cc.quadraticCurveTo(0, -7.4, 7, -2); cc.quadraticCurveTo(9, 1, 6, 3); cc.quadraticCurveTo(0, 6.4, -6, 3); cc.closePath(); }, N.TAIL, { sh: 1.2, lw: 2.2 }); angryEye(c, 1.6, -1.8, 1.7, 1); } }
+    },
+    // head i (0 left, 1 middle, 2 right): how far from its place ix iy iz, turned ir, jaw ij; hack: the hackles
+    rest: mtRest(Object.assign({ step: 1.9, hack: 1 }, ...[0, 1, 2].map((i) => ({ ['x' + i]: 0, ['y' + i]: 0, ['z' + i]: 0, ['r' + i]: 0, ['j' + i]: 0 })))),
+    moves: {
+      // all three go up, one after the other, and come down on the road the same way
+      head_slam: { fs: 0.24, w: (s, A) => { const u = clamp(num(A.u, 0) * 1.5, 0, 1), q = {}; for (let i = 0; i < 3; i++) { const e = ease(clamp(u * 2 - i * 0.42, 0, 1)); q['x' + i] = (i - 1) * 5 * e; q['y' + i] = -27 * e - (i === 1 ? 4 : 0); q['z' + i] = -16 * e; q['r' + i] = (i - 1) * 0.2 * e; q['j' + i] = 0.8 * e; } return Object.assign(q, { bz: -10, pitch: 0.3, by: 2, gait: 0.15, step: 1.2, hack: 1.5, flk: 1, flx: -14, fly: -8, flz: 4, frk: 1, frx: 14, fry: -8, frz: 4 }); },
+        s: { pitch: 0.12, gait: 0, y0: 6, z0: 18, j0: 1, y1: -20, z1: 4, j1: 1, y2: -24, j2: 1 }, c: { bz: 12, by: 6, pitch: -0.24, gait: 0, y0: 30, z0: 26, r0: -0.1, y1: 28, z1: 34, y2: 30, z2: 26, r2: 0.1, x0: 4, x2: -4, hack: 1.7, flk: 1, flx: -20, frk: 1, frx: 20 }, f: { bz: 9, by: 7, pitch: -0.24, gait: 0, y0: 25, z0: 24, y1: 25, z1: 30, y2: 25, z2: 24, hack: 1.4, flk: 1, flx: -20, frk: 1, frx: 20 },
+        r: (s, A) => { const q = { by: 5, gait: 0.35, step: 1.3, pitch: -0.05, hack: 0.8 }; for (let i = 0; i < 3; i++) { const e = clamp((A.T - 0.24 - i * 0.16) / 0.3, 0, 1); q['y' + i] = lerp(24, 7, ease(e)); q['z' + i] = lerp(22, 6, e); q['r' + i] = 0.36 * Math.sin(A.T * 15 + i * 2) * Math.exp(-Math.max(0, A.T - 0.2 - i * 0.16) * 3); q['j' + i] = 0.35; } return q; } },
+      // coils all three necks, then they snap left, middle, right
+      triple_bite: { cut: [0.36, 0.42], w: (s, A) => { const q = { bz: -14, by: 8, pitch: 0.06, gait: 0.15, step: 1.3, hack: 1.6 }; for (let i = 0; i < 3; i++) { q['x' + i] = (1 - i) * 8 + 2.5 * Math.sin(A.t * 7); q['y' + i] = -6 + 5 * Math.sin(A.t * 8 + i * 2.1); q['z' + i] = -26; q['j' + i] = 0.55 + 0.45 * Math.sin(A.t * 14 + i * 2.1); q['r' + i] = (i - 1) * -0.2 + 0.1 * Math.sin(A.t * 7); } return q; },
+        c: (s, A) => { const at = clamp(num(s.attackT, 0), 0, 1), q = { bz: 12, by: 5, pitch: -0.06, gait: 0.5, step: 2.6, hack: 1.6 }; for (let i = 0; i < 3; i++) { const u = (at - 0.12 - 0.08 * i) / 0.08, e = u < -0.55 ? 0 : u < 0 ? 1 - Math.pow(-u / 0.55, 2) : u < 0.4 ? 1 : 1 - ease(clamp((u - 0.4) / 0.7, 0, 1)); q['x' + i] = lerp((1 - i) * 7, (1 - i) * 13, e); q['y' + i] = lerp(1, 17, e); q['z' + i] = lerp(-16, 58, e); q['j' + i] = u < -0.05 ? 0.4 + 0.9 * e : u < 0.45 ? 0 : 0.3; q['r' + i] = u > 0 && u < 0.5 ? 0.22 * Math.sin(u * 30) : 0; } return q; }, f: { bz: 6, by: 4, y0: 4, y1: 4, y2: 4, z0: 6, z1: 10, z2: 10, j2: 0.3 }, r: { gait: 0.8, by: 3, y0: 4, y1: 2, y2: 4, j0: 0.3, j1: 0.5, j2: 0.3 } },
+      // the gate of Hades: heads thrown up, howling in a round
+      gate_howl: { cut: [0.97, 1], w: { by: 6, bz: -8, gait: 0, y0: 12, y1: 14, y2: 12, z0: 6, z1: 6, z2: 6, hack: 1.5, r0: -0.1, r2: 0.1 }, s: { by: 2, gait: 0, y0: 2, y1: 2, y2: 2, j0: 0.4, j1: 0.4, j2: 0.4 }, c: (s, A) => { const q = { by: 1, pitch: 0.24, gait: 0, hack: 1.4 }; for (let i = 0; i < 3; i++) { const e = 0.62 + 0.38 * Math.sin(A.t * 6.4 - i * 2.1); q['y' + i] = (i === 1 ? -13 : -22) * e; q['z' + i] = -6 * e; q['x' + i] = (i - 1) * 6 * e; q['r' + i] = (i - 1) * 0.34 * e; q['j' + i] = 0.35 + 0.9 * e; } return q; }, f: { gait: 0.3 }, r: { gait: 0.6 } },
+      // the singer's music: the heads listen, sway in time, and sink when the chord flies
+      rider: { w: (s, A) => { const q = { gait: 0.45, step: 1.4, by: 3 }; for (let i = 0; i < 3; i++) { q['x' + i] = 4 * Math.sin(A.t * 6); q['y' + i] = 5 - 3 * Math.cos(A.t * 6 + i); q['r' + i] = 0.2 * Math.sin(A.t * 6 - i * 0.4); } return q; }, c: { by: 4, gait: 0.5, y0: 9, y1: 11, y2: 9, x0: -5, x2: 5, r0: -0.2, r2: 0.2, j0: 0.7, j1: 0.4, j2: 0.7 }, f: { by: 3, y0: 6, y1: 7, y2: 6, gait: 0.6 }, r: { gait: 0.8, y1: 3, j1: 0.3 } }
+    },
+    aim(s, A, Q) {
+      if (mtAim(this, s, A, Q)) ;
+      else if (A.M === 'broken') { const up = num(s.broken01, 0) > 0 && s.broken01 < 0.17; Object.assign(Q, up ? { by: 6, gait: 0.2, y0: 6, y1: 4, y2: 6 } : { by: 17, gait: 0, pitch: -0.3, flk: 1, flx: -22, flz: 16, frk: 1, frx: 22, frz: 16, hack: 0.5 }); if (!up) for (let i = 0; i < 3; i++) { Q['y' + i] = 13 + 3 * Math.sin(A.t * 5 + i * 2.1); Q['x' + i] = 3 * Math.sin(A.t * 5.2 + i * 1.7); Q['r' + i] = 0.26 * Math.sin(A.t * 5.2 + i * 2.1); Q['j' + i] = 0.3; Q['z' + i] = 6; } }
+      else if (A.M === 'freed') Object.assign(Q, A.T < 0.16 ? { gait: 0, r0: 0.4 * Math.sin(A.T * 40), r1: 0.4 * Math.sin(A.T * 40 + 2), r2: 0.4 * Math.sin(A.T * 40 + 4) } : { yaw: Math.PI, gait: 1.25, step: 2.3 });
+      else if (A.M === 'roar') { Object.assign(Q, { by: 2, pitch: 0.24, gait: 0, hack: 1.7 }); for (let i = 0; i < 3; i++) { Q['y' + i] = -14 - 5 * Math.sin(A.t * 9 - i * 2); Q['z' + i] = 12; Q['j' + i] = 1.1; Q['x' + i] = (i - 1) * 5; Q['r' + i] = (i - 1) * 0.16 + 0.05 * Math.sin(A.t * 31 + i) * A.slow; } }
+      else { const p = A.t / 1.5 + A.seed, i = Math.floor(p) % 3, q = fract(p); if (q < 0.42) { const w = Math.sin(q / 0.42 * Math.PI), k = Math.floor(p * 7.13) % 3; if (k === 0) { Q['r' + i] = 0.34 * w; Q['j' + i] = 0.2 * w; } else if (k === 1) { Q['j' + i] = 0.95 * w; Q['y' + i] = -4 * w; } else { Q['x' + i] = (i === 0 ? 5 : i === 2 ? -5 : 4) * w; Q['j' + i] = 0.6 * w; Q['r' + i] = -0.2 * w; } } }   // now one, now the other yawns, snaps or looks round
+      mtLazy(this, s, A, Q);
+    },
+    draw(ctx, id, s, A, R, o) {
+      const v = A.v, g = A.gait, sl = A.slow, amp = v.gait, fly = Math.cos(TAU * (g - 0.42)), L = 42 + 5 * fly * amp, c = -L / 2, F = mtTrunk(A, L, 45, -5.4 * fly * amp * sl + v.by + A.hitK * 4, v.pitch + 0.13 * Math.cos(TAU * (g - 0.26)) * amp * sl, v.roll + 0.05 * Math.sin(TAU * g) * amp * sl + 0.1 * v.lean + A.hitK * 0.08 * A.hitS, v.yaw + 0.2 * v.lean + 0.1 * v.look), w = this._w || (this._w = [0, 0]), z0 = mtW(F, 0, 0, L / 2)[2], back = F.cy < -0.15, sh = [0, 0];
+      for (const q of [['hl', -1, 0, 0], ['hr', 1, 0.13, 0], ['fl', -1, 0.46, 1], ['fr', 1, 0.6, 1]]) {
+        const fore = q[3], sd = q[1], k = v[q[0] + 'k']; mtStep(g - q[2], 0.38, 17 * amp, (fore ? 15 : 11) * amp, w); const up = -3.6 * Math.cos(TAU * (g - q[2] - 0.19)) * amp * sl * (1 - k); if (fore) sh[sd < 0 ? 0 : 1] = up;
+        const h = mtW(F, sd * (fore ? 13 : 20), (fore ? 8 : 7) + up, fore ? L - 4 : 0), f = mtG(F, c, lerp(sd * (fore ? 15 : 26), v[q[0] + 'x'], k), lerp(w[1], v[q[0] + 'y'], k) - 5.5, lerp((fore ? 0 : -L) + w[0], v[q[0] + 'z'], k));
+        mtPart(A, h[2] - 0.5, () => mtLeg(ctx, R, A, h, f, { a: 19, b: 19, r: [10, 8, 6.8], g: [0, 0, fore ? 1 : -1], col: fore ? this.BODY : celOf(this.BODY), foot: 'paw', flat: !fore, up: 4.5 }), [ctx, R]);
+      }
+      { const a = mtS(mtW(F, 6, -12, -14)), t = A.t * 5, sd = back ? -1 : 1, P = [[a[0], a[1], 4]]; for (let i = 1; i < 6; i++) P.push([a[0] + sd * (i * 8.6 - i * i * 0.45) + Math.sin(t - i * 1.1) * 2.6 * sl, a[1] - i * 7.6 + Math.cos(t - i * 1.1) * 2.4 * sl + Math.sin(TAU * (g - 0.25) - i * 0.6) * i * 0.9 * amp * sl, 4 - i * 0.36]); mtPart(A, mtW(F, 0, 0, -16)[2], () => { mtBand(ctx, R, P, this.TAIL); const e = P[5]; ctx.save(); ctx.translate(e[0], e[1]); ctx.scale(-sd, 1); rigPut(ctx, R, 'snake', 0, -1, -0.2 + 0.24 * Math.sin(t - 6), 1); ctx.restore(); }); }
+      const B = [[-9, 0, 0, 21], [9, 0, 0, 21], [13, -2 + sh[1], L - 6, 19], [-13, -2 + sh[0], L - 6, 19], [-9, 0, 0, 21]].map((q) => { const p = mtS(mtW(F, q[0], q[1], q[2])); p[2] *= q[3] * (1 + 0.02 * A.breath); return p; });
+      mtPart(A, z0, () => mtLimb(ctx, R, B, this.BODY));
+      mtPart(A, z0 + 0.1, () => { ctx.beginPath(); for (let i = 0; i < 11; i++) { const x = (i - 5) * 6.2, y = -19 + x * x * 0.012, p = mtS(mtW(F, x, y, 24)), q = mtS(mtW(F, x * 1.12, y - (8 + (i % 2) * 5) * v.hack, 15 + 4 * v.hack + 2 * Math.sin(TAU * (g * 2 - i * 0.1)) * sl)); ctx.moveTo(p[0] - 4 * p[2], p[1] + 3); ctx.lineTo(q[0], q[1]); ctx.lineTo(p[0] + 4 * p[2], p[1] + 3); ctx.closePath(); } ctx.strokeStyle = TINK; ctx.lineWidth = 5; ctx.stroke(); ctx.fillStyle = rigCol(this.HACK, R.fl); ctx.fill(); });
+      A.rkx = Math.max(0.6, Math.abs(F.cy)); if (o.rider) mtPart(A, z0 + 0.2, () => mtSeat(ctx, id, s, A, R, mtW(F, 0, -21, 14), v.roll * 0.7 - 0.05 * v.lean, back ? 'back' : 'front'));
+      for (let i = 0; i < 3; i++) {
+        const sd = i - 1, nd = Math.sin(TAU * (g - 0.5 - [0.16, 0, 0.3][i])) * amp * sl, p0 = mtW(F, sd * 15, -4, L - 4), hp = mtW(F, sd * 30 + v['x' + i], (i === 1 ? -19 : -13) + v['y' + i] + 3.4 * nd, L + (i === 1 ? 14 : 8) + v['z' + i]), a = mtS(p0), H = mtS(hp), j = clamp(v['j' + i], 0, 1.3), hr = v['r' + i] + v.roll * 0.5 + 0.05 * sd + 0.05 * v.lean + A.hitK * 0.3 * (i === 1 ? -1 : 1) * A.hitS, m = mtS([lerp(p0[0], hp[0], 0.55) + sd * 3, lerp(p0[1], hp[1], 0.45) - 3, lerp(p0[2], hp[2], 0.5)]);
+        const far = num(v['c' + i], 0); if (far > 0.01 && s.reach) { H[0] = lerp(H[0], s.reach[0], far); H[1] = lerp(H[1], s.reach[1], far); H[2] = lerp(H[2], s.reach[2], far); m[0] = lerp(m[0], lerp(a[0], H[0], 0.5), far); m[1] = lerp(m[1], lerp(a[1], H[1], 0.36) - 12, far); }   // (the hound of Hades: a neck that shoots out to the runner)
+        const an = Math.atan2(H[0] - m[0], Math.max(4, m[1] - H[1] + 12)); a[2] *= 12; m[2] *= 11;
+        mtPart(A, hp[2] + (i === 1 ? 0.5 : 0) + 6 + far * 200, () => { const b0 = R.b; if (H[2] > 1.25) R.b = rigBucket(A.far || (A.far = {}), R.ps * H[2]);
+          mtLimb(ctx, R, [a, m, [H[0], H[1] + 3, 10.6 * H[2]]], this.BODY, i !== 1); rigPut(ctx, R, 'collar', lerp(m[0], H[0], 0.5), lerp(m[1], H[1], 0.5) + 9 * H[2], clamp(an * 0.4, -0.5, 0.5), H[2]);
+          ctx.save(); ctx.translate(H[0], H[1]); ctx.rotate(hr); ctx.scale(H[2] * 1.06, H[2] * 1.06);
+          if (back) rigPut(ctx, R, 'headB', 0, 0, 0, 1); else { if (j > 0.05) rigPut(ctx, R, 'jaw', 0, 9 + 9 * j, 0, 1); ctx.translate(0, -2.2 * j); const e = rigPut(ctx, R, 'head', 0, 0, 0, 1); if (A.M === 'broken' || (A.blink < 0 && i === Math.floor(A.t) % 3)) mtLids(ctx, R, e, this.BODY, 2.9); else mtEyes(ctx, e, s, 8, true); if (i === 1) rigMouth(ctx, s, o, 0, 12); }
+          ctx.restore(); R.b = b0;
+        });
+      }
+      if (/^head_slam/.test(A.M) && A.part && A.part !== 'w' && A.part !== 's') mtDust(ctx, 0, 4, 74, num(A.since, 9) / 0.5, 10, 6);
+      mtParts(A);
+      mtScene(ctx, s, A, 56); rigOut(s, 0.75, v.roll);
+    }
+  };
+  /* ---- M3: a rival on foot. The body (run, crouch, lunge, leap, knee …) is a cached picture without arms; both arms, what she holds and what bends in her hands (robe, thread,
+   * bowstring, flame, wisps) are drawn live over it, so every blow winds up, strikes, swings through and comes back into the run, and nobody ever stands there empty-handed.
+   * Units of the figure, before its height D.h: shoulders at y -46.5, the road 0. hx hy hz = the weapon hand (screen left; z 0..1: towards us), ox oy oz = the other one, wr = the
+   * weapon's angle on the screen, wk its size, q = what the move does with it (string drawn, cloth and thread thrown, flame, lid), tw, dx, dy, sq the body. */
+  const FT_BOX = { x0: -40, y0: -112, w: 80, h: 120 }, FT_REST = { rate: 1, step: 1.7, hx: -19, hy: -38, hz: 0, ox: 15, oy: -32, oz: 0, wr: -2, wk: 1, wf: 0, wu: 0, ou: 0, q: 0, q2: 0, tw: 0, dx: 0, dy: 0, sq: 1 };
+  const FT_FIG = { low: ['strike', 4, { legPose: 'crouch', by: 3, mouth: 'grit' }], step: ['strike', 5, { legPose: 'lunge', by: 1, mouth: 'open' }], wide: ['strike', 5, { legPose: 'wide', by: 1, mouth: 'open' }], air: ['jump', 2, { mouth: 'open' }], rest: ['cast', 0, { legPose: 'plant', by: 1, mouth: 'o' }],
+    knee: ['kneel', 0, { eyes: 'shut', mouth: 'o', headDrop: 5, drop: true }], up: ['kneel', 1, {}], reel: ['hurt', 0, { legPose: 'lift' }], reel2: ['hurt', 1, { legPose: 'plant' }], knock: ['knock', 0, {}], call: ['pose', 1, {}], dash: ['dash', 0, {}] };
+  const FT_POSE = new Map();
+  /** The pose of a body picture without arms: its squash and tilt are taken out, they are live. */
+  function ftPose(id, name) {
+    const key = id + name; let P = FT_POSE.get(key); if (P) return P; const F = FT_FIG[name], run = !F;
+    P = run ? footPose(id, 'run', +name, 'front', FOOT_O) : footPose(id, F[0], F[1], 'front', FOOT_O); if (F) Object.assign(P, F[2]);
+    P.arms = []; P.slung = false; P.slungClub = false; P.sx = P.sy = 1; P.under = run && !!TOON[id].dress; P.tilt = 0; P.lean = 0; FT_POSE.set(key, P); return P;
+  }
+  function ftBody(id, name, b, mode) { return sprite('toon:foot:' + id + ':' + name + ':' + b + ':' + mode, FT_BOX, b, (c) => withToon(mode, TOL, () => renderToon(c, id, 'front', ftPose(id, name)))); }
+  const FT_PIECE = {
+    spear: [{ x0: -26, y0: -6, w: 62, h: 12 }, (c) => drawPole(c, -22, 0, 0, 48, 'spear', null)],
+    point: [{ x0: -12, y0: -10, w: 34, h: 20 }, (c) => { tInkLine(c, (q) => { q.moveTo(-9, 0); q.lineTo(2, 0); }, '#8A5A2A', 4); toon(c, (q) => { q.moveTo(0, -4); q.quadraticCurveTo(7, -8, 19, 0); q.quadraticCurveTo(7, 8, 0, 4); q.closePath(); }, '#D8DEE8', { sh: 0 }); tLine(c, (q) => { q.moveTo(2, 0); q.lineTo(16, 0); }, '#FFFFFF', 1.6); }],
+    arrow: [{ x0: -28, y0: -6, w: 36, h: 12 }, (c) => { tInkLine(c, (q) => { q.moveTo(-24, 0); q.lineTo(-2, 0); }, '#C98A4A', 1.8); toon(c, (q) => { q.moveTo(-4, -3.6); q.lineTo(5, 0); q.lineTo(-4, 3.6); q.closePath(); }, '#E8EEF5', { sh: 0, lw: 1.3 }); toon(c, (q) => { q.moveTo(-25, 0); q.lineTo(-27, -3.4); q.lineTo(-21, -3); q.lineTo(-18, 0); q.lineTo(-21, 3); q.lineTo(-27, 3.4); q.closePath(); }, '#8BE35A', { sh: 0, lw: 1.1 }); }],
+    dart: [{ x0: -5, y0: -4, w: 20, h: 8 }, (c) => { tInkLine(c, (q) => { q.moveTo(-3, 0); q.lineTo(7, 0); }, '#7A4A22', 1.8); toon(c, (q) => { q.moveTo(6, -2.6); q.lineTo(13, 0); q.lineTo(6, 2.6); q.closePath(); }, '#8BE35A', { sh: 0, lw: 1.2 }); }],
+    wand: [{ x0: -8, y0: -9, w: 38, h: 18 }, (c) => { tInkLine(c, (q) => { q.moveTo(-5, 0); q.lineTo(20, 0); }, '#E8F0F5', 2); toonStar(c, 22, 0, 5, '#7CFFE6'); }],
+    labrys: [{ x0: -12, y0: -19, w: 48, h: 38 }, (c) => toonProp(c, { prop: 'labrys', key: '' }, { hx: 0, hy: 0, ex: -6, ey: 0, ang: 0 }, true, null)],
+    pelta: [{ x0: -17, y0: -17, w: 34, h: 34 }, (c) => drawToonPelta(c, 0, 0, -Math.PI / 2, null)],
+    star: [{ x0: -8, y0: -8, w: 16, h: 16 }, (c) => toonStar(c, 0, 0, 6, '#FFE27A')],
+    jar: [{ x0: -13, y0: -16, w: 26, h: 30 }, (c) => { drawToonJar(c, 0, 11, 1.02, null); toon(c, (q) => ell(q, 0, -9.8, 5, 1.4, 0), '#3A1230', { sh: 0, lw: 0 }); }],
+    lid: [{ x0: -10, y0: -8, w: 20, h: 13 }, (c) => { toon(c, (q) => { q.moveTo(-7.6, 1); q.quadraticCurveTo(-6, -3.4, 0, -3.6); q.quadraticCurveTo(6, -3.4, 7.6, 1); q.quadraticCurveTo(0, 3.4, -7.6, 1); q.closePath(); }, '#B0502A', { sh: 1 }); toon(c, (q) => circ(q, 0, -4.4, 1.9), '#FFE07A', { sh: 0, lw: 1.2 }); }],
+    lyre: [{ x0: -14, y0: -26, w: 28, h: 34 }, (c) => { const S = 0.92; c.save(); c.translate(0, 4); c.scale(S, S); const G1 = '#FFD66B'; for (const k of [-1, 1]) tInkLine(c, (q) => { q.moveTo(4 * k, 0); q.quadraticCurveTo(11 * k, -8, 9 * k, -20); q.quadraticCurveTo(8 * k, -25, 11 * k, -27); }, G1, 2.6); tInkLine(c, (q) => { q.moveTo(-9.4, -21); q.lineTo(9.4, -21); }, G1, 1.8); toon(c, (q) => ell(q, 0, 0, 6.6, 3.4, 0), '#B87A3A', { sh: 1, lw: 1.6 }); c.restore(); }],
+    vial: [{ x0: -7, y0: -12, w: 14, h: 20 }, (c) => { toon(c, (q) => { q.moveTo(-2, -8); q.lineTo(2, -8); q.lineTo(2.2, -3); q.quadraticCurveTo(5.6, -1, 5, 3); q.quadraticCurveTo(4, 6.4, 0, 6.4); q.quadraticCurveTo(-4, 6.4, -5, 3); q.quadraticCurveTo(-5.6, -1, -2.2, -3); q.closePath(); }, '#7ED957', { sh: 1.4, hl: [-2, 1, 1, 1.8] }); toon(c, (q) => q.rect(-2, -10.6, 4, 3), '#B0702A', { sh: 0, lw: 1.1 }); }]
+  };
+  /** A held piece with the hand on (x, y), turned by r, k large (kx: along its length only). */
+  function ftPut(ctx, N, name, x, y, r, k, kx) {
+    const P = FT_PIECE[name]; let b = N.b; while (b < 4.1 && b * 1.08 < N.ps * k) b *= Math.SQRT2; b = Math.round(b * 1e4) / 1e4; const e = sprite('toon:foot:piece:' + name + ':' + b + ':' + N.mode, P[0], b, (c) => withToon(N.mode, TOL, () => { c.lineJoin = 'round'; c.lineCap = 'round'; P[1](c); return null; }));
+    ctx.save(); ctx.translate(x, y); if (r) ctx.rotate(r); if (k !== 1 || kx != null) ctx.scale(k * (kx == null ? 1 : kx), k); blit(ctx, e, 0, 0, 1); if (N.flash > 0.01) blitFlash(ctx, e, 0, 0, 1, N.flash); ctx.restore();
+  }
+  /** Arms from the shoulder to the hand, the hand over it: L = [[side, x, y, z: how much it comes at us (shorter, the fist larger), bend], …]. Two arms that do not touch are one drawing
+   * (6 paths for both instead of 14); where they cross, the later one lies over the other with its own ink. */
+  function ftArms(ctx, N, D, L) {
+    const w = 5.8 * Math.sqrt(D.build), G2 = L.map((a) => { const sx = a[0] * 11.2 * D.build, sy = -46.5, z = clamp(a[3], 0, 1), l = lerp(1, 0.62, z), d = Math.hypot(a[1] - sx, a[2] - sy), st = clamp(d / (22.4 * l), 1, 1.3), q = rigKnee(sx, sy, a[1], a[2], 12 * l * st, 11 * l * st, a[4], N.kn); return [sx, sy, q[0], q[1], q[4], q[5], w * (0.64 + 0.3 * z)]; });
+    if (G2.length > 1 && chainGap(G2[0], G2[1]) < w + TOL * 2.4) { for (const g of G2) ftArmDraw(ctx, N, D, [g], w); return; } ftArmDraw(ctx, N, D, G2, w);
+  }
+  function ftArmDraw(ctx, N, D, G2, w) {
+    withToon(N.mode, TOL, () => {
+      const skin = tc(D.skin), path = () => { ctx.beginPath(); for (const g of G2) { ctx.moveTo(g[0], g[1]); ctx.lineTo(g[2], g[3]); ctx.lineTo(g[4], g[5]); } }, ball = (a, b) => { for (const g of G2) { if (a) circ(ctx, g[0], g[1] + 0.6, w * 0.8); if (b) { ctx.moveTo(g[4] + g[6], g[5]); circ(ctx, g[4], g[5], g[6]); } } };
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round'; path(); ctx.strokeStyle = tink(); ctx.lineWidth = w + TLW * 2 * TLWK; ctx.stroke(); ctx.strokeStyle = TV.far ? skin : celOf(skin); ctx.lineWidth = w; ctx.stroke();
+      if (!TV.far) { ctx.save(); ctx.translate(-w * 0.13, -w * 0.15); path(); ctx.strokeStyle = skin; ctx.lineWidth = w * 0.66; ctx.stroke(); ctx.restore(); }
+      ctx.beginPath(); for (const g of G2) { ctx.moveTo(g[0] + w * 0.8, g[1] + 0.6); circ(ctx, g[0], g[1] + 0.6, w * 0.8); } ctx.fillStyle = tc(typeof D.cuirass === 'string' ? D.cuirass : D.cloth); ctx.fill();
+      const near = G2.some((g) => Math.hypot(g[4] - g[0], g[5] - g[1] - 0.6) < w * 0.8 + g[6] + TLW * TLWK), ring = (a) => { ctx.beginPath(); for (const g of G2) { if (a & 1) { ctx.moveTo(g[0] + w * 0.8, g[1] + 0.6); circ(ctx, g[0], g[1] + 0.6, w * 0.8); } if (a & 2) { ctx.moveTo(g[4] + g[6], g[5]); circ(ctx, g[4], g[5], g[6]); } } ctx.strokeStyle = tink(); ctx.lineWidth = TLW * TLWK; ctx.stroke(); };
+      if (near) ring(1); ctx.beginPath(); ball(false, true); ctx.fillStyle = skin; ctx.fill(); ring(near ? 2 : 3);
+    });
+    if (N.flash > 0.03) { const ga = ctx.globalAlpha; ctx.globalAlpha = ga * N.flash * 0.85; ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = w; ctx.beginPath(); for (const g of G2) { ctx.moveTo(g[0], g[1]); ctx.lineTo(g[2], g[3]); ctx.lineTo(g[4], g[5]); } ctx.stroke(); ctx.globalAlpha = ga; }
+  }
+  function ftCol(N, h) { return withToon(N.mode, TOL, () => rigCol(tc(h), N.flash * 0.9)); }
+  /** Cloth or thread: n points of a rope that hangs in the hand and trails behind it (a real little rope: it swings, whips and falls by itself), drawn towards a curve cur(u) by q. pin: its other end is held too. */
+  function ftRope(A, key, n, seg, x, y, q, cur, wind, pin) {
+    let P = A['rp_' + key]; if (!P || A.first) { P = A['rp_' + key] = []; for (let i = 0; i < n; i++) P.push([x + i * 0.5, y + i * seg * 0.8, x + i * 0.5, y + i * seg * 0.8]); }
+    const steps = A.dt > 0 ? clamp(Math.round(A.dt / 0.0084), 1, 6) : 0, h = steps ? A.dt / steps : 0, x0 = P[0][0], y0 = P[0][1];
+    for (let s = 1; s <= steps; s++) {
+      for (let i = 1; i < n; i++) { const p = P[i], vx = clamp((p[0] - p[2]) * 0.93, -7, 7), vy = clamp((p[1] - p[3]) * 0.93, -7, 7); p[2] = p[0]; p[3] = p[1]; p[0] += vx + wind * h * h * (1 + 0.5 * Math.sin(A.t * 9 + i)); p[1] += vy + 620 * h * h; if (p[1] > 2) p[1] = 2; }
+      P[0][0] = lerp(x0, x, s / steps); P[0][1] = lerp(y0, y, s / steps); if (pin) { P[n - 1][0] = pin[0]; P[n - 1][1] = pin[1]; }
+      for (let k = 0; k < 3; k++) for (let i = 1; i < n; i++) { const a = P[i - 1], b = P[i], dx = b[0] - a[0], dy = b[1] - a[1], d = Math.hypot(dx, dy) || 1, m = (d - seg) / d; if (pin && d < seg) continue; if (i === 1) { b[0] -= dx * m; b[1] -= dy * m; } else { a[0] += dx * m * 0.5; a[1] += dy * m * 0.5; b[0] -= dx * m * 0.5; b[1] -= dy * m * 0.5; } }
+      if (pin) { P[n - 1][0] = pin[0]; P[n - 1][1] = pin[1]; }
+    }
+    if (q > 0.01 && cur) for (let i = 1; i < n; i++) { const c = cur(i / (n - 1)); P[i][0] = lerp(P[i][0], c[0], q); P[i][1] = lerp(P[i][1], c[1], q); }
+    P[0][0] = x; P[0][1] = y; return P;
+  }
+  /** The robe: a band of cloth with folds and a gold hem along the rope. */
+  function ftCloth(ctx, N, P, w0, w1, col, dark, hem) {
+    const n = P.length, B = P.map((p, i) => [p[0], p[1], lerp(w0, w1, Math.sin(i / (n - 1) * 1.7))]), lw = TOL * 0.9;
+    ctx.beginPath(); rigBand(ctx, B, 1, 0, lw); ctx.fillStyle = TINK; ctx.fill(); ctx.beginPath(); rigBand(ctx, B, 1, 0, 0); ctx.fillStyle = ftCol(N, dark); ctx.fill(); ctx.beginPath(); rigBand(ctx, B, 0.62, 0.3, 0); ctx.fillStyle = ftCol(N, col); ctx.fill();
+    const a = B[n - 2], b = B[n - 1], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / l, ny = (b[0] - a[0]) / l, r = b[2]; ctx.lineCap = 'round'; ctx.strokeStyle = TINK; ctx.lineWidth = 3.6; ctx.beginPath(); ctx.moveTo(b[0] + nx * r, b[1] + ny * r); ctx.lineTo(b[0] - nx * r, b[1] - ny * r); ctx.stroke(); ctx.strokeStyle = ftCol(N, hem); ctx.lineWidth = 2; ctx.stroke();
+  }
+  function ftLine(ctx, P, col, w, ink) { const n = P.length; ctx.beginPath(); ctx.moveTo(P[0][0], P[0][1]); for (let i = 1; i < n - 1; i++) ctx.quadraticCurveTo(P[i][0], P[i][1], (P[i][0] + P[i + 1][0]) / 2, (P[i][1] + P[i + 1][1]) / 2); ctx.lineTo(P[n - 1][0], P[n - 1][1]); if (ink) { ctx.strokeStyle = TINK; ctx.lineWidth = w + 2.2; ctx.stroke(); } ctx.strokeStyle = col; ctx.lineWidth = w; ctx.stroke(); }
+  /** A living flame r large with its foot on (x, y): three tongues that lick by themselves, leaning with vx. */
+  function ftFlame(ctx, N, x, y, r, t, vx, a, b) {
+    if (!(r > 0.6)) return; const path = (k, o) => { const R = r * k, w1 = Math.sin(t * 17 + o) * 0.16, w2 = Math.sin(t * 23 + o * 2) * 0.18, dx = clamp(vx, -1, 1) * R * 0.7; ctx.beginPath(); ctx.moveTo(x - R * 0.62, y - R * 0.2); ctx.quadraticCurveTo(x - R * (0.95 + w1), y - R * 0.9, x - R * 0.34 + dx * 0.5, y - R * (1.35 + w2)); ctx.quadraticCurveTo(x - R * 0.3 + dx * 0.4, y - R * 0.95, x - R * 0.06 + dx * 0.4, y - R * 1.0); ctx.quadraticCurveTo(x + dx * 0.7, y - R * (1.5 + w1), x + R * 0.18 + dx, y - R * (2.05 + w2)); ctx.quadraticCurveTo(x + R * 0.34 + dx * 0.6, y - R * 1.3, x + R * 0.5 + dx * 0.4, y - R * (1.15 - w2)); ctx.quadraticCurveTo(x + R * (0.95 - w1), y - R * 0.7, x + R * 0.62, y - R * 0.2); ctx.quadraticCurveTo(x, y + R * 0.5, x - R * 0.62, y - R * 0.2); ctx.closePath(); };
+    path(1, 0); ctx.fillStyle = a || '#A84BF0'; ctx.strokeStyle = TINK; ctx.lineWidth = 2; ctx.stroke(); ctx.fill(); path(0.6, 1); ctx.fillStyle = b || '#F4D8FF'; ctx.fill();
+  }
+  /** One ill out of the jar: a wisp with a tail that winds up from (x, y), u of its way done, towards angle an. */
+  function ftWisp(ctx, N, x, y, u, an, L, seed) {
+    if (u <= 0.02 || u >= 1) return; const P = [], n = 6, ga = ctx.globalAlpha; for (let i = 0; i < n; i++) { const w = Math.max(0, u * 1.25 - i * 0.09), l = L * w, s = Math.sin(w * 7 + seed) * 6 * w; P.push([x + Math.cos(an) * l - Math.sin(an) * s, y + Math.sin(an) * l + Math.cos(an) * s - 8 * w * w, Math.max(0.4, (4.6 - i * 0.8) * Math.min(1, u * 5))]); }
+    ctx.globalAlpha = ga * clamp((1 - u) * 3, 0, 1); ctx.beginPath(); rigBand(ctx, P, 1, 0, 1.5); circ(ctx, P[0][0], P[0][1], P[0][2] + 1.5); ctx.fillStyle = TINK; ctx.fill(); ctx.beginPath(); rigBand(ctx, P, 1, 0, 0); circ(ctx, P[0][0], P[0][1], P[0][2]); ctx.fillStyle = ftCol(N, '#8E5BD0'); ctx.fill();
+    if (!N.far) { ctx.fillStyle = '#E8FFF6'; ctx.beginPath(); circ(ctx, P[0][0] - 1.6, P[0][1] - 0.6, 1.1); circ(ctx, P[0][0] + 1.6, P[0][1] - 0.6, 1.1); ctx.fill(); } ctx.globalAlpha = ga;
+  }
+  /** The sweep of a blow: a crescent round (x, y) from angle a0 to a1, its head running ahead, its tail following; u 0..1 is its whole life. */
+  function ftArc(ctx, N, x, y, r, a0, a1, u, w, col, ky) {
+    if (!(u >= 0 && u < 1) || N.calm) return; const h = ease(clamp(0.5 + u * 2.2, 0, 1)), t = ease(clamp(u * 1.5 - 0.25, 0, 1)), n = 9, O = [], I = []; if (h - t < 0.04) return; ky = ky || 1;
+    for (let i = 0; i <= n; i++) { const e = i / n, a = lerp(a0, a1, lerp(t, h, e)), q = w * Math.sin(Math.PI * Math.pow(e, 0.6)) * (1 - 0.5 * u); O.push([x + Math.cos(a) * (r + q * 0.5), y + Math.sin(a) * (r + q * 0.5) * ky]); I.push([x + Math.cos(a) * (r - q * 0.5), y + Math.sin(a) * (r - q * 0.5) * ky]); }
+    ctx.beginPath(); ctx.moveTo(O[0][0], O[0][1]); for (const p of O) ctx.lineTo(p[0], p[1]); for (let i = n; i >= 0; i--) ctx.lineTo(I[i][0], I[i][1]); ctx.closePath(); const ga = ctx.globalAlpha; ctx.globalAlpha = ga * 0.9 * clamp((1 - u) * 3, 0, 1); ctx.lineJoin = 'round'; ctx.strokeStyle = TINK; ctx.lineWidth = 2.4; ctx.stroke(); ctx.fillStyle = col; ctx.fill(); ctx.globalAlpha = ga;
+  }
+  // ---- the nine: fig = the body picture of each part of a blow (missing: she runs on), over = drawn over everything
+  const FT_BOTH = (a, b) => (s, A) => (num(s.hitI, 0) % 2 === 1) !== !!A.odd ? b : a;   // the blows of a string come from both sides
+  const ftOdd = (s, A) => (num(s.hitI, 0) % 2 === 1) !== !!A.odd;
+  const FT = {
+    deianira: {
+      rest: { hx: -20, hy: -40, wr: 0 },
+      moves: {
+        robe_lash: { fig: { s: 'step', c: 'step', f: 'step' },
+          w: FT_BOTH({ hx: -27, hy: -62, ox: 20, oy: -46, tw: -0.14, dx: -3, q: 0.75, sq: 0.97 }, { hx: 13, hy: -62, hz: 0.2, ox: 23, oy: -30, tw: 0.13, dx: 4, q: 0.75, sq: 0.97 }),
+          s: FT_BOTH({ hx: -14, hy: -60, tw: -0.02, q: 1 }, { hx: 2, hy: -60, tw: 0.02, q: 1 }), c: FT_BOTH({ hx: 11, hy: -36, hz: 0.5, ox: 22, oy: -28, tw: 0.15, dx: 5, dy: 2, q: 1, sq: 1.04 }, { hx: -27, hy: -34, ox: 17, oy: -52, tw: -0.15, dx: -5, dy: 2, q: 1, sq: 1.04 }),
+          f: FT_BOTH({ hx: 15, hy: -48, hz: 0.4, tw: 0.18, dx: 6, q: 0.35 }, { hx: -30, hy: -46, tw: -0.18, dx: -6, q: 0.35 }), r: { hx: -20, hy: -27, ox: 17, oy: -26, tw: 0.05, sq: 0.95 } },
+        venom_ring: { fig: { w: 'low', s: 'air', c: 'low', f: 'low' }, slam: 34, w: { hx: -10, hy: -76, ox: 11, oy: -76, sq: 1.04, q: 0.9, dy: 1 }, s: { hx: -7, hy: -72, ox: 8, oy: -72, dy: -15, q: 1 }, c: { hx: -19, hy: -22, hz: 0.5, ox: 19, oy: -22, oz: 0.5, sq: 0.88, dy: 2, q: 1 }, f: { hx: -23, hy: -25, hz: 0.3, ox: 23, oy: -25, oz: 0.3, sq: 0.92, q: 0.9 }, r: { hx: -18, hy: -28, ox: 17, oy: -27, sq: 0.96 } },
+        dart_fan: { fig: { s: 'step', c: 'step', f: 'step' }, w: { hx: -23, hy: -34, ox: -15, oy: -55, oz: 0.3, tw: -0.15, dx: -3, q2: 1 }, s: { ox: 4, oy: -58, oz: 0.5, tw: 0, q2: 1 }, c: { hx: -25, hy: -44, ox: 32, oy: -54, tw: 0.15, dx: 4, q2: 0 }, f: { hx: -24, hy: -42, ox: 33, oy: -42, tw: 0.18, dx: 5 }, r: { hx: -20, hy: -30, ox: 17, oy: -27, sq: 0.96 } }
+      },
+      put(ctx, N, D, s, A, v, W, O) {   // the robe hangs from her hand; thrown it sweeps round in front, slammed it lies wide on the road
+        const M = N.move, odd = ftOdd(s, A) ? -1 : 1, p = N.part, x = W[0], y = W[1]; let cur = null;
+        if (M === 'robe_lash') cur = p === 'w' ? (u) => [x - odd * (6 + 22 * u) - 5 * Math.sin(u * 5 + A.t * 9), y - 14 * Math.sin(u * 2.4) + 10 * u * u] : (u) => { const a = (odd > 0 ? 0.2 : Math.PI - 0.2) + odd * u * 1.75; return [lerp(x, odd * -2 + Math.cos(a) * 52, Math.min(1, u * 1.6)), lerp(y, -26 + Math.sin(a) * 30, Math.min(1, u * 1.6)) + 2 * Math.sin(u * 9 + A.t * 40)]; };
+        else if (M === 'venom_ring') cur = p === 'w' || p === 's' ? (u) => { const a = u * 7 + A.t * 5; return [Math.cos(a) * 11 * (0.4 + u * 0.6), y - 10 + Math.sin(a) * 6]; } : (u) => { const k = u * 2 - 1; return [k * 50 * clamp(A.since * 9, 0.5, 1), -4 - 6 * Math.abs(Math.sin(k * 6 + A.t * 12)) * Math.max(0, 1 - A.since * 2.5)]; };
+        const P = ftRope(A, 'robe', 8, 5.6, x, y, v.q, cur, -150); if (M === 'venom_ring' && (p === 'c' || p === 'f') && v.q > 0.6) { P[0][0] = -50 * clamp(A.since * 9, 0.5, 1); P[0][1] = -3; }
+        ftCloth(ctx, N, P, 3.8, 7.6, '#B86BFF', '#7E3FC0', '#FFD23F');
+      },
+      over(ctx, N, D, s, A, v, W, O) {
+        if (N.move === 'robe_lash' && A.since < 0.3) { const o = ftOdd(s, A); ftArc(ctx, N, 0, -26, 52, o ? 0.2 : Math.PI - 0.2, o ? Math.PI - 0.2 : 0.2, A.since / 0.3, 11, '#E2C4FF', 0.62); }
+        if (v.q2 > 0.5) for (let i = 0; i < 3; i++) ftPut(ctx, N, 'dart', O[0], O[1], -0.75 + i * 0.5 - (N.part === 's' ? 0.4 : 0), 1);
+      }
+    },
+    atalanta: {
+      rest: { hx: -21, hy: -38, wr: 2.9 },
+      moves: {
+        spear_jab: { arm: 'spear', fig: { w: 'low', s: 'step', c: 'step', f: 'step' }, fs: 0.18, w: { hx: -25, hy: -60, hz: 0, ox: 10, oy: -44, oz: 0.7, wr: 0.98, wf: 0.25, tw: -0.17, dx: -5, dy: -1, sq: 0.95 }, s: { hx: -14, hy: -50, hz: 0.4, wr: 1.25, wf: 0.6, tw: 0, sq: 1.05 }, c: { hx: -3, hy: -37, hz: 0.8, ox: 21, oy: -44, wr: 1.5, wf: 1, wk: 1.25, tw: 0.14, dx: 5, dy: 4, sq: 1.06 }, f: { hx: -5, hy: -33, hz: 0.7, ox: 23, oy: -36, wr: 1.62, wf: 0.85, wk: 1.2, tw: 0.17, dx: 6, dy: 3 }, r: { hx: -24, hy: -34, ox: 15, oy: -25, wr: -1.5, tw: 0.04, sq: 0.95 } },
+        low_shaft: { fig: { w: 'low', s: 'low', c: 'low', f: 'low' }, w: (s, A) => { const e = clamp(num(s.telegraph, 0), 0, 1), m = Math.sin(A.t * 6) * A.slow; return { hx: -5 + 3 * m, hy: -27 + 1.5 * m, hz: 0.6, ox: 8 + 6 * e + 2 * m, oy: -50 - 10 * e, oz: 0.2, wr: 1.72 + 0.09 * m, tw: 0.1 + 0.04 * m, dy: 3, sq: 0.94 - 0.05 * e, q: 1 }; }, s: { hx: -5, hy: -25, hz: 0.6, ox: 14, oy: -61, wr: 1.72, q: 1, dy: 3 }, c: { hx: -7, hy: -23, hz: 0.7, ox: 26, oy: -66, wr: 1.6, tw: 0.05, dy: 1, sq: 0.98, q: 0 }, f: { hx: -10, hy: -24, hz: 0.5, ox: 28, oy: -52, wr: 1.9 }, r: { hx: -22, hy: -30, ox: 16, oy: -26, wr: 2.5, sq: 0.96 } },
+        quick_shot: { fig: { s: 'wide', c: 'wide', f: 'wide' }, w: { hx: -13, hy: -41, hz: 0.7, ox: 13, oy: -61, oz: 0.2, wr: 2.35, tw: -0.07, q: 1, sq: 1.02 }, s: { hx: -14, hy: -41, hz: 0.7, ox: 15, oy: -62, wr: 2.35, q: 1 }, c: { hx: -17, hy: -44, hz: 0.6, ox: 29, oy: -62, wr: 2.1, tw: 0.06, q: 0, sq: 1.04 }, f: { hx: -20, hy: -42, hz: 0.3, ox: 21, oy: -76, wr: 2.4, tw: 0.04 }, r: { hx: -21, hy: -33, ox: 16, oy: -28, wr: 2.7, sq: 0.97 } },
+        thrall_dash: { fig: { c: 'dash', f: 'dash' }, c: { hx: -24, hy: -52, ox: 23, oy: -28, wr: 3.3, tw: 0.24, sq: 0.9, dy: 2 }, f: { hx: -22, hy: -48, ox: 22, oy: -34, wr: 3.1, tw: 0.12, sq: 0.95 }, r: {} }
+      },
+      put(ctx, N, D, s, A, v, W, O) {
+        if (N.arm === 'spear') {
+          if (v.wf > 0.35) { const L = lerp(44, 27, v.wf), c = Math.cos(v.wr), q = Math.sin(v.wr); ftLine(ctx, [[W[0] - c * L * 0.5, W[1] - q * L * 0.5], [W[0], W[1]], [W[0] + c * L * 0.8, W[1] + q * L * 0.8]], ftCol(N, '#8A5A2A'), 3 + 1.6 * v.wf, true); ftPut(ctx, N, 'point', W[0] + c * L * 0.8, W[1] + q * L * 0.8, v.wr, 0.8 + 0.75 * v.wf); } else ftPut(ctx, N, 'spear', W[0], W[1], v.wr, 1);
+          return;
+        }
+        ctx.save(); ctx.translate(W[0], W[1]); ctx.rotate(v.wr); const pull = clamp(v.q, 0, 1), y1 = 17.5 - 2.4 * pull, x1 = -2.5 - 4 * pull; let sx = x1, sy = 0; if (pull > 0.1) { const dx = O[0] - W[0], dy = O[1] - W[1], c = Math.cos(v.wr), q = Math.sin(v.wr); sx = lerp(x1, dx * c + dy * q, pull); sy = (-dx * q + dy * c) * pull; }
+        else if (A.since < 0.35) sx += Math.sin(A.t * 90) * 3 * (1 - A.since / 0.35);   // the string sings on
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.beginPath(); ctx.moveTo(x1, -y1); ctx.quadraticCurveTo(10 + 2 * pull, 0, x1, y1); ctx.strokeStyle = TINK; ctx.lineWidth = 5.4; ctx.stroke(); ctx.strokeStyle = ftCol(N, '#B87A3A'); ctx.lineWidth = 2.6; ctx.stroke(); ctx.beginPath(); ctx.moveTo(x1, -y1); ctx.lineTo(sx, sy); ctx.lineTo(x1, y1); ctx.strokeStyle = '#F4F1EA'; ctx.lineWidth = 1.1; ctx.stroke(); ctx.restore();
+        if (pull > 0.25) { const an = Math.atan2(W[1] - O[1], W[0] - O[0]), l = Math.hypot(W[0] - O[0], W[1] - O[1]) + 9; ftPut(ctx, N, 'arrow', O[0] + Math.cos(an) * l, O[1] + Math.sin(an) * l, an, 1, clamp(l / 26, 0.6, 1.3)); }
+      },
+      over(ctx, N, D, s, A) { if (N.move === 'thrall_dash' && A.since < 0.4) for (const k of [0, 1]) mtDust(ctx, -14 + 26 * k, 2, 16, clamp(A.since / 0.4 - k * 0.12, 0, 1), 4, 3); }
+    },
+    medea: {
+      rest: { hx: -29, hy: -45, q: 1.1 },
+      moves: {
+        hex_bolts: { fig: { s: 'step', c: 'step', f: 'step' }, w: FT_BOTH({ hx: -23, hy: -34, ox: -9, oy: -31, oz: 0.3, tw: -0.16, dx: -4, sq: 0.94, q: 1.9 }, { hx: 9, hy: -31, hz: 0.3, ox: 23, oy: -34, tw: 0.16, dx: 4, sq: 0.94, q: 1.9 }), s: { hx: -11, hy: -46, hz: 0.6, ox: 10, oy: -44, oz: 0.6, tw: 0, q: 2.1, sq: 1.04 }, c: { hx: -9, hy: -47, hz: 1, ox: 9, oy: -47, oz: 1, tw: 0, dy: 4, q: 0.25, sq: 1.07 }, f: { hx: -15, hy: -55, hz: 0.7, ox: 15, oy: -55, oz: 0.7, q: 0.2, dy: 2 }, r: { hx: -20, hy: -31, ox: 17, oy: -27, q: 0.5, sq: 0.95 } },
+        poison_ring: { arm: 'vial', fig: { s: 'air', c: 'low', f: 'low' }, slam: 24, w: { hx: -9, hy: -79, ox: 16, oy: -64, tw: 0.05, sq: 1.03, wr: 0.2 }, s: { hx: -6, hy: -74, ox: 14, oy: -70, dy: -14, wr: 2.4 }, c: { hx: -3, hy: -17, hz: 0.6, ox: 25, oy: -48, tw: 0.08, sq: 0.87, dy: 3, wr: 3 }, f: { hx: -5, hy: -20, hz: 0.5, ox: 26, oy: -42, sq: 0.93, q: 0.3 }, r: { hx: -20, hy: -34, ox: 16, oy: -28, q: 0.7, sq: 0.96 } },
+        hecate_orbs: { fig: { w: 'wide', s: 'wide', c: 'step', f: 'step' }, w: { hx: -26, hy: -64, ox: 26, oy: -64, sq: 1.05, dy: -2, q: 1.1, q2: 1 }, s: { hx: -16, hy: -76, ox: 16, oy: -76, sq: 1.06, q2: 1, q: 1.2 }, c: { hx: -23, hy: -38, hz: 0.7, ox: 23, oy: -38, oz: 0.7, dy: 4, sq: 0.95, q: 0.2, q2: 0 }, f: { hx: -26, hy: -32, hz: 0.4, ox: 26, oy: -32, oz: 0.4, q: 0.3 }, r: { hx: -20, hy: -34, ox: 17, oy: -27, q: 0.6, sq: 0.95 } }
+      },
+      put(ctx, N, D, s, A, v, W, O) {
+        const vx = clamp((num(A.wx0, W[0]) - W[0]) * 0.35, -1, 1); A.wx0 = lerp(num(A.wx0, W[0]), W[0], 1 - Math.exp(-A.dt * 14));
+        if (N.arm === 'vial') { if (N.part === 'w' || N.part === 's') { ftPut(ctx, N, 'vial', W[0], W[1] - 3, v.wr + 0.12 * Math.sin(A.t * 16), 1.15); return; } if (N.part === 'c' || N.part === 'f') { for (let i = 0; i < 5; i++) { const u = clamp(A.since / 0.42, 0, 1), an = -2.7 + i * 0.57, l = 30 * ease(u), x = Math.cos(an) * l - 3, y = -4 + Math.sin(an) * l * 0.9 + 34 * u * u; if (u < 1 && y < 6) { ctx.fillStyle = TINK; ctx.beginPath(); circ(ctx, x, y, 4 - 2 * u + 1.3); ctx.fill(); ctx.fillStyle = ftCol(N, '#7ED957'); ctx.beginPath(); circ(ctx, x, y, 4 - 2 * u); ctx.fill(); } } return; } }
+        const two = N.move === 'hex_bolts' && (N.part === 'w' || N.part === 's'); if (two) { const x = (W[0] + O[0]) / 2, y = Math.min(W[1], O[1]) - 1; ftFlame(ctx, N, x, y + 3, 4.6 * v.q, A.t, vx); } else { ftFlame(ctx, N, W[0], W[1] - 1, 4.8 * v.q, A.t, vx); if (N.move === 'hecate_orbs' && N.part) ftFlame(ctx, N, O[0], O[1] - 1, 4.8 * v.q, A.t + 3, vx); }
+      },
+      over(ctx, N, D, s, A, v) {
+        if (N.move === 'hecate_orbs' && v.q2 > 0.05) for (let i = 0; i < 3; i++) { const a = A.t * 6 + i * TAU / 3, r = 25 * v.q2, z = Math.sin(a); ftFlame(ctx, N, Math.cos(a) * r, -82 + z * 5, (4.2 + z) * v.q2 * (0.8 + 0.5 * num(s.telegraph, 0)), A.t + i, 0); }
+        if (N.move === 'hex_bolts' && A.since < 0.24) { const u = A.since / 0.24; ctx.fillStyle = '#E9C2FF'; ctx.beginPath(); for (let i = 0; i < 6; i++) { const a = i * TAU / 6 + 0.4, l = 8 + 22 * ease(u); star(ctx, Math.cos(a) * l, -46 + Math.sin(a) * l * 0.8, 3.4 * (1 - u), 1.3 * (1 - u), 4); } ctx.fill(); }
+      }
+    },
+    circe: {
+      rest: { hx: -20, hy: -43, wr: -2.0 },
+      moves: {
+        wand_strike: { fig: { s: 'step', c: 'step', f: 'step' }, w: FT_BOTH({ hx: -25, hy: -68, wr: -2.5, ox: 18, oy: -48, tw: -0.12, dx: -3, sq: 0.97 }, { hx: 14, hy: -64, hz: 0.2, wr: -0.5, ox: 22, oy: -32, tw: 0.12, dx: 3, sq: 0.97 }), s: FT_BOTH({ hx: -12, hy: -62, wr: -1.4, tw: 0 }, { hx: 0, hy: -62, wr: -1.7, tw: 0 }), c: FT_BOTH({ hx: 11, hy: -39, hz: 0.6, wr: 0.55, wk: 1.15, ox: 23, oy: -30, tw: 0.13, dx: 4, dy: 3, sq: 1.05 }, { hx: -26, hy: -36, hz: 0.2, wr: 2.6, wk: 1.15, ox: 18, oy: -50, tw: -0.13, dx: -4, dy: 3, sq: 1.05 }), f: FT_BOTH({ hx: 14, hy: -30, hz: 0.4, wr: 1.1, tw: 0.16, dx: 5 }, { hx: -29, hy: -28, wr: 2.1, tw: -0.16, dx: -5 }), r: { hx: -21, hy: -29, wr: 2.3, ox: 16, oy: -27, sq: 0.95 } },
+        swine_ripple: { fig: { w: 'low', s: 'air', c: 'low', f: 'low' }, slam: 26, w: { hx: -5, hy: -78, ox: 4, oy: -74, wr: -1.57, sq: 1.05, dy: -1 }, s: { hx: -3, hy: -72, ox: 5, oy: -68, wr: -1.2, dy: -14 }, c: { hx: -3, hy: -28, hz: 0.5, ox: 4, oy: -33, oz: 0.5, wr: 1.57, wk: 1.15, sq: 0.87, dy: 3 }, f: { hx: -3, hy: -29, hz: 0.5, ox: 5, oy: -34, oz: 0.4, wr: 1.57, wk: 1.1, sq: 0.92, dy: 2 }, r: { hx: -20, hy: -32, wr: 2.5, ox: 16, oy: -27, sq: 0.96 } },
+        // the warning is the drink's own flight (as in the saddle, sdToss): thrown with the free hand at once, then she follows it with the wand and lets it burst where it lands
+        kykeon_spill: { fig: { s: 'step', c: 'step', f: 'step' }, w: (s, A) => { const T = A.T, R = SD_REL; return T < R ? { ox: 29, oy: -68, hx: -15, hy: -38, wr: -2.2, tw: 0.17, dx: 3, sq: 0.97 } : T < R + 0.07 ? { ox: 8, oy: -76, oz: 0.4, hx: -20, hy: -38, wr: -2.3, tw: -0.02, sq: 1.06 } : T < R + 0.2 ? { ox: -3, oy: -46, oz: 0.8, hx: -25, hy: -38, wr: -2.4, tw: -0.15, dx: -4, sq: 1.04 } : T < R + 0.36 ? { ox: 2, oy: -33, oz: 0.6, hx: -24, hy: -52, wr: -2.2, tw: -0.1, dx: -3, sq: 0.98 } : { ox: 20, oy: -36, hx: -16, hy: -80, wr: -1.75 + 0.16 * Math.sin(A.t * 7), tw: -0.07, dx: -2, sq: 1.03 }; }, s: { ox: 21, oy: -38, hx: -19, hy: -82, wr: -2.1, tw: -0.12, dx: -3, sq: 1.05 }, c: { hx: 9, hy: -44, hz: 0.6, wr: 0.5, wk: 1.15, ox: 23, oy: -31, tw: 0.13, dx: 3, dy: 3, sq: 1.04 }, f: { hx: 12, hy: -34, hz: 0.4, wr: 1, ox: 22, oy: -29, tw: 0.15, dx: 4 }, r: { hx: -20, hy: -30, wr: 2.4, ox: 17, oy: -28, sq: 0.95 } }
+      },
+      put(ctx, N, D, s, A, v, W) { ftPut(ctx, N, 'wand', W[0], W[1], v.wr, v.wk); },
+      over(ctx, N, D, s, A) { if (N.move === 'wand_strike' && A.since < 0.28) { const o = ftOdd(s, A); ftArc(ctx, N, o ? 4 : -4, -44, 40, o ? -0.7 : -2.4, o ? 2.7 : 0.45, A.since / 0.28, 10, '#C9FFF2', 0.8); } }
+    },
+    penthesilea: {
+      rest: { hx: -20, hy: -42, wr: -2.1, ox: 18, oy: -38 },
+      moves: {
+        labrys_chop: { fig: { s: 'air', c: 'step', f: 'low' }, fs: 0.17, w: FT_BOTH({ hx: -13, hy: -74, wr: -2.3, wu: 1, ox: 21, oy: -44, tw: -0.12, dx: -2, sq: 1.03 }, { hx: 9, hy: -72, wr: -0.75, wu: 1, ox: 23, oy: -36, tw: 0.12, dx: 3, sq: 1.03 }), s: FT_BOTH({ hx: -8, hy: -72, wr: -1.5, dy: -7, tw: 0 }, { hx: 2, hy: -72, wr: -1.7, dy: -7, tw: 0 }), c: FT_BOTH({ hx: 0, hy: -33, hz: 0.7, wr: 1.3, wk: 1.3, ox: 23, oy: -48, tw: 0.13, dx: 2, dy: 4, sq: 1.03 }, { hx: -17, hy: -32, hz: 0.7, wr: 1.95, wk: 1.3, ox: 21, oy: -50, tw: -0.12, dx: -3, dy: 4, sq: 1.03 }), f: FT_BOTH({ hx: 3, hy: -25, hz: 0.6, wr: 1.1, wk: 1.22, tw: 0.17, dy: 3, sq: 0.93 }, { hx: -21, hy: -24, hz: 0.6, wr: 2.2, wk: 1.22, tw: -0.16, dy: 3, sq: 0.93 }), r: { hx: -23, hy: -28, wr: 1.9, ox: 17, oy: -29, sq: 0.94, tw: -0.03 } },
+        axe_sweep: { fig: { w: 'low', s: 'low', c: 'wide', f: 'wide' }, fs: 0.2, w: { hx: -29, hy: -36, wr: 3.5, ox: -9, oy: -33, oz: 0.4, tw: -0.2, dx: -6, sq: 0.9 }, s: { hx: -26, hy: -26, wr: 2.7, ox: -5, oy: -30, tw: -0.08, sq: 0.9 }, c: { hx: 13, hy: -26, hz: 0.5, wr: 0.42, wk: 1.28, ox: 24, oy: -34, tw: 0.13, dx: 5, dy: 3, sq: 0.95 }, f: { hx: 17, hy: -42, hz: 0.3, wr: -0.35, wk: 1.12, ox: 27, oy: -40, tw: 0.19, dx: 7 }, r: { hx: -23, hy: -28, wr: 1.9, ox: 17, oy: -29, sq: 0.94 } },
+        pelta_bash: { fig: { w: 'low', s: 'step', c: 'step', f: 'step' }, fs: 0.18, w: { hx: -29, hy: -50, wr: -2.7, ox: 25, oy: -33, tw: 0.17, dx: 5, sq: 0.92, q: 0 }, s: { ox: 14, oy: -44, oz: 0.6, tw: 0.02, q: 0.5 }, c: { hx: -27, hy: -42, wr: -2.9, ox: 1, oy: -43, oz: 1, tw: -0.13, dx: -3, dy: 6, q: 1, sq: 1.06 }, f: { hx: -26, hy: -38, wr: -2.8, ox: -3, oy: -47, oz: 0.9, tw: -0.16, dy: 5, q: 0.8 }, r: { hx: -23, hy: -28, wr: 1.9, ox: 17, oy: -29, sq: 0.94 } }
+      },
+      put(ctx, N, D, s, A, v, W) { ftPut(ctx, N, 'labrys', W[0], W[1], v.wr, v.wk); },
+      off(ctx, N, D, s, A, v, O) { ftPut(ctx, N, 'pelta', O[0], O[1] - 1, 0.25 * Math.sin(A.gait * TAU) * (1 - v.q) - 0.2 * v.q, 0.86 + 0.85 * v.q); },
+      over(ctx, N, D, s, A) {
+        if (N.move === 'labrys_chop' && A.since < 0.28) { const o = N.sad || ftOdd(s, A); ftArc(ctx, N, o ? -4 : -8, -46, 44, o ? -0.9 : -2.2, o ? -5.0 : 1.75, A.since / 0.28, 13, '#F4F7FF', 1); } else if (N.move === 'axe_sweep' && A.since < 0.32) ftArc(ctx, N, 0, N.sad ? -34 : -30, 50, N.sad ? -0.9 : 3.4, N.sad ? -4.2 : -0.35, A.since / 0.32, 14, '#F4F7FF', N.sad ? 0.8 : 0.55);
+      }
+    },
+    ariadne: {
+      rest: { hx: -19, hy: -36, ox: 17, oy: -37 },
+      moves: {
+        thread_whip: { fig: { s: 'step', c: 'step', f: 'step' }, fs: 0.2, w: { hx: -24, hy: -72, ox: 20, oy: -32, tw: -0.13, dx: -3, q: 1, sq: 1.02 }, s: { hx: -10, hy: -68, tw: 0, q: 1 }, c: { hx: 1, hy: -40, hz: 0.8, ox: 23, oy: -46, tw: 0.12, dx: 3, dy: 3, q: 1, sq: 1.05 }, f: { hx: -4, hy: -48, hz: 0.6, ox: 23, oy: -42, tw: 0.08, q: 0.8 }, r: { hx: -19, hy: -28, ox: 17, oy: -29, sq: 0.95 } },
+        thread_trip: { fig: { w: 'low', s: 'low', c: 'low', f: 'low' }, fs: 0.2, w: (s, A) => { const e = clamp(num(s.telegraph, 0), 0, 1), a = A.t * 11, k = 0.5 + 0.5 * A.slow; return { hx: 14 + 3.2 * Math.sin(a) * k, hy: -29 + 3 * Math.cos(a) * k, hz: 0.3, ox: 23 - 2 * Math.sin(a) * k, oy: -27 - 3 * Math.cos(a) * k, tw: 0.1 + 0.09 * e, dx: 3 + 3 * e, sq: 0.92 - 0.03 * e, q: 0 }; }, s: { hx: -4, hy: -22, hz: 0.4, q: 0.5, sq: 0.88 }, c: { hx: -29, hy: -24, ox: 25, oy: -22, tw: -0.12, dx: -4, dy: 3, sq: 0.88, q: 1 }, f: { hx: -31, hy: -32, ox: 25, oy: -24, tw: -0.16, q: 0.7, sq: 0.92 }, r: { hx: -19, hy: -28, ox: 17, oy: -29, sq: 0.95 } },
+        star_shards: { fig: { w: 'wide', s: 'wide', c: 'step', f: 'step' }, w: { hx: -15, hy: -75, ox: 15, oy: -75, sq: 1.05, dy: -1, q2: 1 }, s: { hx: -9, hy: -72, ox: 9, oy: -72, q2: 1, sq: 0.98 }, c: { hx: -28, hy: -56, hz: 0.3, ox: 28, oy: -56, oz: 0.3, q2: 0, dy: 3, sq: 1.05 }, f: { hx: -28, hy: -42, ox: 28, oy: -42 }, r: { hx: -19, hy: -28, ox: 17, oy: -29, sq: 0.95 } }
+      },
+      put(ctx, N, D, s, A, v, W, O) {   // the thread: between her hands, whirled over her head, lashed at us, drawn tight over the road
+        const M = N.move, p = N.part, x = W[0], y = W[1], hold = !(M === 'thread_whip' && p); let cur = null;
+        if (M === 'thread_whip') cur = p === 'w' || p === 's' ? (u) => { const a = A.t * 15 - u * 5.5, r = 7 + 17 * u; return [x + Math.cos(a) * r, y - 16 + Math.sin(a) * r * 0.42]; } : (u) => { const k = clamp(A.since * 14, 0.25, 1), e = u * k; return [x + (10 + 9 * Math.sin(u * 7 - A.since * 26) * (1 - 0.4 * u)) * Math.min(1, u * 2) * (p === 'c' ? 1 : 1.3), lerp(y, 40, e) - 26 * Math.sin(u * 3.1) * (1 - k * 0.7)]; };
+        else if (M === 'thread_trip') cur = (u) => [lerp(x - 26, O[0] + 22, u), -3 - 2.4 * Math.sin(u * 9 + A.t * 60) * Math.max(0, 1 - A.since * 3)];
+        const P = ftRope(A, 'thr', 11, hold ? 4.4 : 6.6, x, y, v.q, cur, -60, hold && !(v.q > 0.4) ? [O[0], O[1] + 1] : null); if (M === 'thread_trip' && v.q > 0.5) { ftLine(ctx, [[x, y], [(x + P[1][0]) / 2, (y + P[1][1]) / 2], [P[1][0], P[1][1]]], ftCol(N, '#E0303A'), 1.7, true); ftLine(ctx, P.slice(1).concat([[O[0], O[1]]]), ftCol(N, '#E0303A'), 1.7, true); return; }
+        ftLine(ctx, P, ftCol(N, '#FF4A52'), 1.8, true); if (M === 'thread_whip' && p) { const e = P[P.length - 1]; ctx.fillStyle = TINK; ctx.beginPath(); circ(ctx, e[0], e[1], 4); ctx.fill(); ctx.fillStyle = ftCol(N, '#E0303A'); ctx.beginPath(); circ(ctx, e[0], e[1], 2.6); ctx.fill(); }
+      },
+      off(ctx, N, D, s, A, v, O) { const r = A.t * (N.part === 'w' || v.q > 0.5 ? 22 : 7), S = 5.4; ctx.fillStyle = TINK; ctx.beginPath(); circ(ctx, O[0], O[1] - 1, S + 1.8); ctx.fill(); ctx.fillStyle = ftCol(N, '#E0303A'); ctx.beginPath(); circ(ctx, O[0], O[1] - 1, S); ctx.fill(); ctx.strokeStyle = ftCol(N, '#8E1620'); ctx.lineWidth = 1; ctx.beginPath(); for (const k of [-0.5, 0, 0.5]) { const c = Math.cos(r), q = Math.sin(r), l = S * 0.85 * Math.cos(k * 1.4); ctx.moveTo(O[0] - q * k * S * 1.5 - c * l, O[1] - 1 + c * k * S * 1.5 - q * l); ctx.lineTo(O[0] - q * k * S * 1.5 + c * l, O[1] - 1 + c * k * S * 1.5 + q * l); } ctx.stroke(); },
+      over(ctx, N, D, s, A, v) { if (v.q2 > 0.05) for (let i = 0; i < 3; i++) { const a = A.t * 5 + i * TAU / 3, z = Math.sin(a); ftPut(ctx, N, 'star', Math.cos(a) * 24 * v.q2, -82 + z * 5 - 3 * v.q2, A.t * 8 + i, (0.95 + 0.25 * z) * v.q2); } if (N.move === 'star_shards' && A.since < 0.25) { const u = A.since / 0.25; ctx.fillStyle = '#FFF2B0'; ctx.beginPath(); for (let i = 0; i < 5; i++) { const a = -2.9 + i * 0.66, l = 16 + 26 * ease(u); star(ctx, Math.cos(a) * l, -74 + Math.sin(a) * l * 0.7, 4 * (1 - u), 1.5 * (1 - u), 4); } ctx.fill(); } }
+    },
+    pandora: {
+      rest: { hx: -21, hy: -33, wr: -0.1, ox: 19, oy: -36, q2: 0.1 },
+      moves: {
+        jar_swing: { fig: { s: 'step', c: 'step', f: 'step' }, fs: 0.2, w: { hx: -31, hy: -52, wr: -0.75, ox: 20, oy: -46, tw: -0.17, dx: -5, sq: 0.95 }, s: { hx: -18, hy: -46, hz: 0.4, wr: 0.1, tw: -0.02, wk: 1.15 }, c: { hx: 9, hy: -35, hz: 0.8, wr: 0.95, wk: 1.42, ox: 25, oy: -50, tw: 0.17, dx: 6, dy: 4, sq: 1.05 }, f: { hx: 14, hy: -46, hz: 0.5, wr: 1.5, wk: 1.2, ox: 25, oy: -54, tw: 0.21, dx: 7 }, r: { hx: -20, hy: -25, wr: -0.1, ox: 18, oy: -27, sq: 0.94 } },
+        ills_burst: { fig: { w: 'low', s: 'air', c: 'low', f: 'low' }, slam: 24, fs: 0.3, w: (s, A) => { const e = clamp(num(s.telegraph, 0), 0, 1); return { hx: -5, hy: -38 - 9 * e + 1.6 * Math.sin(A.t * 13) * A.slow, hz: 0.5, wr: 0.1 * Math.sin(A.t * 10) * A.slow, ox: 10 + 7 * e, oy: -58 - 24 * e, sq: 1.02, tw: 0.07 * Math.sin(A.t * 6.5) * A.slow, dx: 1.5 * Math.sin(A.t * 6.5), q: 0.6 + 1.4 * e, q2: 1 }; }, s: { hx: -4, hy: -56, hz: 0.4, ox: 20, oy: -76, dy: -13, q2: 1 }, c: { hx: -3, hy: -15, hz: 0.6, wr: 0, wk: 1.2, ox: 26, oy: -60, sq: 0.88, dy: 3, q2: 1 }, f: { hx: -3, hy: -15, hz: 0.6, wk: 1.15, ox: 27, oy: -56, sq: 0.92, q2: 1 }, r: { hx: -20, hy: -27, ox: 18, oy: -29, sq: 0.95 } },
+        jar_wisps: { fig: { s: 'wide', c: 'wide', f: 'wide' }, fs: 0.3, w: { hx: -21, hy: -60, wr: -0.5, ox: -11, oy: -76, tw: -0.1, sq: 1.02, q: 1 }, s: { hx: -16, hy: -56, wr: 0.2, ox: 4, oy: -78, q2: 1 }, c: { hx: -11, hy: -47, hz: 0.6, wr: 1.15, wk: 1.15, ox: 27, oy: -64, tw: 0.1, dx: 3, q2: 1 }, f: { hx: -11, hy: -45, hz: 0.5, wr: 1.25, wk: 1.1, ox: 27, oy: -58, tw: 0.12, q2: 1 }, r: { hx: -20, hy: -27, ox: 18, oy: -29, sq: 0.95 } }
+      },
+      put(ctx, N, D, s, A, v, W) {
+        const sh = v.q > 0.4 && N.part === 'w' ? Math.sin(A.t * 52) * 1.2 * v.q : 0, x = W[0] + sh, y = W[1], r = v.wr + sh * 0.05, mx = x + Math.sin(r) * 11 * v.wk, my = y - Math.cos(r) * 11 * v.wk;
+        if ((N.move === 'ills_burst' || N.move === 'jar_wisps') && (N.part === 'c' || N.part === 'f' || (N.part === 'r' && A.since < 0.7))) { const up = N.move === 'ills_burst'; for (let i = 0; i < (up ? 5 : 3); i++) ftWisp(ctx, N, mx, my, clamp((A.since - i * 0.05) / 0.55, 0, 1), up ? -2.75 + i * 0.6 : r - 1.95 + i * 0.4, up ? 46 : 40, i * 2); }
+        ftPut(ctx, N, 'jar', x, y, r, v.wk);
+      },
+      off(ctx, N, D, s, A, v, O) { ftPut(ctx, N, 'lid', O[0], O[1] - 2, 0.25 * Math.sin(A.gait * TAU) + (N.part === 'c' ? 0.5 : 0), 1.05); }
+    },
+    orpheus: {
+      rest: { hx: -20, hy: -39, wr: -0.18, ox: 12, oy: -34 },
+      moves: {
+        string_slash: { fig: { s: 'step', c: 'step', f: 'step' }, w: { hx: -15, hy: -42, hz: 0.3, wr: -0.3, ox: -20, oy: -52, oz: 0.2, tw: -0.14, dx: -3, sq: 0.97 }, s: { hx: -13, hy: -42, ox: 0, oy: -52, oz: 0.4, tw: 0 }, c: { hx: -17, hy: -44, wr: 0.05, ox: 33, oy: -48, tw: 0.15, dx: 4, dy: 3, sq: 1.05, q: 1 }, f: { hx: -18, hy: -44, wr: 0.05, ox: 31, oy: -68, tw: 0.17, dx: 4, q: 0.8 }, r: { hx: -20, hy: -31, ox: 15, oy: -27, sq: 0.95 } },
+        low_chord: { fig: { w: 'low', s: 'air', c: 'low', f: 'low' }, slam: 24, w: (s, A) => { const e = clamp(num(s.telegraph, 0), 0, 1), z = A.slow * Math.sin(A.t * 8); return { hx: -10 + z, hy: -30 - 5 * e, hz: 0.4, wr: -0.1 - 0.1 * e, ox: 21 - 7 * e + 2 * z, oy: -62 - 23 * e, tw: 0.04 + 0.08 * e + 0.04 * z, sq: 0.94 }; }, s: { hx: -10, hy: -36, ox: 12, oy: -76, dy: -12 }, c: { hx: -9, hy: -21, hz: 0.6, wr: 0.05, wk: 1.15, ox: -5, oy: -24, oz: 0.6, tw: -0.05, sq: 0.87, dy: 3, q: 1 }, f: { hx: -9, hy: -21, hz: 0.6, wk: 1.12, ox: 8, oy: -20, oz: 0.5, sq: 0.92, q: 0.9 }, r: { hx: -20, hy: -31, ox: 15, oy: -27, sq: 0.95 } },
+        skipping_note: { fig: { s: 'air', c: 'air' }, w: { hx: -20, hy: -62, wr: -0.4, ox: -11, oy: -62, oz: 0.2, tw: -0.15, dx: -2 }, s: { hx: -19, hy: -62, ox: -14, oy: -58, tw: -0.08, dy: -9 }, c: { hx: -21, hy: -58, wr: -0.1, ox: 27, oy: -44, oz: 0.4, tw: 0.11, dy: -10, q: 1 }, f: { hx: -21, hy: -52, ox: 30, oy: -50, tw: 0.14, q: 0.7 }, r: { hx: -20, hy: -33, ox: 15, oy: -28, sq: 0.97 } }
+      },
+      put(ctx, N, D, s, A, v, W) {
+        ftPut(ctx, N, 'lyre', W[0], W[1], v.wr, v.wk); ctx.save(); ctx.translate(W[0], W[1]); ctx.rotate(v.wr); ctx.scale(v.wk, v.wk); ctx.strokeStyle = '#FFF6D0'; ctx.lineWidth = 0.9; ctx.beginPath();   // the strings, still ringing after a stroke
+        for (let i = 0; i < 4; i++) { const x = -2.8 + i * 1.9, q = v.q * 2.6 * Math.sin(A.t * 80 + i * 1.7) * Math.exp(-Math.max(0, A.since) * 3); ctx.moveTo(x, 3); ctx.quadraticCurveTo(x * 1.2 + q * 2, -6, x * 1.4, -15.5); } ctx.stroke(); ctx.restore();
+      },
+      over(ctx, N, D, s, A, v, W) { if (N.move === 'string_slash' && A.since < 0.28) ftArc(ctx, N, -8, -46, 44, 2.9, -0.5, A.since / 0.28, 10, '#FFF0B8', 0.42); if (N.move === 'low_chord' && A.since < 0.4) { const u = A.since / 0.4, ga = ctx.globalAlpha; ctx.globalAlpha = ga * (1 - u); ctx.lineWidth = 2.6 * (1 - u) + 0.6; ctx.strokeStyle = '#FFE27A'; ctx.beginPath(); for (const k of [-1, 1]) for (const e of [0, 1]) { const r = 16 + 20 * ease(u) + e * 7; ctx.moveTo(W[0] + k * r * 0.75, W[1] - 6 - r * 0.45); ctx.quadraticCurveTo(W[0] + k * r * 1.15, W[1] - 6, W[0] + k * r * 0.75, W[1] - 6 + r * 0.45); } ctx.stroke(); ctx.globalAlpha = ga; } }
+    }
+  };
+  /** How the arms hang in the poses that belong to no blow. */
+  const FT_STILL = {
+    broken: { hx: -13, hy: -21, ox: 12, oy: -20, hz: 0.3, oz: 0.3, dy: 5, sq: 0.9, tw: 0.12, wr: 1.9 }, up: { hx: -18, hy: -28, ox: 23, oy: -58, wr: 1.6 }, hit: { hx: -27, hy: -52, ox: 25, oy: -48, tw: -0.14, dy: 1, sq: 0.95, wr: -2.7 }, hit2: { hx: -23, hy: -36, ox: 21, oy: -34, tw: -0.05, sq: 0.95, wr: -2.4 }, clash: { hx: -23, hy: -64, ox: 24, oy: -56, tw: -0.12, dy: -3, sq: 1.03, wr: -2.4 }, call: { hx: -14, hy: -80, ox: 22, oy: -66, sq: 1.05, wr: -1.7 }
+  };
+  const FT_OLD = { deianira: 1, medea: 1, pandora: 1, orpheus: 1, ariadne: 1 };   // what is carried upright does not turn with the still poses
+  RIG.afoot = {
+    h: 72, seat: [0, 0], pieces: {}, rest: FT_REST, tau: { step: 0.2, q2: 0.06, ou: 0.02, wu: 0.02 }, moves: {}, mode: (s, A) => { const m = mtMode(s, A); return m === 'freed' ? 'freed' : m || (s.duelPose === 'hit' ? 'hit' : s.duelPose === 'clash' ? 'clash' : 'run'); },
+    aim(s, A, Q) {
+      const id = s.fid, F = FT[id] || FT.circe, u = A.gait, sw = Math.sin(u * TAU), g = A.slow; Object.assign(Q, F.rest); this.moves = F.moves; Q.fast = false;
+      Q.hy += 2.4 * sw; Q.hx += 1.2 * sw; Q.oy += -5 - 6 * sw; Q.ox += -3 * Math.max(0, sw); Q.oz = 0.25 + 0.25 * Math.max(0, sw); Q.wr += 0.1 * sw; Q.dy = -2.2 * Math.abs(Math.sin(u * TAU)) * (g < 1 ? 0.5 : 1); Q.tw = 0.025 * sw; Q.sq = 1 + 0.015 * Math.sin(u * TAU * 2);
+      const st = (k) => { const P = FT_STILL[k]; for (const n in P) if (n !== 'wr' || !FT_OLD[id]) Q[n] = P[n]; Q.dy = P.dy || 0; Q.tw = P.tw || 0; }; let fig = null;
+      const L1 = s.scene === 'mount' ? s.leap01 : null, cr = s.scene === 'mount' && L1 == null && num(s.sceneT, 0) > num(s.sceneCfg && s.sceneCfg.saddleAt, 1.6) - 0.24;
+      if (cr || L1 != null) {   // she sinks into her knees, springs, and comes down into the saddle, with what she holds in her hand
+        fig = cr ? 'low' : 'air'; Q.fast = true; Q.dy = cr ? 4 : 0; Object.assign(Q, cr ? { hx: -20, hy: -24, ox: 19, oy: -23, hz: 0.2, oz: 0.2, sq: 0.84 } : L1 < 0.6 ? { hx: -25, hy: -60, ox: 26, oy: -64, tw: -0.05, sq: 1.08 } : { hx: -21, hy: -44, ox: 21, oy: -44, sq: 0.95 });
+      } else if (A.M === 'broken') { const b = num(s.broken01, 0), end = b > 0 && b < 0.17, w = Math.sin(A.t * TAU / 1.2); fig = end ? 'up' : 'knee'; st(end ? 'up' : 'broken'); if (!end) { Q.tw = 0.13 + 0.11 * w * g; Q.hy += w; Q.dx = -3 + 3 * w * g; Q.sq += 0.022 * Math.sin(A.t * 5); } }
+      else if (A.M === 'hit') { fig = A.T < 0.1 ? 'reel' : 'reel2'; st(A.T < 0.1 ? 'hit' : 'hit2'); Q.fast = true; }
+      else if (A.M === 'clash') { fig = 'knock'; st('clash'); Q.fast = true; }
+      else if (A.M === 'roar' || s.scene === 'mount' || (s.scene === 'enrage' && num(s.sceneT, 0) >= num(s.sceneCfg && s.sceneCfg.roarAt, 1.2))) { fig = 'call'; st('call'); Q.tw = 0.03 * Math.sin(A.t * 13) * g; Q.hy += 2 * Math.sin(A.t * 13); }
+      A.part = null; const K = F.moves[(A.M || '').split(':')[0]];
+      if (!fig && A.M && A.M.indexOf(':') > 0) {
+        const p = mtAim({ moves: K ? F.moves : FT_ANY }, s, A, Q), T = K || FT_ANY.rider, back = p === 'r' && num(s.attackT, 0) > 0.86; fig = back ? null : p === 'r' ? 'rest' : (T.fig && T.fig[p]) || null; A.hop = p === 's';
+        if (p === 'r') { const z = Math.sin(A.t * 8.5) * 0.042 * g; Q.dy = 0; Q.tw += 0.045 * Math.sin(A.t * 4.25) * g; Q.oy += z * 50; Q.tw *= 1; Q.sq += z; Q.hy += z * 60; if (back) { Q.hx = lerp(Q.hx, F.rest.hx, 0.6); Q.hy = lerp(Q.hy, F.rest.hy, 0.6); Q.wr = lerp(Q.wr, num(F.rest.wr, -2), 0.7); Q.sq = 1; } }
+        if (p === 'w') { const e = clamp(num(s.telegraph, 0) * 1.4 - 0.3, 0, 1), k = e * (0.4 + 0.6 * g); Q.sq -= 0.05 * e; Q.tw *= 1 + 0.35 * e; Q.hx += 1.7 * Math.sin(A.t * 24) * k; Q.hy += 1.5 * Math.sin(A.t * 17) * k; Q.oy += 1.5 * Math.sin(A.t * 15) * k; Q.tw += 0.022 * Math.sin(A.t * 9) * k;   // gathers himself, more and more, to the last moment
+          Q.step *= 1.15; if (T.fig && T.fig.w) { Q.dy += 0.6 * Math.sin(A.t * 30) * num(s.telegraph, 0) * g; } }
+      } else if (!fig && A.M !== 'run') { A.since = 9; } else if (A.M === 'run') { A.since = 9; mtAim(this, s, A, Q); }
+      A.fig = fig; Q.step *= clamp(num(s.speed, 260) / 260, 0.75, 1.25); const z = A.lazy; if (z != null && z < 1) for (const k in FT_REST) if (A.v[k] != null) Q[k] = lerp(A.v[k], Q[k], z); A.lazy = null;
+    }, draw() {}
+  };
+  const FT_ANY = { rider: { fig: { s: 'step', c: 'step', f: 'step' }, w: { hx: -20, hy: -72, ox: 20, oy: -60, tw: -0.1, sq: 1.03 }, s: { hx: -10, hy: -64 }, c: { hx: -8, hy: -44, hz: 0.7, ox: 22, oy: -46, tw: 0.1, dy: 3 }, f: { hx: -8, hy: -40, hz: 0.5 }, r: { hy: -30, ox: 16, oy: -28, sq: 0.96 } } };
+  const FT_S = new WeakMap(), FT_PEN = { ps: 1, b: 1, mode: 'n', far: false, flash: 0, calm: false, move: null, part: null, arm: null, kn: [0, 0, 0, 0, 0, 0] };
+  /** The whole figure of a rival on foot, his feet on (0, 0) of ctx, scaled by sc. */
+  function ftFigure(ctx, id, s, sc, thr, flash) {
+    let q = FT_S.get(s); if (!q) { q = {}; FT_S.set(s, q); } Object.assign(q, s); q.fid = id;
+    const D = TOON[id], F = FT[id] || FT.circe, A = rigUpdate('afoot', q), v = A.v, N = FT_PEN;
+    ctx.save(); ctx.scale(sc, sc); const ps = pxScale(ctx), M = A.M || ''; N.ps = ps; N.far = isFar(ps); N.b = rigBucket(A, ps); N.flash = flash; N.sad = false; N.calm = !!s.reduced; N.move = M.indexOf(':') > 0 ? M.slice(0, M.indexOf(':')) : null; N.part = A.part; const K = N.move && F.moves[N.move]; N.arm = K ? K.arm : null;
+    const lean = clamp(v.lean, -1, 1) * (A.part ? 0.03 : 0.08), kick = A.hitK * 0.16 * A.hitS;
+    if (K && K.slam && A.since < 0.42 && (A.part === 'c' || A.part === 'f')) mtDust(ctx, 0, 3, K.slam, A.since / 0.42, 5, 6);
+    if (A.fig === 'knee' && A.T < 0.4) mtDust(ctx, 0, 3, 16, A.T / 0.4, 4, 4);
+    ctx.translate(v.dx + A.hitK * 5 * A.hitS, v.dy); ctx.rotate(v.tw + lean + kick); const h = D.h, sq = v.sq; ctx.scale(h * (2 - sq), h * sq);
+    const run = A.fig == null, name = run ? String(Math.floor(fract(A.gait) * 8) * 2 % RUN_N) : A.fig, P = ftPose(id, name), by = (P.by || 0) / h, W = [v.hx, v.hy + by], O = [v.ox, v.oy + by];
+    const fig = (m) => { const e = ftBody(id, name, N.b, m); ctx.save(); ctx.scale(1 / h, 1 / h); blit(ctx, e, 0, 0, 1); if (flash > 0.01) blitFlash(ctx, e, 0, 0, 1, flash * FLASH_SIL_A); ctx.restore(); return e; };
+    const arms = (m) => { N.mode = m; ctx.save(); ctx.translate(0, by); W[1] = v.hy; O[1] = v.oy; };
+    const both = (w, o) => { if (!w && !o) return; if (o && F.off) F.off(ctx, N, D, s, A, v, O); if (w && F.put) F.put(ctx, N, D, s, A, v, W, O); const L = []; if (o) L.push([1, O[0], O[1], v.oz, O[1] < -58 ? 1 : -1]); if (w) L.push([-1, W[0], W[1], v.hz, W[1] < -58 ? -1 : 1]); ftArms(ctx, N, D, L); }, wu = v.wu > 0.5, ou = v.ou > 0.5;
+    const mode = thr > 0.5 ? (N.far ? 'tf' : 't') : N.far ? 'f' : 'n'; arms(mode); ctx.lineJoin = 'round'; ctx.lineCap = 'round'; both(wu, ou); ctx.restore();
+    const e = fig(mode), E = e.extra && e.extra.eyes;
+    if (thr > 0.5 && E) glow2(ctx, E, 1 / h, 6 + 4 * clamp(num(s.telegraph, 0), 0, 1), TEAL, thr);
+    arms(mode); both(!wu, !ou); if (F.over) F.over(ctx, N, D, s, A, v, W, O); handOut(ctx, s, W, O); ctx.restore();
+    ctx.restore(); return A;
+  }
+  /** Tells core where his two hands are now: s.handOut = {wx, wy, ox, oy, t}, in the units drawBoss was called in, for what he throws. W, O in the units of ctx now. */
+  let HAND_M = null;
+  function handOut(ctx, s, W, O) {
+    const q = HAND_M; if (!q || !ctx.getTransform) return; const m = ctx.getTransform(), D = q.a * q.d - q.b * q.c, r = s.handOut || (s.handOut = { wx: 0, wy: 0, ox: 0, oy: 0, t: 0 }); if (!D) return;
+    const X = m.a * W[0] + m.c * W[1] + m.e - q.e, Y = m.b * W[0] + m.d * W[1] + m.f - q.f, U = m.a * O[0] + m.c * O[1] + m.e - q.e, V = m.b * O[0] + m.d * O[1] + m.f - q.f;
+    r.wx = (q.d * X - q.c * Y) / D; r.wy = (q.a * Y - q.b * X) / D; r.ox = (q.d * U - q.c * V) / D; r.oy = (q.a * V - q.b * U) / D; r.t = num(s.t, 0);
+  }
+  /* ---- the rival in the saddle (ANIM repair): the same live arms, hands and weapons as on foot over a cached seated body, so that he winds up, throws, swings through, clings to
+   * his mount when it strikes and hangs over its neck when it is beaten. SDM: what the rider does in the moves he has only up there; the others come from FT, without its leaps.
+   * toss: a throw whose object is in the air during the warning (robes, goblet, teeth): it leaves the hand at SD_REL of a second. */
+  const SD_BOX = { x0: -40, y0: -112, w: 80, h: 112 }, SD_FACE = { ride: null, grit: { mouth: 'grit' }, open: { mouth: 'open' }, hurt: { eyes: 'shut', mouth: 'o' }, slump: { eyes: 'shut', mouth: 'o', headDrop: 5 } }, SD_POSE = new Map(), SD_REL = 0.15;
+  function sdPose(id, name) { const key = id + name; let P = SD_POSE.get(key); if (!P) { P = toonPose(id, 'ride', 0, 'front'); P.arms = []; P.slung = P.slungClub = false; P.seated = true; P.by = 0; P.sx = P.sy = 1; P.tilt = 0; if (SD_FACE[name]) Object.assign(P, SD_FACE[name]); SD_POSE.set(key, P); } return P; }
+  function sdBody(id, name, b, mode) { return sprite('toon:sd:' + id + ':' + name + ':' + b + ':' + mode, SD_BOX, b, (c) => withToon(mode, TOL, () => name === 'side' ? sdSide(c, id) : renderToon(c, id, 'front', sdPose(id, name)))); }
+  /** Penthesilea and Atalanta from the side, astride, facing right, with the arm and what it holds: for the moments when their mounts turn. */
+  function sdSide(c, id) {
+    const D = TOON[id], pen = D.key === 'helmet', h = D.h; c.save(); c.scale(h, h); c.lineJoin = 'round'; c.lineCap = 'round';
+    if (pen) {   // the horsehair crest runs from the brow to the nape
+      toon(c, (q) => { q.moveTo(9, -76); q.quadraticCurveTo(12, -92, -3, -95); q.quadraticCurveTo(-21, -95, -23, -76); q.quadraticCurveTo(-24, -64, -19, -55); q.quadraticCurveTo(-13, -60, -12, -70); q.quadraticCurveTo(-7, -79, 9, -76); q.closePath(); }, '#E0303A', { sh: 2.2, hl: [-9, -89, 4, 1.4, -0.2] });
+      if (!TV.far) tLine(c, (q) => { q.moveTo(3, -79); q.lineTo(4, -90); q.moveTo(-4, -79); q.lineTo(-7, -91); q.moveTo(-10, -75); q.lineTo(-18, -84); q.moveTo(-12, -68); q.lineTo(-21, -72); }, '#A81E28', 1.1);
+    } else {
+      toon(c, (q) => { q.moveTo(-8, -70); q.quadraticCurveTo(-22, -74, -28, -62); q.quadraticCurveTo(-31, -52, -25, -46); q.quadraticCurveTo(-23, -56, -16, -60); q.quadraticCurveTo(-11, -62, -8, -64); q.closePath(); }, D.hair, { sh: 1.8, hl: [-19, -67, 3, 1.2, 0.3] });
+      toon(c, (q) => { q.save(); q.translate(-11, -40); q.rotate(-0.35); q.rect(-3.6, -14, 7.2, 25); q.restore(); }, '#9A5A2A', { sh: 1.4, lw: 1.8 });
+      for (const [x, y, col] of [[-19, -55, '#E0303A'], [-16, -57, '#FFFFFF']]) toon(c, (q) => { q.moveTo(x, y + 3); q.lineTo(x - 1.6, y - 1.6); q.lineTo(x + 1.8, y - 1.2); q.closePath(); }, col, { sh: 0, lw: 1 });
+    }
+    // the leg: thigh forward over the back, shin down
+    tLimb(c, [0, -25, 12, -20, 9, -6], 7, D.skin); toon(c, (q) => { q.moveTo(4.6, -9); q.lineTo(12.6, -9); q.lineTo(13, -4); q.quadraticCurveTo(19, -3, 18, 0); q.lineTo(5, 0); q.closePath(); }, D.boot, { sh: 1.2 });
+    toon(c, (q) => { q.moveTo(-8.4, -49); q.quadraticCurveTo(1, -52, 8, -48); q.quadraticCurveTo(10.6, -40, 7, -30); q.lineTo(-7.4, -30); q.quadraticCurveTo(-10.4, -40, -8.4, -49); q.closePath(); }, D.cloth, { sh: 2.6, hl: [3, -44, 2.4, 1.6] });
+    toon(c, (q) => { q.moveTo(-8, -32); q.lineTo(7.4, -32); q.quadraticCurveTo(14, -27, 13, -19); q.quadraticCurveTo(2, -14, -10, -20); q.quadraticCurveTo(-11, -27, -8, -32); q.closePath(); }, D.cloth2, { sh: 2.2 }); tInkLine(c, (q) => { q.moveTo(-7.6, -31.6); q.lineTo(7.2, -31.6); }, D.belt, 2.4);
+    // the head
+    toon(c, (q) => q.rect(-3.6, -55, 7, 7), D.skin, { sh: 1.2, lw: 1.6 }); toon(c, (q) => { q.arc(0, -61, 10.6, 0.5, TAU - 0.35); q.quadraticCurveTo(13.6, -60.5, 13.2, -59); q.quadraticCurveTo(11.6, -58, 10.6, -57.6); q.closePath(); }, D.skin, { sh: 2.4 });
+    c.fillStyle = tink(); c.beginPath(); ell(c, 5.6, -61.4, 1.7, 2.7, 0); c.fill(); c.fillStyle = '#FFFFFF'; c.beginPath(); circ(c, 6.1, -62.4, 0.7); c.fill(); tLine(c, (q) => { q.moveTo(3, -66.4); q.lineTo(8.6, -65); }, TINK, 1.7); tLine(c, (q) => { q.moveTo(6, -54.4); q.lineTo(10, -55); }, TINK, 1.6);
+    if (pen) { toon(c, (q) => { q.moveTo(12, -65); q.quadraticCurveTo(11, -77, -1, -76.6); q.quadraticCurveTo(-13.4, -75.6, -13, -62); q.lineTo(-13.6, -52); q.lineTo(-6.6, -53.4); q.lineTo(-5.4, -60.4); q.lineTo(-1, -60.4); q.lineTo(2.4, -53); q.lineTo(4.4, -62.6); q.closePath(); }, '#E0A84A', { sh: 2.2, hl: [-4, -72, 3.4, 1.6, -0.3] }); }
+    else { toon(c, (q) => { q.moveTo(10.4, -64.4); q.quadraticCurveTo(9, -73.6, -1, -73.4); q.quadraticCurveTo(-12.6, -72.4, -11.6, -57); q.quadraticCurveTo(-7, -56, -5, -61); q.quadraticCurveTo(-2, -66.6, 10.4, -64.4); q.closePath(); }, D.hair, { sh: 1.8 }); toon(c, (q) => circ(q, -1.8, -60, 2.6), D.skin, { sh: 0.8, lw: 1.4 }); tInkLine(c, (q) => { q.moveTo(9.6, -66.2); q.quadraticCurveTo(-1, -69.6, -11, -63); }, '#3FAF3A', 2.2); }
+    // the arm and the weapon
+    if (pen) { c.save(); c.translate(17, -42); c.rotate(-0.42); toonProp(c, { prop: 'labrys', key: '' }, { hx: 0, hy: 0, ex: -6, ey: 0, ang: 0 }, true, null); c.restore(); tLimb(c, [-1, -45, 8, -37, 17, -42], 5.8, D.skin); }
+    else { tInkLine(c, (q) => { q.moveTo(15, -62); q.quadraticCurveTo(26, -44, 14, -26); }, '#B87A3A', 2.6); tLine(c, (q) => { q.moveTo(15, -62); q.lineTo(14, -26); }, '#F4F1EA', 0.9, true); tLimb(c, [-1, -45, 9, -39, 20.4, -44], 5.6, D.skin); }
+    toon(c, (q) => circ(q, -1.6, -45, 4.4), D.cloth, { sh: 1.2 }); toon(c, (q) => circ(q, pen ? 17 : 20.4, pen ? -42 : -44, 3.6), D.skin, { sh: 1 });
+    c.restore(); return null;
+  }
+  const sdToss = (off) => (s, A) => {   // the warning is the flight: back in the first moments, thrown, swung through, then the arm sinks
+    const T = A.T, f = off ? -1 : 1, P = (x, y, z, x2, y2, tw, sq) => off ? { ox: -x, oy: y, oz: z, hx: x2, hy: y2, tw: tw * f, sq } : { hx: x, hy: y, hz: z, ox: x2 * -1, oy: y2, tw: tw * f, sq };
+    return T < SD_REL ? P(-28, -68, 0, -13, -36, -0.17, 0.97) : T < SD_REL + 0.07 ? P(-8, -72, 0.4, -16, -36, 0.02, 1.06) : T < SD_REL + 0.2 ? P(3, -46, 0.8, -20, -34, 0.15, 1.04) : T < SD_REL + 0.42 ? P(0, -33, 0.6, -18, -32, 0.13, 0.97) : P(-19, -36, 0, -12, -30, -0.02, 1);
+  };
+  const sdBeat = (gap, a, b) => (s, A) => { const u = fract(Math.max(0, num(A.since, 0)) / gap), k = u < 0.28 ? 0 : ease(clamp((u - 0.28) / 0.55, 0, 1)), q = {}; for (const n in a) q[n] = lerp(b[n], a[n], k); return q; };   // shot after shot: b the moment it leaves, a drawn back again
+  const SD_HOLD = { w: { hx: -25, hy: -58, ox: 8, oy: -29, oz: 0.4, tw: -0.09, sq: 1.02 }, s: { hx: -21, hy: -52, ox: 9, oy: -28, oz: 0.5, tw: 0.02, sq: 0.98 }, c: { hx: -26, hy: -44, ox: 9, oy: -26, oz: 0.5, tw: 0.13, dy: 2, sq: 0.94 }, f: { hx: -27, hy: -52, ox: 9, oy: -27, oz: 0.4, tw: 0.09, sq: 0.97 }, r: { hx: -20, hy: -34, ox: 9, oy: -26, oz: 0.4, tw: 0.04, sq: 0.96 } };
+  const SD_HUG = { w: { hx: -10, hy: -34, hz: 0.4, ox: 10, oy: -32, oz: 0.4, tw: -0.07, sq: 1.02 }, s: { hx: -10, hy: -33, hz: 0.5, ox: 10, oy: -31, oz: 0.5, tw: 0.02 }, c: { hx: -9, hy: -30, hz: 0.5, ox: 10, oy: -29, oz: 0.5, tw: 0.11, dy: 2, sq: 0.94 }, f: { hx: -10, hy: -31, hz: 0.5, ox: 10, oy: -30, oz: 0.5, tw: 0.07, sq: 0.97 }, r: { hx: -11, hy: -31, ox: 10, oy: -29, oz: 0.4, tw: 0.04, sq: 0.96 } };   // she holds on to him with both arms
+  const SD_CALL = { hx: -17, hy: -80, ox: 23, oy: -66, sq: 1.05 };
+  const SDM = {
+    deianira: { robe_toss: { toss: 'o', w: sdToss(1) }, black_blood: { toss: 'o', w: sdToss(1) }, dead_pack: { w: SD_CALL, c: { hx: -27, hy: -60, ox: 27, oy: -60, tw: 0.06 }, r: SD_HOLD.r } },
+    atalanta: {
+      arrow_stream: { as: 'quick_shot', w: { hx: -13, hy: -41, hz: 0.7, ox: 13, oy: -61, oz: 0.2, wr: 2.35, tw: -0.07, q: 1, sq: 1.02 }, c: sdBeat(0.45, { hx: -13, hy: -41, hz: 0.7, ox: 13, oy: -61, oz: 0.2, wr: 2.35, q: 1, tw: -0.07 }, { hx: -17, hy: -44, hz: 0.6, ox: 28, oy: -63, oz: 0, wr: 2.1, q: 0, tw: 0.06 }), r: { hx: -21, hy: -33, ox: 16, oy: -28, wr: 2.7, sq: 0.97 } },
+      tusk_spear: { as: 'spear_jab', arm: 'spear', w: { hx: -25, hy: -66, ox: 14, oy: -48, oz: 0.5, wr: 0.85, wf: 0.2, tw: -0.17, sq: 0.96 }, s: { hx: -12, hy: -60, hz: 0.5, wr: 1.25, wf: 0.6, tw: 0, sq: 1.05 }, c: { hx: 1, hy: -46, hz: 0.9, ox: 22, oy: -40, wr: 1.5, wf: 0.4, wk: 0.01, tw: 0.15, sq: 1.05 }, f: { hx: 4, hy: -36, hz: 0.7, ox: 22, oy: -36, wk: 0.01, tw: 0.17 }, r: { hx: -21, hy: -33, ox: 15, oy: -27, wk: 0.01, sq: 0.96 } },
+      rotten_apples: { w: { hx: -20, hy: -34, ox: 26, oy: -70, tw: 0.13, sq: 0.98 }, s: { ox: 10, oy: -72, oz: 0.4, tw: 0, sq: 1.05 }, c: { hx: -22, hy: -38, ox: -1, oy: -46, oz: 0.8, tw: -0.14, sq: 1.04 }, f: { ox: -4, oy: -36, oz: 0.6, tw: -0.14 }, r: { ox: 16, oy: -28, sq: 0.97 } }
+    },
+    medea: { sown_teeth: { toss: 'w', w: sdToss(0) } },
+    circe: {
+      wand_bolts: { w: { hx: -24, hy: -70, wr: -2.3, ox: 18, oy: -44, tw: -0.12, sq: 0.98 }, c: sdBeat(0.45, { hx: -23, hy: -68, hz: 0, wr: -2.2, wk: 1, tw: -0.1 }, { hx: 0, hy: -44, hz: 0.8, wr: 0.9, wk: 1.2, tw: 0.13 }), r: { hx: -21, hy: -30, wr: 2.4, ox: 16, oy: -27, sq: 0.96 } },
+      kykeon_spill: { toss: 'o', w: sdToss(1) },
+      swine_hex: { as: 'swine_hex', w: (s, A) => { const e = clamp(num(s.telegraph, 0), 0, 1), a = A.t * (7 + 9 * e), r = 5 + 3 * (1 - e); return e < 0.72 ? { hx: -17 + Math.cos(a) * r, hy: -70 + Math.sin(a) * r * 0.7, wr: -1.4 + 0.35 * Math.cos(a), ox: 21, oy: -50 - 14 * e, tw: 0.05 * Math.sin(a * 0.5), sq: 1.02 } : { hx: -1, hy: -50, hz: 0.8, wr: 0.95, wk: 1.25, ox: 24, oy: -42, tw: 0.13, sq: 1.04 }; }, c: { hx: 2, hy: -44, hz: 0.8, wr: 1.1, wk: 1.25, ox: 25, oy: -36, tw: 0.15 }, r: { hx: -20, hy: -31, wr: 2.4, ox: 17, oy: -28, sq: 0.96 } },
+      loom_snare: { w: (s, A) => { const a = A.t * 7; return { hx: -19 + 6 * Math.cos(a), hy: -60 + 9 * Math.sin(a), wr: -1.2 + 0.5 * Math.cos(a), ox: 19 - 6 * Math.cos(a), oy: -60 - 9 * Math.sin(a), sq: 1.02, tw: 0.05 * Math.sin(a) }; }, c: { hx: -24, hy: -34, hz: 0.5, wr: 2.1, ox: 24, oy: -34, oz: 0.5, sq: 0.94 }, r: { hx: -20, hy: -31, wr: 2.4, ox: 17, oy: -28, sq: 0.96 } }
+    },
+    penthesilea: {   // she strikes past the mare's neck, on her axe's side
+      labrys_chop: { as: 'labrys_chop', w: FT.penthesilea.moves.labrys_chop.w, s: { hx: -14, hy: -74, wr: -1.75, tw: -0.02, sq: 1.05 }, c: { hx: -23, hy: -36, hz: 0.7, wr: 1.62, wk: 1.35, ox: 22, oy: -50, tw: -0.13, sq: 1.02 }, f: { hx: -25, hy: -27, hz: 0.6, wr: 1.95, wk: 1.25, tw: -0.18, sq: 0.94 }, r: { hx: -23, hy: -28, wr: 1.9, ox: 17, oy: -29, sq: 0.94 } },
+      axe_sweep: { as: 'axe_sweep', w: { hx: 13, hy: -66, wr: -0.45, wu: 1, ox: 24, oy: -40, tw: 0.17, sq: 0.98 }, s: { hx: -10, hy: -70, wr: -1.9, tw: 0.02, sq: 1.03 }, c: { hx: -29, hy: -40, hz: 0.4, wr: -3.5, wk: 1.32, ox: 22, oy: -46, tw: -0.15, sq: 1.02 }, f: { hx: -26, hy: -26, hz: 0.5, wr: -4.3, wk: 1.2, tw: -0.19, sq: 0.95 }, r: { hx: -23, hy: -28, wr: -4.38, ox: 17, oy: -29, sq: 0.94 } },
+      whirling_labrys: { w: { hx: -27, hy: -70, wr: -2.7, ox: 21, oy: -44, tw: -0.16, sq: 0.98 }, s: { hx: -10, hy: -72, wr: -1.5, tw: 0 }, c: { hx: 2, hy: -46, hz: 0.8, wr: 0.7, ox: 24, oy: -38, tw: 0.15, wk: 0.01, sq: 1.04 }, f: { hx: 4, hy: -38, hz: 0.6, wk: 0.01, tw: 0.16 }, r: { hx: -20, hy: -34, ox: 18, oy: -30, sq: 0.96 } },
+      pelta_throw: { w: { hx: -26, hy: -44, wr: -2.6, ox: 27, oy: -60, tw: 0.17, sq: 0.97 }, s: { ox: 12, oy: -62, oz: 0.5, tw: 0 }, c: { hx: -27, hy: -48, wr: -2.8, ox: -1, oy: -46, oz: 0.8, tw: -0.14, q2: 1, sq: 1.04 }, f: { ox: -4, oy: -38, oz: 0.6, tw: -0.15, q2: 1 }, r: { hx: -22, hy: -34, ox: 16, oy: -28, q2: 1 } },
+      queens_cry: { w: (s, A) => { const e = clamp(num(s.telegraph, 0), 0, 1); return { hx: -20, hy: -42 - 16 * e, wr: -2.2, ox: 17, oy: -36 - 12 * e, tw: 0.05 - 0.13 * e, sq: 0.97 + 0.07 * e }; }, s: { hx: -22, hy: -84, wr: -1.75, ox: 27, oy: -64, sq: 1.08 }, c: (s, A) => ({ hx: -20 + Math.sin(A.t * 40), hy: -86, wr: -1.6 + 0.06 * Math.sin(A.t * 34), ox: 29, oy: -62, sq: 1.07, tw: 0.02 * Math.sin(A.t * 38) }), r: { hx: -22, hy: -32, wr: 2, ox: 17, oy: -29, sq: 0.95 } },
+      spectral_riders: { w: { hx: -18, hy: -82, wr: -1.7, ox: 20, oy: -44, sq: 1.05, tw: -0.06 }, s: { hx: -10, hy: -70, wr: -0.9, tw: 0.04 }, c: { hx: -2, hy: -50, hz: 0.8, wr: 0.9, wk: 1.15, ox: 23, oy: -36, tw: 0.13, sq: 1.04 }, r: { hx: -22, hy: -32, wr: 2, ox: 17, oy: -29, sq: 0.95 } },
+      queen_whirl: { side: true, w: { hx: -30, hy: -44, wr: 3.5, ox: -7, oy: -40, oz: 0.4, tw: -0.14, sq: 0.95 }, c: { hx: -31, hy: -46, wr: 3.2, wk: 1.15, ox: 26, oy: -48, sq: 1.02 }, f: { hx: -29, hy: -40, wr: 2.8, ox: 24, oy: -40 }, r: { hx: -23, hy: -28, wr: 1.9, ox: 17, oy: -29, sq: 0.94 } }
+    },
+    ariadne: { thread_snare: { as: 'thread_whip', w: { hx: -24, hy: -72, ox: 20, oy: -34, tw: -0.13, q: 1, sq: 1.02 }, s: { hx: -10, hy: -68, tw: 0, q: 1 }, c: { hx: 1, hy: -44, hz: 0.8, ox: 23, oy: -42, tw: 0.12, q: 0.5, sq: 1.04 }, f: { hx: -2, hy: -46, hz: 0.6, ox: 22, oy: -40, tw: 0.08 }, r: { hx: -19, hy: -28, ox: 17, oy: -29, sq: 0.95 } }, labyrinth_walls: { w: SD_CALL, c: { hx: -20, hy: -34, hz: 0.5, ox: 20, oy: -34, oz: 0.5, sq: 0.93, dy: 2 }, r: SD_HOLD.r } },
+    pandora: {
+      lift_the_lid: { w: (s, A) => { const e = clamp(num(s.telegraph, 0), 0, 1), k = Math.sin(A.t * 14) * A.slow; return { hx: -19 + k, hy: -34 - 4 * e, ox: 17 + 7 * e + k, oy: -52 - 26 * e, sq: 1 + 0.05 * e, tw: 0.05 * Math.sin(A.t * 6), q2: 1 }; }, c: (s, A) => ({ hx: -22, hy: -46 + 2 * Math.sin(A.t * 11), ox: 25, oy: -76 + 2 * Math.sin(A.t * 13), sq: 1.04, tw: 0.05 * Math.sin(A.t * 5), q2: 1 }), r: { hx: -20, hy: -27, ox: 18, oy: -29, sq: 0.95 } },
+      woe_swarm: { as: 'jar_wisps', w: { hx: -23, hy: -60, wr: -0.5, ox: -9, oy: -74, tw: -0.12, sq: 1.02, q: 1 }, s: { hx: -14, hy: -56, wr: 0.3, ox: 6, oy: -76, q2: 1 }, c: { hx: -7, hy: -47, hz: 0.7, wr: 1.3, wk: 1.15, ox: 26, oy: -62, tw: 0.12, q2: 1 }, r: { hx: -20, hy: -27, ox: 18, oy: -29, sq: 0.95 } }
+    },
+    orpheus: {
+      note_ring: { w: { hx: -16, hy: -46, hz: 0.3, wr: -0.35, ox: 18, oy: -78, tw: 0.08, sq: 1.04 }, s: { hx: -14, hy: -46, ox: 8, oy: -64, oz: 0.4, wr: -0.1 }, c: { hx: -17, hy: -44, wr: 0.05, ox: -5, oy: -36, oz: 0.6, tw: -0.07, sq: 0.95, q: 1 }, f: { hx: -18, hy: -44, ox: 4, oy: -30, oz: 0.4, q: 0.9 }, r: { hx: -20, hy: -31, ox: 15, oy: -27, sq: 0.95 } },
+      dirge_cone: { face: 'hurt', w: (s, A) => { const a = A.t * 9; return { hx: -15, hy: -44, hz: 0.3, wr: -0.25 + 0.06 * Math.sin(a * 0.5), ox: 1 + 7 * Math.sin(a), oy: -47 + 5 * Math.cos(a), oz: 0.5, tw: 0.09 * Math.sin(a * 0.5), sq: 1.02, q: 0.4 }; }, c: (s, A) => { const a = A.t * 13; return { hx: -16, hy: -46, hz: 0.4, wr: -0.1, ox: -2 + 9 * Math.sin(a), oy: -46 + 6 * Math.cos(a), oz: 0.6, tw: 0.1 * Math.sin(a * 0.5), sq: 1.04, q: 1 }; }, r: { hx: -20, hy: -31, ox: 15, oy: -27, sq: 0.95 } }
+    }
+  };
+  const SD_TAU = { q2: 0.06, ou: 0.02, wu: 0.02 };
+  /** The rider, his feet (as if he stood) on (0, 0); seen from the front or, side = 1 or -1, from the side with his face to the right or left. The mount's state A is his clock. */
+  function sdRider(ctx, id, s, A, R, side) {
+    const D = TOON[id], F = FT[id], S = A.sd || (A.sd = { v: {}, Q: {}, M: null, T: 0, at: 9 }), v = S.v, Q = S.Q, M = A.M || '', i = M.indexOf(':'), id0 = i > 0 ? M.slice(0, i) : M, dp = s.duelPose, tel = clamp(num(s.telegraph, 0), 0, 1), g = A.slow, t = A.t;
+    let part = i > 0 ? A.part : null; if (A.mid === 'colchian_drakon') { part = !s.attack && !(i > 0) ? null : /:windup$/.test(M) || tel > 0 ? 'w' : /:recover$/.test(M) ? 'r' : 'c'; if (part === 'c' && S.part !== 'c') S.at = 0; else if (part !== 'w') S.at += A.dt; else S.at = 9; if (part === 'c' && S.at > 0.45) part = null; A.since = S.at; }
+    const still = dp === 'hit' || dp === 'clash' ? dp : M === 'broken' || M === 'crash_landing' ? 'broken' : M === 'roar' ? 'call' : null, own = SDM[id] && SDM[id][id0], RM = RIG[A.mid], hers = !(RM.moves && RM.moves[id0]) || !!(RM.hers && RM.hers[id0]), K0 = own || (hers && F.moves[id0]) || null, K = K0 || (id === 'deianira' ? SD_HUG : SD_HOLD);
+    for (const n in FT_REST) Q[n] = FT_REST[n]; Object.assign(Q, F.rest); let face = 'ride', fast = false; const sw = Math.sin(fract(A.gait) * TAU), sw2 = Math.sin((fract(A.gait) - 0.16) * TAU);
+    if (still === 'broken') { const w = Math.sin(t * TAU / 1.5), end = num(s.broken01, 0) > 0 && s.broken01 < 0.17; face = 'slump'; Object.assign(Q, { hx: -9, hy: -19 + w, ox: 9, oy: -20 - w, oz: 0.3, hz: 0.3, tw: 0.27 + 0.1 * w * g, dx: 2 + 3 * w * g, dy: 6, sq: 0.86 + 0.02 * Math.sin(t * 4.6), wr: 1.9 }); if (end) Object.assign(Q, { tw: 0.03, sq: 0.98, dy: 0, hy: -30, oy: -30 }); }   // over its neck, both hands in the mane
+    else if (still === 'hit' || still === 'clash') { const u = clamp(A.hit / 0.16, 0, 1); face = 'hurt'; fast = true; Object.assign(Q, u < 0.6 ? { hx: -27, hy: -56, ox: 25, oy: -52, tw: -0.19, dx: -3, sq: 0.94, wr: -2.7 } : { hx: -24, hy: -42, ox: 20, oy: -38, tw: -0.08, sq: 0.97, wr: -2.4 }); }
+    else if (still) { face = 'open'; Object.assign(Q, SD_CALL, { wr: -1.7, hy: SD_CALL.hy + 2 * Math.sin(t * 13), tw: 0.04 * Math.sin(t * 13) * g }); }
+    else if (part) {
+      const get = (n) => { const q = K[n]; return typeof q === 'function' ? q(s, A) : q; }, put = (q, u) => { if (q) for (const n in q) Q[n] = lerp(num(Q[n], 0), q[n], u); };
+      if (part === 'w') { put(get('w'), K.toss ? 1 : tel < 0.3 ? ease(tel / 0.3) * 0.84 : 0.84 + 0.16 * (tel - 0.3) / 0.7); fast = !!K.toss && A.T < 0.4; if (!K.toss) { const e = clamp(tel * 1.4 - 0.3, 0, 1); Q.hx += 1.1 * Math.sin(t * 24) * e * g; Q.hy += 1.1 * Math.sin(t * 17) * e * g; } face = K.toss ? (A.T < SD_REL + 0.2 ? 'open' : 'ride') : 'grit'; }
+      else if (part === 'r') { put(get('r') || SD_HOLD.r, 1); const z = Math.sin(t * 8.5) * 0.03 * g; Q.sq += z; Q.oy += z * 50; Q.hy += z * 50; face = 'hurt'; }
+      else { fast = true; put(get('c'), 1); if (part !== 'c' && K[part]) put(get(part), 1); face = 'open'; }
+      if (K.face) face = K.face; if (K !== SD_HOLD && !(K0 && own)) { Q.dx *= 0.5; Q.dy = 0; }
+    } else { Q.hy += 1.6 * sw2; Q.hx += 0.8 * sw; Q.ox = 9; Q.oy = -29 + 1.4 * sw2; Q.oz = 0.4; Q.sq = 1 + 0.016 * sw; if ((F.off || F === FT.circe) && F !== FT.pandora) { Q.ox = lerp(9, num(F.rest.ox, 15), 0.7); Q.oy = num(F.rest.oy, -32) + 1.4 * sw2; Q.oz = 0.1; } }
+    for (const n in FT_REST) { const q = num(Q[n], 0), tau = num(SD_TAU[n], 0.06) * (fast ? 0.45 : 1); v[n] = A.first || v[n] == null ? q : v[n] + (q - v[n]) * (1 - Math.exp(-A.dt / tau)); } S.part = part;
+    // --- draw
+    const N = FT_PEN, h = D.h, th = clamp(num(s.thrall, 1), 0, 1), mode = th > 0.5 ? (R.far ? 'tf' : 't') : R.far ? 'f' : 'n'; N.ps = R.ps; N.far = R.far; N.b = rigBucket(A.rb || (A.rb = {}), R.ps); N.flash = R.flash; N.sad = true; N.calm = !!s.reduced; N.move = K0 && part ? (K.as || (own ? null : id0)) : null; N.part = part; N.arm = N.move && K.arm ? K.arm : null; N.mode = mode;
+    const kick = A.hitK * 0.2 * A.hitS; ctx.save(); ctx.translate(v.dx + A.hitK * 4 * A.hitS, v.dy - 25 * h); ctx.rotate(clamp(v.tw, -0.4, 0.4) + kick); ctx.translate(0, 25 * h); ctx.scale(h * (2 - v.sq), h * v.sq); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    const body = (n) => { const e = sdBody(id, n, N.b, mode); ctx.save(); ctx.scale((side < 0 ? -1 : 1) / h, 1 / h); blit(ctx, e, 0, 0, 1); if (R.flash > 0.01) blitFlash(ctx, e, 0, 0, 1, R.flash); ctx.restore(); return e; }, W = [v.hx, v.hy], O = [v.ox, v.oy];
+    if (side) { body('side'); handOut(ctx, s, [side * 20, -44], [side * 20, -44]); ctx.restore(); return; }
+    const both = (w, o) => { if (!w && !o) return; if (o && F.off && !(v.q2 > 0.5 && id === 'penthesilea')) F.off(ctx, N, D, s, A, v, O); if (w && F.put && v.wk > 0.2) F.put(ctx, N, D, s, A, v, W, O); const L = []; if (o) L.push([1, O[0], O[1], v.oz, O[1] < -58 ? 1 : -1]); if (w) L.push([-1, W[0], W[1], v.hz, W[1] < -58 ? -1 : 1]); ftArms(ctx, N, D, L); }, wu = v.wu > 0.5, ou = v.ou > 0.5;
+    both(wu, ou); const e = body(face), E = e.extra && e.extra.eyes; if (E && th > 0.02) glow2(ctx, E, 1 / h, 6 + 4 * tel, TEAL, th);
+    both(!wu, !ou); if (F.over && N.move) F.over(ctx, N, D, s, A, v, W, O); if (N.move === 'swine_hex' && tel > 0) { const m = ctx.getTransform ? ctx.getTransform() : null; A.post = () => { ctx.save(); if (m) ctx.setTransform(m); sdHex(ctx, N, s, A, v, W); ctx.restore(); }; }   // over his head too
+    handOut(ctx, s, W, O); if (!R.far && th > 0.01) { ctx.strokeStyle = 'rgba(92,242,214,' + (0.35 * th) + ')'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, -96); ctx.lineTo(0, -400); ctx.stroke(); }
+    ctx.restore();
+  }
+  /** Circe's hex: a star grows on the wand's tip and flies to the ring she has marked (s.aimPt, from core, in the units drawBoss was called in); it is there when the hex takes. */
+  function sdHex(ctx, N, s, A, v, W) {
+    const e = clamp(num(s.telegraph, 0), 0, 1), k = 21 * v.wk, x = W[0] + Math.cos(v.wr) * k, y = W[1] + Math.sin(v.wr) * k; let px = x, py = y, r = 3 + 6 * clamp(e / 0.72, 0, 1), P = s.aimPt; if (!(e > 0)) return;
+    if (e > 0.76 && P && HAND_M && ctx.getTransform) { const m = ctx.getTransform(), q = HAND_M, X = q.a * P[0] + q.c * P[1] + q.e - m.e, Y = q.b * P[0] + q.d * P[1] + q.f - m.f, D = m.a * m.d - m.b * m.c, u = clamp((e - 0.76) / 0.24, 0, 1); if (D) { const tx = (m.d * X - m.c * Y) / D, ty = (m.a * Y - m.b * X) / D; for (let i = 3; i >= 0; i--) { const w = clamp(u - i * 0.09, 0, 1), a = lerp(x, tx, w), b = lerp(y, ty, w * w) - 26 * Math.sin(w * Math.PI) * (1 - w); if (!i) { px = a; py = b; r = 8 + 5 * w; } else if (w > 0) { ctx.fillStyle = '#FF8AC8'; ctx.beginPath(); star(ctx, a, b, 6 - i * 1.2, 2.4 - i * 0.4, 4); ctx.fill(); } } } }
+    ctx.fillStyle = TINK; ctx.beginPath(); star(ctx, px, py, r + 2.4, (r + 2.4) * 0.5, 5); ctx.fill(); ctx.fillStyle = '#FF8AC8'; ctx.beginPath(); star(ctx, px, py, r, r * 0.46, 5); ctx.fill(); ctx.fillStyle = '#FFF0FA'; ctx.beginPath(); circ(ctx, px, py, r * 0.3); ctx.fill();
+  }
+  /* ---- M5: the gods' animals. Hades's hound is the same live figure as Cerberus, in the dark of his master; the hounds, sea-horses and the eagle that strike by themselves set off
+   * 0.3 s before their blow lands and are with the runner when it does, run off past him and come trotting back; while one is out there is no second one beside his master. */
+  RIG.gate_hound = Object.assign(Object.create(RIG.cerberus), {
+    BODY: '#3B304E', MUZ: '#6E5E8C', HACK: '#7B3FF2', TAIL: '#3E5A3A', pieces: {}, mode: (s, A) => (s.howl ? 'roar' : mtMode(s, A)), rest: Object.assign({}, RIG.cerberus.rest, { c0: 0, c1: 0, c2: 0 }), tau: Object.assign({ c0: 0.05, c1: 0.05, c2: 0.05 }, RIG.cerberus.tau),
+    moves: {   // one head a blow, left, middle, right: it is drawn back, shoots out to the runner on a long neck, snaps shut and shakes
+      cerberus_bites: { fs: 0.2, w: (s, A) => { const n = num(s.hitI, 0) % 3, q = { bz: -8, by: 6, gait: 0.2, step: 1.4, hack: 1.6 }; for (let i = 0; i < 3; i++) { const b = i === n; q['x' + i] = b ? (1 - i) * 5 : (i - 1) * 6; q['y' + i] = b ? -15 : 9; q['z' + i] = b ? -26 : -4; q['j' + i] = b ? 0.9 + 0.3 * Math.sin(A.t * 26) : 0.15; q['r' + i] = b ? 0.1 * Math.sin(A.t * 13) : 0.12 * (i - n); q['c' + i] = 0; } return q; },
+        s: (s) => { const n = num(s.hitI, 0) % 3; return { bz: 6, by: 3, pitch: -0.05, hack: 1.7, ['c' + n]: 0.62, ['j' + n]: 1.3, ['z' + n]: 20 }; }, c: (s, A) => { const n = num(s.hitI, 0) % 3; return { bz: 14, by: 5, pitch: -0.1, gait: 0, hack: 1.7, ['c' + n]: 1, ['j' + n]: A.T < 0.05 ? 1.1 : 0, ['z' + n]: 20, ['r' + n]: 0.3 * Math.sin(A.t * 44) * A.slow }; },
+        f: (s, A) => { const n = num(s.hitI, 0) % 3; return { bz: 10, by: 5, gait: 0.1, ['c' + n]: 0.72, ['j' + n]: 0, ['r' + n]: 0.26 * Math.sin(A.t * 38) * A.slow }; }, r: { gait: 0.5, step: 1.4, by: 3, j0: 0.3, j1: 0.3, j2: 0.3, y0: 6, y1: 8, y2: 6 } }
+    }
+  });
+  for (const n in RIG.cerberus.pieces) { const P = RIG.cerberus.pieces[n]; RIG.gate_hound.pieces[n] = { box: P.box, draw(c) { const N = RIG.cerberus, G1 = RIG.gate_hound, o = [N.BODY, N.MUZ, N.HACK, N.TAIL]; N.BODY = G1.BODY; N.MUZ = G1.MUZ; N.HACK = G1.HACK; N.TAIL = G1.TAIL; try { return P.draw(c); } finally { N.BODY = o[0]; N.MUZ = o[1]; N.HACK = o[2]; N.TAIL = o[3]; } } }; }
+  /** For the tests: n counts the animals drawn beside or before their masters, v = how much of the way to the runner the striking one has gone (0..1; the reach of the biting head for Hades's), out = how far past him. */
+  const MATE = ART._mate = { n: 0, v: 0, out: 0 };
+  const GH_ST = new WeakMap();
+  /** A place on the way from the final boss (v 0) to the runner (1) and past him, in the units of the boss's own drawing: {k: how much larger than here, y: how far down, x(lat): across, for a place lat on the road}. */
+  function mateWay(s, sc, v) {
+    let zb = 349, zr = 235, h = 114 / sc, m = 0.79 / sc; const C = G.CAM, by = num(s.roadY, 405);
+    if (C && C.frame) { const F = C.frame(); h = num(F.height, 165) / 1.45 / sc; m = num(F.latMul, 1.15) / 1.45 / sc; zb = C.project(num(s.roadX, 438), 405, 0, {}).z; zr = C.project(num(s.runX, 288), 405, 0, {}).z; }
+    const k = zb / Math.max(120, zb - (zb - Math.min(zr, zb - 20)) * v); return { k, y: h * (k - 1) + 4, x: (lat) => ((lat - 405) * k - (by - 405)) * m };
+  }
+  /** Hades's hound at (x, y), scaled by k. S: the state of his master. */
+  function gateHound(ctx, S, x, y, k, a, flash, howl, alt) {
+    let q = GH_ST.get(S); if (!q) { q = { uid: 77, rider: false, thrall: 1, reach: [0, 0, 1], lx: 0 }; GH_ST.set(S, q); }
+    const dp = typeof S.duelPose === 'string' ? S.duelPose : null, bites = S.attack === 'cerberus_bites', sc = num(S.scale, 1); q.t = num(S.t, 0); q.reduced = S.reduced; q.speed = S.speed; q.lean = S.lean; q.flash = flash; q.howl = howl; q.mountGone = S.mountGone; q.rider = false; q.hitI = S.hitI;
+    q.attack = bites ? S.attack : null; q.duelPose = bites ? dp : dp === 'hit' ? 'hit' : 'idle'; q.telegraph = bites ? S.telegraph : 0; q.attackT = bites ? S.attackT : 0; if (!bites || num(S.telegraph, 0) > 0 && num(S.telegraph, 0) < 0.62) q.lx = num(S.lookY, 0) + num(S.roadY, 405);
+    if (bites) { const w = mateWay(S, sc, 1); q.reach[0] = (w.x(q.lx) - 34 - x) / k; q.reach[1] = (w.y - 50 * w.k / sc - y) / k; q.reach[2] = 1.45; }
+    ctx.save(); ctx.translate(x, y); ctx.scale(k, k); ctx.globalAlpha *= a; ctx.fillStyle = 'rgba(26,16,32,0.32)'; ctx.beginPath(); ell(ctx, 0, 0, 42, 7, 0); ctx.fill(); if (alt) ctx.translate(0, -alt); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    const D = RIG.gate_hound, A = rigUpdate('gate_hound', q); MATE.v = Math.max(num(A.v.c0, 0), num(A.v.c1, 0), num(A.v.c2, 0)); rigFaded(ctx, 100, null, (g) => D.draw(g, 'hades', q, A, rigPen(g, 'gate_hound', q, A), { m0: null, rear: false, gone: 0, rider: false })); ctx.restore();
+  }
+  /** The run of an animal that strikes by itself: -1..0 on the way to the runner (the last 0.3 s of the wind-up), 0..1 past him and away (0.42 s), 1..2 back to its place (0.5 s); null: it is at its place.
+   * r keeps the time of the blow (r.rt) and which of the two it is (r.rh). */
+  function mateRun(r, t, tel, rush, act, which) {
+    const dt = t - num(r.mt, t); r.mt = t; if (dt < 0) r.rt = null;
+    if (rush && act && !r.ma) { r.rt = t; r.rh = which; r.mo = 0; } r.ma = act;
+    if (rush && tel > 0 && !act) { if (dt > 0 && dt < 0.3 && tel > num(r.mtel, 0)) r.mv = lerp(num(r.mv, 1.3), (tel - num(r.mtel, 0)) / dt, 0.3); r.mtel = tel; const left = (1 - tel) / Math.max(0.6, num(r.mv, 1.3)); if (left < 0.3) { r.rh = which; r.rt = null; r.mo = 1; return -left / 0.3; } } else { r.mtel = 0; if (r.mo) { r.mo = 0; r.rt = t - 0.42; } }   // (called off half-way: he turns back)
+    if (r.rt != null) { const e = t - r.rt; if (e < 0.42) return e / 0.42; if (e < 0.92) return 1 + (e - 0.42) / 0.5; r.rt = null; } return null;
+  }
+  /** The size the pictures of a running animal are made in: what it needs when it is nearest to us, so that it is not a small picture blown up. The first call of a run (in the wind-up) puts them on the warm queue, one a frame. */
+  function mateBig(ctx, s, sc, which, F) {
+    const id = F ? F.mate : 'war_hounds', hs = 1.12 * Math.min(mateWay(s, sc, 1.75).k, 2.4) * (F ? id === 'sky_eagle' ? 0.66 : 0.8 : 1), need = pxScale(ctx) * hs, O = MATE.big || (MATE.big = {}); let b = O[id];
+    if (!b || need > b * 1.25 || need < b / 1.9) b = O[id] = Math.min(4, hob(need)); const h = F && !F.pair ? 0 : which, key = id + which + b, MT = TMOUNT[id]; if (MATE.warm === key) return b; MATE.warm = key;
+    const add = (pose, i) => WARM.q.push(() => (F ? mountSprite(id, MT, 'front', pose, i, ':h' + h + ':o', b, 'n', { f: i, pose, open: 1, hound: which, bite: -1, rear: 0 }) : mountSprite(id, MT, 'front', pose, i, ':h' + which + ':o', b, 'n', { f: i, pose, open: 1, hound: which })));
+    if (id === 'sky_eagle') { for (let i = 0; i < 4; i++) add('fly', i); add('dive', 0); } else for (let i = 0; i < (F ? F.steps : 4); i++) add('run', i); add('leap', 0); return b;
+  }
+  /* ==== ANIM P1 MOUNTS END ==== */
+  /* ==== ANIM DRAKON BEGIN ==== the Drakon of Colchis with Medea in the saddle (ANIMATION.md D1 to D4), a row of the rig kit above. Drawing only.
+   * Pictures: body and head from the front and from behind, lower jaw, paw, tail spade. Live every frame: both wings (3 joints a side), neck, tail, legs (2 joints),
+   * Medea's near leg and skirt, her hair from behind, the rein, eyelids, smoke. dkAim says what a move asks of the joints, dkDraw puts them. */
+  const DK = {
+    SC: '#3F8A72', BELLY: '#C8D89A', MEM: '#8A5AC8', HORN: '#F4E8CC', TEAL: '#5CF2D6', MOUTH: '#5A1424', TOOTH: '#FFF6E6', FIRE: '#FF8A2A',
+    LW: 3.2, H: 160, UP: 46, FORE: 44, FIN: 44, SHX: 19, SHY: -72, HIPX: 14, HIPY: -31, TAIL: 98
+  };
+  // one wingbeat: [phase, shoulder, elbow, wrist (degrees, up is plus, each added to the one before), body (u, minus is up), finger length]
+  const DK_BEAT = [
+    [0.00, 38, -4, -14, 5, 1.00], [0.14, 21, 6, 16, 2, 1.00], [0.28, 0, 7, 15, -4, 1.00], [0.42, -18, 0, 5, -8, 1.00],
+    [0.55, -30, -5, -8, -9, 1.00], [0.68, -8, -46, -44, -5, 0.76], [0.80, 20, -58, -52, 2, 0.70], [0.92, 38, -34, -34, 5, 0.86]
+  ];
+  // standing wing poses the beat is blended into: [shoulder, elbow, wrist, finger length, fan]
+  const DK_WING = {
+    fold: [66, -146, -12, 0.92, 0.36], high: [50, -14, -16, 1, 0.92], swept: [16, -40, -30, 0.95, 0.72], vee: [66, -10, 4, 1, 0.34],
+    push: [-46, -10, -10, 1, 0.95], slack: [40, -70, -40, 0.9, 0.7], shield: [30, -96, -30, 0.95, 0.6], open: [10, -8, -8, 1, 0.9]
+  };
+  /* ---- the cached pieces ---- */
+  const DK_PIECES = {
+    bodyF: { one: true, box: { x0: -44, y0: -94, w: 88, h: 78 }, draw(c) {
+      const path = (cc) => { cc.moveTo(0, -88); cc.bezierCurveTo(15, -90, 31, -85, 36, -68); cc.bezierCurveTo(40, -52, 33, -36, 21, -28); cc.bezierCurveTo(10, -21, -10, -21, -21, -28); cc.bezierCurveTo(-33, -36, -40, -52, -36, -68); cc.bezierCurveTo(-31, -85, -15, -90, 0, -88); cc.closePath(); };
+      toon(c, path, DK.SC, { sh: 4.6, hl: [-22, -77, 6.5, 3, -0.5] });
+      if (!TV.far) tLine(c, (cc) => { for (const q of [[-30, -58], [-31, -49], [27, -52], [29, -61], [24, -43], [-26, -41]]) { cc.moveTo(q[0] - 2.4, q[1]); cc.quadraticCurveTo(q[0], q[1] + 3, q[0] + 2.4, q[1]); } }, celOf(DK.SC), 1.7);
+      toon(c, (cc) => { cc.moveTo(-13, -76); cc.bezierCurveTo(-22, -64, -24, -44, -14, -32); cc.bezierCurveTo(-7, -26, 7, -26, 14, -32); cc.bezierCurveTo(24, -44, 22, -64, 13, -76); cc.closePath(); }, DK.BELLY, { sh: 3 });
+      if (!TV.far) tLine(c, (cc) => { for (let i = 0; i < 5; i++) { const y = -66 + i * 7.6, w = [15, 18, 18.6, 16.4, 12][i]; cc.moveTo(-w, y - 1); cc.quadraticCurveTo(0, y + 4, w, y - 1); } }, celOf(DK.BELLY), 1.7);
+    } },
+    bodyB: { one: true, box: { x0: -44, y0: -94, w: 88, h: 78 }, draw(c) {
+      const path = (cc) => { cc.moveTo(0, -88); cc.bezierCurveTo(15, -90, 31, -85, 36, -68); cc.bezierCurveTo(40, -52, 33, -36, 21, -28); cc.bezierCurveTo(10, -21, -10, -21, -21, -28); cc.bezierCurveTo(-33, -36, -40, -52, -36, -68); cc.bezierCurveTo(-31, -85, -15, -90, 0, -88); cc.closePath(); };
+      toon(c, path, mix(DK.SC, '#1A1020', 0.12), { sh: 4.6, hl: [-22, -77, 6.5, 3, -0.5] });
+      if (!TV.far) tLine(c, (cc) => { for (const q of [[-24, -62], [-17, -50], [-25, -44], [17, -58], [25, -50], [18, -42], [-12, -66], [11, -70]]) { cc.moveTo(q[0] - 3, q[1]); cc.quadraticCurveTo(q[0], q[1] + 3.6, q[0] + 3, q[1]); } }, celOf(DK.SC), 1.8);
+      for (let i = 0; i < 5; i++) { const y = -80 + i * 11, w = 6 - Math.abs(i - 2) * 0.7; toon(c, (cc) => { cc.moveTo(-w, y + 6); cc.lineTo(0, y - 7); cc.lineTo(w, y + 6); cc.quadraticCurveTo(0, y + 9, -w, y + 6); cc.closePath(); }, DK.HORN, { sh: 1.4, lw: 2.2 }); }
+    } },
+    // the skull from the front; (0, 0) is where the neck joins, the jaw hangs from (0, 9)
+    headF: { one: true, box: { x0: -36, y0: -44, w: 72, h: 68 }, draw(c) {
+      for (const sd of [-1, 1]) {
+        toon(c, (cc) => { cc.moveTo(sd * 11, -8); cc.lineTo(sd * 29, -13); cc.quadraticCurveTo(sd * 22, -7, sd * 30, -1); cc.quadraticCurveTo(sd * 22, 0, sd * 25, 9); cc.quadraticCurveTo(sd * 17, 4, sd * 11, 6); cc.closePath(); }, DK.MEM, { sh: 1.4, lw: 2.4 });
+        toon(c, (cc) => { cc.moveTo(sd * 4.5, -14); cc.bezierCurveTo(sd * 8, -26, sd * 22, -20, sd * 25, -40); cc.bezierCurveTo(sd * 31, -26, sd * 26, -12, sd * 13, -7); cc.closePath(); }, DK.HORN, { sh: 2.2, lw: 2.8 });
+        if (!TV.far) tLine(c, (cc) => { cc.moveTo(sd * 12.5, -20); cc.lineTo(sd * 17, -11.6); cc.moveTo(sd * 18, -22.6); cc.lineTo(sd * 23, -15.6); }, celOf(DK.HORN), 1.6);
+      }
+      // skull and snout are one shape: broad brow, pinched below the eyes, flared nostrils
+      const path = (cc) => { cc.moveTo(0, -17.6); cc.bezierCurveTo(10, -18, 17, -12, 16.4, -4); cc.bezierCurveTo(16, 1, 11, 2, 10.4, 6); cc.bezierCurveTo(10.4, 9, 13, 11, 12, 15); cc.bezierCurveTo(10.4, 19.6, -10.4, 19.6, -12, 15); cc.bezierCurveTo(-13, 11, -10.4, 9, -10.4, 6); cc.bezierCurveTo(-11, 2, -16, 1, -16.4, -4); cc.bezierCurveTo(-17, -12, -10, -18, 0, -17.6); cc.closePath(); };
+      toon(c, path, DK.SC, { sh: 2.8, hl: [-7, -13, 4, 1.7, -0.3] });
+      if (!TV.far) {
+        c.fillStyle = tc(mix(DK.SC, '#FFFFFF', 0.16)); c.beginPath(); c.moveTo(-3.4, -8); c.lineTo(3.4, -8); c.lineTo(6.6, 9); c.quadraticCurveTo(0, 12, -6.6, 9); c.closePath(); c.fill();
+        toon(c, (cc) => { cc.moveTo(-2.6, 4); cc.lineTo(0, -5); cc.lineTo(2.6, 4); cc.closePath(); }, DK.HORN, { sh: 0, lw: 1.6 });
+      }
+      c.fillStyle = TINK; c.beginPath(); ell(c, -5.4, 11.4, 2, 1.4, 0.5); ell(c, 5.4, 11.4, 2, 1.4, -0.5); c.fill();
+      for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 10.6, 14.6); cc.lineTo(sd * 8.8, 21.6); cc.lineTo(sd * 6.8, 16.4); cc.closePath(); }, DK.TOOTH, { sh: 0, lw: 1.4, raw: true });
+      angryEye(c, -9, -4.4, 3.7, 1); angryEye(c, 9, -4.4, 3.7, -1);
+      for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 3, -4.6); cc.lineTo(sd * 15.6, -12.4); cc.quadraticCurveTo(sd * 13.6, -8, sd * 15, -7.6); cc.quadraticCurveTo(sd * 9, -7, sd * 3.4, -2.8); cc.closePath(); }, celOf(DK.SC), { sh: 0, lw: 1.6 });
+      return { eyes: [-9, -4.4, 9, -4.4] };
+    } },
+    headB: { one: true, box: { x0: -36, y0: -44, w: 72, h: 68 }, draw(c) {
+      for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 11, -8); cc.lineTo(sd * 29, -13); cc.quadraticCurveTo(sd * 22, -7, sd * 30, -1); cc.quadraticCurveTo(sd * 22, 0, sd * 25, 9); cc.quadraticCurveTo(sd * 17, 4, sd * 11, 6); cc.closePath(); }, DK.MEM, { sh: 1.4, lw: 2.4 });
+      toon(c, (cc) => { cc.moveTo(0, -18); cc.bezierCurveTo(11, -18, 17, -12, 16.4, -3); cc.bezierCurveTo(16, 7, 9, 12, 0, 12); cc.bezierCurveTo(-9, 12, -16, 7, -16.4, -3); cc.bezierCurveTo(-17, -12, -11, -18, 0, -18); cc.closePath(); }, mix(DK.SC, '#1A1020', 0.12), { sh: 2.8, hl: [-7, -12, 4, 1.7, -0.3] });
+      for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 2.5, -10); cc.bezierCurveTo(sd * 8, -26, sd * 22, -20, sd * 25, -40); cc.bezierCurveTo(sd * 31, -26, sd * 26, -10, sd * 12, -3); cc.closePath(); }, DK.HORN, { sh: 2.2, lw: 2.8 });
+      for (let i = 0; i < 2; i++) toon(c, (cc) => { const y = -10 + i * 11, w = 4.6; cc.moveTo(-w, y + 5); cc.lineTo(0, y - 6); cc.lineTo(w, y + 5); cc.closePath(); }, DK.HORN, { sh: 1, lw: 2 });
+    } },
+    // the lower jaw; (0, 0) is its hinge line
+    jaw: { one: true, box: { x0: -16, y0: -7, w: 32, h: 20 }, draw(c) {
+      toon(c, (cc) => { cc.moveTo(-11.4, -3); cc.bezierCurveTo(-12, 6, -7, 9.4, 0, 9.4); cc.bezierCurveTo(7, 9.4, 12, 6, 11.4, -3); cc.quadraticCurveTo(0, 2.6, -11.4, -3); cc.closePath(); }, DK.SC, { sh: 2 });
+      if (!TV.far) toon(c, (cc) => { for (const q of [-8.4, -3, 3, 8.4]) { cc.moveTo(q - 1.8, 0.4 - Math.abs(q) * 0.2); cc.lineTo(q, -5 - Math.abs(q) * 0.12); cc.lineTo(q + 1.8, 0.4 - Math.abs(q) * 0.2); cc.closePath(); } }, DK.TOOTH, { sh: 0, lw: 1.3, raw: true });
+    } },
+    // a foot with three claws; (0, 0) is the ankle, toes point down
+    paw: { small: true, box: { x0: -13, y0: -8, w: 26, h: 24 }, draw(c) {
+      for (const x of [-6.4, 0, 6.4]) toon(c, (cc) => { cc.moveTo(x - 2.6, 4.4); cc.quadraticCurveTo(x - 1.6, 10, x + x * 0.12, 12.6); cc.quadraticCurveTo(x + 2.2, 9, x + 2.6, 4.4); cc.closePath(); }, DK.HORN, { sh: 0.8, lw: 1.9 });
+      toon(c, (cc) => { cc.moveTo(-5.6, -4.6); cc.bezierCurveTo(-11, -1, -11.4, 6, -7, 7); cc.quadraticCurveTo(-3.4, 8.4, 0, 6.6); cc.quadraticCurveTo(3.4, 8.4, 7, 7); cc.bezierCurveTo(11.4, 6, 11, -1, 5.6, -4.6); cc.closePath(); }, DK.SC, { sh: 1.8 });
+    } },
+    // the tail's end; (0, 0) is where it joins, it points to +x
+    spade: { one: true, box: { x0: -5, y0: -14, w: 33, h: 28 }, draw(c) {
+      toon(c, (cc) => { cc.moveTo(0, -3); cc.quadraticCurveTo(5, -11, 3, -12); cc.quadraticCurveTo(15, -9, 25, 0); cc.quadraticCurveTo(15, 9, 3, 12); cc.quadraticCurveTo(5, 11, 0, 3); cc.closePath(); }, DK.MEM, { sh: 2, lw: 2.8 });
+      if (!TV.far) tLine(c, (cc) => { cc.moveTo(3, 0); cc.lineTo(17, 0); }, DK.TEAL, 1.5, true);
+    } }
+  };
+  /* ---- the state: which move, and the joints it asks for ---- */
+  const DK_REST = { rate: 1.3, amp: 1, mix: 0, by: 0, bx: 0, sx: 1, sy: 1, roll: 0, hx: -23, hy: -124, hr: 0, hs: 1, coil: 0.5, jaw: 0, throat: 0, legAir: 1, tuck: 0, claw: 0, ml: 0, my: 0, tailUp: 0, tailA: 1, tailW: 0, swL: 0, swR: 0, near: 0, kneel: 0, lead: 0,
+    w0: 10, w1: -8, w2: -8, w3: 1, w4: 0.9 };   // (w0 to w4: the standing wing pose, DK_WING)
+  const DK_TAU = { jaw: 0.04, throat: 0.07, claw: 0.035, lead: 0.03, mix: 0.07, rate: 0.12, amp: 0.1, hs: 0.05, swL: 0.05, swR: 0.05, tailUp: 0.06, tailW: 0.025, near: 0.07, w0: 0.09, w1: 0.09, w2: 0.09, w3: 0.09, w4: 0.09 };
+  const DK_OWN = { strafing_run: 1, wing_gust: 1, fire_sweep: 1, twin_sweep: 1, tail_swipe: 1, hecate_orbs: 1, take_off: 1, crash_landing: 1 };   // moves the duel code marks 'recover' while they still run: their own clock counts
+  function dkMode(s, A) {
+    const dp = s.duelPose, a = s.attack;
+    if (num(s.mountGone, 0) > 0) return 'freed';
+    if (dp === 'broken') return 'broken';
+    if (a && DK_OWN[a]) return a;
+    if (a && (dp === 'windup' || dp === 'active' || dp === 'recover')) return a + ':' + dp;
+    if (!a && !s.scene && (dp === 'windup' || dp === 'active' || dp === 'recover')) return (num(s.airborne, 0) > 0.5 ? 'dive_strike:' : 'claw_rake:') + dp;   // a blow without a name
+    if (A.roar < 0.9 || (s.scene === 'mount' && num(s.sceneT, 0) >= num(s.sceneCfg && s.sceneCfg.roarAt, 2))) return 'roar';
+    return num(s.airborne, 0) > 0.5 ? 'hover' : 'ground';
+  }
+  function dkAim(s, A, Q) {
+    const M = A.M, tel = clamp(num(s.telegraph, 0), 0, 1), at = clamp(num(s.attackT, 0), 0, 1), air = clamp(num(s.airborne, 0), 0, 1), T = A.T, t = A.t;
+    Q.wing = null; Q.smoke = 0; Q.rake = 0; Q.rakeU = 0; Q.flail = 0;
+    Q.legAir = clamp(air * 3, 0, 1);
+    const ground = () => { Q.mix = 1; Q.wing = DK_WING.fold; Q.rate = 0.5; Q.amp = 0; Q.legAir = 0; Q.hy = -120; };
+    const chest = (u) => { Q.throat = u >= 0.85 ? 1 : u >= 0.55 ? 0.66 : u >= 0.25 ? 0.33 : 0; Q.sx = 1 + 0.07 * u; };   // the throat lights up in three steps
+    const coilBack = (u) => { const k = ease(clamp(u / 0.6, 0, 1)) * 0.86 + 0.14 * u; Q.hx = -20 - 4 * k; Q.hy = -124 - 10 * k; Q.coil = 0.5 + 0.9 * k; Q.hr = 5 * k; Q.hs = 1 - 0.06 * k; };
+    const spit = () => { Q.hx = -13; Q.hy = -97; Q.hs = 1.2; Q.coil = 0.1; Q.jaw = 1; Q.throat = 1; Q.hr = -3; Q.fast = true; };
+    // the breath: rear back (u 0..1), swing with the stream (br = foes.js's b.breath), shut the jaw
+    const rear = (u) => { const k = ease(clamp(u / 0.55, 0, 1)) * 0.85 + 0.15 * u; coilBack(u); chest(u); Q.hy -= 13 * k; Q.hx -= 5 * k; Q.hs = 1 - 0.1 * k; Q.by = -5 * k; Q.sy = 1 + 0.06 * k; Q.sx = 1 + 0.09 * k; Q.smoke = u > 0.45 ? 1 : 0; Q.swL = Q.swR = 16 * k; Q.ml = 0.12 * k; Q.jaw = u > 0.6 ? 0.22 : 0; };
+    const swing = (br) => { const m = clamp(num(br.mid, 0) / 70, -1.5, 1.5), w = clamp(num(br.sw, 0), -1, 1); Q.hx = -6 + 9 * m + 21 * w; Q.hy = -97 + 5 * w * w; Q.hr = -5 * m - 13 * w; Q.hs = 1.28; Q.coil = 0.12; Q.roll = 3 * w; Q.by = 2; };
+    const shut = (br) => { const T1 = br && br.cut >= 0 ? br.cut : 1; Q.jaw = T1 < 0.1 ? 0.3 : 0; Q.hy = -112; Q.hx = -16 + 5 * Math.sin(T1 * 26) * clamp(1 - T1 / 0.45, 0, 1); Q.smoke = T1 < 0.5 ? 1 : 0; };
+    if (air < 0.5 && M !== 'hover') ground();
+    switch (M) {
+      case 'hover': break;
+      case 'ground': ground(); break;
+      case 'roar': Q.jaw = 1; Q.hy = -134; Q.hs = 1.1; Q.coil = 0.25; Q.throat = 0.33; Q.fast = true; Q.hr = 6 * Math.sin(t * 9); if (air < 0.5) { Q.wing = DK_WING.high; Q.swL = Q.swR = 3 * Math.sin(t * 23); Q.sy = 1.04; } else { Q.rate = 1.9; Q.amp = 1.15; } break;
+      case 'take_off': {
+        const u = at;
+        if (u < 0.25) { ground(); Q.wing = DK_WING.high; Q.sy = 0.88; Q.sx = 1.05; Q.hy = -108; Q.fast = true; }
+        else if (u < 0.45) { Q.mix = 1; Q.wing = DK_WING.push; Q.legAir = 0.6; Q.by = -10; Q.sy = 1.06; Q.fast = true; Q.hy = -128; Q.beat0 = 0.5; }
+        else { Q.rate = 2.4; Q.tuck = 0.6; Q.amp = 1.1; }
+        break;
+      }
+      case 'strafing_run': {
+        if (at <= 0 && tel <= 0.011) { Q.rate = 2.2; Q.amp = 1.12; Q.sy = 1.05; Q.hy = -132; Q.hx = -22; Q.ml = 0.1; Q.tuck = 0.3; }                      // climb
+        else if (at <= 0) { Q.rate = 1; Q.amp = 1.08; coilBack(tel); chest(tel); Q.smoke = tel > 0.5 ? 1 : 0; Q.ml = 0.08; Q.tuck = 0.2; }                 // hang and breathe in
+        else if (at < 0.595 && !s.rear) {                                                                                                               // run in, over our heads
+          const p = clamp(num(s.passU, 0), 0, 1); spit(); Q.rate = 2.2; Q.amp = 0.5; Q.mix = 0.62; Q.wing = DK_WING.swept; Q.tuck = 1; Q.ml = -0.06; Q.my = 5; Q.near = 1;
+          if (s.br && s.br.cut >= 0) { Q.jaw = 0.25; Q.throat = 0.33; }
+          if (p > 0.02) { Q.wing = DK_WING.push; Q.mix = 1; Q.hy = -104; }
+        } else { Q.rate = 1.7; Q.amp = 1.12; Q.tuck = 0.6; Q.jaw = 0; }                                                                                 // the way back
+        break;
+      }
+      case 'wing_gust': {
+        if (at <= 0 && tel > 0.87) { Q.rate = 2; Q.amp = 1.35; Q.mix = 0; Q.wing = null; Q.beat0 = 0; Q.fast = true; Q.sy = 1.03; Q.hs = 1.04; Q.hy = -122; Q.jaw = 0.5; }   // the great beat has begun: the wings are level when the wind sets in
+        else if (at <= 0) { Q.mix = 0.9; Q.amp = 0.4; Q.wing = DK_WING.high; Q.by = 5; Q.hy = -112; Q.coil = 0.9; Q.swL = Q.swR = 6 * tel + Math.sin(t * 38) * 1.6 * tel; }
+        else { Q.rate = 1.33; Q.amp = 1.35; Q.mix = 0; Q.wing = null; const p = fract(A.ph); Q.sy = 1.02; Q.hs = 1.04; Q.hy = -118 - 8 * Math.cos((p - 0.28) * TAU); Q.jaw = p < 0.55 ? 0.7 : 0.2; Q.beat0 = 0; Q.my = 3; }
+        break;
+      }
+      case 'fire_sweep': case 'twin_sweep': case 'scorch:windup': case 'scorch:active': {
+        // he rears right back and draws breath; the head comes down just before it hurts, and swings with the stream across what burns
+        const br = s.br; if (air < 0.5) Q.wing = DK_WING.shield;
+        if (br && br.on && br.cut < 0) { spit(); swing(br); if (M === 'scorch:active' || M === 'scorch:windup') { const w = Math.sin(T * 7.5) * A.slow; Q.hx += 5 * w; Q.hr -= 4 * w; Q.roll += 3 * w; Q.bx = -3 * w; Q.swL = 5 + 9 * w; Q.swR = 5 - 9 * w; } Q.ml = -0.07; Q.sx = 1 - 0.03 * Math.min(1, num(br.t, 0)); }
+        else if (tel > 0) rear(tel);
+        else shut(br);
+        break;
+      }
+      case 'scorch:recover': if (T < 0.45) { Q.hx = -20 + 5 * Math.sin(T * 26) * (1 - T / 0.45); Q.hy = -110; Q.jaw = T < 0.12 ? 0.25 : 0; Q.smoke = 1; } break;
+      case 'claw_rake:windup': { const sd = num(s.hitI, 0) % 2 ? 1 : -1; Q.rake = sd; Q.claw = ease(clamp(tel / 0.55, 0, 1)); Q.rakeU = -Q.claw; Q.roll = sd * 4 * Q.claw; Q.hy = -117; Q.sy = 0.97; break; }
+      case 'claw_rake:active': case 'claw_rake:recover': { const sd = num(s.hitI, 0) % 2 ? 1 : -1; if (M === 'claw_rake:active' || T < 0.22) { Q.rake = sd; Q.claw = 1; Q.rakeU = clamp(M === 'claw_rake:active' ? T / 0.13 : 1, 0, 1); Q.roll = -sd * 7; Q.hx = -20 - sd * 5; Q.hy = -108; Q.hs = 1.07; Q.jaw = 0.5; Q.fast = true; } break; }
+      case 'tail_swipe': { if (tel > 0) { Q.tailUp = ease(clamp(tel / 0.7, 0, 1)); Q.tailA = 0.5; Q.roll = 4 * tel; Q.sx = 1 - 0.04 * tel; Q.hx = -24; } else if (at < 1) {   // the lash: from behind his left side, low across the road in front of him and out past his right, then dragged back
+          const w = at < 0.14 ? at / 0.14 : at < 0.24 ? 1 : 1 - ease(clamp((at - 0.24) / 0.5, 0, 1)); Q.tailW = Math.max(0.12, w); Q.tailA = 0.3; Q.roll = lerp(5, -8, w); Q.sx = 1.03; Q.hx = lerp(-32, -22, w); Q.hy = -114 + 5 * w; Q.hr = 5 * w; Q.fast = at < 0.3; Q.jaw = at < 0.24 ? 0.5 : 0; if (at >= 0.74) Q.tailW = 0;
+        } break; }
+      case 'hecate_orbs': Q.hy -= 7; break;
+      case 'dive_strike:windup': { const k = ease(clamp(tel / 0.3, 0, 1)); Q.mix = 0.94 * k; Q.amp = 1 - 0.65 * k; Q.wing = DK_WING.high; Q.swL = Q.swR = (4 * tel + Math.sin(t * 42) * 1.8 * tel); coilBack(tel); Q.jaw = tel > 0.55 ? 0.35 : 0; Q.tuck = 0.8; Q.ml = 0.1; Q.by = -3 * tel; break; }
+      case 'dive_strike:active': Q.mix = 1; Q.wing = DK_WING.vee; Q.fast = true; Q.legAir = 1; Q.near = 1; Q.hx = -12; Q.hy = -92; Q.hs = 1.24; Q.coil = 0; Q.jaw = 0.9; Q.sy = 1.08; Q.sx = 0.94; Q.my = 6; Q.lead = clamp((T - 0.14) / 0.08, 0, 1); break;
+      case 'dive_strike:recover':
+        if (air > 0.02 && T > 0.5) { Q.mix = 0; Q.wing = null; Q.rate = 2.3; Q.amp = 1.15; Q.legAir = clamp(air * 3, 0, 1); Q.tuck = 0.6; Q.hy = -126; Q.jaw = 0; Q.beat0 = 0; }   // the take-off that ends the dive
+        else if (T < 0.3) { ground(); Q.wing = T < 0.13 ? DK_WING.open : DK_WING.fold; Q.jaw = 0.4; Q.hy = T < 0.12 ? -101 : -114; Q.fast = true; }
+        else { ground(); Q.hy = -113; Q.coil = 0.7; Q.jaw = 0.18; if (T > 1.35) { Q.sy = 0.9; Q.wing = DK_WING.high; Q.hy = -106; } }
+        break;
+      case 'crash_landing':
+        if (at < 0.7) { const u = at / 0.7; Q.rate = 2.6; Q.amp = 0.8; Q.roll = -25 * ease(clamp(u * 1.6, 0, 1)); Q.swR = -58 * ease(clamp(u * 3, 0, 1)); Q.legAir = 1; Q.hx = -26; Q.hy = -112; Q.hr = -14; Q.jaw = 0.8; Q.mix = 0; Q.wing = null; Q.flail = 1; Q.my = 5; }
+        else { ground(); Q.wing = T > 1.25 ? DK_WING.fold : DK_WING.open; Q.hy = -92; Q.hx = -24; Q.jaw = 0.5; Q.fast = true; Q.roll = -5; }
+        break;
+      case 'broken': {
+        const left = num(s.broken01, 0), up = left > 0 && left < 0.17;
+        if (air > 0.3) { Q.mix = 1; Q.wing = DK_WING.slack; Q.roll = 40; Q.hx = -30; Q.hy = -106; Q.hr = -25; Q.jaw = 0.8; Q.legAir = 1; Q.fast = true; Q.my = 8; }
+        else if (!up) { ground(); Q.wing = DK_WING.slack; const p = Math.sin(t * 3.4); Q.by = 22 + 1.8 * p; Q.kneel = 1; Q.roll = 5 + 1.4 * Math.sin(t * 1.7); Q.sy = 0.94 - 0.022 * p; Q.sx = 1 + 0.03 * p; Q.swL = 5 * p; Q.swR = 5 * Math.sin(t * 3.4 - 0.7); Q.tailUp = 0.3 * Math.max(0, Math.sin(t * 2.3)); Q.hx = -37 + 5 * Math.sin(t * 1.3); Q.hy = -70 + 5 * Math.sin(t * 2.1); Q.hr = -16; Q.coil = 0.2; Q.jaw = 0.3; Q.ml = 0.14; Q.my = 2; }
+        else { ground(); Q.hy = -112; Q.sy = 0.96; }
+        break;
+      }
+      case 'freed': { const g = num(s.mountGone, 0); if (g < 0.14) { ground(); Q.sy = 0.86; Q.wing = DK_WING.high; } else { Q.mix = 0; Q.rate = 2.3; Q.amp = 1.15; Q.legAir = 1; Q.tuck = 0.7; Q.bx = 10 * Math.sin((g - 0.14) / 0.86 * 5); } break; }
+      default: if (/:active$/.test(M)) { Q.jaw = 0.8; Q.hy = -112; Q.hs = 1.08; }
+    }
+    // he is never a statue: on the ground every breath goes through body, wings and head; after a blow he pants; while he breathes fire it shakes him
+    if (air < 0.5 && M !== 'broken' && M !== 'take_off' && M !== 'freed') {
+      const hard = clamp((T - 0.2) / 0.3, 0, 1) * (/recover|^(fire|twin)_sweep/.test(M) ? 1 : 0.45) * (s.reduced ? 0.5 : 1), w = t * (4.2 + (hard > 0.5 ? 1.8 : 0)) + A.seed, p = Math.sin(w), q = Math.sin(w - 0.9);
+      Q.sy *= 1 + (0.012 + 0.016 * hard) * p; Q.sx *= 1 + (0.008 + 0.014 * hard) * p; Q.hy += (1.4 + 2.4 * hard) * q; Q.hx += (1.2 + 1.2 * hard) * Math.sin(w * 0.5); Q.swL += (2 + 3 * hard) * q; Q.swR += (2 + 3 * hard) * Math.sin(w - 1.3); Q.roll += 0.8 * Math.sin(w * 0.5 + 1);
+    }
+    if (Q.jaw >= 1 && Q.throat >= 1) { const f = s.reduced ? 0.4 : 1; Q.hx += 3 * f * Math.sin(t * 27); Q.hy += 2.6 * f * Math.sin(t * 34 + 1); Q.hr += 2.2 * f * Math.sin(t * 21); Q.swL += 5 * f * Math.sin(t * 30); Q.swR += 5 * f * Math.sin(t * 30 + 2); }
+    if (/claw_rake:windup/.test(M) && Q.claw > 0.6) { const f = s.reduced ? 0.4 : 1; Q.rakeU += 0.09 * f * Math.sin(t * 26); Q.roll += 1.6 * f * Math.sin(t * 13); }   // the raised paw trembles
+    const w = Q.wing || DK_WING.open; Q.w0 = w[0]; Q.w1 = w[1]; Q.w2 = w[2]; Q.w3 = w[3]; Q.w4 = w[4];
+  }
+  /* ---- joints from the smoothed values ---- */
+  function dkWing(A, sd, out) {
+    const v = A.v, p = fract(A.ph + (sd > 0 ? 0 : 0.012) + (A.Q.flail && sd < 0 ? 0.2 : 0)), m = v.mix, a = v.amp * (sd * v.lean > 0 ? 1 - 0.1 * Math.abs(v.lean) : 1 + 0.15 * Math.abs(v.lean));
+    const pose = (j, c) => { const k = rigKey(DK_BEAT, p, j), mid = [0, 6, -20, -14, 0, 0.9][j]; return lerp(mid + (k - mid) * a, c + (k - mid) * a * 0.42 * (A.Q.wing === DK_WING.fold ? 0 : 1), m); };
+    let sh = pose(1, v.w0), el = pose(2, v.w1), wr = pose(3, v.w2), fin = lerp(rigKey(DK_BEAT, p, 5), v.w3, m);
+    const fold = clamp((1 - rigKey(DK_BEAT, p, 5)) / 0.3, 0, 1), fan = lerp(lerp(1, 0.55, fold), v.w4, m);
+    if (m > 0.5 && A.Q.wing === DK_WING.fold) { sh += Math.sin(A.t * 2.8 + sd) * 1.6; el += Math.sin(A.t * 2.8 + sd + 0.7) * 1.8; }   // folded wings breathe
+    if (A.pant) { sh += 4.5 * Math.sin(A.t * 7 - 0.4) * A.pant; el -= 3 * Math.sin(A.t * 7 - 0.9) * A.pant; }
+    sh += sd > 0 ? v.swR : v.swL;
+    let q = sh * RIG_D; const S = out.S, E = out.E, W = out.W, F = out.F;
+    S[0] = sd * DK.SHX; S[1] = DK.SHY; E[0] = S[0] + sd * Math.cos(q) * DK.UP; E[1] = S[1] - Math.sin(q) * DK.UP;
+    q += el * RIG_D; out.fore = q; W[0] = E[0] + sd * Math.cos(q) * DK.FORE; W[1] = E[1] - Math.sin(q) * DK.FORE;
+    q += wr * RIG_D;
+    for (let i = 0; i < 3; i++) { const r = q - [0, 48, 96][i] * fan * RIG_D, L = DK.FIN * [1, 1.08, 1.14][i] * fin; F[i][0] = W[0] + sd * Math.cos(r) * L; F[i][1] = W[1] - Math.sin(r) * L; }
+    // air under the skin: it bellies up on the way down and hangs slack on the way up
+    const down = Math.cos((p - 0.29) * TAU); out.belly = lerp(down * 6 * clamp(v.amp, 0, 1.2), 0, m * 0.8);
+    out.H[0] = sd * DK.HIPX; out.H[1] = DK.HIPY; out.sd = sd;
+    { const f = F[2], h = out.H, mx = lerp(f[0], h[0], 0.48), my = lerp(f[1], h[1], 0.48); out.U[0] = mx + (E[0] - mx) * 0.1; out.U[1] = my + (E[1] - my) * 0.1 - out.belly * 0.4; }
+    return out;
+  }
+  const dkWingObj = () => ({ S: [0, 0], E: [0, 0], W: [0, 0], F: [[0, 0], [0, 0], [0, 0]], H: [0, 0], U: [0, 0], belly: 0, fore: 0, sd: 1 });
+  const DKW = [dkWingObj(), dkWingObj()];
+  function dkWingPath(c, w) {
+    const { S, E, W, F, H, belly } = w, sc = (a, b, k) => { const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2; c.quadraticCurveTo(mx + (W[0] - mx) * k, my + (W[1] - my) * k - belly, b[0], b[1]); };
+    c.moveTo(S[0], S[1]); c.lineTo(E[0], E[1]); c.lineTo(W[0], W[1]); c.lineTo(F[0][0], F[0][1]);
+    sc(F[0], F[1], 0.34); sc(F[1], F[2], 0.34);
+    const U = w.U; sc(F[2], U, 0.2); { const mx = (U[0] + H[0]) / 2, my = (U[1] + H[1]) / 2; c.quadraticCurveTo(mx + (E[0] - mx) * 0.24, my + (E[1] - my) * 0.24 - belly * 0.8, H[0], H[1]); }
+    c.closePath();
+  }
+  /** Both wings in one drawing where they do not touch (they never do, seen from in front, unless one is flung across): 9 paths instead of 22. */
+  function dkDrawWings(c, a, b, far, fl) {
+    const own = (w) => { for (const k of ['E', 'W', 'U']) if (w[k][0] * w.sd < 8) return false; for (const q of w.F) if (q[0] * w.sd < 8) return false; return true; }, in0 = Math.sin(a.fore) < -0.5, in1 = Math.sin(b.fore) < -0.5;
+    if (in0 !== in1 || !own(a) || !own(b)) { dkDrawWing(c, [a], far, fl); dkDrawWing(c, [b], far, fl); } else dkDrawWing(c, [a, b], far, fl);
+  }
+  function dkDrawWing(c, B, far, fl) {
+    const inside = Math.sin(B[0].fore) < -0.5, mem = rigCol(inside ? celOf(DK.MEM) : DK.MEM, fl);
+    c.beginPath(); for (const w of B) dkWingPath(c, w); c.fillStyle = mem; c.fill();
+    if (!far) {   // pleats: a darker fold along each finger and from the elbow to the hip
+      c.fillStyle = rigCol(celOf(inside ? celOf(DK.MEM) : DK.MEM), fl); c.beginPath();
+      for (const w of B) { const { E, W, F, H } = w;
+      for (let i = 1; i < 3; i++) { const a = F[i], b = i < 2 ? F[2] : w.U, k = i < 2 ? 0.34 : 0.3; c.moveTo(W[0], W[1]); c.lineTo(a[0], a[1]); c.quadraticCurveTo(a[0] + (b[0] - a[0]) * k * 0.4 + (W[0] - a[0]) * 0.1, a[1] + (b[1] - a[1]) * k * 0.4 + (W[1] - a[1]) * 0.1, a[0] + (b[0] - a[0]) * k + (W[0] - a[0]) * 0.17, a[1] + (b[1] - a[1]) * k + (W[1] - a[1]) * 0.17 - w.belly * 0.5); c.closePath(); }
+      { const U = w.U; c.moveTo(E[0], E[1]); c.lineTo(U[0], U[1]); c.quadraticCurveTo(lerp(U[0], H[0], 0.2) + (E[0] - U[0]) * 0.2, lerp(U[1], H[1], 0.2) + (E[1] - U[1]) * 0.2, lerp(U[0], H[0], 0.42) + (E[0] - U[0]) * 0.13, lerp(U[1], H[1], 0.42) + (E[1] - U[1]) * 0.13 - w.belly * 0.3); c.closePath(); } } c.fill();
+    }
+    c.beginPath(); for (const w of B) dkWingPath(c, w); c.strokeStyle = TINK; c.lineWidth = DK.LW; c.stroke();
+    if (!far) { c.beginPath(); for (const { W, F } of B) for (let i = 1; i < 3; i++) { c.moveTo(W[0], W[1]); c.lineTo(W[0] + (F[i][0] - W[0]) * 0.94, W[1] + (F[i][1] - W[1]) * 0.94); } c.strokeStyle = DK.TEAL; c.lineWidth = 1.7; c.stroke(); }
+    const bones = (g, h) => { c.beginPath(); for (const { S, E, W, F } of B) { mtChain(c, [[S[0], S[1], 3.5], [E[0], E[1], 3.5], [W[0], W[1], 3.5]], 1, g, 0, 0); mtChain(c, [[W[0], W[1], 1.7], [F[0][0], F[0][1], 1.7]], 1, h, 0, 0); } c.fill(); };   // the arm and the first finger grow out of each other
+    c.fillStyle = TINK; bones(2.8, 2); c.fillStyle = rigCol(DK.SC, fl); bones(0, 0);
+    if (!far) { c.beginPath(); for (const { S, E, W } of B) { c.moveTo(S[0] + (E[0] - S[0]) * 0.2, S[1] + (E[1] - S[1]) * 0.2 - 1.6); c.lineTo(E[0], E[1] - 1.6); c.lineTo(W[0], W[1] - 1.4); } c.strokeStyle = rigCol('#62A890', fl); c.lineWidth = 1.8; c.stroke(); }
+    c.beginPath(); for (const w of B) { const W = w.W, q = w.fore + 1.15, cx = Math.cos(q) * w.sd, cy = -Math.sin(q);   // the thumb claw at the wrist
+      c.moveTo(W[0] - cy * 3.4, W[1] + cx * 3.4); c.lineTo(W[0] + cx * 12, W[1] + cy * 12); c.lineTo(W[0] + cy * 3.4, W[1] - cx * 3.4); c.closePath(); } c.fillStyle = DK.HORN; c.strokeStyle = TINK; c.lineWidth = 3.4; c.stroke(); c.fill();
+  }
+  const DK_NK = [], DK_TL = []; for (let i = 0; i < 8; i++) DK_NK.push([0, 0, 0]); for (let i = 0; i < 9; i++) DK_TL.push([0, 0, 0]);
+  function dkNeckPts(x0, y0, x1, y1, coil, w0, w1) {
+    // leaves the chest upwards, swings out to the side by `coil`, and comes into the skull from below
+    const h = y0 - y1, ax = x0 - 1 - 4 * coil * clamp(h / 40, 0, 1), ay = y0 - Math.max(h * 0.36, 17), bx = x1 + 5 + 14 * coil, by = y1 + h * 0.36;
+    for (let i = 0; i < 8; i++) { const u = i / 7, m = 1 - u, a = m * m * m, b = 3 * m * m * u, c = 3 * m * u * u, d = u * u * u, P = DK_NK[i]; P[0] = a * x0 + b * ax + c * bx + d * x1; P[1] = a * y0 + b * ay + c * by + d * y1; P[2] = lerp(w0, w1, Math.pow(u, 0.7)) + 4 * Math.pow(Math.max(0, 1 - u * 3.2), 2); }   // (it widens into the chest)
+    return DK_NK;
+  }
+  const DK_NW = []; for (let i = 0; i < 8; i++) DK_NW.push([0, 0, 0]);
+  /** The neck's points with other half-widths: k times the width, b more at the chest, e units more all along (0 at the chest). */
+  function dkWid(P, k, b, e) { for (let i = 0; i < 8; i++) { const Q = DK_NW[i], u = Math.min(1, i / 2.4); Q[0] = P[i][0]; Q[1] = P[i][1]; Q[2] = P[i][2] * lerp(b, k, u) + e * Math.min(1, i / 1.6); } return DK_NW; }
+  function dkDrawNeck(c, P, far, fl, throat, rear) {
+    c.lineCap = 'round'; c.beginPath(); rigBand(c, dkWid(P, 1, 1, DK.LW), 1, 0); c.fillStyle = TINK; c.fill();   // the ink thins out where the neck grows out of the chest
+    c.beginPath(); rigBand(c, P, 1, 0); c.fillStyle = rigCol(celOf(DK.SC), fl); c.fill();
+    c.beginPath(); rigBand(c, dkWid(P, 0.74, 0.96, 0), 1, 0.24); c.fillStyle = rigCol(DK.SC, fl); c.fill();
+    if (rear) { c.beginPath(); for (let i = 1; i < 7; i++) { const q = P[i]; c.moveTo(q[0] - 4.4, q[1] + 3); c.lineTo(q[0], q[1] - 7); c.lineTo(q[0] + 4.4, q[1] + 3); c.closePath(); } c.strokeStyle = TINK; c.lineWidth = 3.4; c.stroke(); c.fillStyle = DK.HORN; c.fill(); return; }
+    { const a = P[0], b = P[1], w = a[2] * 0.86; c.beginPath(); rigBand(c, dkWid(P, 0.5, 0.9, 0), 1, -0.04); c.ellipse(a[0], a[1], w, 4, Math.atan2(b[1] - a[1], b[0] - a[0]) + Math.PI / 2, 0, TAU, true); c.fillStyle = rigCol(DK.BELLY, fl); c.fill(); }   // no edge where it runs into the belly
+    if (throat > 0.05) { c.beginPath(); rigBand(c, dkWid(P, 0.5, 0, 0), 1, -0.04); c.fillStyle = rigCol(mix(DK.BELLY, DK.FIRE, Math.round(throat * 6) / 6 * 0.75), fl); c.fill(); }   // the fire climbs his throat
+    if (!far) {   // the belly plates
+      c.beginPath();
+      for (let i = 1; i < 14; i++) { const u = i / 14 * 7, k = Math.min(6, Math.floor(u)), f = u - k, a = P[k], b = P[k + 1], x = lerp(a[0], b[0], f), y = lerp(a[1], b[1], f), l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / l, ny = (b[0] - a[0]) / l, h = lerp(a[2], b[2], f) * 0.46; c.moveTo(x - nx * h, y - ny * h); c.quadraticCurveTo(x - ny * 2.4, y + nx * 2.4 + 1.6, x + nx * h, y + ny * h); }
+      c.strokeStyle = rigCol(celOf(throat > 0.05 ? mix(DK.BELLY, DK.FIRE, Math.round(throat * 6) / 6 * 0.75) : DK.BELLY), fl); c.lineWidth = 1.5; c.stroke();
+    }
+  }
+  function dkTailPts(A, rear, by) {
+    const v = A.v, up = Math.max(0, v.tailUp), W = rear ? 0 : clamp(v.tailW, 0, 1), p = A.ph, gnd = 1 - clamp(v.legAir, 0, 1);
+    let x = rear ? 0 : -15, y = -36 + by, a = rear ? 100 * RIG_D : lerp(140, 168, gnd) * RIG_D; const n = 9, L = DK.TAIL / (n - 1);
+    const sweep = gnd * Math.sin(A.t * 1.9 + A.seed) * 0.34;
+    for (let i = 0; i < n; i++) {
+      const u = i / (n - 1), P = DK_TL[i]; P[0] = x; P[1] = gnd > 0.5 && !rear ? Math.min(y, -5 + 24 * W * u) : y; P[2] = lerp(5.6, 2, Math.pow(u, 0.8)) * (rear ? 1.25 - 0.1 * u : 1 + 0.9 * W * u);
+      const wave = Math.sin((p - 0.12 - u * 0.42) * TAU) * 0.3 * v.tailA * (0.35 + u) * (1 - gnd * 0.6);   // each third later than the one before
+      let d = (rear ? Math.sin((p - u * 0.5) * TAU) * 0.55 * u : lerp(0.1, 0.13, gnd) * i * 0.9) + wave + sweep * u;
+      if (up > 0) d += up * (0.36 * i * 0.55); if (W > 0) d = lerp(d, 0.24 - 3.55 * W * Math.pow(clamp((u - 0.1) / 0.42, 0, 1), 1.2) + Math.sin(u * 5 - W * 9) * 0.3 * u, Math.min(1, W * 3));
+      const q = a + d; x += Math.cos(q) * L * (1 + 1.05 * ease(W)); y += Math.sin(q) * L; DK_TL.dir = q;
+    }
+    return DK_TL;
+  }
+  function dkDrawTail(c, P, R) {
+    const far = R.far, fl = R.fl;
+    c.beginPath(); rigBand(c, P, 1, 0); c.strokeStyle = TINK; c.lineWidth = DK.LW * 2; c.stroke(); c.fillStyle = rigCol(celOf(DK.SC), fl); c.fill();
+    if (!far) { c.beginPath(); rigBand(c, P, 0.66, -0.3); c.fillStyle = rigCol(DK.SC, fl); c.fill(); }
+    const e = P[P.length - 1]; rigPut(c, R, 'spade', e[0], e[1], DK_TL.dir, 1 + 0.45 * clamp(R.tw || 0, 0, 1), null, R.tw > 0.02 ? R.tb || (R.tb = {}) : null);
+  }
+  // where the tail leaves the body, seen from behind: no edge there, and the spines run on down it
+  function dkRump(c, P, by, far, fl) {
+    const q = P[0], r = P[1]; c.beginPath(); c.ellipse(q[0], q[1] - 0.6, q[2] * 1.02, 4.6, 0, 0, TAU); c.fillStyle = rigCol(DK.SC, fl); c.fill(); if (far) return;
+    c.beginPath(); for (let i = 0; i < 4; i++) { const a = P[i], b = P[i + 1], x = lerp(a[0], b[0], 0.3), y = lerp(a[1], b[1], 0.3), h = 7 - i, w = 3.9 - i * 0.5; c.moveTo(x - w, y + 2.4); c.lineTo(x, y - h); c.lineTo(x + w, y + 2.4); c.closePath(); } c.lineJoin = 'round'; c.strokeStyle = TINK; c.lineWidth = 3; c.stroke(); c.fillStyle = rigCol(DK.HORN, fl); c.fill();
+  }
+  // her long hair from behind: it falls over her back onto his withers, and the ends swing behind the beat (sw)
+  function dkHairBack(c, D, sw, far, fl) {
+    c.lineJoin = 'round'; const cl = rigCol(D.cloth, fl);
+    for (const d of [-1, 1]) { c.beginPath(); c.ellipse(d * 14.5, -44, 6.4, 8.6, d * -0.35, 0, TAU); c.strokeStyle = TINK; c.lineWidth = DK.LW * 1.7; c.stroke(); c.fillStyle = cl; c.fill(); }
+    c.beginPath(); c.moveTo(-14.5, -78); c.bezierCurveTo(-21, -66, -17, -50, -19 + sw * 0.8, -34); c.quadraticCurveTo(-13 + sw, -33, -9.5 + sw, -38); c.quadraticCurveTo(-8 + sw, -30, -4 + sw * 1.25, -26.5); c.quadraticCurveTo(1 + sw, -31, 2.5 + sw, -36.5); c.quadraticCurveTo(6 + sw, -30, 11 + sw * 1.2, -29.5); c.quadraticCurveTo(12 + sw, -34, 12.5 + sw, -38); c.quadraticCurveTo(16 + sw, -34.5, 19 + sw * 0.8, -36.5); c.bezierCurveTo(16.5, -50, 21, -66, 14.5, -78); c.quadraticCurveTo(0, -93, -14.5, -78); c.closePath();
+    c.strokeStyle = TINK; c.lineWidth = DK.LW * 1.8; c.stroke(); c.fillStyle = rigCol('#2E1B38', fl); c.fill(); if (far) return;
+    c.lineCap = 'round'; c.strokeStyle = rigCol('#5E3F70', fl); c.lineWidth = 2; c.beginPath(); c.moveTo(-10, -72); c.bezierCurveTo(-14, -62, -10.5, -52, -12.5 + sw * 0.8, -41); c.moveTo(-2.5, -72); c.bezierCurveTo(-5, -62, -1, -50, -3.5 + sw, -36); c.moveTo(7, -72); c.bezierCurveTo(5, -62, 10, -52, 7.5 + sw, -40); c.stroke();
+    c.beginPath(); c.moveTo(-15.5, -77); c.quadraticCurveTo(0, -68.5, 15.5, -77); c.strokeStyle = TINK; c.lineWidth = 6.4; c.stroke(); c.strokeStyle = rigCol(D.belt, fl); c.lineWidth = 3.2; c.stroke();   // the diadem
+  }
+  // a leg of two bones: hip, knee found from the foot, ankle; the paw is a piece
+  // L: the legs of a pair, each [hx, hy, fx, fy, l1, l2, bend, w, col, rot, ks, big]; two that do not touch are one drawing
+  function dkDrawLegs(c, R, L) {
+    const far = R.far, fl = R.fl, K = L.map((q) => { const dx = q[2] - q[0], dy = q[3] - q[1], d = clamp(Math.hypot(dx, dy), 4, q[4] + q[5] - 0.5), a = Math.atan2(dy, dx), k = Math.acos(clamp((q[4] * q[4] + d * d - q[5] * q[5]) / (2 * q[4] * d), -1, 1)); return [q[0], q[1], q[0] + Math.cos(a + q[6] * k) * q[4], q[1] + Math.sin(a + q[6] * k) * q[4], q[2], q[3]]; });
+    if (L.length > 1 && chainGap(K[0], K[1]) < 24 + DK.LW * 2) { for (const q of L) dkDrawLeg(c, R, ...q); return; }
+    const w = L[0][7], col = L[0][8]; c.beginPath(); for (const k of K) { c.moveTo(k[0], k[1]); c.lineTo(k[2], k[3]); c.lineTo(k[4], k[5]); } c.strokeStyle = TINK; c.lineWidth = w + DK.LW * 2; c.stroke(); c.strokeStyle = rigCol(col, fl); c.lineWidth = w; c.stroke();
+    if (!far) { c.beginPath(); for (const k of K) { c.moveTo(k[0] - 1.4, k[1]); c.lineTo(k[2] - 1.4, k[3] - 1); c.lineTo(k[4] - 1.2, k[5] - 1); } c.strokeStyle = rigCol(col === DK.SC ? '#4F9A82' : DK.SC, fl); c.lineWidth = w * 0.4; c.stroke(); }
+    for (const q of L) rigPut(c, R, 'paw', q[2], q[3], q[9], q[10], null, q[11]);
+  }
+  function dkDrawLeg(c, R, hx, hy, fx, fy, l1, l2, bend, w, col, rot, ks, big) {
+    const far = R.far, fl = R.fl;
+    const dx = fx - hx, dy = fy - hy, d = clamp(Math.hypot(dx, dy), 4, l1 + l2 - 0.5), a = Math.atan2(dy, dx), k = Math.acos(clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1)), kx = hx + Math.cos(a + bend * k) * l1, ky = hy + Math.sin(a + bend * k) * l1;
+    c.beginPath(); c.moveTo(hx, hy); c.lineTo(kx, ky); c.lineTo(fx, fy); c.strokeStyle = TINK; c.lineWidth = w + DK.LW * 2; c.stroke(); c.strokeStyle = rigCol(col, fl); c.lineWidth = w; c.stroke();
+    if (!far) { c.beginPath(); c.moveTo(hx - 1.4, hy); c.lineTo(kx - 1.4, ky - 1); c.lineTo(fx - 1.2, fy - 1); c.strokeStyle = rigCol(col === DK.SC ? '#4F9A82' : DK.SC, fl); c.lineWidth = w * 0.4; c.stroke(); }
+    rigPut(c, R, 'paw', fx, fy, rot, ks, null, big);
+  }
+  const DK_LEG = [0, 0, 0, 1];
+  // where a foot is: fore or hind, side sd; returns [x, y, turn of the paw]
+  function dkFoot(A, fore, sd, by) {
+    const v = A.v, p = fract(A.ph - 0.18), gnd = 1 - clamp(v.legAir, 0, 1), tk = v.tuck, hx = fore ? 17 : 27;
+    const st = fract(A.gait + (fore === (sd > 0) ? 0 : 0.5)), lift = A.Q.kneel ? 0 : st < 0.42 ? Math.sin(st / 0.42 * Math.PI) : 0;   // diagonal pairs
+    const gx = sd * (fore ? 21 : 34) + sd * 2 * v.kneel * 6, gy = -4 - lift * (fore ? 10 : 7);
+    const trail = -rigKey(DK_BEAT, p, 4) * 0.55 * v.amp, ax = sd * (hx + 4 + (fore ? 2 : 4)) - v.lean * 5, ay = (fore ? -11 : -5) - 17 * tk + trail + by * 0.4;
+    let x = lerp(ax, gx, gnd), y = lerp(ay, gy, gnd), r = lerp(sd * (0.18 + 0.2 * tk) + Math.sin(p * TAU) * 0.12, -sd * 0.04, gnd);
+    if (v.lead > 0 && fore) { x = lerp(x, sd * 24, v.lead); y = lerp(y, -8, v.lead); r = lerp(r, 0, v.lead); }
+    if (A.Q.rake === sd && fore) { const u = A.Q.rakeU, k = v.claw, tx = u <= 0 ? sd * (52 + 1.6 * Math.sin(A.t * 33) * k) : lerp(sd * 50, -sd * 34, ease(u)), ty = u <= 0 ? -78 + Math.sin(A.t * 41) * 3 * k * (A.slow < 1 ? 0.4 : 1) : lerp(-74, -12, u * u); x = lerp(x, tx, k); y = lerp(y, ty, k); r = lerp(r, u <= 0 ? sd * -2.5 : sd * lerp(-1.6, 0.7, u), k); DK_LEG[3] = 1 + k * (u > 0 ? 0.75 : 0.45); } else DK_LEG[3] = 1;
+    DK_LEG[0] = x; DK_LEG[1] = y; DK_LEG[2] = r; return DK_LEG;
+  }
+  /** The whole pair, back to front. R: size and flash, o: {m0, rear, rider, gone} (rig kit). */
+  function dkDraw(ctx, id, s, A, R, o) {
+    const v = A.v, t = A.t, Q = A.Q, far = R.far, fl = R.fl, thrall = clamp(num(s.thrall, 1), 0, 1), air = clamp(v.legAir, 0, 1);
+    A.pant = /:recover$/.test(A.M || '') ? clamp(A.T / 0.12, 0, 1) * A.slow * (1 - air) : 0;   // after a blow he pants: chest, head and wings go at 1.1 breaths a second, so an opening never looks like a picture
+    // seen from in front or from behind; when that changes he comes about: the body narrows, banks and opens again (not while he is out over our heads)
+    let rear = !!o.rear, turn = 1;
+    if (A.rearWas != null && A.rearWas !== rear && !(rear && !(o.gone > 0))) A.turnT = t; A.rearWas = rear;
+    if (A.turnT != null) { const u = (t - A.turnT) / 0.36; if (u >= 1 || u < 0 || A.first) A.turnT = null; else { if (u < 0.5) rear = !rear; turn = Math.abs(1 - 2 * u); } }
+    // the whole body: lift of the beat, squash, bank
+    const beat = rigKey(DK_BEAT, A.ph, 4) * v.amp * A.slow * (1 - v.mix * 0.8) * air, step = (1 - air) * (v.kneel > 0.5 ? 0 : 1), trot = -Math.abs(Math.sin(A.gait * TAU)) * 2.2 * step, by = beat + v.by + trot, sq = A.sq, hitK = A.hitK, hs = A.hitS;
+    ctx.save(); ctx.translate(v.bx + hs * 6 * hitK, 0);
+    const nar = lerp(0.38, 1, turn), roll = (v.roll + v.lean * 10 * (rear ? -1 : 1) + hs * 4 * hitK + 25 * (1 - turn)) * RIG_D;
+    if (roll) { ctx.translate(0, -56); ctx.rotate(roll); ctx.translate(0, 56); }
+    ctx.scale(v.sx * (1 + 0.12 * sq), v.sy * (1 - 0.15 * sq));
+    const W0 = dkWing(A, -1, DKW[0]), W1 = dkWing(A, 1, DKW[1]);
+    { const g = Math.max(1, v.sx * (1 + 0.12 * sq), v.sy); if (g > 1.01) { R.ps *= g; R.b = rigBucket(A, R.ps); } }   // (stretched pictures stay sharp)
+    for (const w of DKW) for (const q of [w.S, w.E, w.W, w.F[0], w.F[1], w.F[2], w.H, w.U]) q[1] += by;
+    const thin = (fn) => { if (nar > 0.99) { fn(); return; } ctx.save(); ctx.scale(nar, 1); fn(); ctx.restore(); };
+    // the head: level while the body heaves (30% of the lift, 0.12 of a beat late)
+    const hb = rigKey(DK_BEAT, fract(A.ph - 0.12), 4) * v.amp * A.slow * air * 0.3, sway = Math.sin(t * 1.3 + A.seed) * (s.reduced ? 1 : 2.8) * (Q.fast ? 0 : 1);
+    const pant = A.pant, puff = Math.sin(t * 7) * pant;
+    const hx = (v.hx + sway + v.look * 5 + hs * 11 * hitK) * (rear && (s.rider === false || o.gone > 0) ? 0.4 : 1), hy = v.hy + 2 * Math.sin(t * 7 - 0.7) * pant + hb + v.by * 0.8 + trot * 0.5 + Math.abs(hitK) * 4 - (rear ? 14 : 0), hr = (v.hr + v.look * -5 + sway * 0.8) * RIG_D + hs * 0.23 * hitK;
+    const legs = (fore) => { const L = []; for (const sd of [-1, 1]) { const q = dkFoot(A, fore, sd, by), up = q[3] > 1; L.push([sd * (fore ? 16 : 25), (fore ? -46 : -42) + by, q[0], q[1], (fore ? 22 : 21) * (up ? 1.5 : 1), (fore ? 22 : 20) * (up ? 1.5 : 1), sd * (up ? 1 : -1), fore ? 8.6 : 10.4, fore ? DK.SC : celOf(DK.SC), q[2], (fore ? 1 : 0.94) * q[3], up ? A.big || (A.big = {}) : null]); } dkDrawLegs(ctx, R, L); };
+    const neck = () => dkDrawNeck(ctx, dkNeckPts(rear ? 0 : -1, -70 + by, hx, hy + 6, rear ? v.coil * 0.3 : v.coil, 13, 7.6), far, fl, v.throat, rear);
+    const head = () => {
+      const H = Object.assign(A.pen || (A.pen = {}), R); H.b = rigBucket(A.hb || (A.hb = {}), R.ps * Math.max(1, v.hs));   // it comes nearer as it strikes: pictures of its own size, always sharp
+      ctx.save(); ctx.translate(hx, hy); ctx.rotate(hr); ctx.scale(v.hs, v.hs);
+      if (rear) { rigPut(ctx, v.hs > 1.05 ? H : R, 'headB', 0, 0, 0); ctx.restore(); s.mouthOut = null; return; }
+      const j = clamp(v.jaw, 0, 1), jy = 12.4 + 14 * j;
+      if (j > 0.04) { ctx.beginPath(); ctx.moveTo(-10.6, 9); ctx.lineTo(10.6, 9); ctx.quadraticCurveTo(12, 12 + 8 * j, 9.6, jy + 2); ctx.lineTo(-9.6, jy + 2); ctx.quadraticCurveTo(-12, 12 + 8 * j, -10.6, 9); ctx.closePath(); ctx.fillStyle = DK.MOUTH; ctx.fill(); ctx.strokeStyle = TINK; ctx.lineWidth = 3; ctx.stroke(); if (v.throat > 0.3) { ctx.fillStyle = v.throat > 0.8 ? '#FFE0A0' : DK.FIRE; ctx.beginPath(); ell(ctx, 0, 15 + 5 * j, 5 * v.throat, 5.4 * j * v.throat, 0); ctx.fill(); } }
+      rigPut(ctx, H, 'jaw', 0, jy, 0); const e = rigPut(ctx, H, 'headF', 0, 0, 0), E = e.extra && e.extra.eyes;
+      if (E && !far && (A.blink < 0 || (A.M === 'broken' && fract(t * 0.6) < 0.4))) { ctx.fillStyle = rigCol(DK.SC, fl); ctx.strokeStyle = TINK; ctx.lineWidth = 1.5; ctx.beginPath(); for (let i = 0; i < 4; i += 2) { ctx.moveTo(E[i] + 4, E[i + 1]); ctx.ellipse(E[i], E[i + 1], 4, 2.7, 0, 0, TAU); } ctx.fill(); ctx.stroke(); }
+      else rigEyes(ctx, e, s, 6);
+      rigMouth(ctx, s, o, 0, 15 + 5 * j);
+      ctx.restore();
+      if (Q.smoke && !far) for (let i = 0; i < 4; i++) { const u = fract(t * 1.1 + i / 4), sd = i % 2 ? 1 : -1, r = (1.6 + 5 * Math.sin(Math.min(1, u * 1.25) * Math.PI * 0.62)) * (u > 0.72 ? (1 - u) / 0.28 : 1), X = hx + sd * (7 + 24 * u), Y = hy + 13 + 3 * u - 17 * u * u; ctx.beginPath(); circ(ctx, X, Y, r); if (r > 3) { ctx.moveTo(X + sd * r * 0.7 + r * 0.62, Y - r * 0.5); circ(ctx, X + sd * r * 0.7, Y - r * 0.5, r * 0.62); } ctx.strokeStyle = TINK; ctx.lineWidth = 3; ctx.stroke(); ctx.fillStyle = '#D9D0E0'; ctx.fill(); }
+    };
+    // Medea astride the root of the neck, following the back 0.06 s late and a fifth further
+    const D = TOON[id], lag = rigKey(DK_BEAT, fract(A.ph - 0.04 * v.rate), 4) * v.amp * A.slow * (1 - v.mix * 0.8) * air;
+    const seat = () => {   // her hips on the withers: she lags the body's rise a little and leans with it
+      ctx.translate((rear ? 10 : 16 + 5 * v.near) - v.lean * 3, -80 + by - trot + trot * 1.2 + (lag - beat) + lag * 0.2 - v.my + (rear ? 7 : 0));
+      ctx.rotate(-v.ml + v.lean * 0.12 * (rear ? -1 : 1) - hs * 0.12 * hitK + Math.sin((A.ph - 0.1) * TAU) * 0.02 * v.amp); ctx.translate(0, 25 * D.h);
+    };
+    const rider = () => {
+      if (!o.rider) return;
+      ctx.save(); seat(); rigRider(ctx, id, s, A, R, rear ? 'back' : 'front'); ctx.restore();
+      if (!rear && !far && dkRiderFrame(s, A)[0] === 'ride') {   // the rein, from her hand to the horn on her side; behind his neck
+        const x0 = 10, y0 = -86 + by, x1 = hx + 11, y1 = hy + 2; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.quadraticCurveTo((x0 + x1) / 2 + 5, (y0 + y1) / 2 + 9, x1, y1); ctx.strokeStyle = TINK; ctx.lineWidth = 3.6; ctx.stroke(); ctx.strokeStyle = '#B07A3A'; ctx.lineWidth = 1.6; ctx.stroke();
+      }
+    };
+    const body = () => rigPut(ctx, R, rear ? 'bodyB' : 'bodyF', 0, by, 0, 1 + 0.012 * A.breath + 0.012 * puff, 1 + 0.03 * A.breath + 0.018 * puff);
+    const wings = () => { if (nar < 0.99) { ctx.save(); ctx.scale(1 - 0.45 * (1 - turn), 1); } dkDrawWings(ctx, W0, W1, far, fl); if (nar < 0.99) ctx.restore(); };
+    const tail = () => { R.tw = v.tailW; dkDrawTail(ctx, dkTailPts(A, rear, by), R); };
+    if (rear) { thin(() => { neck(); head(); legs(true); rider(); }); wings(); thin(() => { body(); legs(false); }); tail(); dkRump(ctx, DK_TL, by, far, fl); if (o.rider) { ctx.save(); seat(); dkHairBack(ctx, D, Math.sin((A.ph - 0.22) * TAU) * 2.6 * v.amp - v.lean * 5, far, fl); ctx.restore(); } }
+    else { tail(); wings(); thin(() => { legs(false); rider(); body(); if (o.rider) { const m = (thrall > 0.5 ? 't' : 'n') + (far ? 'f' : ''), e = sprite('toon:boss:dkknee:' + id + ':' + R.b + ':' + m, { x0: 0, y0: -96, w: 46, h: 44 }, R.b, (c) => { dkKnees(c, D, 0, far, 0, thrall > 0.5 ? 1 : 0); return null; }), y = by + lag * 0.1; blit(ctx, e, 0, y, 1); if (R.flash > 0.01) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha *= clamp(R.flash, 0, 1); blit(ctx, e, 0, y, 1); ctx.restore(); } } legs(true); if (v.tailW > 0.15) { ctx.save(); ctx.beginPath(); ctx.rect(-300, -200, 264, 300); ctx.rect(-36, -13, 336, 113); ctx.clip(); tail(); ctx.restore(); } neck(); head(); }); }   // (the lash comes round in front of his feet)
+    if (s.onFire && !far && G.ART.flame) {   // he burns: flames on his body and along both wings, part of his picture like everything else that is stuck to him (B10)
+      const F = [W0.E, W1.E, W0.W, W1.W], h = [19, 17, 15, 14]; for (let i = 0; i < 4; i++) G.ART.flame(ctx, F[i][0] * nar, F[i][1] + 3, h[i] * (1 + 0.12 * Math.sin(t * 7 + i * 2)), i * 0.27, t, 'fire', i % 3, i & 1 ? -1.1 : 1.1);
+      G.ART.flame(ctx, -23 * nar, -66 + by, 24, 0.6, t, 'fire', 2, 1.1); G.ART.flame(ctx, 27 * nar, -52 + by, 20, 0.9, t, 'fire', 1, -1.1);
+    }
+    ctx.restore();
+    rigOut(s, (Math.max(0, W1.F[0][0], W1.W[0]) - Math.min(0, W0.F[0][0], W0.W[0])) / 306, roll);   // for the shadow on the road
+  }
+  // her near leg over his shoulder, and the skirt that falls over the thigh
+  function dkKnees(c, D, y, far, fl, thr) {
+    const col = (q) => rigCol(thr > 0.5 ? withToon('t', TLW, () => tc(q)) : q, fl);
+    c.lineCap = 'round'; c.lineJoin = 'round';
+    c.beginPath(); c.moveTo(24, -83 + y); c.quadraticCurveTo(34, -85.5 + y, 36, -76 + y); c.lineTo(36.4, -69 + y); c.strokeStyle = TINK; c.lineWidth = 6.4 + 4.4; c.stroke(); c.strokeStyle = col(D.skin); c.lineWidth = 6.4; c.stroke();
+    c.beginPath(); c.moveTo(36.4, -69 + y); c.lineTo(36, -60 + y); c.lineTo(39.4, -57.4 + y); c.strokeStyle = TINK; c.lineWidth = 6 + 4.4; c.stroke(); c.strokeStyle = col(D.boot); c.lineWidth = 6; c.stroke();
+    c.beginPath(); c.moveTo(9, -90 + y); c.quadraticCurveTo(7, -83 + y, 9.5, -78 + y); c.quadraticCurveTo(14, -75.5 + y, 18, -77 + y); c.quadraticCurveTo(24, -74 + y, 30.5, -78.5 + y); c.quadraticCurveTo(33, -86 + y, 26, -91 + y); c.closePath();
+    c.strokeStyle = TINK; c.lineWidth = 4.4; c.stroke(); c.fillStyle = col(D.cloth2); c.fill(); if (far) return;
+    c.beginPath(); c.moveTo(14.5, -88 + y); c.lineTo(14, -78.5 + y); c.moveTo(20, -88 + y); c.quadraticCurveTo(23, -84 + y, 23.5, -78.5 + y); c.strokeStyle = 'rgba(26,16,32,0.45)'; c.lineWidth = 1.4; c.stroke();
+  }
+  function dkRiderFrame(s, A) {
+    const M = A.M, t = A.t, tel = clamp(num(s.telegraph, 0), 0, 1);
+    if (s.duelPose === 'hit' || s.duelPose === 'clash') return ['hurt', A.hit > 0.08 ? 1 : 0];
+    if (M === 'broken') return ['hurt', 0];
+    if (M === 'crash_landing' || M === 'dive_strike:active') return ['hurt', 1];
+    if (M === 'hecate_orbs') return tel > 0 ? ['ability', 1 + (Math.floor(t * 6) % 2)] : ['attack', 2];
+    if (/:windup$/.test(M) || (tel > 0.4 && DK_OWN[M])) return ['ability', 1 + (Math.floor(t * 6) % 2)];
+    if (/:active$/.test(M)) return ['attack', 2];
+    return ['ride', (Math.floor(fract(A.ph) * 2) % 2) * 4];
+  }
+  RIG.colchian_drakon = { h: DK.H, seat: [16, -80], lw: DK.LW, rear: true, pieces: DK_PIECES, rest: DK_REST, tau: DK_TAU, own: DK_OWN, mode: dkMode, aim: dkAim, rider: dkRiderFrame, draw: dkDraw };
+  /* ==== ANIM DRAKON END ==== */
   function drawToonBoss(ctx, bossId, x, y, s) {
     const id = String(bossId || 'unknown');
     const mid = mountIdOf(id);
@@ -7855,6 +9725,7 @@ window.G = window.G || {};
     const F1 = s.scene === 'mount' ? clamp(num(s.form01, 1), 0, 1) : 1, foot = TOON[id] !== undefined && (s.mounted === false || (s.scene === 'mount' && F1 <= 0));
     if (foot) { if (s.rider !== false && num(s.mountGone, 0) < 1) { ctx.save(); ctx.translate(x, y); ctx.scale(num(s.scale, 1), num(s.scale, 1)); drawFootBoss(ctx, id, s, 1); ctx.restore(); } return; }
     const leapU = F1 < 1 ? F1 : null, calm = leapU != null && !!s.sceneCalm;
+    if (RIG[mid]) { if (typeof s.duelPose === 'string' && s.duelPose !== 'idle' && WARM.last) warmRunner(WARM.last.id, 'duel', 0, WARM.last.view); rigFaded(ctx, RIG[mid].h * num(s.scale, 1), s.dim, (g) => (RIG[mid].render || drawRigBoss)(g, id, mid, x, y, s, leapU, calm)); return; }   // ANIM: a mount with live joints
     const t = num(s.t, 0);
     const thrall = clamp(num(s.thrall, 1), 0, 1);
     const gone = clamp(num(s.mountGone, 0), 0, 1);
@@ -8031,6 +9902,7 @@ window.G = window.G || {};
     const W = (ex, ey, hx, hy) => ({ side: -1, rel: true, ex, ey, hx, hy, prop: true }), O = (ex, ey, hx, hy) => ({ side: 1, rel: true, ex, ey, hx, hy });
     const UP = -Math.PI / 2;
     const guardArm = () => O(8, 9, 3, 17);
+    const empty = pose.charCodeAt(pose.length - 1) === 126; if (empty) pose = pose.slice(0, -1);   // ANIM REPAIR (effects): 'reap1~' is the pose with an empty hand; the weapon is drawn live by drawLordStrike
     switch (pose) {
       case 'run': default: {
         runPose(P, LORD_RUN[k % 4], -1, 1, false, fig || 'ares_lord'); P.slung = false;
@@ -8043,6 +9915,7 @@ window.G = window.G || {};
       case 'shield1': P.legPose = 'lunge'; P.by = 2; P.mouth = 'open'; P.arms = [W(-12, 4, -20, 2), O(1, 9, -9, 9)]; P.spear = { a: UP - 0.62, k: 0.95, g: 24 }; P.shield = 2; break;
       case 'reap0': P.legPose = 'crouch'; P.by = 5; P.sy = 0.93; P.tilt = -0.1; P.arms = [W(-10, 8, -20, 14), O(9, 7, 16, 4)]; P.spear = { a: Math.PI - 0.12, k: 0.86, g: 16 }; break;
       case 'reap1': P.legPose = 'wide'; P.by = 5; P.sy = 0.95; P.tilt = 0.08; P.mouth = 'open'; P.arms = [W(4, 12, 12, 22), O(11, 1, 18, -6)]; P.spear = { a: 0.2, k: 1.05, g: 22, big: 1.2 }; break;
+      case 'reapm': P.legPose = 'wide'; P.by = 6; P.sy = 0.93; P.tilt = -0.02; P.mouth = 'open'; P.arms = [W(-6, 12, -6, 23), O(11, 4, 18, 0)]; P.spear = { a: Math.PI / 2, k: 0.9, g: 16, big: 1.4 }; break;   // the weapon passes in front of him
       case 'stomp0': P.legPose = 'lift2'; P.by = -3; P.sy = 1.05; P.arms = [W(-10, -6, -13, -17), O(11, -3, 15, -13)]; P.spear = { a: UP - 0.12, k: 0.9, g: 34 }; break;
       case 'stomp1': P.legPose = 'wide'; P.by = 6; P.sy = 0.9; P.mouth = 'open'; P.arms = [W(-12, 5, -19, 12), O(12, 5, 19, 11)]; P.spear = { a: UP - 0.42, k: 0.95, g: 26 }; break;
       case 'shout0': P.legPose = 'crouch'; P.by = 4; P.sy = 0.93; P.arms = [W(-9, 7, -10, -2), O(9, 7, 6, 14)]; P.spear = { a: UP - 0.1, k: 0.95, g: 26 }; break;
@@ -8070,7 +9943,28 @@ window.G = window.G || {};
       case 'salute': P.legPose = 'kneel'; P.by = 13; P.mouth = 'line'; P.bare = 1; P.arms = [Object.assign(W(-10, -8, -13, -21), { prop: false }), O(7, 11, 4, 24)]; P.spear = null; P.shield = 1.25; break;
     }
     if (fig) { P.lord = false; P.mood = pose; if (pose === 'broken') { P.bare = 1; if (P.spear) P.spear.dull = 1; } if (pose === 'salute') P.bare = 0; }
+    if (empty) P.spear = null;
     return P;
+  }
+  /* ANIM REPAIR (effects): the lunges and the low reaps of the four lords. For the 0.42 s of the blow the body is drawn with an empty hand (at most two pictures: '~' poses) and the real
+   * weapon runs down the lane or round him, live: drawLordStrike in art_fx.js moves its head over the road and calls ART.lordWeapon. LV: who, which blow, his hand and where the weapon
+   * rests in the pose that follows (in the units of the boss drawing, feet at 0, 0). */
+  const LORD_LIVE = { spear_thrust: 'thrust', fork_lunge: 'thrust', tide_lunge: 'thrust', spear_reap: 'reap', fork_reap: 'reap', tide_reap: 'reap', sky_sweep: 'reap' };
+  const LV = { mode: '', hx: 0, hy: 0, tx: 0, ty: 0, rs: 1, key: '', far: false, burn: null };
+  function lordLive(r, s, held, dp, att, tel, at, t) {   // the pose of the running blow, or null. The clock of the blow (r.st, r.sa) is set further down; its first picture is this one
+    if (held || s.icon || dp === 'windup' || dp === 'hit' || dp === 'clash' || dp === 'broken') return null;
+    const act = dp === 'active' || (!dp && att && tel <= 0 && at < 0.6), first = act && !r.act, a = first ? att : r.sa, u = first ? 0 : r.st != null && t >= r.st ? (t - r.st) / 0.42 : 1, m = LORD_LIVE[a];
+    if (!m || u >= 1 || (att && att !== a)) return null;
+    LV.mode = m; return m === 'thrust' ? 'thrust1~' : u < 0.3 ? 'reapm~' : 'reap1~';
+  }
+  function lordLiveAt(e, full, rs, up, key, far, burn) { const H = e.extra && e.extra.hand, T = full && full.extra && full.extra.tip; if (!H) { LV.mode = ''; return; } LV.hx = H[0] * rs; LV.hy = H[1] * rs - up; LV.tx = T ? T[0] * rs : LV.hx; LV.ty = T ? T[1] * rs - up : 40; LV.rs = rs; LV.key = key; LV.far = far; LV.burn = burn || null; }
+  /** The weapon from his hand (x0, y0) to its point (x1, y1), its head big times the size it has on him: a shaft that is thicker towards us, then the head. */
+  function lordWeapon(ctx, L, x0, y0, x1, y1, big, dull) {
+    const a = Math.atan2(y1 - y0, x1 - x0), c = Math.cos(a), n = Math.sin(a), sky = L.key === 'sky_lord', S = { a: 0, k: 0.05, g: 0, big, dull }, rs = L.rs;
+    if (sky) { const d = Math.hypot(x1 - x0, y1 - y0) + 14 * rs; ctx.save(); ctx.translate(x0 - c * 14 * rs, y0 - n * 14 * rs); ctx.rotate(a); ctx.scale(rs, rs); withToon(L.far ? 'f' : 'n', 1.7, () => { S.k = d / rs / (62 * (0.75 + 0.25 * big)); drawLordWeapon(ctx, 25 * S.k * (0.75 + 0.25 * big) * 1.05, 0, S, 'sky_lord'); }); ctx.restore(); return; }
+    const hd = (L.key ? (L.key === 'sea_lord' ? 24 : 19) : 17) * big * rs, hx = x1 - c * hd, hy = y1 - n * hd, bx = x0 - c * 9 * rs, by = y0 - n * 9 * rs, w0 = 1.5 * rs, w1 = 1.35 * rs * big;
+    ctx.beginPath(); ctx.moveTo(bx - n * w0, by + c * w0); ctx.lineTo(hx - n * w1, hy + c * w1); ctx.lineTo(hx + n * w1, hy - c * w1); ctx.lineTo(bx + n * w0, by - c * w0); ctx.closePath(); ctx.lineJoin = 'round'; ctx.strokeStyle = TINK; ctx.lineWidth = 2.6 * rs; ctx.stroke(); ctx.fillStyle = L.key === 'sea_lord' ? '#2F8A9A' : L.key ? '#3A3052' : '#4A3A34'; ctx.fill();
+    ctx.save(); ctx.translate(hx, hy); ctx.rotate(a); ctx.scale(rs, rs); withToon(L.far ? 'f' : 'n', 1.7, () => { if (L.key) drawLordWeapon(ctx, -3.9, 0, S, L.key); else drawGreatSpear(ctx, -3.9, 0, S); }); ctx.restore();
   }
   // the great spear: a long ash-black shaft with bronze rings, a leaf blade with a crimson tassel. big: the head's scale (nearer)
   function drawGreatSpear(c, x, y, S) {
@@ -8287,7 +10181,7 @@ window.G = window.G || {};
   };
   const LORD_MID = { x0: -86, y0: -134, w: 172, h: 150 }, LORD_UP = { lift: 1, raise: 1, shout1: 1, clap0: 1, hurl0: 1, cast1: 1 };
   const LORD_WIDE = { x0: -120, y0: -128, w: 202, h: 152 };   // the weapon drawn right back, the stagger, the fall
-  const lordBox = (pose) => pose === 'thrust1' || pose === 'strike' || pose === 'point' || pose === 'hurl1' ? LORD_LOW2 : pose === 'reap0' || pose === 'hurt' || pose === 'broken' ? LORD_WIDE : LORD_UP[pose] ? LORD_HIGH : LORD_MID;
+  const lordBox = (pose) => pose.charCodeAt(pose.length - 1) === 126 ? LORD_MID : pose === 'thrust1' || pose === 'strike' || pose === 'point' || pose === 'hurl1' ? LORD_LOW2 : pose === 'reap0' || pose === 'hurt' || pose === 'broken' ? LORD_WIDE : LORD_UP[pose] ? LORD_HIGH : LORD_MID;
   const LORD_LOW2 = { x0: -74, y0: -122, w: 148, h: 192 };
   const LORD_HIGH = { x0: -86, y0: -168, w: 172, h: 180 };
   const LORD_LOW = { x0: -60, y0: -122, w: 120, h: 180 };   // the blade reaches past his feet toward the camera
@@ -8297,6 +10191,110 @@ window.G = window.G || {};
       return sprite('toon:boss:' + fig + ':front:' + pose + ':' + k + ':' + b + ':' + mode, lordBox(pose), b, (c) => withToon(mode, 1.7, () => renderToon(c, fig, 'front', lordPose(pose, k, fig))));
     }
     return sprite('toon:boss:ares_lord:front:' + pose + ':' + k + ':' + b + ':' + mode, pose === 'thrust1' || pose === 'strike' || pose === 'point' ? LORD_LOW : LORD_BOX, b, (c) => withToon(mode, 1.7, () => renderToon(c, 'ares_lord', 'front', lordPose(pose, k))));
+  }
+  /* ==== ANIM REPAIR (bosses): the four lords as living figures. Two pictures (cape and hair behind, body and head before) that never move inside themselves, six of the cape for its flutter;
+   * arms, legs, weapon and shield are drawn live and go from pose to pose: drawn back over a quarter of a second and further while he waits, out in three pictures, past the mark and back,
+   * then he leans on his weapon and breathes. Every number is still lordPose's. */
+  const LRF = { x0: -36, y0: -122, w: 72, h: 124 }, LRFB = { x0: -40, y0: -122, w: 112, h: 124 }, LRK = { x0: -48, y0: -86, w: 96, h: 92 }, LR_P = new Map(), LR_ARM = ['wa', 'wr', 'oa', 'or'];
+  const LR_PIECE = {
+    shaft: [{ x0: -10, y0: -5, w: 92, h: 10 }, (c, key) => { const M = key === 'sea_lord' ? '#FFC83D' : key ? '#C9A24A' : '#B8862E'; tInkLine(c, (q) => { q.moveTo(0, 0); q.lineTo(78, 0); }, key === 'sea_lord' ? '#2F8A9A' : key ? '#3A3052' : '#4A3A34', 3); if (!TV.far && key) toon(c, (q) => { for (const u of [0.12, 0.62, 0.84]) q.rect(78 * u - 1.4, -2.4, 2.8, 4.8); }, M, { sh: 0, lw: 1 }); toon(c, (q) => { q.moveTo(-6, 0); q.lineTo(1, -2.2); q.lineTo(1, 2.2); q.closePath(); }, M, { sh: 0, lw: 1.2 }); }],
+    head: [{ x0: -14, y0: -15, w: 42, h: 30 }, (c, key) => { const S = { a: 0, k: 0.001, g: 0, big: 1 }; if (key) drawLordWeapon(c, 0, 0, S, key); else drawGreatSpear(c, 0, 0, S); }],
+    headd: [{ x0: -14, y0: -15, w: 42, h: 30 }, (c, key) => drawLordWeapon(c, 0, 0, { a: 0, k: 0.001, g: 0, big: 1, dull: 1 }, key)],
+    bolt: [{ x0: -31, y0: -10, w: 70, h: 20 }, (c, key) => drawLordWeapon(c, 0, 0, { a: 0, k: 1, g: 0, big: 1 }, key)],
+    boltd: [{ x0: -31, y0: -10, w: 70, h: 20 }, (c, key) => drawLordWeapon(c, 0, 0, { a: 0, k: 1, g: 0, big: 1, dull: 1 }, key)],
+    shield: [{ x0: -14, y0: -14, w: 28, h: 28 }, (c) => lordShield(c, 0, 0, 11.4)],
+    helm: [{ x0: -30, y0: -106, w: 60, h: 62 }, (c) => hadesHelm(c, { ph: 0 })]
+  };
+  function lrPiece(name, key, b, mode) { const P = LR_PIECE[name]; return sprite('toon:boss:lr:' + name + ':' + key + ':' + b + ':' + mode, P[0], b, (c) => withToon(mode, 1.7, () => { P[1](c, key); return null; })); }
+  /** The body without limbs. back: cape and hair behind him, k = 0..5 of its flutter (6: he kneels, 7: kneeling, his things lost); else torso and head, what: 'c' | 'o' | 'l' the mouth, 's' eyes shut, 'b' beaten (helmet off), 'h' without the helmet, 1..3 the head let down. */
+  function lrBody(fig, back, what, b, mode) {
+    const D = TOON[fig], box = back ? LRK : what.indexOf('b') >= 0 ? LRFB : LRF;
+    return sprite('toon:boss:lr:' + fig + ':' + (back ? 'k' : 'f') + what + ':' + b + ':' + mode, box, b, (c) => withToon(mode, 1.7, () => {
+      const P = { mouth: what[0] === 'o' ? 'open' : what[0] === 'l' ? 'line' : 'grit', eyes: what.indexOf('s') >= 0 ? 'shut' : 'open', bare: what.indexOf('b') >= 0 ? 1 : 0, helmUp: what.indexOf('h') >= 0 ? 99 : 0, ph: back ? +what[0] / 6 : 0, look: 0, legPose: 'plant', arms: [] }, hd = back ? 0 : +(/\d$/.exec(what) || [0])[0];
+      if (back) { P.run = 1; if (+what[0] >= 6) { P.ph = 0; P.legPose = 'kneel'; P.run = null; } P.bare = +what[0] === 7 ? 1 : 0; }
+      c.scale(D.h, D.h); if (back) { toonKey(c, D, fig, 'back', true, P); return null; }
+      toonTorso(c, D, P, D.build, true); if (hd) c.translate(0, hd); toonHead(c, D, fig, P, true); return null;
+    }));
+  }
+  /** lordPose as numbers: the hands and elbows as angle and reach round the shoulder, the weapon, the body. */
+  function lrPose(fig, name) {
+    const key = fig + name; let q = LR_P.get(key); if (q) return q;
+    const P = name === 'tired' ? Object.assign(lordPose('plant', 0, fig === 'ares_lord' ? undefined : fig), { legPose: 'crouch', by: 5, sy: 0.93, tilt: 0.05, mouth: 'open' }) : lordPose(name, 0, fig === 'ares_lord' ? undefined : fig);
+    if (name === 'tired') { P.arms = [{ ex: -9, ey: 5, hx: -15, hy: 3 }, { ex: 8, ey: 10, hx: 7, hy: 20 }]; P.spear = Object.assign({}, P.spear, { a: -Math.PI / 2 - 0.2, k: 0.98, g: 42 }); }
+    const A = P.arms, S = P.spear || {}, po = (x, y) => [Math.atan2(y, x), Math.hypot(x, y)], w = po(A[0].hx, A[0].hy), e = po(A[0].ex, A[0].ey), o = po(A[1].hx, A[1].hy), f = po(A[1].ex, A[1].ey);
+    q = { P, leg: P.legPose, bare: !!P.bare, up: num(P.helmUp, 0), spear: !!P.spear, what: (P.mouth === 'open' || P.roar ? 'o' : P.mouth === 'line' ? 'l' : 'c') + (P.eyes === 'shut' ? 's' : '') + (P.bare ? 'b' : '') + (P.helmUp ? 'h' : '') + (P.headDrop > 0 ? Math.round(P.headDrop) : ''),
+      v: { by: P.by || 0, sx: P.sx || 1, sy: P.sy || 1, tilt: P.tilt || 0, wa: w[0], wr: w[1], ea: e[0], er: e[1], oa: o[0], or: o[1], fa: f[0], fr: f[1], sa: num(S.a, -Math.PI / 2), sk: num(S.k, 0.9), sg: num(S.g, 26), sb: num(S.big, 1), sh: num(P.shield, 0), hu: num(P.helmUp, 0), roar: P.roar ? 1 : 0, gs: 0 } };
+    if (fig === 'zeus_lord' && name === 'hurl0') q.v.sa = -1.05;   // the bolt beside his head, not across his face
+    LR_P.set(key, q); return q;
+  }
+  const LR_ANG = { wa: 1, ea: 1, oa: 1, fa: 1, sa: 1 }, LR_OUT = { extra: { eyes: null, head: [0, 0], tip: null, hand: null } };
+  const lrTurn = (d) => d - TAU * Math.round(d / TAU);
+  /** Where the point of his weapon is in a pose (in the picture's units): the live blows of art_fx.js end there. */
+  function lrTip(fig, name) { const D = TOON[fig], q = lrPose(fig, name), v = q.v, h = D.h, d = 78 * v.sk - v.sg * v.sk + 9 * v.sb, x = (-11.2 * D.build + Math.cos(v.wa) * v.wr + Math.cos(v.sa) * d) * h * v.sx, y = (-46.5 + Math.sin(v.wa) * v.wr + Math.sin(v.sa) * d) * h * v.sy, c = Math.cos(v.tilt), n = Math.sin(v.tilt); return [x * c - y * n, x * n + y * c + v.by]; }
+  /** Draws him with his feet on (0, 0). o: {fig, pose, k, b, far, t, tel, dp, st: when his last blow began, flash, bare: no shield, calm}. Returns what lordSprite's picture told: extra {eyes, head, tip, hand}. */
+  function lordRig(ctx, s, r, o) {
+    const fig = o.fig, D = TOON[fig], bw = D.build, h = D.h, t = o.t, key = fig === 'ares_lord' ? '' : D.key, zeus = key === 'sky_lord', mode = o.far ? 'f' : 'n', calm = o.calm;
+    let name = o.pose, empty = false; if (name.charCodeAt(name.length - 1) === 126) { empty = true; name = name.slice(0, -1); }
+    let A = r.L; const first = !A || o.icon || t < A.t - 1e-4 || t - A.t > 0.5; if (first) A = r.L = { t, at: t - 9, pose: name, from: null, v: null, rec: null, gait: 0, W: 0, L: [[], []] };
+    const dt = first ? 0 : clamp(t - A.t, 0, 0.1); A.t = t;
+    if (o.dp === 'recover' && !empty) { if (A.rec == null) A.rec = t; if (t - A.rec > 0.2 && !(t - num(o.st, -9) < 0.52)) name = 'tired'; } else A.rec = null;
+    if (name === 'point' && (o.dp === 'windup' || o.tel > 0)) name = 'lift';   // he sends his animals: the weapon goes up, then points
+    if (name !== A.pose) { A.from = Object.assign({}, A.v); A.was = A.pose; A.pose = name; A.at = t; }
+    const T = t - A.at, q = lrPose(fig, name), run = name === 'run', q0 = q.v, F = A.from, w = !run && (o.dp === 'windup' || (o.tel > 0 && o.dp !== 'hit')), blow = !run && !w && (o.dp === 'active' || o.dp === 'recover' || empty) && name !== 'tired', down = name === 'broken' || name === 'knee', amp = calm ? 0.5 : 1;
+    const phi = run ? fract(t * 1.9) : 0, sn = Math.sin(phi * TAU), g = Object.assign(LR_G, q0); let ex = 0;
+    if (run) { const a = lrRunArms(sn * amp); g.wa = a[0]; g.wr = a[1]; g.ea = a[2]; g.er = a[3]; g.oa = a[4]; g.or = a[5]; g.fa = a[6]; g.fr = a[7]; g.by = runBob(phi); g.sy = runC().leanSy * runSquash(phi); g.sa += 0.05 * sn * amp; }
+    else if (F) ex = w ? 0.05 + 0.24 * ease(clamp((T - 0.1) / 0.8, 0, 1)) + 0.12 * ease(seg(num(o.tel, 0), 0.8, 1)) : blow ? (T < 0.07 ? 0.18 : 0.18 * Math.exp(-(T - 0.07) * 13) * Math.cos((T - 0.07) * 17)) : 0;
+    ex *= amp; if (ex) for (const n in LR_EX) { let d = q0[n] - num(F[n], q0[n]); if (LR_ANG[n]) d = lrTurn(d); g[n] += clamp(d, -LR_EX[n], LR_EX[n]) * ex; }
+    if (w) g.sy *= 1 + 0.008 * Math.sin(t * 9); else if (down) { const z = Math.sin(t * 2.6) * amp; g.sy *= 1 + 0.018 * z; g.tilt += 0.014 * z; g.wa += 0.05 * z; g.oa += 0.04 * z; if (T < 0.5) g.tilt += 0.09 * Math.sin(T * 9) * (1 - T * 2) * amp; }
+    else if (name === 'tired') { const z = Math.sin(t * 7.5) * amp; g.sy *= 1 + 0.022 * z; g.by -= 0.6 * z; g.wa += 0.05 * z; g.oa -= 0.05 * z; g.sa += 0.012 * z; } else if (!run && !blow) { const z = Math.sin(t * 3.4) * amp; g.sy *= 1 + 0.012 * z; g.wa += 0.03 * z; g.oa -= 0.03 * z; }
+    g.gs = o.dp === 'active' ? 1 : 0; if (o.bare) g.sh = 0;
+    // each number runs to its place: into the wind-up in a quarter of a second, out of it in three pictures
+    const ta = run ? (T < 0.3 ? 0.07 : 0.012) : w ? 0.085 : name === 'hurt' ? 0.022 : blow ? 0.026 : down ? 0.075 : 0.1; let v = A.v;
+    if (!v) v = A.v = Object.assign({}, g); else { const e = 1 - Math.exp(-dt / ta), e2 = 1 - Math.exp(-dt / (ta * (blow ? 1.5 : 1.25))); for (const n in g) { let d = g[n] - v[n]; if (LR_ANG[n]) d = lrTurn(d); v[n] += d * (n === 'sa' || n === 'or' || n === 'oa' ? e2 : e); } }
+    r.gs = v.gs;
+    // legs: planted on the road whatever the hips do; a step from stance to stance
+    const LP = LR_LEG; LP.by = v.by; LP.sy = v.sy; LP.run = run ? 1 : null; LP.runPhi = phi; LP.bx = 0; LP.legPose = down && T < 0.16 ? 'crouch' : q.leg; const gY = -v.by / (h * v.sy), le = first ? 1 : 1 - Math.exp(-dt / (run ? (T < 0.3 ? 0.05 : 0.008) : blow ? 0.022 : 0.05));
+    for (let i = 0; i < 2; i++) { const L = legGeo(LP, i ? 1 : -1, bw, gY, false), M = A.L[i]; if (!M.length) { for (let j = 0; j < 9; j++) M[j] = num(L[j] === true ? 1 : L[j], j === 8 ? 1 : 0); } else for (let j = 0; j < 9; j++) if (j !== 7) M[j] += (num(L[j], j === 8 ? 1 : 0) - M[j]) * le; M[7] = L[7] && !D.dress ? 1 : 0; if (!run) { const lift = 1 - Math.abs(2 * clamp(T / 0.18, 0, 1) - 1); if (i === (blow ? 1 : 0) && lift > 0 && !first) M[10] = 3.2 * lift; else M[10] = 0; } else M[10] = 0; }
+    const ct = Math.cos(v.tilt), st = Math.sin(v.tilt), at = (x, y) => { const X = x * h * v.sx, Y = y * h * v.sy; return [X * ct - Y * st, X * st + Y * ct + v.by]; };
+    ctx.save(); ctx.translate(0, v.by); if (v.tilt) ctx.rotate(v.tilt); ctx.scale(v.sx, v.sy); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    const lost = q.bare && T > 0.24, put = (e, x, y, a, kx, ky) => { ctx.save(); ctx.translate(x, y); if (a) ctx.rotate(a); if (kx !== 1 || ky !== 1) ctx.scale(kx, ky); blit(ctx, e, 0, 0, 1); if (o.flash > 0.01) blitFlash(ctx, e, 0, 0, 1, o.flash * 0.8); ctx.restore(); };
+    A.cape = first ? 0 : num(A.cape, 0) + dt * (run ? 11.4 : blow ? 14 : calm ? 3 : 7.5); const ck = down && T > 0.12 ? (lost ? '7' : '6') : String(Math.floor(A.cape) % 6), wk = 1 + 0.12 * v.roar + 0.05 * (blow ? Math.exp(-T * 6) : 0);
+    put(lrBody(fig, true, ck, o.b, mode), 0, 0, 0, wk, 1);
+    ctx.save(); ctx.scale(h, h); lrLegs(ctx, D, A.L, bw, 0, mode, o.flash); ctx.restore();
+    let wh = q.what; if (q.bare && !lost) wh = wh.replace('b', '').replace(/\d$/, ''); const helm = v.hu > 0.4 && fig === 'hades_lord'; if (helm) { if (wh.indexOf('h') < 0) wh = wh[0] + 'h'; } else wh = wh.replace('h', '');
+    put(lrBody(fig, false, wh, o.b, mode), 0, 0, 0, 1, 1); if (helm) put(lrPiece('helm', key, o.b, mode), 0, -v.hu * h, 0, h, h);
+    ctx.scale(h, h); if (A.L[0][7] || A.L[1][7]) lrLegs(ctx, D, A.L, bw, 1, mode, o.flash);
+    const sx = -11.2 * bw, sy = -46.5, W = [sx + Math.cos(v.wa) * v.wr, sy + Math.sin(v.wa) * v.wr], E = [sx + Math.cos(v.ea) * v.er, sy + Math.sin(v.ea) * v.er], O = [-sx + Math.cos(v.oa) * v.or, sy + Math.sin(v.oa) * v.or], U = [-sx + Math.cos(v.fa) * v.fr, sy + Math.sin(v.fa) * v.fr], bp = Math.min(4, hob(o.ps * 1.35)), dull = q.bare && key ? 'd' : '';
+    let tip = null; if (q.spear && !empty) {
+      const c = Math.cos(v.sa), n = Math.sin(v.sa);
+      if (zeus) put(lrPiece('bolt' + dull, key, bp, mode), W[0], W[1], v.sa, v.sk * (0.75 + 0.25 * v.sb), 1 + (v.sb - 1) * 0.5);
+      else { const l = 78 * v.sk, g0 = v.sg * v.sk; put(lrPiece('shaft', key, bp, mode), W[0] - c * g0, W[1] - n * g0, v.sa, v.sk, 1); put(lrPiece('head' + dull, key, bp, mode), W[0] + c * (l - g0), W[1] + n * (l - g0), v.sa, v.sb, v.sb); }
+      const d = 78 * v.sk - v.sg * v.sk + 9 * v.sb; tip = at(W[0] + c * d, W[1] + n * d);
+    }
+    lrArm(ctx, D, bw, sx, sy, E, W, mode, o.flash); lrArm(ctx, D, bw, -sx, sy, U, O, mode, o.flash);
+    if (!key && v.sh > 0.05) put(lrPiece('shield', key, bp, mode), O[0], O[1] - 1, 0, v.sh, v.sh);
+    ctx.restore();
+    const X = LR_OUT.extra, hd = +(/\d$/.exec(wh) || [0])[0], e1 = at(-4.3, -60.4 + hd), e2 = at(4.3, -60.4 + hd), H = at(W[0], W[1]), H2 = at(O[0], O[1]); X.eyes = wh.indexOf('s') >= 0 ? null : [e1[0], e1[1], e2[0], e2[1]]; X.head = at(0, -61 + hd); X.tip = tip; X.hand = [H[0], H[1], v.sa, H2[0], H2[1]]; return LR_OUT;
+  }
+  const LR_G = {}, LR_LEG = { legPose: 'plant', by: 0, sy: 1, run: null, runPhi: 0, bx: 0 }, LR_EX = { by: 5, sy: 0.1, tilt: 0.2, wa: 2, wr: 12, ea: 2, er: 6, oa: 2, or: 12, fa: 2, fr: 6, sa: 1.2, sg: 14, sk: 0.2, sb: 0.4 };
+  /** The arms while he runs: the weapon upright beside him, the fists pumping. */
+  function lrRunArms(n) { const e = 9 + 2.6 * n, y = 1 + 2.6 * n, f = 10 - 2.6 * n, z = 18 - 3.4 * n, R = LR_RA; R[0] = Math.atan2(y, -12); R[1] = Math.hypot(12, y); R[2] = Math.atan2(e, -8); R[3] = Math.hypot(8, e); R[4] = Math.atan2(z, 5); R[5] = Math.hypot(5, z); R[6] = Math.atan2(f, 8); R[7] = Math.hypot(8, f); return R; }
+  const LR_RA = [0, 0, 0, 0, 0, 0, 0, 0];
+  function lrStroke3(ctx, path, w, col, mode, flash) { withToon(mode, 1.7, () => { const k = tc(col); path(0, 0); ctx.strokeStyle = TINK; ctx.lineWidth = w + 3.4; ctx.stroke(); ctx.strokeStyle = mode === 'f' ? k : celOf(k); ctx.lineWidth = w; ctx.stroke(); if (mode !== 'f') { path(-w * 0.13, -w * 0.15); ctx.strokeStyle = k; ctx.lineWidth = w * 0.66; ctx.stroke(); } }); if (flash > 0.03) { const ga = ctx.globalAlpha; ctx.globalAlpha = ga * flash * 0.8; ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = w; ctx.stroke(); ctx.globalAlpha = ga; } }
+  /** Both legs in one go; over: the ones whose knee comes at us, drawn over the skirt. */
+  function lrLegs(ctx, D, L, bw, over, mode, flash) {
+    const w = 6.2 * Math.sqrt(bw), on = (l) => (l[7] ? 1 : 0) === over; if (!on(L[0]) && !on(L[1])) return;
+    lrStroke3(ctx, (dx, dy) => { ctx.beginPath(); for (const l of L) if (on(l)) { ctx.moveTo(l[0] + dx, l[1] + dy); ctx.lineTo(l[2] + dx, l[3] + dy - l[10]); ctx.lineTo(l[4] + dx, l[5] + dy - l[10]); } }, w, D.skin, mode, flash);
+    ctx.beginPath(); for (let i = 0; i < 2; i++) { const l = L[i], sd = i ? 1 : -1; if (on(l)) ell(ctx, l[4] + sd * 0.7, l[5] + 0.6 - l[10], w * 0.74 * l[8], w * (0.46 + 0.3 * l[6]) * l[8], 0); } ctx.strokeStyle = TINK; ctx.lineWidth = 3.4; ctx.stroke(); ctx.fillStyle = D.boot; ctx.fill();
+  }
+  function lrArm(ctx, D, bw, sx, sy, E, H, mode, flash) {
+    const w = 5.8 * Math.sqrt(bw); lrStroke3(ctx, (dx, dy) => { ctx.beginPath(); ctx.moveTo(sx + dx, sy + dy); ctx.lineTo(E[0] + dx, E[1] + dy); ctx.lineTo(H[0] + dx, H[1] + dy); }, w, D.skin, mode, flash);
+    ctx.lineWidth = 3; ctx.strokeStyle = TINK; ctx.beginPath(); circ(ctx, sx, sy + 0.6, w * 0.8); ctx.stroke(); ctx.fillStyle = typeof D.cuirass === 'string' ? D.cuirass : D.cloth; ctx.fill(); ctx.beginPath(); circ(ctx, H[0], H[1], w * 0.64); ctx.stroke(); ctx.fillStyle = D.skin; ctx.fill();
+  }
+  /** What a fight with him needs, one picture a frame through the WARM queue. */
+  function lrWarm(fig, b, bp, mode) {
+    const key = fig === 'ares_lord' ? '' : TOON[fig].key, add = (f) => WARM.q.push(f); for (let i = 0; i < 6; i++) add(() => lrBody(fig, true, String(i), b, mode)); for (const n of ['c', 'o', 'cs', 'o']) add(() => lrBody(fig, false, n, b, mode));
+    for (const n of key === 'sky_lord' ? ['bolt'] : key ? ['shaft', 'head'] : ['shaft', 'head', 'shield']) add(() => lrPiece(n, key, bp, mode)); if (key === 'under_lord') { add(() => lrBody(fig, false, 'ch', b, mode)); add(() => lrPiece('helm', key, b, mode)); }
   }
   // a war-hound seen from the front, feet at (0, 0), about 62 u tall: lean and deep-chested, a spiked bronze collar
   TMOUNT.war_hounds = {
@@ -8371,17 +10369,21 @@ window.G = window.G || {};
     lord: true, riderScale: 2.05, box: { x0: -84, y0: -112, w: 168, h: 118 }, seat: [0, 0], h: 172,
     draw(c, L, P) {
       if (L === 'back') return null;
-      const FE = '#6A4A2E', WG = '#4A3322', HD = '#F4EFE2', AU = '#FFC83D', fly = P.pose === 'fly' || P.pose === 'leap', a = P.f / 4 * TAU, fl = fly ? Math.sin(a) : 0, y = fly ? 0 : Math.sin(a) * 1.2;
+      const FE = '#6A4A2E', WG = '#4A3322', HD = '#F4EFE2', AU = '#FFC83D', dive = P.pose === 'dive', fly = P.pose === 'fly' || P.pose === 'leap', a = P.f / 4 * TAU, fl = fly ? Math.sin(a) : 0, y = fly ? 0 : dive ? 20 : Math.sin(a) * 1.2;
+      if (dive) {   // he falls on his prey: tail up behind him, the wings folded back to two blades, the head first
+        toon(c, (cc) => { cc.moveTo(-6, -60); cc.lineTo(-15, -101); cc.lineTo(-5, -95); cc.lineTo(0, -106); cc.lineTo(5, -95); cc.lineTo(15, -101); cc.lineTo(6, -60); cc.closePath(); }, HD, { sh: 1.4 });
+        for (const sd of [-1, 1]) { toon(c, (cc) => { cc.moveTo(sd * 6, -24); cc.quadraticCurveTo(sd * 38, -34, sd * 40, -64); cc.quadraticCurveTo(sd * 41, -88, sd * 30, -108); cc.lineTo(sd * 27, -92); cc.lineTo(sd * 21, -98); cc.lineTo(sd * 20, -80); cc.lineTo(sd * 13, -82); cc.lineTo(sd * 8, -56); cc.closePath(); }, WG, { sh: 2.6 }); toon(c, (cc) => { cc.moveTo(sd * 8, -28); cc.quadraticCurveTo(sd * 32, -38, sd * 34, -64); cc.quadraticCurveTo(sd * 24, -52, sd * 9, -48); cc.closePath(); }, FE, { sh: 0, lw: 1.6 }); }
+      }
       if (fly) for (const sd of [-1, 1]) {
         const tip = -62 - fl * 30, X = (v) => sd * v;
         toon(c, (cc) => { cc.moveTo(X(8), -58); cc.quadraticCurveTo(X(34), -82 - fl * 14, X(80), tip); cc.lineTo(X(70), tip + 14); cc.lineTo(X(72), tip + 24); cc.lineTo(X(56), tip + 24 + fl * 4); cc.lineTo(X(55), tip + 34 + fl * 8); cc.lineTo(X(38), -34 + fl * 2); cc.lineTo(X(34), -24); cc.lineTo(X(8), -28); cc.closePath(); }, WG, { sh: 3 });
         toon(c, (cc) => { cc.moveTo(X(8), -56); cc.quadraticCurveTo(X(32), -76 - fl * 12, X(60), tip + 4); cc.quadraticCurveTo(X(38), -54, X(8), -40); cc.closePath(); }, FE, { sh: 0, lw: 1.6 });
       }
-      toon(c, (cc) => { cc.moveTo(-9, -16 + y); cc.lineTo(-12, -1 - (fly ? 0 : 0)); cc.lineTo(0, -5); cc.lineTo(12, -1); cc.lineTo(9, -16 + y); cc.closePath(); }, HD, { sh: 1.4 });
-      for (const sd of [-1, 1]) { const ty = P.pose === 'leap' ? -2 : -4; tInkLine(c, (cc) => { cc.moveTo(sd * 7, -18 + y); cc.lineTo(sd * 8, ty); }, AU, 4); toon(c, (cc) => { for (const d of [-1, 0, 1]) { cc.moveTo(sd * 8 + d * 4 - 1.8, ty - 1); cc.lineTo(sd * 8 + d * 5.4, ty + 5); cc.lineTo(sd * 8 + d * 4 + 1.8, ty - 1); cc.closePath(); } }, AU, { sh: 0, lw: 1.2 }); }
+      if (!dive) toon(c, (cc) => { cc.moveTo(-9, -16 + y); cc.lineTo(-12, -1 - (fly ? 0 : 0)); cc.lineTo(0, -5); cc.lineTo(12, -1); cc.lineTo(9, -16 + y); cc.closePath(); }, HD, { sh: 1.4 });
+      if (!dive) for (const sd of [-1, 1]) { const ty = P.pose === 'leap' ? -2 : -4; tInkLine(c, (cc) => { cc.moveTo(sd * 7, -18 + y); cc.lineTo(sd * 8, ty); }, AU, 4); toon(c, (cc) => { for (const d of [-1, 0, 1]) { cc.moveTo(sd * 8 + d * 4 - 1.8, ty - 1); cc.lineTo(sd * 8 + d * 5.4, ty + 5); cc.lineTo(sd * 8 + d * 4 + 1.8, ty - 1); cc.closePath(); } }, AU, { sh: 0, lw: 1.2 }); }
       toon(c, (cc) => ell(cc, 0, -40 + y, 18, 27, 0), FE, { sh: 3.6, hl: [-7, -54 + y, 3.4, 5] });
       if (!TV.far) tLine(c, (cc) => { for (const q of [[-6, -44], [6, -44], [0, -37], [-6, -30], [6, -30]]) { cc.moveTo(q[0] - 3, q[1] + y); cc.quadraticCurveTo(q[0], q[1] + 4 + y, q[0] + 3, q[1] + y); } }, WG, 1.5, true);
-      if (!fly) for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 9, -62 + y); cc.quadraticCurveTo(sd * 27, -58 + y, sd * 25, -34 + y); cc.lineTo(sd * 20, -7); cc.lineTo(sd * 17, -16); cc.lineTo(sd * 13, -10); cc.quadraticCurveTo(sd * 12, -40, sd * 9, -62 + y); cc.closePath(); }, WG, { sh: 2.4 });
+      if (!fly && !dive) for (const sd of [-1, 1]) toon(c, (cc) => { cc.moveTo(sd * 9, -62 + y); cc.quadraticCurveTo(sd * 27, -58 + y, sd * 25, -34 + y); cc.lineTo(sd * 20, -7); cc.lineTo(sd * 17, -16); cc.lineTo(sd * 13, -10); cc.quadraticCurveTo(sd * 12, -40, sd * 9, -62 + y); cc.closePath(); }, WG, { sh: 2.4 });
       toon(c, (cc) => { cc.moveTo(-8, -92 + y); cc.lineTo(-13, -103 + y); cc.lineTo(-3, -96 + y); cc.lineTo(0, -106 + y); cc.lineTo(3, -96 + y); cc.lineTo(13, -103 + y); cc.lineTo(8, -92 + y); cc.closePath(); }, HD, { sh: 0, lw: 1.6 });
       toon(c, (cc) => { cc.moveTo(-14, -84 + y); cc.quadraticCurveTo(-12, -98 + y, 0, -98 + y); cc.quadraticCurveTo(12, -98 + y, 14, -84 + y); cc.lineTo(12, -66 + y); cc.lineTo(7, -61 + y); cc.lineTo(3, -65 + y); cc.lineTo(0, -58 + y); cc.lineTo(-3, -65 + y); cc.lineTo(-7, -61 + y); cc.lineTo(-12, -66 + y); cc.closePath(); }, HD, { sh: 2.6, hl: [-5, -92 + y, 3, 1.6] });
       if (P.open) toon(c, (cc) => { cc.moveTo(-5, -76 + y); cc.lineTo(5, -76 + y); cc.lineTo(0, -62 + y); cc.closePath(); }, '#8A1E2E', { sh: 0, lw: 1.4 });
@@ -8391,13 +10393,14 @@ window.G = window.G || {};
       return { eyes: [-8.4, -85 + y, 8.4, -85 + y] };
     }
   };
-  function drawMate(ctx, F, which, pose, f, open, x, y, s, a, flash, bite, alt) {
-    if (a <= 0.01) return;
-    const ps = pxScale(ctx) * s, far = isFar(ps), b = Math.min(4, lockedHob('b:' + F.mate, ps * LORD_FINE)), MT = TMOUNT[F.mate], n = pose === 'run' ? F.steps : pose === 'fly' ? 4 : 0, bi = bite != null ? bite : -1;
+  function drawMate(ctx, F, which, pose, f, open, x, y, s, a, flash, bite, alt, S, rot, big) {   // S: the state of his master (then Hades's hound is a live figure), rot: a turn round the middle of the body, big: the size its pictures are made in on its run
+    if (a <= 0.01) return; MATE.n++;
+    if (S && F.mate === 'gate_hound') { gateHound(ctx, S, x, y, s, a, flash, pose === 'howl', alt); return; }
+    const ps = pxScale(ctx) * s, far = !big && isFar(ps), b = big || Math.min(4, lockedHob('b:' + F.mate, ps * LORD_FINE)), MT = TMOUNT[F.mate], n = pose === 'run' ? F.steps : pose === 'fly' ? 4 : 0, bi = bite != null ? bite : -1;
     const fr = n ? f % n : 0, e = mountSprite(F.mate, MT, 'front', pose, fr, ':h' + (F.pair ? which : 0) + (open ? ':o' : '') + (bi >= 0 ? ':b' + bi : ''), b, far ? 'f' : 'n', { f: fr, pose, open: open ? 1 : 0, hound: which, bite: bi, rear: 0 });
     ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.globalAlpha *= a; const up = alt || 0;
     ctx.fillStyle = 'rgba(26,16,32,' + (up > 4 ? 0.22 : 0.32) + ')'; ctx.beginPath(); ell(ctx, 0, 0, F.mateW * (up > 4 ? 0.8 : 1), 6, 0); ctx.fill();
-    if (up) ctx.translate(0, -up);
+    if (up) ctx.translate(0, -up); if (rot) { ctx.translate(0, -45); ctx.rotate(rot); ctx.translate(0, 45); }
     blit(ctx, e, 0, 0, 1);
     if (flash > 0.01) blitFlash(ctx, e, 0, 0, 1, flash);
     const E = e.extra && e.extra.eyes; if (E) for (let i = 0; i < E.length; i += 2) glow(ctx, E[i], E[i + 1], 7, F.eye, 0.5);
@@ -8417,23 +10420,23 @@ window.G = window.G || {};
       atk: { bolt_lance: ['hurl0', 'hurl1'], sky_sweep: ['reap0', 'reap1'], eagle_dive: ['point', 'point'], falling_bolts: ['lift', 'strike'], storm_lanes: ['lift', 'cast1'], thunderclap: ['clap0', 'clap1'], ground_current: ['raise', 'strike'], gather_storm: ['shout0', 'lift'], wings_and_bolt: ['point', 'point'], sky_wrath: ['hurl0', 'hurl1'], last_judgement: ['lift', 'cast1'], call_eagle: ['point', 'lift'], call_storm: ['lift', 'lift'], kings_wrath: ['shout0', 'shout1'], defeat_zeus: ['lift', 'strike'] } }
   };
   // a new boss's sprites, one per frame before the fight (core calls it while the final boss is still coming)
+  const ARES_W = { fig: 'ares_lord', mate: 'war_hounds', mates: [[1, 67, 9, 1.12]] };
   function warmBoss(id) {   // 2.2 x the road camera's scale at his place: the size the duel camera settles at, upright and on its side
-    const F = LORDS[id]; if (!F) return 0;
+    const F = LORDS[id] || (id === 'ares' ? ARES_W : null); if (!F) return 0;
     let k = 1.55; try { if (G.CAM && G.CAM.project) k = 2.2 * num(G.CAM.project(520, 405, 0, {}).k, 1); } catch (e) { /* no camera yet */ }
-    const gc = typeof document !== 'undefined' && document.getElementById('game'), dpr = gc && gc.clientWidth > 0 ? clamp(gc.width / gc.clientWidth, 0.5, 3) : 1, RS = num((G.DATA && G.DATA.BOSSES && G.DATA.BOSSES[id] || T0).riderScale, TMOUNT[F.mate].riderScale), ps = Math.max(0.5, k * RS * dpr), b = Math.min(4, hob(ps * LORD_FINE)), mode = isFar(ps) ? 'f' : 'n', seen = {};
-    const add = (p, n) => { for (let i = 0; i < n; i++) if (!seen[p + i]) { seen[p + i] = 1; WARM.q.push(() => lordSprite(p, i, b, mode, F.fig)); } };
-    add('run', 4); add('plant', 1); const P0 = (((G.DATA && G.DATA.BOSSES && G.DATA.BOSSES[id] || T0).phases || [])[0] || T0).duel; for (const a of P0 && P0.length ? P0 : Object.keys(F.atk)) if (F.atk[a]) { add(F.atk[a][0], 1); add(F.atk[a][1], 1); }
+    const gc = typeof document !== 'undefined' && document.getElementById('game'), dpr = gc && gc.clientWidth > 0 ? clamp(gc.width / gc.clientWidth, 0.5, 3) : 1, RS = num((G.DATA && G.DATA.BOSSES && G.DATA.BOSSES[id] || T0).riderScale, TMOUNT[F.mate].riderScale), ps = Math.max(0.5, k * RS * dpr), b = Math.min(4, hob(ps * 1.1)), mode = isFar(ps) ? 'f' : 'n';
+    lrWarm(F.fig, b, Math.min(4, hob(ps * 1.35)), mode); if (id === 'ares') return WARM.q.length;
     const pm = Math.max(0.5, ps / RS * F.mates[0][3]), mb = Math.min(4, hob(pm * LORD_FINE)), mm = isFar(pm) ? 'f' : 'n', MT = TMOUNT[F.mate];
+    if (F.mate === 'gate_hound') { rigWarm('gate_hound', pm); return WARM.q.length; }
     for (let h = 0; h < (F.pair ? 2 : 1); h++) for (let f = 0; f < F.steps; f++) WARM.q.push(() => mountSprite(F.mate, MT, 'front', 'run', f, ':h' + h, mb, mm, { f, pose: 'run', open: 0, hound: h, bite: -1, rear: 0 }));
-    if (F.mate === 'gate_hound') for (let q = 0; q < 3; q++) for (let f = 0; f < 4; f++) WARM.q.push(() => mountSprite(F.mate, MT, 'front', 'run', f, ':h0:o:b' + q, mb, mm, { f, pose: 'run', open: 1, hound: 0, bite: q, rear: 0 }));   // his bites, one head at a time
     return WARM.q.length;
   }
-  function drawHound(ctx, which, pose, f, open, x, y, s, a, flash) {
-    if (a <= 0.01) return;
-    const ps = pxScale(ctx) * s, far = isFar(ps), b = Math.min(4, lockedHob('b:hound', ps)), MT = TMOUNT.war_hounds;
+  function drawHound(ctx, which, pose, f, open, x, y, s, a, flash, up, rot, big) {
+    if (a <= 0.01) return; MATE.n++;
+    const ps = pxScale(ctx) * s, far = !big && isFar(ps), b = big || Math.min(4, lockedHob('b:hound', ps)), MT = TMOUNT.war_hounds;
     const e = mountSprite('war_hounds', MT, 'front', pose, pose === 'run' ? f % 4 : 0, ':h' + which + (open ? ':o' : ''), b, far ? 'f' : 'n', { f, pose, open: open ? 1 : 0, hound: which });
     ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.globalAlpha *= a;
-    ctx.fillStyle = 'rgba(26,16,32,0.32)'; ctx.beginPath(); ell(ctx, 0, 0, 19, 4.4, 0); ctx.fill();
+    ctx.fillStyle = 'rgba(26,16,32,0.32)'; ctx.beginPath(); ell(ctx, 0, 0, 19, 4.4, 0); ctx.fill(); if (up || rot) { ctx.translate(0, -num(up, 0) / s - 30); ctx.rotate(num(rot, 0)); ctx.translate(0, 30); }
     blit(ctx, e, 0, 0, 1);
     if (flash > 0.01) blitFlash(ctx, e, 0, 0, 1, flash);
     const E = e.extra && e.extra.eyes;
@@ -8456,15 +10459,20 @@ window.G = window.G || {};
     };
     tongue(0, FC[0], w, h); tongue(1, FC[1], w * 0.72, h * 0.72); tongue(2, FC[2], w * 0.4, h * 0.42);
   }
-  // one hound down the stripe towards the runner and past him, off to the verge, as it lands (a second one follows its own blow)
-  function lordHoundRun(ctx, which, u, f, s, sc, F) {
-    let zb = 455, h = 140, lm = 1.15; const C = G.CAM;
-    if (C && C.frame) { const F = C.frame(); h = num(F.height, 140) / 1.45 / sc; lm = num(F.latMul, 1.15) / 1.45 / sc; if (s.bx != null) zb = C.project(num(s.bx, 0), 405, 0, {}).z; }
-    const sd = which ? 1 : -1, v = Math.min(1, u * 1.5), d = Math.min(zb - 150, 360 * v), k = zb / (zb - d), hx = (sd * 67 * (1 - v) + sd * Math.max(0, u - 0.55) * 420) * lm * k, hy = h * (k - 1) + 4, hs = 1.12 * Math.min(k, 2.4), a = 1 - seg(u, 0.82, 1);
-    ctx.fillStyle = 'rgba(26,16,32,' + (0.3 * a) + ')'; ctx.beginPath(); ell(ctx, hx, hy, 26 * hs, 6 * hs, 0); ctx.fill();
-    if (!F || F.mate !== 'sky_eagle') for (let i = 1; i < 4; i++) { const q = 360 * Math.max(0, v - i * 0.12), kk = zb / (zb - Math.min(zb - 150, q)); if (q > 8) killDust(ctx, hx * 0.92, h * (kk - 1) + 2, clamp(u * 0.8 + i * 0.16, 0, 0.95), 2, 9 * kk, i); }
-    if (F) { const air = F.mate === 'sky_eagle'; drawMate(ctx, F, which, air ? 'fly' : v < 0.85 ? 'run' : 'leap', Math.floor(u * 14), 1, hx, hy, hs * (air ? 0.8 : 0.9), a, 0, null, air ? 10 + 46 * Math.abs(1 - 1.6 * v) : 0); return; }
-    drawHound(ctx, which, v < 0.85 ? 'run' : 'leap', f, 1, hx, hy, hs, a, 0);
+  // one hound (sea-horse, eagle) down the stripe to the runner (u -1..0, it is there when the blow lands) and past him, off to the verge (0..1): see mateRun
+  function lordHoundRun(ctx, which, u, f, s, sc, F, at) {   // at: where he stood beside his master
+    const w = clamp(1 + u, 0, 1), out = clamp(u, 0, 1), v = Math.pow(w, 1.25), W = mateWay(s, sc, v + 0.75 * out), k = W.k, lane = W.x(num(s.roadY, 405)), sd = which ? 1 : -1, bird = !!F && F.mate === 'sky_eagle', t = num(s.t, 0);
+    MATE.v = v; MATE.out = out;
+    const jump = clamp((w - 0.62) / 0.38, 0, 1) * (1 - out), big = mateBig(ctx, s, sc, which, F), lift = Math.sin(clamp(jump * 0.5 + (out > 0 ? 0.5 + out * 1.6 : 0), 0, 1) * Math.PI) * 15 * k, x0 = at != null ? at : F ? F.mates[Math.min(which, F.mates.length - 1)][1] : sd * 67, hx = lane + (x0 * (1 - v) + (bird ? 0 : sd * 27 * v)) * k + sd * out * out * 190 * k, hy = W.y, hs = 1.12 * Math.min(k, 2.4), a = 1 - seg(u, 0.72, 1);
+    ctx.fillStyle = 'rgba(26,16,32,' + (0.3 * a) + ')'; ctx.beginPath(); ell(ctx, hx, hy, 26 * hs * (1 - 0.25 * jump), 6 * hs, 0); ctx.fill();
+    if (!bird) for (let i = 1; i < 4; i++) { const q = v - i * 0.13, B = q > 0.05 ? mateWay(s, sc, q) : null; if (B) killDust(ctx, B.x(num(s.roadY, 405)) + (x0 * (1 - q) + sd * 27 * q) * B.k * 0.96, B.y - 2, clamp(0.12 + i * 0.2 + out * 0.6, 0, 0.95), 2, 9 * B.k, i); }
+    if (bird) {   // he beats up over the road, folds his wings and falls head first, opens them with the claws ahead, and is gone upwards
+      const tip = clamp((w - 0.16) / 0.22, 0, 1), claw = w > 0.86 || out > 0, alt = out > 0 ? 22 + 260 * out * out : lerp(lerp(48, 96, clamp(w * 4, 0, 1)), 22, ease(clamp((w - 0.2) / 0.8, 0, 1)));
+      drawMate(ctx, F, which, claw ? (out > 0.3 ? 'fly' : 'leap') : tip > 0.2 ? 'dive' : 'fly', claw && out < 0.3 ? 3 : Math.floor(t * 15), 1, hx, hy, hs * 0.8, a, 0, null, alt, s, claw ? sd * out * 0.5 : sd * (0.5 * Math.sin(tip * Math.PI) - 0.1 * tip), big); return;
+    }
+    const po = w < 0.1 && !out ? (F ? 'run' : 'sit') : jump > 0.02 && out < 0.35 ? 'leap' : 'run', g = Math.floor(t * 17), rot = po === 'leap' ? sd * 0.1 * Math.sin(t * 9) : sd * 0.05 * Math.sin(t * 17 * Math.PI / 2);
+    if (F) drawMate(ctx, F, which, po, g, 1, hx, hy, hs * 0.9, a, 0, null, lift, s, rot, big);
+    else drawHound(ctx, which, po === 'sit' ? 'run' : po, g, 1, hx, hy, hs, a, 0, lift, rot, big);
   }
   /* BOSSES2 PA, A5 / A8: how far a final boss's companions have come (0 not here, 1 in place). undefined = an old sheet: here. */
   function mateIn(s) {
@@ -8516,6 +10524,7 @@ window.G = window.G || {};
     else if (tel > 0 || dp === 'windup') { pose = (AT || LORD_ATK.spear_thrust)[0]; k = 0; open = tel > 0.5 ? 1 : 0; if (att === 'war_shout' || att === 'plant_spear' || att === 'war_cry' || att === 'defeat_ares') hp = 'howl'; }
     else if (dp === 'active' || (att && at < 0.9)) { pose = (AT || LORD_ATK.spear_thrust)[1]; k = 0; open = 1; if (att === 'war_shout' || att === 'plant_spear' || att === 'war_cry' || att === 'defeat_ares') hp = 'howl'; }
     else if (entry) { pose = phase >= 2 ? 'shout1' : 'plant'; k = 0; hp = 'howl'; }
+    LV.mode = ''; const lvp = lordLive(r, s, held, dp, att, tel, at, t); if (lvp) { pose = lvp; k = 0; }   // ANIM REPAIR (effects)
     const f = Math.floor(fract(t * 2.3) * 4), rush = att === 'hound_rush' || att === 'hounds_of_war';
     ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc);
     const lean = clamp(s.lean != null ? num(s.lean, 0) : num(s.vx, 0) / 300, -1, 1);
@@ -8526,13 +10535,14 @@ window.G = window.G || {};
     // the hounds at his knees: they flee past him up the road when the fight is lost (mountGone)
     const rushing = rush && (dp === 'active' || (!dp && att && tel <= 0 && at < 0.6)) ? 1 : 0;
     const which = s.hound != null ? (num(s.hound, 0) ? 1 : 0) : Math.floor(t / 1.5) % 2;
+    const go = held || gone > 0 || s.icon ? null : mateRun(r, t, tel, rush, !!rushing, which); if (rush && tel > 0) mateBig(ctx, s, sc, which);
     const hounds = () => {
       if (solo) return;
       for (const h of [0, 1]) {
         const sd = h ? 1 : -1; let hx = sd * 67, hy = 9, hs = 1.12, ha = 1, po = hp;
         if (mi < 1) { hx += sd * 300 * (1 - ease(mi)); hy -= 10 * (1 - mi); po = 'run'; ha = clamp(mi * 6, 0, 1); }   // they run in from both sides
-        else if (gone > 0) { const u = ease(gone); hx += sd * u * 40; hy -= u * 120; hs *= 1 - 0.72 * u; ha = 1 - seg(gone, 0.75, 1); po = 'run'; }
-        else if (rushing && s.houndHide !== false && which === h) continue;
+        else if (gone > 0) { const u = clamp(gone, 0, 1); hx += sd * (30 * u + 330 * u * u); hy -= 16 * u + 5 * Math.abs(Math.sin(gone * 16)); hs *= 1 - 0.12 * u; ha = 1 - seg(gone, 0.9, 1); po = 'run'; }   // to both sides off the road, at the foot of the wall, not up into the sky
+        else if (go != null && r.rh === h) { if (go < 1) continue; const u = ease(clamp(go - 1, 0, 1)); hx += sd * 230 * (1 - u); hy += 26 * (1 - u); po = 'run'; }   // out on his run, then trotting back
         else if (rush && tel > 0) { po = 'stand'; hy += 4; }
         drawHound(ctx, h, po === 'stand' ? 'sit' : po, f + h * 2, open || po === 'sit' ? 1 : 0, hx, hy, hs, ha, flash * 0.6);
       }
@@ -8542,12 +10552,11 @@ window.G = window.G || {};
       ctx.save();
       if (lean) ctx.transform(1, 0, -lean * 0.1, 1, 0, 0);
       if (tel > 0 && !held) ctx.translate(Math.sin(t * 60) * 0.7, 0);
-      if (dp === 'active') ctx.scale(1.05, 1.05);
+      if (r.gs > 0.01) ctx.scale(1 + 0.05 * r.gs, 1 + 0.05 * r.gs);
       ctx.scale(RS, RS);
-      const ps = pxScale(ctx), far = isFar(ps), b = Math.min(4, lockedHob('b:ares_lord', ps));
-      const e = lordSprite(pose, k, b, far ? 'f' : 'n', undefined, noShield);
-      blit(ctx, e, 0, 0, 1);
-      if (flash > 0.01) blitFlash(ctx, e, 0, 0, 1, flash * 0.8);
+      const ps = pxScale(ctx), far = isFar(ps), b = Math.min(4, lockedHob('b:ares_lord', ps * 1.1)), old = pose === 'salute';
+      const e = old ? lordSprite(pose, k, b, far ? 'f' : 'n', undefined, noShield) : lordRig(ctx, s, r, { fig: 'ares_lord', pose, b, ps, far, t, tel: held ? 0 : tel, dp: held ? null : dp, st: r.st, flash, bare: noShield, icon: s.icon, calm: s.reduced }); if (lvp) lordLiveAt(e, { extra: { tip: lrTip('ares_lord', LV.mode === 'thrust' ? 'thrust1' : 'reap1') } }, RS, 0, '', far, burning ? 'fire' : null);
+      if (old) { r.L = null; blit(ctx, e, 0, 0, 1); if (flash > 0.01) blitFlash(ctx, e, 0, 0, 1, flash * 0.8); }
       const X = e.extra;
       if (X && X.eyes && pose !== 'broken' && pose !== 'salute') for (let i = 0; i < 4; i += 2) glow(ctx, X.eyes[i], X.eyes[i + 1], 6 + tel * 4, LORD_EYE, 0.55 + 0.35 * tel);
       if (X && burning && !held && pose !== 'broken') {
@@ -8559,13 +10568,11 @@ window.G = window.G || {};
     if (gone <= 0) hounds();
     // the blow as it lands (C3.3): 0.42 s from the first active frame, whatever the pose does after it
     const act = !held && (dp === 'active' || (!dp && att && tel <= 0 && at < 0.6));
-    if (act && !r.act) { r.st = t; r.sa = att; r.sh = which; }
+    if (act && !r.act) { r.st = t; r.sa = att; }
     r.act = act;
-    const su = r.st != null && t >= r.st ? (t - r.st) / (r.sa === 'hound_rush' || r.sa === 'hounds_of_war' ? 0.62 : 0.42) : 1;
-    if (su < 1 && !s.icon) {
-      if (r.sa === 'hound_rush' || r.sa === 'hounds_of_war') lordHoundRun(ctx, r.sh, su, f, s, sc);
-      else if (G.ART.drawLordStrike) G.ART.drawLordStrike(ctx, r.sa, su, s);
-    }
+    const su = r.st != null && t >= r.st ? (t - r.st) / 0.42 : 1;
+    if (go != null && go < 1 && !solo) lordHoundRun(ctx, r.rh, go, f, s, sc);
+    if (su < 1 && !s.icon && r.sa !== 'hound_rush' && r.sa !== 'hounds_of_war' && G.ART.drawLordStrike) G.ART.drawLordStrike(ctx, r.sa, su, s, LV.mode ? LV : null);
     lordScene(ctx, id, s, t, RS);
     const eu = (t - r.t) / 0.5;
     if (entry && eu < 1 && r.t > 0 && G.ART.drawLordStrike) G.ART.drawLordStrike(ctx, 'war_cry', eu, s);
@@ -8578,7 +10585,7 @@ window.G = window.G || {};
     const mi = mateIn(s), solo = mi <= 0, look = id === 'hades' ? lookIn(s, s.helm, num(s.phase, 0) >= F.lit, 'phase3') : id === 'zeus' ? lookIn(s, s.fury, num(s.phase, 0) >= F.lit, 'phase3') : num(s.phase, 0) >= F.lit ? lookIn(s, undefined, true, 'phase3') : 0;
     const t = num(s.t, 0), sc = num(s.scale, 1), RS = num(s.riderScale, 0) > 0 ? num(s.riderScale, 1.9) : MT.riderScale;
     const flash = clamp(num(s.flash, 0), 0, 1), gone = clamp(num(s.mountGone, 0), 0, 1), dp = typeof s.duelPose === 'string' ? s.duelPose : null;
-    let tel = clamp(num(s.telegraph, 0), 0, 1); const att = s.attack || null, at = clamp(num(s.attackT, 0), 0, 1), phase = num(s.phase, 0);
+    let tel = clamp(num(s.telegraph, 0), 0, 1); const att = s.attack === 'wings_and_bolt' && s.hound === 1 ? 'bolt_lance' : s.attack || null, at = clamp(num(s.attackT, 0), 0, 1), phase = num(s.phase, 0);
     if (dp === 'windup' && tel <= 0) tel = 1;
     let r = BOSS_PH.get(s);
     if (!r) { r = { ph: s.phase, t: -9 }; BOSS_PH.set(s, r); }
@@ -8596,6 +10603,7 @@ window.G = window.G || {};
     else if (tel > 0 || dp === 'windup') { pose = (AT || F.atk[F.first])[0]; k = 0; open = tel > 0.5 ? 1 : 0; }
     else if (dp === 'active' || (att && at < 0.9)) { pose = (AT || F.atk[F.first])[1]; k = 0; open = 1; }
     else if (entry) { pose = phase >= 2 ? 'shout1' : 'plant'; k = 0; hp = 'howl'; }
+    LV.mode = ''; const lvp = lordLive(r, s, held, dp, att, tel, at, t); if (lvp) { pose = lvp; k = 0; }   // ANIM REPAIR (effects)
     const f = Math.floor(fract(t * 2.3) * 4), rush = !!F.rush[att];
     ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc);
     const lean = clamp(s.lean != null ? num(s.lean, 0) : num(s.vx, 0) / 300, -1, 1);
@@ -8614,48 +10622,48 @@ window.G = window.G || {};
       else { M.sea = id === 'poseidon' ? (phase >= 2 ? lerp(0.45, 1, s.scene === 'phase3' ? look : 1) : s.mounted ? 0.45 * mi : 0) : 0; M.dark = id === 'hades' ? 0.6 * look : id === 'zeus' ? 0.9 * look : 0; M.storm = id === 'zeus' ? look : 0; }
     }
     // Poseidon stands on both of his sea-horses (BOSSES2 A8) while they run beside each other
-    const ride = id === 'poseidon' && s.mounted && gone <= 0 && dp !== 'broken' ? ease(mi) * (rushing ? 0.35 : 1) : 0, up = 40 * ride * num(s.liftK, 1);   // lower on a wide, short screen, where the bar would hide his face
+    const ride = id === 'poseidon' && s.mounted && gone <= 0 && dp !== 'broken' ? ease(mi) : 0, alone = ride > 0 && r.rt != null ? 1 : 0, rkD = clamp(t - num(r.rkT, t), 0, 0.1), up = 40 * ride * num(s.liftK, 1) * (1 - 0.82 * ease(r.rk = clamp(num(r.rk, 0) + (alone ? rkD / 0.14 : -rkD / 0.3), 0, 1))); r.rkT = t;   // while one of the pair is away he stands in the water   // lower on a wide, short screen, where the bar would hide his face
+    const go = held || gone > 0 || s.icon ? null : mateRun(r, t, tel, rush, !!rushing, F.pair ? which : F.mates[0][0] > 0 ? 1 : 0); if (rush && tel > 0) mateBig(ctx, s, sc, F.pair ? which : F.mates[0][0] > 0 ? 1 : 0, F);
     const hounds = () => {
       if (solo) return;
       for (let h = 0; h < F.mates.length; h++) {
-        const M = F.mates[h], sd = M[0]; let hx = M[1], hy = M[2], hs = M[3], ha = 1, po = 'run', alt = 0, bite = null;
+        const M = F.mates[h], sd = M[0]; let hx = M[1], hy = M[2], hs = M[3], ha = 1, po = 'run', alt = 0;
         const bird = F.mate === 'sky_eagle', steeds = F.mate === 'sea_steeds';
         if (gone <= 0 && ride <= 0 && !steeds) { const room = num(sd < 0 ? s.roomL : s.roomR, 0) / sc; if (room > 0) hx = sd * Math.min(Math.abs(hx), Math.max(52, room - F.mateW * hs - 8)); }   // on a narrow phone he moves in, so that all of him is on the screen
-        if (ride > 0) { hx = lerp(hx, sd * 43, ride); hy = lerp(hy, 4, ride); }
+        if (ride > 0) { hx = lerp(hx, sd * 58, ride); hy = lerp(hy, 6, ride); }   // he stands on their backs: their necks and heads are in front of his feet, turned outwards
         if (mi < 1) {   // they come: up out of the split road, leaping from the surf, down out of the sky
           const u = ease(mi);
           if (bird) { po = 'fly'; alt = 330 * (1 - u) + 30 * Math.sin(u * Math.PI); hx += 170 * (1 - u); ha = clamp(mi * 5, 0, 1); }
-          else if (steeds) { hx = sd * (43 + 190 * (1 - u)); alt = Math.sin(clamp(mi * 1.1, 0, 1) * Math.PI) * 90; po = mi < 0.9 ? 'leap' : 'run'; ha = clamp(mi * 5, 0, 1); if (mi < 0.5) killDust(ctx, sd * 230, 4, mi * 1.8, 6, 34, h); }
+          else if (steeds) { hx = sd * (58 + 190 * (1 - u)); alt = Math.sin(clamp(mi * 1.1, 0, 1) * Math.PI) * 90; po = mi < 0.9 ? 'leap' : 'run'; ha = clamp(mi * 5, 0, 1); if (mi < 0.5) killDust(ctx, sd * 230, 4, mi * 1.8, 6, 34, h); }
           else {
             ctx.save(); const w = 58 * Math.min(1, mi * 2.4) * (1 - seg(mi, 0.86, 1)); ctx.fillStyle = TINK; ctx.beginPath(); ell(ctx, hx, hy, w + 5, w * 0.3 + 3, 0); ctx.fill(); ctx.fillStyle = '#3A1E70'; ctx.beginPath(); ell(ctx, hx, hy + 1, w, w * 0.28, 0); ctx.fill();
             if (mi < 0.97) { ctx.beginPath(); ctx.rect(hx - 120, hy - 400, 240, 402); ctx.clip(); }
-            drawMate(ctx, F, h, 'run', f, 1, hx, hy + 150 * (1 - u), hs, 1, flash * 0.6, null, 0); ctx.restore(); killDust(ctx, hx, hy, seg(mi, 0.1, 0.9), 8, 62, 3); continue;
+            drawMate(ctx, F, h, 'run', f, 1, hx, hy + 150 * (1 - u), hs, 1, flash * 0.6, null, 0, s); ctx.restore(); killDust(ctx, hx, hy, seg(mi, 0.1, 0.9), 8, 62, 3); continue;
           }
         } else if (gone > 0) {   // the hound trots up the road to its gate; the steeds dive back into the sea wall; the eagle flies off up the road
           const u = ease(gone);
           if (steeds) { hx += sd * u * 190; hy -= u * 40; alt = Math.sin(u * Math.PI) * 34; hs *= 1 - 0.5 * u; po = u > 0.1 && u < 0.9 ? 'leap' : 'run'; }
           else { hx += (bird ? sd * 30 : -hx * 0.7) * u; hy -= u * 130; hs *= 1 - 0.7 * u; if (bird) { po = 'fly'; alt = 70 * u; } }
           ha = 1 - seg(gone, 0.75, 1);
-        } else if (rushing && s.houndHide !== false && (!F.pair || which === h)) continue;
-        else if (rush && tel > 0 && (!F.pair || which === h)) { if (bird) { po = 'fly'; alt = 14 + 26 * tel; } else hy += 6; }
-        else if (att === 'cerberus_bites' && dp === 'active') { bite = num(s.hitI, 0) % 3; hy += 12; hx += 14; }
+        } else if (go != null && (!F.pair || r.rh === h)) {   // out on his run, then back to his place
+          if (go < 1) { (r.hx || (r.hx = {}))[h] = hx; continue; } const u = ease(clamp(go - 1, 0, 1)); hx += sd * 210 * (1 - u); if (bird) { po = u < 0.9 ? 'fly' : 'run'; alt = 150 * (1 - u); } else { hy += 24 * (1 - u); alt = steeds ? 16 * Math.sin(u * Math.PI) : 0; }
+        } else if (rush && tel > 0 && (!F.pair || which === h)) { if (bird) { po = 'fly'; alt = 14 + 40 * tel; } else hy += 6; }
         else if (att === 'call_eagle') { po = 'fly'; alt = 40 * Math.sin(at * Math.PI); }
-        drawMate(ctx, F, h, po, f + h * 2, open && att !== 'call_storm' ? 1 : 0, hx, hy, hs, ha, flash * 0.6, bite, alt);
+        drawMate(ctx, F, h, po, f + h * 2, open && att !== 'call_storm' ? 1 : 0, hx, hy, hs, ha, flash * 0.6, null, alt, s, steeds && ride > 0 && gone <= 0 ? sd * ride * (0.13 + 0.03 * Math.sin(t * 9 + h * 2)) : 0);
       }
     };
-    if (gone > 0 || ride) hounds();   // fleeing: behind him; ridden: under him
+    if (gone > 0) hounds();   // fleeing: behind him
     if (s.rider !== false) {
       ctx.save();
       if (lean) ctx.transform(1, 0, -lean * 0.1, 1, 0, 0);
       if (tel > 0 && !held) ctx.translate(Math.sin(t * 60) * 0.7, 0);
-      if (dp === 'active') ctx.scale(1.05, 1.05);
+      if (r.gs > 0.01) ctx.scale(1 + 0.05 * r.gs, 1 + 0.05 * r.gs);
       if (up > 0) ctx.translate(0, -up + Math.sin(t * 9) * 1.6 * ride);
       ctx.scale(RS, RS);
       if (veil > 0) ctx.globalAlpha *= 1 - 0.93 * veil;   // the Helm of Darkness: his shadow stays on the road
-      const ps = pxScale(ctx), far = isFar(ps), b = Math.min(4, lockedHob('b:' + F.fig, ps * LORD_FINE));
-      const e = lordSprite(pose, k, b, far ? 'f' : 'n', F.fig);
-      blit(ctx, e, 0, 0, 1);
-      if (flash > 0.01) blitFlash(ctx, e, 0, 0, 1, flash * 0.8);
+      const ps = pxScale(ctx), far = isFar(ps), b = Math.min(4, lockedHob('b:' + F.fig, ps * 1.1)), old = pose === 'salute';
+      const e = old ? lordSprite(pose, k, b, far ? 'f' : 'n', F.fig) : lordRig(ctx, s, r, { fig: F.fig, pose, b, ps, far, t, tel: held ? 0 : tel, dp: held ? null : dp, st: r.st, flash, icon: s.icon, calm: still }); if (lvp) lordLiveAt(e, { extra: { tip: lrTip(F.fig, LV.mode === 'thrust' ? 'thrust1' : 'reap1') } }, RS, up, F.fig === 'zeus_lord' ? 'sky_lord' : F.fig === 'poseidon_lord' ? 'sea_lord' : 'dark_lord', far, burning && phase >= 2 && F.fig === 'hades_lord' ? 'green' : null);
+      if (old) { r.L = null; blit(ctx, e, 0, 0, 1); if (flash > 0.01) blitFlash(ctx, e, 0, 0, 1, flash * 0.8); }
       const X = e.extra;
       if (X && X.eyes && F.eyes && pose !== 'broken') for (let i = 0; i < 4; i += 2) glow(ctx, X.eyes[i], X.eyes[i + 1] + 1, 6 + tel * 4, F.eye, (F.eyes - 0.05 + 0.35 * tel) * (1 - veil));
       if (X && burning && !held && pose !== 'broken') {
@@ -8664,7 +10672,7 @@ window.G = window.G || {};
       }
       ctx.restore();
     }
-    if (gone <= 0 && !ride) hounds();
+    if (gone <= 0) hounds();
     lordScene(ctx, id, s, t, RS);
     if (veil > 0.02 && veil < 0.98) for (let i = 0; i < 9; i++) {   // smoke where he was
       const p = fract(i * 0.37 + veil * 0.6), r = (9 + 13 * hash(i)) * (1 - 0.5 * Math.abs(veil - 0.5)); ctx.globalAlpha = Math.sin(veil * Math.PI) * 0.75; ctx.fillStyle = i % 3 ? '#3A2A62' : '#7B5AC8'; ctx.beginPath(); circ(ctx, (hash(i * 5.1) - 0.5) * 96, -14 - p * MT.h * 0.95, r); ctx.fill();
@@ -8672,13 +10680,11 @@ window.G = window.G || {};
     if (veil > 0) ctx.globalAlpha = num(s.alpha, 1);
     // the blow as it lands (C3.3): 0.42 s from the first active frame, whatever the pose does after it
     const act = !held && (dp === 'active' || (!dp && att && tel <= 0 && at < 0.6));
-    if (act && !r.act) { r.st = t; r.sa = att; r.sh = which; }
+    if (act && !r.act) { r.st = t; r.sa = att; }
     r.act = act;
-    const su = r.st != null && t >= r.st ? (t - r.st) / (F.rush[r.sa] ? 0.62 : F.long[r.sa] || 0.42) : 1;
-    if (su < 1 && !s.icon) {
-      if (F.rush[r.sa]) lordHoundRun(ctx, F.pair ? r.sh : F.mates[0][0] > 0 ? 1 : 0, su, f, s, sc, F);
-      else if (G.ART.drawLordStrike) G.ART.drawLordStrike(ctx, r.sa, su, s);
-    }
+    const su = r.st != null && t >= r.st ? (t - r.st) / (F.long[r.sa] || 0.42) : 1;
+    if (go != null && go < 1 && !solo) lordHoundRun(ctx, r.rh, go, f, s, sc, F, r.hx ? r.hx[F.pair ? r.rh : 0] : null);
+    if (su < 1 && !s.icon && !F.rush[r.sa] && G.ART.drawLordStrike) G.ART.drawLordStrike(ctx, r.sa, su, s, LV.mode ? LV : null);
     if (s.enraged) glowCore(ctx, 0, -MT.h * 0.55, MT.h * 0.6, '#FF3A1E', 0.12 + 0.06 * Math.sin(t * 10));
     ctx.restore();
   }
@@ -8939,9 +10945,10 @@ window.G = window.G || {};
     const away = awayOf(o, o.rx), fall = (t0, len) => ease(clamp((v - t0) / len, 0, 1)), lie = (k, dir) => { V.anim = 'hurt'; V.animT = 0.6; V.rot = 1.36 * k * dir; V.dy = -5 * k; if (k >= 1) { V.anim = 'killed'; V.animT = 0; } };
     if (v < 0.05) V.sil = 1;
     V.anim = 'hurt'; V.animT = v < 0.12 ? 0 : 0.6;
-    const spinRound = (len) => { const u = clamp(v / len, 0, 1); V.sx = Math.cos(u * TAU * 1.5); if (Math.abs(V.sx) < 0.16) V.sx = 0.16 * (V.sx < 0 ? -1 : 1); };
+    // ANIM REPAIR (effects): he turns as a body does: back, side (his narrow picture, no thinner than a body), face, side, back; he goes up on his toes and leans out of the turn
+    const spinRound = (len) => { const u = clamp(v / len, 0, 1), a = (1 - (1 - u) * (1 - u)) * TAU, c = Math.cos(a), w = 0.56 + 0.44 * Math.pow(Math.abs(c), 0.7); V.view = c < 0 ? 'front' : 'back'; V.sx = w * (Math.sin(a) * away < 0 ? -1 : 1) * (c < 0 ? -1 : 1); V.dy = -7 * Math.sin(u * Math.PI); V.rot = away * 0.13 * Math.sin(u * Math.PI) + 0.05 * Math.sin(a * 2); };
     switch (kid) {
-      case 'kill_boar': case 'kill_moon_arrow': spinRound(0.42); V.dx = away * 26 * fall(0, 0.5); if (v > 0.42) { V.sx = -1; lie(fall(0.42, 0.24), away); } break;   // the arrow spins you round and you fall
+      case 'kill_boar': case 'kill_moon_arrow': spinRound(0.42); V.dx = away * 26 * fall(0, 0.5); if (v > 0.42) { V.view = 'back'; V.sx = 1; lie(fall(0.42, 0.24), away); } break;   // the arrow spins you round and you fall
       case 'kill_drakon': { const w = clamp(v / 0.6, 0, 1); V.dx = Math.sin(v * 60) * 1.6 * (1 - w); V.sy = 1 - 0.3 * ease(w); V.silColor = '#7CFF6B'; V.sil = Math.max(V.sil, 0.5 * w); V.alpha = 1 - seg(v, 0.55, 0.85); V.hide = V.alpha <= 0.01; break; }
       case 'kill_labrys': { const e = 1 - Math.pow(1 - clamp(v / 0.62, 0, 1), 1.7); V.dx = away * 118 * e; V.dy = -Math.sin(clamp(v / 0.62, 0, 1) * Math.PI) * 66; V.rot = away * 7.64 * e; const m = 34; V.dx += -Math.sin(V.rot) * m * (e < 1 ? 1 : 0); V.dy += (-m + Math.cos(V.rot) * m) * (e < 1 ? 1 : 0); if (v > 0.62) { V.rot = away * 1.36; V.dy = -5; V.anim = 'killed'; V.animT = 0; } break; }
       case 'kill_thread': { const u = fall(0.02, 0.2), g = clamp((v - 0.26) / 0.62, 0, 1), rd = -away; V.anim = 'hurt'; V.rot = -1.4 * u * rd; V.dy = -26 * Math.sin(u * Math.PI) - 5 * u; V.dx = rd * (18 * u + 520 * g * g); V.hide = g >= 1; V.alpha = V.hide ? 0 : 1; break; }
@@ -10003,7 +12010,16 @@ window.G = window.G || {};
     const hpf = clamp(num(s.hpFrac, num(s.hp, 1)), 0, 1);
     const tired = hpf < 0.3;
     let k = 0;
-    if (anim === 'run' || anim === 'frun') { k = Math.floor(t * 16) % 6; if (k < 0) k += 6; }
+    // ANIM P3, B11: caught (s.free 0..1, 0.6 s). It jumps with fright and the heart flies out of its jaws, it lands and looks round, then it is off in two long bounds
+    const fr = s.free != null ? clamp(num(s.free, 0), 0, 1) : -1; let hopY = 0, sqx = 1, sqy = 1;
+    if (fr >= 0) {
+      const am = s.reduced ? 0.5 : 1;
+      if (fr < 0.26) { anim = 'hurt'; const q = fr / 0.26; hopY = -17 * Math.sin(q * Math.PI) * am; sqy = 1 + 0.1 * Math.sin(q * Math.PI) * am; sqx = 2 - sqy; }
+      else if (fr < 0.4) { anim = 'look'; const q = (fr - 0.26) / 0.14; sqy = 1 - 0.14 * Math.sin(q * Math.PI) * am; sqx = 2 - sqy; }
+      else { anim = 'run'; const q = (fr - 0.4) / 0.3 % 1; hopY = -13 * Math.sin(q * Math.PI) * am; k = q < 0.12 ? 0 : q < 0.34 ? 1 : q < 0.56 ? 2 : q < 0.76 ? 3 : q < 0.92 ? 4 : 5; }
+    }
+    if (fr >= 0) { if (anim === 'look') k = fr < 0.32 ? 0 : 1; }
+    else if (anim === 'run' || anim === 'frun') { k = Math.floor(t * 16) % 6; if (k < 0) k += 6; }
     else if (anim === 'look') k = num(s.animT, 1) < 0.3 ? 0 : 1;
     const sc = num(s.scale, 1);
     const ps = pxScale(ctx) * sc;
@@ -10041,6 +12057,11 @@ window.G = window.G || {};
         ctx.beginPath(); ctx.arc(sd * (5 + ph * 10), 1 - ph * 7, 3 + ph * 7, 0, TAU); ctx.fill();
       }
       ctx.globalAlpha = alpha;
+    }
+    if (fr >= 0) {   // B11: no ring and no heart any more
+      ctx.save(); if (hopY) ctx.translate(0, hopY); ctx.scale(sqx, sqy); blit(ctx, e, 0, 0, 1); ctx.restore();
+      if (fr < 0.6) { const q = fr / 0.6, up = 1 - (1 - q) * (1 - q), hz = 14 * (1 + 0.5 * Math.sin(Math.min(1, q * 1.5) * Math.PI)) * Math.min(1, (1 - q) * 3); if (hz > 1) { ctx.globalAlpha = alpha; glow(ctx, hx, hy - 46 * up, hz * 1.9, C.glow, 0.8); foxHeart(ctx, hx + Math.sin(q * 5) * 5, hy - 46 * up, hz, C); } }
+      ctx.restore(); return;
     }
     ctx.beginPath(); ell(ctx, 0, 0, 30 * pulse, 9 * pulse, 0);
     ctx.lineWidth = 3; ctx.strokeStyle = C.gold || '#FFC83D'; ctx.globalAlpha = alpha * 0.85; ctx.stroke(); ctx.globalAlpha = alpha;
@@ -10335,7 +12356,8 @@ window.G = window.G || {};
   ART.initChars = initChars;
   // core calls this when a world begins, minutes before its boss: held till then, his sprites would only fill the cache. They are
   // built one a frame during his stare-down (below), when nothing else moves.
-  ART.warmBoss = function (id) { WARM.boss = LORDS[id] ? id : null; WARM.bossT = -1e9; return WARM.boss; };
+  ART.lordWeapon = lordWeapon; ART.lordShieldAt = (c, x, y, r) => withToon('n', 1.7, () => lordShield(c, x, y, r));   // ANIM REPAIR (effects)
+  ART.warmBoss = function (id) { WARM.boss = LORDS[id] || id === 'ares' ? id : null; WARM.bossT = -1e9; return WARM.boss; };
   /* BOSSES2 PA, E: core calls this at the 150 m warning. A rival's back-view run, his on-foot figure and the poses of the betrayal are
    * built one a frame while he is still ahead, at the sizes the scenes draw them. */
   function prepareBoss(id) {
@@ -10349,8 +12371,19 @@ window.G = window.G || {};
     for (const q of [1, 0.72, 0.5, 0.42]) for (let k = 0; k < RUN_N; k += 2) add('back', 'run', k, q * f1, 'n', { onFoot: true });
     add('front', 'dash', 1, f1, 't', FOOT_O); add('front', 'strike', 6, f1, 't', FOOT_O); add('front', 'pose', 1, f1, 't', FOOT_O);
     for (let k = 0; k < RUN_N; k += 2) add('front', 'run', k, f1, 't', FOOT_O);
+    rigWarm(mountIdOf(id), f1 / footKOf(id));   // ANIM: the pieces of his mount, when it is a live rig
     return WARM.q.length;
   }
+  /* ANIM shared points (ANIMATION.md E). warmRig(bossId, px): all pieces of his mount at px device px per unit, one a frame.
+   * liveArm(ctx, id, geo, act, u): the weapon arm drawn live over a run picture without it: shoulder, elbow, hand, weapon. id: the runner; geo: {view: 'front' | 'back', phi: the stride 0..1, s: scale, px: device px a unit, mode: 'n' …, rim, tint, body(ctx): draws the figure without arms (toonFig with fo.nb) between the arm behind and the arm before it};
+   * ctx: at his feet, figure units, y down. act: a weapon id (ACT_OF) or a kind (swing, throw, cast, pulse, bow); u 0..1: first third back, second the blow, last back into the stride. true = drawn (both arms); false = unknown runner: draw the arm as today. */
+  ART.warmRig = function (id, px) { try { return rigWarm(mountIdOf(String(id || '')), num(px, 1)); } catch (err) { report(err); return 0; } };
+  ART.liveArm = function (ctx, id, geo, act, u) {   // ANIM P3
+    const D = TOON[id]; if (!D || !geo || !ctx) return false;
+    const M = ACT_OF[act] || [ACT_KEYS[act] ? act : ACT_KIND[D.prop] || 'throw', D.prop], A = { v: clamp(num(u, 0), 0, 1) * 2.999, kind: M[0], prop: M[1], leave: geo.keep ? 0 : M[2] || 0, special: false, w: act, am: 1 }, k = num(geo.s, 1) * D.h, b = hob(num(geo.px, 1)), md = geo.mode || 'n', rim = num(geo.rim, 0);
+    try { TRL.length = 0; actPose(D, A, num(geo.phi, 0), geo.view === 'front'); ctx.save(); ctx.scale(k, k); if (rim > 0) { actRim(ctx, AO, rim * 0.8); actRim(ctx, AR, rim * 0.8); } actDraw(ctx, id, D, A, 0, b, md, rim, geo.tint || null, null); ctx.restore(); if (geo.body) geo.body(ctx); ctx.save(); ctx.scale(k, k); actDraw(ctx, id, D, A, 1, b, md, rim, geo.tint || null, null); ctx.restore(); return true; } catch (err) { report(err); return false; }
+  };
+  ART._rig = { RIG, key: rigKey, piece: rigPiece, bucket: rigBucket, col: rigCol, pen: rigPen, put: rigPut, band: rigBand, knee: rigKnee, leg: rigLeg, mode: rigMode, update: rigUpdate, mouth: rigMouth, out: rigOut, eyes: rigEyes, rider: rigRider, warm: rigWarm, draw: drawRigBoss, toon, tLine, celOf, ell, TINK };   // tests only
   ART.prepareBoss = function (id) { try { return prepareBoss(String(id || '')); } catch (err) { report(err); return 0; } };
   function warmInStare(id) {
     if (!LORDS[id]) return;
@@ -10368,6 +12401,7 @@ window.G = window.G || {};
   ART.drawBoss = guard(function (ctx, bossId, x, y, s) {
     const U = G.ART && G.ART.util;
     if (U && typeof U.noteBoss === 'function') U.noteBoss();
+    HAND_M = ctx.getTransform ? ctx.getTransform() : null;
     if (hasView(s)) drawToonBoss(ctx, bossId, num(x, 0), num(y, 0), s); else drawBoss(ctx, bossId, x, y, s);
   });
   ART.drawPortrait = guard(drawPortrait);
