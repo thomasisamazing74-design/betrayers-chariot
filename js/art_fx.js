@@ -3857,7 +3857,7 @@ window.G = window.G || {};
   const BRL = [];
   /** The whole stream, k of its width, up to f = fe: lumps run down both sides, and the front ends in m licking lobes, lob long. Once the jaw is shut its tail is torn into three. */
   function brBody(ctx, k, fe, lump, m, lob, ph) {
-    const L = BRL, B = BR, n = 11, T = B.T; L.length = 0;
+    const L = BRL, B = BR, n = LENS.low ? 7 : 11, T = B.T; L.length = 0;   // (a slow phone: fewer corners in every outline; each one costs there and its canvas is too coarse to show them)
     const lm = (f, p) => k * (1 + lump * Math.pow(f, 0.6) * (Math.sin(f * 13 - T * 27 + p) + 0.45 * Math.sin(f * 23 - T * 39 + p * 2.1)));
     for (let i = 0; i <= n; i++) { const f = lerp(B.f0, fe, i / n); brAt(f, -Math.min(1.04, lm(f, ph)), BRQ); L.push(BRQ[0], BRQ[1]); }
     for (let j = 1; j < m * 2; j++) { const v = lerp(-k, k, j / (m * 2)), e = (j & 1 ? lob * (0.72 + 0.28 * Math.sin(T * 17 + j * 2.4 + ph)) : lob * 0.16) * (fe < 0.95 ? 1.2 - v * v : 1); brAt(fe + e, v, BRQ); L.push(BRQ[0], BRQ[1]); }
@@ -3867,7 +3867,7 @@ window.G = window.G || {};
   }
   /** One tongue inside the stream, from fa to fb at v, w wide: it winds and its tip is a point. */
   function brTongue(ctx, v, fa, fb, w, ph) {
-    const L = BRL, T = BR.T, n = 7, c = (f) => v * (0.35 + 0.65 * Math.min(1, f * 1.6)) + 0.1 * f * Math.sin(f * 9 - T * 15 + ph), h = (u, p) => w * (u < 0.12 ? 0.55 + u * 3.75 : 1) * Math.pow(1 - u, 0.55) * (1 + 0.22 * Math.sin(u * 11 - T * 24 + p)); L.length = 0;
+    const L = BRL, T = BR.T, n = LENS.low ? 4 : 7, c = (f) => v * (0.35 + 0.65 * Math.min(1, f * 1.6)) + 0.1 * f * Math.sin(f * 9 - T * 15 + ph), h = (u, p) => w * (u < 0.12 ? 0.55 + u * 3.75 : 1) * Math.pow(1 - u, 0.55) * (1 + 0.22 * Math.sin(u * 11 - T * 24 + p)); L.length = 0;
     for (let i = 0; i <= n; i++) { const u = i / n, f = lerp(fa, fb, u); brAt(f, c(f) - h(u, ph), BRQ); L.push(BRQ[0], BRQ[1]); }
     for (let i = n - 1; i >= 0; i--) { const u = i / n, f = lerp(fa, fb, u); brAt(f, c(f) + h(u, ph + 2), BRQ); L.push(BRQ[0], BRQ[1]); }
     closedCurve(ctx, L);
@@ -3893,6 +3893,7 @@ window.G = window.G || {};
     const land = f1 >= 1, hit = land ? clamp01((num(o.age, 1) - num(o.lead, 0.12)) / 0.07) * (1 - 0.75 * f0) : 0, ink = '#5A0F2A', q = BRQ;
     // flames that stand up along the line where it strikes, leaning away from the middle, never over ground that is safe
     const foot = (n, dy, hk, ph) => {
+      if (LENS.low) { n = 2; hk *= 1.08; }
       for (let i = 0; i < n; i++) {
         const v0 = n > 1 ? i / (n - 1) * 2 - 1 : 0, roll = 0.05 * Math.sin(T * 9 + i * 2.3 + ph), v = clamp(v0 * 0.93 + roll, -0.97, 0.97), sh = 3, h = Math.min(58, hw * (0.62 + 0.3 * Math.sin(T * 15 + i * 2.1 + ph)) + 14 * kF) * (1 - 0.22 * v0 * v0) * hk * hit * (1 + 0.3 * wild); if (h < 4) continue;
         brAt(1, v, q); const y = q[1] + dy * hw * Math.sqrt(Math.max(0, 1 - v * v)) + 2; fitFlame(q[0], y, h, FLW[sh] * 1.1, v0 * 0.5, 0);
@@ -3910,8 +3911,8 @@ window.G = window.G || {};
     // licks that peel off both sides and run down with it: each swells out of the edge, bends away from the stream and is gone before it lands
     const lw = clamp(2.6 * o.kM, 3, 6), licks = (e1) => {
       ctx.beginPath();
-      for (let i = 0; i < 10; i++) {
-        const c = T * 2.3 + i / 10, n = Math.floor(c), u = c - n, f = 0.1 + 0.78 * u, s1 = i % 2 ? 1 : -1, df = 0.05 + 0.035 * rnd(n + i, 5), held = isLim(s1 > 0 ? B.R : B.L); if (f < f0 + 0.05 || f + df * 2 > f1) continue;
+      for (let i = 0; i < (LENS.low ? 7 : 10); i++) {
+        const c = T * 2.3 + i / (LENS.low ? 7 : 10), n = Math.floor(c), u = c - n, f = 0.1 + 0.78 * u, s1 = i % 2 ? 1 : -1, df = 0.05 + 0.035 * rnd(n + i, 5), held = isLim(s1 > 0 ? B.R : B.L); if (f < f0 + 0.05 || f + df * 2 > f1) continue;
         const e = Math.sin(u * PI) * (0.3 + 0.34 * rnd(n * 3 + i, 6)) * (held ? 1 - 0.75 * f : 1) * (1 + 0.35 * wild) * e1; if (e < 0.04) continue;
         brAt(f, s1 * 0.8, q); const x0 = q[0], y0 = q[1]; ctx.moveTo(x0, y0);
         brAt(f + df * 0.7, s1 * (1 + e * 0.7), q); const xa = q[0], ya = q[1]; brAt(f + df * 2.3, s1 * (1 + e), q); ctx.quadraticCurveTo(xa, ya, q[0], q[1]);
@@ -3927,11 +3928,11 @@ window.G = window.G || {};
     ctx.beginPath(); for (let i = 0; i < N; i++) { const v = N > 1 ? (i / (N - 1) * 2 - 1) * 0.62 : 0; brTongue(ctx, v, f0, f0 + ln * (0.86 + 0.09 * Math.sin(T * 13 + i * 2.6) - 0.1 * Math.abs(v)), (N > 3 ? 0.17 : 0.27), i * 1.7); } ctx.fillStyle = '#FFBE3C'; ctx.fill();
     const M = N > 3 ? 3 : 1; ctx.beginPath(); for (let i = 0; i < M; i++) { const v = M > 1 ? (i - 1) * 0.36 : 0; brTongue(ctx, v, f0, f0 + ln * (0.66 + 0.1 * Math.sin(T * 11 + i * 2.1)), M > 1 ? 0.13 : 0.2, i * 2.3 + 0.6); } ctx.fillStyle = '#FFF2C4'; ctx.fill();
     // gaps of red between them, torn along by the stream
-    ctx.beginPath(); for (let i = 0; i < 6; i++) { const c = T * 2.4 + i / 6, n = Math.floor(c), f = lerp(0.3, 1.02, c - n), v = (rnd(n * 3 + i, 21) - 0.5) * 1.5; if (f < f0 + 0.05 || f + 0.1 > f1 + 0.06) continue; brTongue(ctx, v, f, f + 0.17, 0.065 * fw + 0.03, i); } ctx.fillStyle = '#F2402E'; ctx.fill();
+    ctx.beginPath(); for (let i = 0, m = LENS.low ? 4 : 6; i < m; i++) { const c = T * 2.4 + i / m, n = Math.floor(c), f = lerp(0.3, 1.02, c - n), v = (rnd(n * 3 + i, 21) - 0.5) * 1.5; if (f < f0 + 0.05 || f + 0.1 > f1 + 0.06) continue; brTongue(ctx, v, f, f + 0.17, 0.065 * fw + 0.03, i); } ctx.fillStyle = '#F2402E'; ctx.fill();
     if (hit > 0) {
       foot(3, 0.12, 0.72, 1.7);
       ctx.fillStyle = '#FFC04A'; ctx.strokeStyle = ink; ctx.lineWidth = 1.6; ctx.beginPath();
-      for (let i = 0; i < 6; i++) { const u = (T * 1.9 + i / 6) % 1, a = -PI / 2 + (rnd(11 + i, 3) - 0.5) * 1.9, v = 30 + hw * 1.1, r = 3.2 * (1 - u) + 0.6, ex = cx + (rnd(12 + i, 7) - 0.5) * hw * 1.4 + Math.cos(a) * v * u, ey = cy + Math.sin(a) * v * u + v * 0.8 * u * u; if ((isLim(B.L) && ex < limX(B.L, ey) + 5) || (isLim(B.R) && ex > limX(B.R, ey) - 5)) continue; ctx.moveTo(ex + r, ey); ctx.arc(ex, ey, r, 0, TAU); }
+      for (let i = 0; i < 6; i += LENS.low ? 2 : 1) { const u = (T * 1.9 + i / 6) % 1, a = -PI / 2 + (rnd(11 + i, 3) - 0.5) * 1.9, v = 30 + hw * 1.1, r = 3.2 * (1 - u) + 0.6, ex = cx + (rnd(12 + i, 7) - 0.5) * hw * 1.4 + Math.cos(a) * v * u, ey = cy + Math.sin(a) * v * u + v * 0.8 * u * u; if ((isLim(B.L) && ex < limX(B.L, ey) + 5) || (isLim(B.R) && ex > limX(B.R, ey) - 5)) continue; ctx.moveTo(ex + r, ey); ctx.arc(ex, ey, r, 0, TAU); }
       ctx.stroke(); ctx.fill();
     }
     ctx.restore();
@@ -3940,7 +3941,7 @@ window.G = window.G || {};
   /* ---- F2: the burning road. A lane w long (x, along the road), h across; everything rides towards the camera with the road ---- */
   const vnoise = (v, sd) => { const i = Math.floor(v), f = v - i, u = f * f * (3 - 2 * f); return lerp(rnd(sd, i), rnd(sd, i + 1), u); };
   function laneShape(ctx, w, h, rx, inset, sd, rim) {   // the ragged border, in true perspective; rim -1 or 1: only that side is a border, on the other the next burning lane begins
-    const n = clamp(Math.ceil(w / 30), 8, 26), R = [];
+    const n = LENS.low ? clamp(Math.ceil(w / 48), 7, 14) : clamp(Math.ceil(w / 30), 8, 26), R = [];
     for (let i = 0; i <= n; i++) { const u = i / n, x = -w / 2 + w * u * (0.45 + 0.55 * u), X = (x + rx) / 11, e = i === 0 || i === n ? 5 : 0, a = rim > 0 ? -h / 2 - 0.3 : -h / 2 + inset + 5 * vnoise(X, sd) + e, b = rim < 0 ? h / 2 + 0.3 : h / 2 - inset - 5 * vnoise(X + 40, sd + 1) - e; const q = onRoad(x, a); if (!i) ctx.moveTo(q[0], q[1]); else ctx.lineTo(q[0], q[1]); R.push(x, b); }
     const end = (e) => { for (let j = 1; j < 6; j++) { const v = e > 0 ? j / 6 : 1 - j / 6, i = e > 0 ? n : 0, a0 = rim > 0 ? -h / 2 : -h / 2 + inset + 5, b0 = rim < 0 ? h / 2 : h / 2 - inset - 5, q = onRoad(R[i * 2] - e * Math.min(w * 0.25, 13) * rnd(sd + (e > 0 ? 50 : 60), j), lerp(a0, b0, v)); ctx.lineTo(q[0], q[1]); } };   // both ends are ragged too
     end(1); for (let i = n; i >= 0; i--) { const q = onRoad(R[i * 2], R[i * 2 + 1]); ctx.lineTo(q[0], q[1]); } end(-1);
@@ -3957,23 +3958,23 @@ window.G = window.G || {};
       ctx.globalAlpha = ga * al * (0.5 + 0.1 * Math.sin(T * 9)) * hot; ctx.beginPath(); laneShape(ctx, w * 0.985, h, rx + 7, 9, 8, s.rim); ctx.fillStyle = '#A32A14'; ctx.fill();
     }
     // cracks with fire in them
-    const c0 = Math.floor((-w / 2 + rx) / 30), c1 = Math.floor((w / 2 + rx) / 30), D = [];
+    const c0 = Math.floor((-w / 2 + rx) / 30), c1 = Math.floor((w / 2 + rx) / 30), xf = LENS.low ? 520 - wx : 1e9, xf2 = LENS.low ? 760 - wx : 1e9;   // xf: from there on every second one, from xf2 on none (they are thinner than a pixel of that canvas)
     ctx.beginPath();
     for (let c = c0; c <= c1 && c < c0 + 26; c++) {
-      if (out01 > 0 && rnd(61, c) < out01 * 1.25) continue;
-      const X = c * 30 - rx, side = rnd(23, c) - 0.5; if (X < -w / 2 + 2 || X + 24 > w / 2) continue;
-      for (let j = 0; j < 4; j++) { const q = onRoad(X + j * 8, side * h * 0.6 + (rnd(29 + j, c) - 0.5) * h * 0.24); if (!j) ctx.moveTo(q[0], q[1]); else ctx.lineTo(q[0], q[1]); }
+      if (LENS.low && c % 3 === 0) continue; if (out01 > 0 && rnd(61, c) < out01 * 1.25) continue;
+      const X = c * 30 - rx, side = rnd(23, c) - 0.5; if (X < -w / 2 + 2 || X + 24 > w / 2) continue; if (X > xf && (c & 1)) continue; if (X > xf2) break;
+      for (let j = 0; j < 4; j += LENS.low ? 1.5 : 1) { const q = onRoad(X + j * 8, side * h * 0.6 + (rnd(29 + j, c) - 0.5) * h * 0.24); if (!j) ctx.moveTo(q[0], q[1]); else ctx.lineTo(q[0], q[1]); }
     }
     ctx.globalAlpha = ga * al * (out01 > 0 ? 1 - out01 : 0.9); ctx.strokeStyle = '#E8541A'; ctx.lineWidth = 4.4; ctx.stroke(); ctx.strokeStyle = '#FFC24A'; ctx.lineWidth = 1.5; ctx.stroke();
     // the exact border, in broken magenta dashes: what is inside hurts
     if (!(out01 > 0)) {
-      const d0 = Math.floor((-w / 2 + rx) / 44), d1 = Math.floor((w / 2 + rx) / 44); ctx.beginPath();
+      const d0 = Math.floor((-w / 2 + rx) / 44), d1 = Math.floor((Math.min(w / 2, xf2) + rx) / 44); ctx.beginPath();
       for (let c = d0; c <= d1 && c < d0 + 22; c++) for (const e of [-1, 1]) {
         if (s.rim && s.rim !== e) continue;   // two burning lanes side by side are one area: no border between them
         const a = Math.max(-w / 2, c * 44 - rx + (e > 0 ? 20 : 0)), b = Math.min(w / 2, a + 16); if (b - a < 3) continue;
         for (let i = 0; i < 4; i++) { const q = onRoad(i === 1 || i === 2 ? b : a, e * (h / 2 - (i > 1 ? 5 : 0.6))); if (i) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); } ctx.closePath();   // strips that lie inside the edge and get thinner with distance
       }
-      ctx.globalAlpha = ga * al; ctx.fillStyle = MAG; ctx.fill(); ctx.strokeStyle = '#5A0F2A'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.globalAlpha = ga * al; ctx.fillStyle = MAG; ctx.fill(); if (!LENS.low) { ctx.strokeStyle = '#5A0F2A'; ctx.lineWidth = 1; ctx.stroke(); }
     }
     // the flames, far ones first; each belongs to a place on the road and is thinned out with distance
     const cell = 38, f0 = Math.floor((-w / 2 + rx) / cell), f1 = Math.ceil((w / 2 + rx) / cell), EM = []; let drawn = 0;
@@ -3993,7 +3994,7 @@ window.G = window.G || {};
       if (z < 700) { const u = (T * 0.8 + rnd(19, c)) % 1; EM.push(X, lane + 8 * Math.sin(T * 3 + c), 14 + 44 * u, 2.1 * (1 - u) * nf); }
       if ((c % (out01 > 0 ? 3 : 4)) === 0 && z < 620) { const u = out01 > 0 ? clamp01(out01 * 1.1 - 0.1 * rnd(43, c)) : (T * 0.55 + rnd(47, c)) % 1; if (u > 0) { ctx.globalAlpha = ga * al * nf * (out01 > 0 ? 0.95 : 0.6) * Math.min(1, u * 5) * (1 - u); puffAt(ctx, 'smoke', X, lane * 0.6, (out01 > 0 ? 6 + 9 * u : 3 + 6 * u), (T * 6 | 0) + c, 22 + 34 * u); } }
     }
-    if (EM.length) { ctx.beginPath(); for (let i = 0; i < EM.length; i += 4) sparkOn(ctx, EM[i], EM[i + 1], EM[i + 2], EM[i + 3]); ctx.globalAlpha = ga * al; ctx.fillStyle = '#FFC04A'; ctx.strokeStyle = '#8A1F3A'; ctx.lineWidth = 0.9; ctx.stroke(); ctx.fill(); }   // all sparks in one drawing: they burn down as they rise
+    if (EM.length) { ctx.beginPath(); for (let i = 0; i < EM.length; i += 4) sparkOn(ctx, EM[i], EM[i + 1], EM[i + 2], EM[i + 3]); ctx.globalAlpha = ga * al; ctx.fillStyle = '#FFC04A'; ctx.strokeStyle = '#8A1F3A'; ctx.lineWidth = 0.9; if (!LENS.low) ctx.stroke(); ctx.fill(); }   // all sparks in one drawing: they burn down as they rise
     ctx.restore(); ctx.globalAlpha = ga;
   }
   /** Adds a spark of radius r, l above the point (x, y) of the road, to the path. */
@@ -4143,7 +4144,8 @@ window.G = window.G || {};
     ctx.restore();
   }
   const ROBE_C = { liq: '#9BE24A', dark: '#2F7A22' }, ROBE_F = { liq: '#FF8A2A', dark: '#8A2A12' }, ROBE_H = { liq: '#E0408A', dark: '#7A1F4A' };
-  /** A cloud lying on the road: rolling inked puffs whose outer edge is the true edge, a light see-through film inside. */
+  /** A cloud lying on the road: rolling inked puffs whose outer edge is the true edge, a light see-through film inside. The hero's own (look 0 and 1) is thin (26 Dec: with two or three of them the
+   * front of the road was a solid hedge): small loose puffs, faint towards us and at the back, thicker at the sides where they show how wide it is; rags of gas and bubbles, or low flames, say what it is. */
   function A_puffCloud(ctx, s, x, y, R, al, T, look) {
     const Z = zoneAge(s), o = clamp01(Z.age / 0.22), open = o < 1 ? eOut(o) * (1 + 0.08 * Math.sin(o * PI)) : 1, end = clamp01(1 - Z.left / 0.4), ga = ctx.globalAlpha, col = PUFC[look] || 'venom', kk = LENS.k > 0 ? LENS.k : 1.6, cz = num(s.camZ, 0);
     if (R <= 0) return;
@@ -4161,7 +4163,8 @@ window.G = window.G || {};
     }
     // the film: true size, ragged, no outline
     blobPath(ctx, s, x, y, 22, (a, i) => R * open * (0.95 + 0.04 * Math.sin(i * 2.7 + T * 1.3)));
-    ctx.globalAlpha = ga * al * 0.3 * (1 - end); ctx.fillStyle = look === 1 ? '#D8541E' : look === 2 ? HAZ : '#7CC93A'; ctx.fill();
+    const own = look !== 2; ctx.globalAlpha = ga * al * (own ? 0.24 : 0.3) * (1 - end); ctx.fillStyle = look === 1 ? '#D8541E' : look === 2 ? HAZ : '#7CC93A'; ctx.fill();
+    if (own) { ctx.globalAlpha = ga * al * LENS.near * 0.8 * (1 - end); ctx.setLineDash([R * 0.34, R * 0.2, R * 0.16, R * 0.26]); ctx.lineDashOffset = -T * 14; ctx.strokeStyle = look === 1 ? '#FF9A3A' : '#A6EC4E'; ctx.lineWidth = Math.min(2.6, 3.4 / kk); ctx.lineCap = 'round'; ctx.stroke(); ctx.setLineDash(NOD); }   // its true edge, in torn strokes that creep round
     ctx.globalAlpha = ga * al;
     { const kd = String(s.kind || ''), big = /robe|shirt/.test(kd) && !/_cloud$/.test(kd) || kd === 'robe_toss_cloud', what = big || R > 55 ? 'robe' : 'ooze'; remains(ctx, s, x, y, what, look === 1 ? ROBE_F : look === 2 ? ROBE_H : ROBE_C, Math.min(1, o * 2) * (1 - end), 0); }
     // the puffs, far ones first: a ring on the edge and a few low ones inside
@@ -4171,9 +4174,16 @@ window.G = window.G || {};
     for (const Q of P) {
       const i = Q[3], inn = i >= 20, q = clamp01(o * 1.5 - (i % 5) * 0.09); if (q <= 0) continue;
       const d = R * Q[2] * open * (1 + 0.03 * Math.sin(T * 2 + i * 1.7)) * (1 + 0.16 * end), px = x + Q[0] * d, py = roadLat(s, y + Q[1] * d * (inn ? 1 : 1 - 0.17 * Q[1] * Q[1])), w = onRoad(px, py)[2], nf = cz > 0 ? clamp01((cz / w - 125) / 45) : LENS.near; if (nf <= 0.02) continue;   // at the sides the puffs stand further in, so that their outer edge is the true edge
-      const tear = end > 0 && i % 3 ? clamp01(1 - end * 1.7) : 1 - 0.7 * end, r = Math.min(R * (inn ? 0.13 : 0.21) * (0.8 + 0.42 * rnd(37, i)), 27 / (kk * w)) * q * tear * (1 + 0.07 * Math.sin(T * 3.4 + i * 2.2)); if (r < 0.8) continue;
-      ctx.globalAlpha = ga * al * nf * (inn ? 0.45 : look === 0 ? 0.84 : 0.92); puffAt(ctx, col, px, py, r, (T * 10 | 0) + i * 3, r * 0.5 + (inn ? 5 : 2) * (0.5 + 0.5 * Math.sin(T * 2.2 + i)) + 16 * end);
-      if (look === 1 && !inn && i % 2) flameAt(ctx, px, py, Math.min(24, 52 / (kk * w)) * q * tear, rnd(5, i), T, 'fire', i % 3);
+      const tear = end > 0 && i % 3 ? clamp01(1 - end * 1.7) : 1 - 0.7 * end, thin = own ? inn ? 0.2 : lerp(0.72, Q[0] < 0 ? 0.24 : 0.34, Math.abs(Q[0])) : inn ? 0.45 : 0.92, r = Math.min(R * (inn ? 0.13 : own ? 0.17 : 0.21) * (0.8 + 0.42 * rnd(37, i)), (own ? 19 : 27) / (kk * w)) * q * tear * (1 + 0.07 * Math.sin(T * 3.4 + i * 2.2)); if (r < 0.8) continue;
+      ctx.globalAlpha = ga * al * nf * thin; puffAt(ctx, col, px, py, r, (T * 10 | 0) + i * 3, r * 0.5 + (inn ? 5 : 2) * (0.5 + 0.5 * Math.sin(T * 2.2 + i)) + 16 * end);
+      if (look === 1 && !inn && i % 2) { ctx.globalAlpha = ga * al * nf * Math.min(1, thin + 0.3); flameAt(ctx, px, py, Math.min(21, 40 / (kk * w)) * q * tear, rnd(5, i), T, 'fire', i % 3); }
+    }
+    if (look === 0) for (let i = 0; i < 7; i++) {   // rags of gas that tear off the ground, drift and thin out; and bubbles that swell and burst
+      const c = T * 0.7 + i / 7, n = Math.floor(c), u = c - n, a = rnd(n * 3 + i, 14) * TAU, d = R * 0.8 * Math.sqrt(rnd(n * 5 + i, 15)) * open, px = x + Math.cos(a) * d, py = roadLat(s, y + Math.sin(a) * d), z = onRoad(px, py), w = z[2], nf = cz > 0 ? clamp01((cz / w - 125) / 45) : LENS.near, e = (1 - end) * Math.min(1, o * 1.4); if (nf <= 0.05 || e <= 0) continue;
+      if (i % 2) { ctx.globalAlpha = ga * al * nf * e * 0.62 * Math.min(1, u * 5) * (1 - u); standAt(ctx, 'pf_venom', (Math.floor(T * 7) + i) % 8, px, py, Math.min(0.9, 19 / (kk * w * 14)) * (0.6 + 0.7 * u), 0.3 * Math.sin(T * 2 + i), 4 + 26 * u); continue; }
+      const h = u < 0.7 ? 0 : (u - 0.7) / 0.3, rr = Math.min(6.4, 9 / (kk * w)) * (0.6 + 0.6 * rnd(n, i)) * (h ? 1 + 0.9 * h : Math.min(1, u * 2.4)) * w; ctx.globalAlpha = ga * al * nf * e * (h ? 1 - h : 0.9); ctx.save(); ctx.translate(z[0], z[1]); if (FLAT > 0) { ctx.rotate(PI / 2); ctx.scale(1, 1 / FLAT); }
+      ctx.beginPath(); if (h) for (let j = 0; j < 5; j++) { const b = PI + (j + 0.5) * PI / 5; ctx.moveTo(Math.cos(b) * rr, Math.sin(b) * rr); ctx.lineTo(Math.cos(b) * rr * 1.45, Math.sin(b) * rr * 1.45); } else ctx.arc(0, -rr * 0.6, rr, 0, TAU);
+      if (!h) { ctx.fillStyle = '#C8F58A'; ctx.fill(); } ctx.strokeStyle = h ? '#A6EC4E' : INK; ctx.lineWidth = (h ? 2.4 : 1.7) * Math.min(1.2, w); ctx.lineCap = 'round'; ctx.stroke(); if (!h) { ctx.beginPath(); ctx.arc(-rr * 0.3, -rr * 0.95, rr * 0.26, 0, TAU); ctx.fillStyle = '#FFFFFF'; ctx.fill(); } ctx.restore();
     }
     ctx.globalAlpha = ga;
   }
@@ -4250,10 +4260,56 @@ window.G = window.G || {};
   }
   FX.dive_strike = function (ctx, x, y, s, p, sd) { A_impact(ctx, s, x, y, num(s.r, 100), p, sd, true); };
   FX.take_off = function (ctx, x, y, s, p, sd) { if (p > 0.18) A_impact(ctx, s, x, y, num(s.r, 100) * 0.7, (p - 0.18) / 0.82, sd, false); };
+  /* ---- the road torn open: what a horn, a hoof or a blade does to the ground it runs over (it was a flat striped board). The road breaks into slabs of its own colour from the
+   * attacker to the end of what hurts; they hop, tilt and settle back until the road is whole again; a gouge ploughs a dark furrow through the middle with prints in it and
+   * throws the earth out on both sides. at(u, v) -> [X, Y, size]: the place in the drawing, u along the blow, v across; F: how flat the drawing lies (0: it is upright).
+   * o = {T: seconds since the blow, LF: how long it lives, op: when the far end breaks, nu, nv: slabs along and across, gouge: half the width of the furrow (0: none; a share of wd, the width in units), print: 'hoof' | 'cloven' | '',
+   * hop: how high, hot: a colour that glows in the cracks and cools, clods, sd, G: alpha, still} ---- */
+  const SOILS = {}; let TORNQ = [], TORNL = [];
+  function soilOf(gate) { const B = G.ART && G.ART.roadTone ? G.ART.roadTone() : null, d = (B && B.roadDark) || '#D9A35E', r = gate ? d : (B && B.road) || '#E9B872', k = r + d; return SOILS[k] || (SOILS[k] = { top: r, top2: gate ? shadeOf(d, 0.94) : d, side: shadeOf(r, 0.52), soil: shadeOf(r, 0.4), deep: shadeOf(r, 0.2), lip: shadeOf(r, 0.74) }); }   // gate: before a last boss the road is all in its darker colour
+  function tornRoad(ctx, at, F, o) {
+    const T = o.T, LF = o.LF, nu = o.nu || 7, nv = o.nv || 4, op = o.op || 0.07, sd = o.sd & 63, g0 = ctx.globalAlpha, GA = o.G == null ? g0 : o.G, S = soilOf(!(F > 0)), gw = o.gouge || 0, hop = o.hop || 1, u1 = 1 / (LENS.k > 0 ? LENS.k : 1.4), still = !!o.still;
+    if (GA <= 0.004 || !(T > 0) || T >= LF) return; const t0 = Math.min(0.15, LF * 0.4), out = clamp01((LF - T) / 0.05), tail = clamp01((T - t0) / Math.max(0.08, LF - 0.03 - t0)); let W = 1;
+    const put = (u, v, sx, sy, mv) => { const q = at(clamp01(u), clamp01(v)), w = q[2], X = F > 0 ? q[0] - sy * w / F : q[0] + sx * w, Y = F > 0 ? q[1] + sx * w : q[1] + sy * w; W = w; if (mv) ctx.moveTo(X, Y); else ctx.lineTo(X, Y); };
+    // the corners of the slabs, and a bend in each side: the same for every picture of one blow, never outside the shape
+    const nd = (i, j) => i * (nv + 1) + j, N = (nu + 1) * (nv + 1); TORNQ.length = N * 2; for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) { const a = rnd(sd, nd(i, j)), b = rnd(sd + 1, nd(i, j)); TORNQ[nd(i, j) * 2] = (i + (i === 0 ? a * 0.5 : i === nu ? -a * 0.5 : (a - 0.5) * 0.62)) / nu; TORNQ[nd(i, j) * 2 + 1] = (j + (j === 0 ? b * 0.2 : j === nv ? -b * 0.2 : (b - 0.5) * 0.56)) / nv; }
+    const C = (i, j) => { const a = [nd(i, j), nd(i + 1, j), nd(i + 1, j + 1), nd(i, j + 1)], L = TORNL; L.length = 0; for (let k = 0; k < 4; k++) { const p = a[k], q = a[(k + 1) % 4], lo = Math.min(p, q), hi = Math.max(p, q), e = (rnd(sd + 2, lo * 37 + hi) - 0.5) * 0.3, su = Math.abs(p - q) > 1; L.push(TORNQ[p * 2], TORNQ[p * 2 + 1], (TORNQ[p * 2] + TORNQ[q * 2]) / 2 + (su ? 0 : e / nu), clamp((TORNQ[p * 2 + 1] + TORNQ[q * 2 + 1]) / 2 + (su ? e / nv : 0), 0, 1)); } return L; };
+    const age = (u) => T - op * u, gap = (t) => (t <= 0 ? 0 : eOut(clamp01(t / 0.05)) * (1 - eIn2(tail)));
+    ctx.globalAlpha = GA * out;
+    // under the slabs it is dark
+    ctx.beginPath(); let any = 0; for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) { const t = age((i + 0.5) / nu); if (t <= 0) continue; const L = C(i, j); any = 1; for (let k = 0; k < 16; k += 2) put(L[k], L[k + 1], 0, 0, !k); ctx.closePath(); }
+    if (any) { const hot = o.hot ? 1 - clamp01((T - 0.06) / 0.2) : 0; ctx.fillStyle = hot > 0.55 ? o.hot : S.deep; ctx.fill(); if (hot > 0.02 && hot <= 0.55) { ctx.globalAlpha = GA * out * hot * 1.8; ctx.fillStyle = o.hot; ctx.fill(); ctx.globalAlpha = GA * out; } }
+    // the furrow: a ragged trench that a head of earth runs along
+    const M = 17, side = (i, z, q) => z * gw * (q ? 0.86 + 0.66 * rnd(sd + (z > 0 ? 21 : 22), i) : 0.5 + 0.55 * rnd(sd + (z > 0 ? 5 : 6), i)) * (i % 2 ? 1 : 0.86), wide = (u, i, h) => Math.min(1, Math.max(0, age(u)) / 0.045 + (h >= 1 ? 0.25 : 0)) * (1 - 0.94 * eIn2(tail)) * (i === 0 || (i === M && h >= 1) ? 0.45 : i === M ? 0 : 1);
+    const furrow = (q) => { const h = clamp01(T / op); ctx.beginPath(); for (let e = 0; e < 2; e++) for (let k = 0; k <= M; k++) { const i = e ? M - k : k, u = (i + (i > 0 && i < M ? (rnd(sd + 23 + e, i) - 0.5) * 0.7 : 0)) / M * h; put(u, 0.5 + side(i, e ? 1 : -1, q) * wide(u, i, h), 0, 0, !e && !k); } ctx.closePath(); };
+    if (gw) {   // the earth pushed up along it, the trench, and what lies in it: hollows and lumps, no two alike
+      furrow(1); ctx.strokeStyle = S.side; ctx.lineWidth = 2.4 * u1; ctx.stroke(); ctx.fillStyle = S.lip; ctx.fill(); furrow(0); ctx.strokeStyle = INK; ctx.lineWidth = 2 * u1; ctx.stroke(); ctx.fillStyle = S.soil; ctx.fill();
+      const nl = Math.round(nu * 1.6), lump = (z, k, dy) => { ctx.beginPath(); for (let i = 0; i < nl; i++) { const u = (i + 0.2 + 0.6 * rnd(sd + 24 + z, i)) / nl; if (age(u) <= 0) continue; const v = 0.5 + (rnd(sd + 26 + z, i) - 0.5) * gw * 0.95, r = gw * o.wd * (0.2 + 0.24 * rnd(sd + 28 + z, i)) * wide(u, 1, 1) * k; if (r < 0.7) continue; for (let j = 0; j < 7; j++) { const c = i + j * TAU / 7, q = r * (0.75 + 0.45 * rnd(sd + i, j + z)); put(u, v, Math.cos(c) * q * 1.25, Math.sin(c) * q * 0.62 - dy, !j); } ctx.closePath(); } };
+      lump(0, 1.15, 0); ctx.fillStyle = S.deep; ctx.fill(); lump(1, 0.8, 0); ctx.fillStyle = S.deep; ctx.fill(); lump(1, 0.74, 2.2); ctx.fillStyle = S.side; ctx.fill();
+    }
+    // the slabs, from the far row to the near one: each has a side, hops when the blow passes and tilts away from it
+    const row = (i, dn, all) => { ctx.beginPath(); let n = 0; for (let j = 0; j < nv; j++) {
+      if (!all && ((i + j) & 1)) continue; const uc = (i + 0.5) / nu, vc = (j + 0.5) / nv, t0 = age(uc), t = t0 > 0 ? Math.max(0.002, t0 - 0.01 * rnd(sd + 7, nd(i, j))) : 0, dv = vc - 0.5; if (t <= 0 || (gw && Math.abs(dv) < gw * 0.8)) continue;
+      const L = C(i, j), g = gap(t), kf = 1 - (0.2 + 0.16 * rnd(sd + 8, nd(i, j))) * g, v0 = (85 + 85 * rnd(sd + 3, nd(i, j))) * hop, h = still ? 0 : Math.max(0, v0 * t - 430 * t * t), tl = g * (5 + 5 * rnd(sd + 4, nd(i, j))) * hop, tv = gw ? (dv > 0 ? -1 : 1) : (rnd(sd + 9, nd(i, j)) - 0.5) * 2, tu = (rnd(sd + 10, nd(i, j)) - 0.5) * 1.6;
+      for (let k = 0; k < 16; k += 2) { const u = uc + (L[k] - uc) * kf, v = vc + (L[k + 1] - vc) * kf; put(u, v, gw ? (dv > 0 ? 1 : -1) * 3 * g : 0, -(h + Math.max(0, tl * (0.55 + (L[k + 1] - vc) * nv * tv + (L[k] - uc) * nu * tu * 0.6)) - dn * 4.5 * g), !k); } ctx.closePath(); n++; } return n; };
+    ctx.lineJoin = 'round'; for (let i = 0; i < nu; i++) { if (!row(i, 1, true)) continue; ctx.strokeStyle = INK; ctx.lineWidth = 2.6 * u1 * (1 - tail * tail); if (tail < 0.96) ctx.stroke(); ctx.fillStyle = S.side; ctx.fill(); row(i, 0, true); if (tail < 0.8) ctx.stroke(); ctx.fillStyle = S.top; ctx.fill(); if (row(i, 0, false)) { ctx.fillStyle = S.top2; ctx.fill(); } }
+    // prints in the furrow: two rows, left and right in turn, pressed in as the hooves come down
+    if (gw && o.print) { ctx.beginPath(); for (let i = 0; i < 9; i++) { const u = (i + 0.55) / 9.4, t = age(u) - 0.015; if (t <= 0) continue; const k = Math.min(1, t / 0.05) * (1 - tail) * 5.6, sx = (i & 1 ? 1 : -1) * 7.5; if (k < 0.8) continue;
+      if (o.print === 'cloven') for (const z of [-1, 1]) { put(u, 0.5, sx + z * k * 0.18, -k, true); put(u, 0.5, sx + z * k * 0.95, -k * 0.2); put(u, 0.5, sx + z * k * 0.8, k * 0.75); put(u, 0.5, sx + z * k * 0.2, k * 0.6); ctx.closePath(); }
+      else { for (let j = 0; j <= 8; j++) { const a = 2.5 + j / 8 * 4.4; put(u, 0.5, sx + Math.cos(a) * k, Math.sin(a) * k * 0.9, !j); } for (let j = 8; j >= 0; j--) { const a = 2.5 + j / 8 * 4.4; put(u, 0.5, sx + Math.cos(a) * k * 0.5, Math.sin(a) * k * 0.45); } ctx.closePath(); } }
+      ctx.fillStyle = '#140A08'; ctx.fill(); ctx.strokeStyle = S.lip; ctx.lineWidth = 1.2 * u1; ctx.stroke(); }
+    // clods of earth, thrown out to both sides; they turn, fall and are gone when they are down
+    const nc = LENS.low ? Math.ceil((o.clods || 0) / 2) : o.clods || 0, clod = (k) => { let n = 0; ctx.beginPath(); for (let i = 0; i < nc; i++) { const u = (i + 0.3 + 0.5 * rnd(sd + 11, i)) / nc, t = age(u); if (t <= 0) continue; const z = i & 1 ? 1 : -1, v0 = (130 + 110 * rnd(sd + 12, i)) * Math.sqrt(hop), h = v0 * t - 380 * t * t, x = z * (6 + (50 + 90 * rnd(sd + 13, i)) * t), r = (3 + 3.6 * rnd(sd + 14, i)) * k * Math.min(1, 0.4 + t * 12); if (h < 0 && t > 0.05) continue; const a = i * 1.7 + (still ? 0 : t * z * (9 + 5 * rnd(sd, i)));
+      for (let j = 0; j < 6; j++) { const b = a + j * TAU / 6, q = r * (0.72 + 0.5 * rnd(sd + 15 + i, j)); put(u, 0.5 + z * gw * 0.5, x + Math.cos(b) * q - (k < 1 ? r * 0.25 : 0), -h - 3 + Math.sin(b) * q * 0.86 - (k < 1 ? r * 0.35 : 0), !j); } ctx.closePath(); n++; } return n; };
+    if (nc) { ctx.globalAlpha = GA; if (clod(1)) { ctx.strokeStyle = INK; ctx.lineWidth = 2.6 * u1; ctx.stroke(); ctx.fillStyle = S.side; ctx.fill(); clod(0.55); ctx.fillStyle = S.lip; ctx.fill(); } }
+    ctx.globalAlpha = g0;
+  }
   /* ---- H1: one mark per kind of blow. It lies on the road and covers exactly the shape that hurts; nothing closed, nothing that stands up as a hoop.
    * u runs along the blow (the angle of an arc, the length of a stripe, once round a circle), v from the attacker outwards (across, in a stripe) ---- */
   // colour of the inside, by family; the rim is the danger colour (jump blue for a low blow), the core white
   const BLOWC = { claw: '#FFC23A', blade: '#C8DCF4', cloth: '#F4E6C8', thread: '#FF6A5A', thrust: '#FFD86A', stomp: '#C99A64', spin: '#FFB04A', sound: '#C9A0FF' }, BLP = [0, 0, 1];
+  // a stripe: slabs across it, half the width of its furrow, the prints in it, clods, how high it all jumps
+  const TORN = { centaur_lunge: [4, 0.25, 'hoof', 16, 1], tusk_gore: [4, 0.22, 'cloven', 18, 1.1], bull_rush: [4, 0.25, 'cloven', 16, 1.15], pelta_bash: [4, 0.24, '', 10, 0.8], spear_jab: [4, 0.12, '', 9, 0.7], blade: [4, 0.07, '', 8, 0.6], thread: [4, 0.05, '', 6, 0.5], cloth: [4, 0.05, '', 6, 0.5], claw: [4, 0.2, '', 10, 0.8], thrust: [4, 0.2, '', 12, 0.9] };
   FX.blow = function (ctx, x, y, s, p, sd) {
     warpOn(s);
     const F = BLOWC[s.blow] ? s.blow : 'blade', T = p * num(s.life, 0.35), LF = num(s.life, 0.35), tail = clamp01((T - 0.13) / Math.max(0.12, LF - 0.13)), op = clamp01(T / 0.06), shp = s.shape, R = num(s.r, 60), r0 = num(s.r0, 0), ang = num(s.angle, PI), spr0 = num(s.spread, TAU), len = num(s.len, 300), wd = num(s.width, 60), dx = num(s.dir, -1) < 0 ? -1 : 1, side = (num(s.n, 0) & 1) ? -1 : 1;
@@ -4272,12 +4328,15 @@ window.G = window.G || {};
     const layers = (draw, k2, k3) => { ctx.beginPath(); draw(1); ctx.globalAlpha = G; ctx.strokeStyle = INK; ctx.lineWidth = 4.6 * u1; ctx.stroke(); ctx.fillStyle = RIM; ctx.fill(); ctx.beginPath(); draw(k2); ctx.fillStyle = FAM; ctx.fill(); if (k3 > 0) { ctx.beginPath(); draw(k3); ctx.fillStyle = WHITE; ctx.fill(); } };
     ctx.lineJoin = 'round'; ctx.lineCap = 'round';
     // where it hurts: a film that covers the whole shape at once and then tears into streaks in the direction of the blow
-    const N = str ? 5 : cir ? 13 : Math.max(5, Math.round(spr0 / 0.24)), gap = tail * tail * 0.5;
+    const N = cir ? 13 : Math.max(5, Math.round(spr0 / 0.24)), gap = tail * tail * 0.5;
+    if (str) {   // a stripe: the road itself is torn open along it, and runs on with it (26 Dec: it was a flat board of red streaks)
+      const go = num(s.roadX, 0), Z = TORN[s.move] || TORN[F] || TORN.thrust; if (s.blRoad == null) s.blRoad = go; x -= clamp(go - s.blRoad, 0, 200);
+      tornRoad(ctx, (u, v) => P(u, v), FLAT, { T, LF, G, sd, wd, still, nu: Math.max(4, Math.round(len / 42)), nv: Z[0], gouge: Z[1], print: Z[2], clods: Z[3], hop: Z[4], op: 0.075 }); ctx.lineCap = 'round';
+    } else {
     ctx.beginPath();
     for (let i = 0; i < N; i++) {
       const a = (i + gap * (0.7 + 0.6 * rnd(sd, i))) / N, b = (i + 1 - gap * (0.7 + 0.6 * rnd(sd + 1, i))) / N, st = clamp01(tail * 1.3 - 0.3 * rnd(sd + 2, i)); if (b <= a) continue;
-      if (str) { const m = 9, e = op * (0.97 + 0.03 * rnd(sd, i)); for (let j = 0; j <= m; j++) to(lerp(st, e, j / m), a, !j); for (let j = m; j >= 0; j--) to(lerp(st, e, j / m), b); }
-      else { const e = op; for (let j = 0; j <= 3; j++) to(lerp(a, b, j / 3), e, !j); for (let j = 3; j >= 0; j--) to(lerp(a, b, j / 3), st * e); }
+      for (let j = 0; j <= 3; j++) to(lerp(a, b, j / 3), op, !j); for (let j = 3; j >= 0; j--) to(lerp(a, b, j / 3), st * op);
       ctx.closePath();
     }
     ctx.globalAlpha = G * (0.44 - 0.16 * tail); ctx.fillStyle = FILM; ctx.fill();
@@ -4285,20 +4344,23 @@ window.G = window.G || {};
     ctx.beginPath();
     for (let i = 0; i < N; i++) {
       const a = (i + 0.18 + tail * 0.3) / N, b = (i + 0.78 - tail * 0.3) / N; if (b <= a) continue; const w = 0.035 * (1 - tail);
-      if (str) { if (i > 3) continue; const v = i & 1 ? 1 : 0, a2 = 0.08 + 0.24 * i, b2 = Math.min(op, a2 + 0.16); if (b2 <= a2) continue; to(a2, v, true); to((a2 + b2) / 2, v ? 1 - w * 2.4 : w * 2.4); to(b2, v); }
-      else { if (i % 2) continue; for (let j = 0; j <= 4; j++) to(lerp(a, b, j / 4), op, !j); for (let j = 3; j > 0; j--) to(lerp(a, b, j / 4), op - w * Math.sin(j / 4 * PI)); }
+      if (i % 2) continue; for (let j = 0; j <= 4; j++) to(lerp(a, b, j / 4), op, !j); for (let j = 3; j > 0; j--) to(lerp(a, b, j / 4), op - w * Math.sin(j / 4 * PI));
       ctx.closePath();
     }
     ctx.globalAlpha = G * (1 - tail * tail); ctx.strokeStyle = INK; ctx.lineWidth = 2.6 * u1; ctx.stroke(); ctx.fillStyle = RIM; ctx.fill();
+    }
     const hd = eOut(clamp01(T / 0.1)), tl = eIn2(tail), dust = (n, f) => { for (let i = 0; i < n; i++) { const q = f(i), u = clamp01(T / LF * 1.1 - 0.08 * (i % 3)); if (u <= 0 || u >= 1) continue; const m = P(clamp01(q[0]), clamp01(q[1])); ctx.globalAlpha = G; const X = m[0], Y = m[1], w = m[2]; if (FLAT > 0) blowPuff(ctx, X, Y, w, 'dust', (7 + 5 * rnd(sd + 3, i)) * (u < 0.35 ? 0.4 + 0.6 * u / 0.35 : 1 - 0.85 * (u - 0.35) / 0.65), i * 3 + (T * 14 | 0), 4 + 12 * u); } };
     if (F === 'claw') {   // three rips, opening the way the paw goes, torn edges
       const V = [0.32, 0.62, 0.9];
       layers((k) => { for (let j = 0; j < 3; j++) { const h = eOut(clamp01((T - j * 0.012) / 0.1)), a = lerp(0.05, 1, eIn2(clamp01(tail * 1.25 - j * 0.12))); band(a, lerp(0.05, 0.95, h), 11, (q) => V[j] + 0.07 * Math.sin(lerp(a, 0.95, q) * PI) - 0.05, (q) => (0.095 * Math.pow(Math.sin(Math.min(1, 0.06 + q * 0.94) * PI), 0.7) + (k === 1 ? 0.035 * rnd(sd + j * 7, Math.round(q * 11)) : 0)) * (1 - tail * 0.45), k); } }, 0.6, 0.26);
       dust(4, (i) => [hd * (0.35 + 0.2 * i), 0.55 + 0.14 * i]);
+    } else if (F === 'blade' && str) {   // the string lashes down the road: a thin whip of light that is gone in an eighth of a second; what it leaves is the cut
+      const q0 = eIn2(clamp01((T - 0.05) / 0.11)), q1 = eOut(clamp01(T / 0.07)), w0 = still ? 0 : T * 34; if (q0 < 0.98) layers((k) => band(q0, q1, 18, (q) => 0.5 + 0.34 * Math.sin(q * 8.4 - w0) * (0.3 + 0.7 * q) * (1 - 0.7 * q0), (q) => 0.05 * Math.sin(Math.min(1, 0.12 + q * 0.95) * PI) + 0.008, k), 0.62, 0.26);
+      dust(5, (i) => [0.2 + 0.17 * i, i & 1 ? 0.75 : 0.25]);
     } else if (F === 'blade') {   // one crescent: a hair at its tail, thick at its head
-      const c = str ? (q) => lerp(0.2, 0.74, q) : (q) => 0.985 - 0.3 * Math.pow(q, 1.5), t = str ? (q) => 0.3 * Math.pow(q, 1.3) * (q > 0.86 ? (1 - q) / 0.14 : 1) + 0.012 : (q) => (0.3 * Math.pow(q, 1.5) * (q > 0.88 ? Math.sqrt(Math.max(0, (1 - q) / 0.12)) : 1) + 0.008);
-      layers((k) => band(lerp(0, 1, tl), hd, 16, k < 0.5 && !str ? (q) => c(q) + t(q) * 0.55 : c, (q) => t(q) * (1 - 0.5 * tail), k), 0.7, 0.2);
-      ctx.beginPath(); for (let j = 0; j < 3; j++) { const b = hd * (0.92 - 0.1 * j), a = lerp(b - 0.42 + 0.06 * j, b, tail), v = str ? 0.12 + 0.05 * j : 0.24 + 0.13 * j; for (let i = 0; i <= 6; i++) to(clamp01(lerp(a, b, i / 6)), v, !i); }   // the air it cuts
+      const c = (q) => 0.985 - 0.3 * Math.pow(q, 1.5), t = (q) => 0.3 * Math.pow(q, 1.5) * (q > 0.88 ? Math.sqrt(Math.max(0, (1 - q) / 0.12)) : 1) + 0.008;
+      layers((k) => band(lerp(0, 1, tl), hd, 16, k < 0.5 ? (q) => c(q) + t(q) * 0.55 : c, (q) => t(q) * (1 - 0.5 * tail), k), 0.7, 0.2);
+      ctx.beginPath(); for (let j = 0; j < 3; j++) { const b = hd * (0.92 - 0.1 * j), a = lerp(b - 0.42 + 0.06 * j, b, tail), v = 0.24 + 0.13 * j; for (let i = 0; i <= 6; i++) to(clamp01(lerp(a, b, i / 6)), v, !i); }   // the air it cuts
       ctx.globalAlpha = G * 0.85 * (1 - tail); ctx.strokeStyle = WHITE; ctx.lineWidth = 1.9 * u1; ctx.stroke();
       dust(3, (i) => [hd - 0.04 * i, 0.55 + 0.2 * i]);
     } else if (F === 'cloth' || F === 'thread') {   // a smear that runs out in waves, and its tip that snaps
@@ -4311,10 +4373,8 @@ window.G = window.G || {};
       }
       const sn = clamp01((T - 0.07) / 0.12); if (sn > 0 && sn < 1) { const m = P(Math.min(0.97, hd), clamp(wav(1, 0), 0.2, 0.9)), X = m[0], Y = m[1], r = (9 + 13 * eOut(sn)) * m[2]; ctx.beginPath(); for (let i = 0; i < 14; i++) { const a = i * TAU / 14 + sd, d = i & 1 ? r * 0.42 * (1 - sn) : r; if (i) ctx.lineTo(X + Math.cos(a) * d / (FLAT > 0 ? 1 : 1), Y + Math.sin(a) * d); else ctx.moveTo(X + Math.cos(a) * d, Y + Math.sin(a) * d); } ctx.closePath(); ctx.globalAlpha = G; ctx.strokeStyle = INK; ctx.lineWidth = 2.6 * u1; ctx.stroke(); ctx.fillStyle = WHITE; ctx.fill(); }
       dust(3, (i) => [hd * (0.6 + 0.17 * i), 0.6 + 0.12 * i]);
-    } else if (F === 'thrust') {   // a narrow lance of light, dust thrown up on both sides
-      const h2 = eOut(clamp01(T / 0.08)), lance = (q) => Math.pow(q, 0.8) * 0.36 * (q > 0.8 ? (1 - q) / 0.2 : 1) + 0.015;
-      layers((k) => { band(tl, h2, 14, () => 0.5, (q) => lance(q) * (1 - 0.7 * tail), k); for (const e of [-1, 1]) band(lerp(0.3, 1, tail), lerp(0.3, 0.88, clamp01((T - 0.03) / 0.08)), 8, () => 0.5 + e * 0.4, (q) => 0.045 * Math.sin(q * PI) + 0.004, k); }, 0.62, 0.26);
-      dust(6, (i) => [0.3 + 0.13 * i, i & 1 ? 1 : 0]);
+    } else if (F === 'thrust') {   // the torn road says it all; dust rolls away from both sides of it
+      dust(8, (i) => [0.12 + 0.11 * i, i & 1 ? 1 : 0]);
     } else if (F === 'stomp') {   // the road cracks open from the hoof, five slabs jump and fall back
       const go = num(s.roadX, 0); if (s.blRoad == null) s.blRoad = go; const mv = clamp(go - s.blRoad, 0, 120), X0 = x; x = X0 - mv;   // the cracks belong to the road and run with it
       ctx.beginPath(); const nc = cir ? 9 : 7;
@@ -6196,6 +6256,15 @@ window.G = window.G || {};
     const q = P.length / 4, a = P[0], b = P[q], c = P[2 * q], d = P[3 * q];
     return [[(a[0] + d[0]) / 2, (a[1] + d[1]) / 2], [(b[0] + c[0]) / 2, (b[1] + c[1]) / 2], Math.hypot(a[0] - d[0], a[1] - d[1]) / 2, Math.hypot(b[0] - c[0], b[1] - c[1]) / 2];
   }
+  /** The aim of one arrow or spear: a narrow strip with a blunt end looked like a plank under the hero. It is a blade now: it grows from the hand of the one who aims, and it ends in a point beyond the
+   * hero; chevrons run down it, closer together the nearer the shot is, and it draws itself down the road when it begins. false: not a narrow strip that comes at the camera. */
+  function tgDart(ctx, ax, ga, t, T, main) {
+    if (!ax) return false; const n = ax[0][1] > ax[1][1] ? 0 : 1, N = ax[n], F = ax[1 - n], w = ax[2 + n], wf = ax[3 - n], X = N[0] - F[0], Y = N[1] - F[1], L = Math.hypot(X, Y); if (w > 26 || L < w * 7 || Y < L * 0.3) return false;
+    const dx = X / L, dy = Y / L, e = eOut3(clamp01(t * 5)), at = (u, o) => { const h = lerp(wf, w, u) * o; return [F[0] + X * u * e - dy * h, F[1] + Y * u * e + dx * h]; }, hd = clamp(1 - w * 5.5 / L, 0.5, 0.95), beat = 1 + 0.12 * Math.sin(T * lerp(12, 30, t));
+    const O = [at(0, 0.75), at(hd * 0.9, 1.05 * beat), at(hd, 0.92), at(1, 0), at(hd, -0.92), at(hd * 0.9, -1.05 * beat), at(0, -0.75)], P = () => { ctx.beginPath(); O.forEach((q, i) => (i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]))); ctx.closePath(); };
+    P(); ctx.globalAlpha = ga * 0.9; ctx.strokeStyle = INK; ctx.lineWidth = 6; ctx.stroke(); ctx.strokeStyle = TG_YEL; ctx.lineWidth = 2.6; ctx.stroke(); ctx.globalAlpha = ga * (0.42 + 0.3 * t); ctx.fillStyle = t > 0.8 && Math.sin(T * TAU * 12) > 0 ? WHITE : main; ctx.fill();
+    const m = clamp(Math.round(L / 34), 3, 9), run = (T * (1.4 + 1.6 * t)) % 1; ctx.beginPath(); for (let i = 0; i < m; i++) { const u = (i + run) / m * hd, a = at(Math.max(0, u - 0.7 * w / L), 0.5), b = at(u, 0), c = at(Math.max(0, u - 0.7 * w / L), -0.5); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.lineTo(c[0], c[1]); } ctx.globalAlpha = ga * 0.95; ctx.strokeStyle = TG_YEL; ctx.lineWidth = clamp(w * 0.26, 1.6, 4); ctx.stroke(); return true;
+  }
   function drawTgScreen(ctx, tg, scr) {
     if (tg.low && scr.style !== 'safe' && scr.type !== 'point') { drawTgLow(ctx, tg, scr); return; }   // PLAYTEST2 I13.5
     const T = NOW, t = clamp01(num(scr.t, num(tg.t, 0))), safe = scr.style === 'safe';
@@ -6226,6 +6295,7 @@ window.G = window.G || {};
       ctx.globalAlpha = ga;
       return;
     }
+    if (!safe && !(num(scr.dir, 0) > 0) && scr.type !== 'ellipse' && tgDart(ctx, stripAxis(scr.pts), ga, t, T, main)) { ctx.globalAlpha = ga; return; }
     // fill
     scrPath(ctx, scr);
     ctx.globalAlpha = ga * (safe ? 0.22 : 0.18 + 0.22 * t); ctx.fillStyle = main; ctx.fill('evenodd');
@@ -6717,13 +6787,9 @@ window.G = window.G || {};
   const lpuff = (ctx, col, x, y, r, sd, u) => { if (u > 0 && u < 1 && r > 0.6) puffLive(ctx, x, y, r, sd, u, col, pxNow()); };
   const LQ = (ctx, d, l, mv, h) => { const g = gp(d, l); if (mv) ctx.moveTo(g[0], g[1] - (h || 0)); else ctx.lineTo(g[0], g[1] - (h || 0)); };
   const lEase = (v) => v * v * (3 - 2 * v);
-  /** The stripe that hurts: five streaks across it, torn off from the god's end; its true edge in short pieces. */
-  function lordLane(ctx, d0, d1, hw, op, tear, sd) {
-    const ga = ctx.globalAlpha, e = lerp(d0, d1, op); ctx.beginPath();
-    for (let i = 0; i < 5; i++) { const g = tear * tear * 0.45, a = (i + g * (0.7 + 0.6 * rnd(sd, i))) / 5, b = (i + 1 - g * (0.7 + 0.6 * rnd(sd + 1, i))) / 5, st = lerp(d0, d1, clamp01(tear * 1.3 - 0.3 * rnd(sd + 2, i))); if (b <= a || st >= e) continue; LQ(ctx, st, lerp(-hw, hw, a), 1); LQ(ctx, e, lerp(-hw, hw, a)); LQ(ctx, e, lerp(-hw, hw, b)); LQ(ctx, st, lerp(-hw, hw, b)); ctx.closePath(); }
-    ctx.globalAlpha = ga * (0.42 - 0.16 * tear); ctx.fillStyle = '#E0286E'; ctx.fill();
-    ctx.beginPath(); for (let i = 0; i < 4; i++) for (const z of [-1, 1]) { const a = lerp(d0, d1, 0.1 + 0.22 * i + (z > 0 ? 0.06 : 0)), b = Math.min(e, a + (d1 - d0) * 0.13 * (1 - tear * 0.6)), w = 3.4 * (1 - tear); if (b <= a || w < 0.3) continue; LQ(ctx, a, z * hw, 1); LQ(ctx, (a + b) / 2, z * (hw - w)); LQ(ctx, b, z * hw); ctx.closePath(); }
-    ctx.globalAlpha = ga * (1 - tear * tear); ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.stroke(); ctx.fillStyle = MAG; ctx.fill(); ctx.globalAlpha = ga;
+  /** The stripe that hurts: the road breaks into slabs along it, hop and settle back, what the god is made of shines out of the cracks (it was a flat pink board). */
+  function lordLane(ctx, d0, d1, hw, T, sd, hot, still, hop) {
+    tornRoad(ctx, (u, v) => gp(lerp(d0, d1, u), lerp(-hw, hw, v)), 0, { T, LF: 0.42, nu: 7, nv: 4, op: 0.06, sd, hot, still, wd: hw * 2, hop: hop || 0.8, clods: 5 }); ctx.lineCap = 'round';
   }
   /** The part of a ring that hurts, r0 to r1, half: its half angle; low: jump blue. */
   function lordFan(ctx, r0, r1, half, op, tear, low, sd) {
@@ -6762,8 +6828,8 @@ window.G = window.G || {};
   const LTH = { spear_thrust: [0, 300, 28, '#FF9A3C', '#8A6A4C'], fork_lunge: [1, 310, 28, '#5CF2D6', '#5A4E72'], tide_lunge: [2, 320, 33, '#8CF5E4', '#7E8C90'] };
   /** A lunge: the point flies down the lane, sticks in the road, shakes, and is pulled back. */
   function lordThrust(ctx, att, T, L, sd, still) {
-    const C = LTH[att], W = C[0], D = 232, tear = clamp01((T - 0.13) / 0.27), out = clamp01(T / 0.066), back = clamp01((T - 0.2) / 0.19), f = back > 0 ? 1 - lEase(back) : eOut3(out);
-    lordLane(ctx, 10, C[1], C[2], clamp01(T / 0.05), tear, sd);
+    const C = LTH[att], W = C[0], D = 232, out = clamp01(T / 0.066), back = clamp01((T - 0.2) / 0.19), f = back > 0 ? 1 - lEase(back) : eOut3(out);
+    lordLane(ctx, 10, C[1], C[2], T, sd, C[3], still);
     const reach = lerp(46, D + 16, eOut3(out)); for (const l of W === 1 ? [-8, 8] : W === 2 ? [-13, 0, 13] : [0]) lordRip(ctx, 46, reach, l, W ? 3.4 : 6, clamp01((T - 0.24) / 0.18), C[3], sd + l);
     for (let i = 0; i < 6; i++) { const d = 64 + 32 * i, z = i & 1 ? 1 : -1, u = (T - 0.008 * i) / (0.22 + 0.08 * rnd(sd, i)), g = gp(d, z * (C[2] * 0.72 + 10 * clamp01(u))); lordStuff(ctx, W, g[0], g[1], Math.min(1.7, g[2]), i, u, sd); }
     const g = gp(D, 0), k = Math.min(1.8, g[2]), jy = T > 0.066 && T < 0.2 && !still ? Math.sin(T * 95) * 3.4 * (1 - (T - 0.066) / 0.14) : 0, G = G_LW();
@@ -6804,8 +6870,8 @@ window.G = window.G || {};
   }
   /** The bolt lance: a thin branching stroke that changes its shape three times and is gone, then the burnt line it leaves in the road, which cools and closes. */
   function lordBoltLance(ctx, att, T, L, sd, still) {
-    const tear = clamp01((T - 0.14) / 0.27), D = 262, g = gp(D, 0), k = Math.min(1.8, g[2]), j = still ? 0 : Math.floor(T / 0.045);
-    lordLane(ctx, 10, 340, 28, clamp01(T / 0.05), tear, sd);
+    const D = 262, g = gp(D, 0), k = Math.min(1.8, g[2]), j = still ? 0 : Math.floor(T / 0.045);
+    lordLane(ctx, 10, 340, 28, T, sd, '#FFE36B', still, 1);
     lordRip(ctx, 40, lerp(60, 335, eOut(clamp01(T / 0.05))), 0, 5, clamp01((T - 0.2) / 0.22), T < 0.2 ? '#FFE36B' : '#FF9A3C', sd + 9);
     for (let i = 0; i < 6; i++) { const u = (T - 0.02 - 0.006 * i) / 0.27, z = i & 1 ? 1 : -1, q = gp(74 + 34 * i, z * (12 + 14 * clamp01(u))); lordStuff(ctx, 3, q[0], q[1], Math.min(1.7, q[2]), i, u, sd); }
     if (T < (still ? 0.2 : 0.16)) { const x0 = L ? L.tx : -8, y0 = L ? L.ty : -64; w4Bolt(ctx, x0, y0, g[0], g[1], [15, 11, 13, 7][Math.min(3, j)], sd + j * 11); const m = gp(120, 0); if (T > 0.03) w4Bolt(ctx, m[0], m[1] - 6, gp(210, 24)[0], gp(210, 24)[1], 5, sd + j * 5 + 3); }
@@ -6913,10 +6979,12 @@ window.G = window.G || {};
       for (let i = 0; i < 8; i++) { const b = i * TAU / 8 + u, R = (att === 'don_helm' ? 74 : 60) * (1 - u) + 14; ctx.globalAlpha *= 1; ctx.fillStyle = i & 1 ? '#3A2A62' : '#7B5AC8'; ctx.beginPath(); pC(ctx, Math.cos(b) * R, -110 + Math.sin(b) * R * 0.7, 11 * (1 - u * 0.7)); ctx.fill(); }
     }
   }
+  const LSQ = [0, 0, 1], LANE = Object.create(null), LOOK = Object.create(null);   // RIVALS (X1): the lane pictures and the ground pictures of the worlds' own rivals (js/art_rivals_*.js)
   // C.1: one lane of a whole-lane wave, standing on the road at (0, 0), s.w wide, seen by the runner it comes at. A strike lies along the
   // whole lane instead: s.q holds its road rectangle (near-left, far-left, far-right, near-right in local units).
   function drawLaneWave(ctx, att, u, s) {
     if (!inited) initFx(); s = s || EMPTY; NOW = num(s.now, clock());
+    if (LANE[att]) { ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round'; try { LANE[att](ctx, att, u, s); } finally { ctx.restore(); } return; }   // RIVALS (X1)
     const f = G.CAM && G.CAM.frame ? G.CAM.frame() : null, half = num(s.w, 66) / 2 * num(f && f.latMul, 1.15), q = s.q, T = num(s.t, NOW), j = num(s.lane, 0), z = LENS.k > 0 ? LENS.z : 330, still = !!s.reduced;
     ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
     if (att === 'soul_tide') {   // five different dead of different sizes, each with its own gait; they climb out of the road, reach for him, and rush by
@@ -6937,10 +7005,10 @@ window.G = window.G || {};
       for (let i = 0; i < 4; i++) puffAt(ctx, 'ice', lerp(-half, half, (i + 0.5) / 4) + 3 * Math.sin(T * 5 + i), 4 + 13 * v * (0.6 + 0.6 * rnd(j, i)), (4 + 2 * rnd(j + 5, i)) * (1 + 0.8 * v) * (1 - 0.5 * v * v), T * 10 + i * 5, 0);
       ctx.beginPath(); for (let i = 0; i < 5; i++) { const u1 = (T * 2.4 + i * 0.2 + j * 0.31) % 1, m = rnd(j + 11, i + 5 * (Math.floor(T * 2.4 + i * 0.2 + j * 0.31) % 7)), r = 2.1 * (1 - u1 * 0.6); dropP(ctx, (m * 2 - 1) * half * 0.95, -H * (0.95 + 0.9 * Math.sin(u1 * PI) * (0.5 + 0.5 * m)) + 24 * u1 * u1, r, 1.57 * (u1 * 2 - 1)); } inked(ctx, '#DDF4FF', w * 1.1);
     } else {
-      // a strike lies along the whole lane: the film that hurts, the stroke in three shapes and gone, then the scar it burnt into the road, which cools and closes
-      const st = att === 'storm_lanes', t = u * 0.3, k = still ? 0 : Math.floor(t / 0.045), Q = q && q.length === 8 ? q : [-half, 20, -half * 0.5, -60, half * 0.5, -60, half, 20], tear = clamp01((t - 0.1) / 0.2), op = clamp01(t / 0.04), ga = ctx.globalAlpha;
+      // a strike lies along the whole lane: the road breaks up with light in its cracks, the stroke in three shapes and gone, then the scar it burnt into the road, which cools and closes
+      const st = att === 'storm_lanes', t = u * 0.3, k = still ? 0 : Math.floor(t / 0.045), Q = q && q.length === 8 ? q : [-half, 20, -half * 0.5, -60, half * 0.5, -60, half, 20];
       const at = (g, l) => [lerp(lerp(Q[0], Q[2], g), lerp(Q[6], Q[4], g), l), lerp(Q[1], Q[3], g)], kz = (g) => Math.abs(at(g, 1)[0] - at(g, 0)[0]) / (2 * half), P = (g, l, mv) => { const p = at(g, l); if (mv) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]); };
-      ctx.beginPath(); for (let i = 0; i < 5; i++) { const g = tear * tear * 0.45, a = (i + g * (0.7 + 0.6 * rnd(j, i))) / 5, b = (i + 1 - g * (0.7 + 0.6 * rnd(j + 1, i))) / 5, s0 = clamp01(tear * 1.25 - 0.3 * rnd(j + 2, i)); if (b <= a || s0 >= op) continue; P(s0, a, 1); P(op, a); P(op, b); P(s0, b); ctx.closePath(); } ctx.globalAlpha = ga * (0.5 - 0.2 * tear); ctx.fillStyle = st ? '#E0286E' : '#2E7BFF'; ctx.fill(); ctx.globalAlpha = ga;
+      tornRoad(ctx, (a, b) => { const p = at(1 - a, b); LSQ[0] = p[0]; LSQ[1] = p[1]; LSQ[2] = kz(1 - a); return LSQ; }, 0, { T: t, LF: 0.3, nu: 7, nv: 4, op: 0.04, sd: j * 7 + 3, hot: st ? '#FFE36B' : '#5CC8FF', still, wd: 2 * half, hop: st ? 1 : 0.7, clods: 0 }); ctx.lineCap = 'round';
       for (const l of st ? [0.5] : [0.28, 0.74]) {
         const n = 9, shut = clamp01((t - 0.14) / 0.16), W = (i) => (st ? 0.05 : 0.036) * (0.5 + 0.8 * rnd(j + 5, i)) * (1 - shut) * (t < 0.14 ? 1.3 : 1), J = (i) => l + (rnd(j + 9 + (st ? 0 : k * 3), i + (l > 0.5 ? 20 : 0)) - 0.5) * (st ? 0.16 : 0.34), G1 = (i) => 1 - Math.pow(i / n, 1.6);
         if (shut < 1) { ctx.beginPath(); for (let i = 0; i <= n; i++) P(G1(i), J(i) - W(i), !i); for (let i = n; i >= 0; i--) P(G1(i), J(i) + W(i)); ctx.closePath(); ctx.strokeStyle = t < 0.14 ? INK : '#FF9A3C'; ctx.lineWidth = t < 0.14 ? 3.4 : 2.4; ctx.stroke(); ctx.fillStyle = t < 0.14 ? '#FFE36B' : '#24131F'; ctx.fill(); if (t < 0.14) { ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 1.6; ctx.beginPath(); for (let i = 0; i <= n; i++) P(G1(i), J(i), !i); ctx.stroke(); } }
@@ -9011,7 +9079,29 @@ window.G = window.G || {};
   ART.trimFxCaches = trimFxCaches;
   ART.drawProjectile = drawProjectile;
   ART.drawEffect = drawEffect;
-  ART.drawTelegraph = drawTelegraph;
+  /* The marks of a blow lie on the road. An ultimate that covers the whole road (Charon's river, Persephone's meadow and ice) paints them once more on top of itself (X.marksOver, called by its picture after the
+   * cover is down), or nobody could see where the boss strikes. marksOver returns how many marks of danger there are; X.marksN() says it again to what is drawn later in the same picture. */
+  const MARKS = { L: [], S: [], t: -1e9, want: -1e9, n: 0 }, msNow = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  ART.drawTelegraph = function (ctx, tg, scr) {
+    const n = msNow(); if (tg && n - MARKS.want < 1500) { if (n - MARKS.t > 1000 || MARKS.L.indexOf(tg) >= 0) MARKS.L.length = 0; MARKS.L.push(tg); MARKS.t = n; }
+    return drawTelegraph(ctx, tg, scr);
+  };
+  function marksOver(ctx) {
+    MARKS.want = msNow(); MARKS.n = 0; MARKS.S.length = 0; const C = G.CAM; if (!C || typeof C.tgShape !== 'function') { MARKS.L.length = 0; return 0; }
+    for (const tg of MARKS.L) { if (tg.shape === 'glow' || tg.shape === 'spawn' || tg.hidden) continue; if (tg.safe !== true) MARKS.n++; let scr = null; try { scr = C.tgShape(tg); } catch (e) { scr = null; } if (scr) { drawTelegraph(ctx, tg, scr); if (tg.safe !== true) MARKS.S.push(scr); } }
+    MARKS.L.length = 0; return MARKS.n;
+  }
+  /** Is the point (px of the page) on one of the marks marksOver painted last? grow: so many px round it count too. */
+  function onMark(x, y, grow) {
+    const g = grow || 0;
+    for (const s of MARKS.S) {
+      if (s.type === 'ellipse') { const a = (x - s.cx) / (s.rx + g), b = (y - s.cy) / (s.ry + g * 0.5); if (a * a + b * b < 1) return true; continue; }
+      const P = s.pts; if (!P || s.open) continue; let c = false;
+      for (let i = 0, j = P.length - 1; i < P.length; j = i++) if ((P[i][1] > y) !== (P[j][1] > y)) { const X0 = P[i][0] + (P[j][0] - P[i][0]) * (y - P[i][1]) / (P[j][1] - P[i][1]); if (x < X0) c = !c; if (g && Math.abs(x - X0) < g) return true; }
+      if (c) return true;
+    }
+    return false;
+  }
   /* ANIM P2: shared points (ANIMATION.md E); the block "ANIM P2" above holds the drawings.
    * drawBreath(ctx, o): one mouth, one stream. o = {mx, my, kM: the mouth and its scale; a, b: [sx, sy, k] the ends of the line it strikes; age, lead, cut (-1 = jaw still
    *   open), vx, L, R: the borders of what hurts, loose, wild 0..1, t, reduced, px}, in the units of ctx.
@@ -10380,6 +10470,18 @@ window.G = window.G || {};
       else { ctx.moveTo(x - w * 0.9, b); ctx.quadraticCurveTo(x - w * 0.9, b - H * 0.6, t, b - H); ctx.quadraticCurveTo(x - w * 0.1, b - H * 0.62, x + w * 0.15, b - H * 0.5); ctx.quadraticCurveTo(x + w * 0.5, b - H * 0.62, x + w * 0.55 + c[4] * w * 0.5, b - H * 0.72); ctx.quadraticCurveTo(x + w * 0.95, b - H * 0.3, x + w * 0.9, b); ctx.closePath(); }
     } }, clamp(2.2 * L[0][3] / Math.max(1, h), 1.8, 4) * 1.4, C);
   }
+  /** One long wave across the whole road at distance r: its crest rises and falls along its length as it rolls, and it breaks up piece by piece at the end. C: [body, lit edge]. */
+  function rollWave(ctx, s, r, h, C, u, sd) {
+    if (u <= 0 || u >= 1) return; const n = LENS.low ? 11 : 18, T = s.age, A = [], B = []; let lw = 0;
+    for (let i = 0; i <= n; i++) {
+      const f = i / n, y = 300 + 210 * f, dy = y - s.y0, d2 = r * r - dy * dy; if (d2 < 0) continue; const q = at3(s, s.x0 + Math.sqrt(d2) + 7 * Math.sin(f * 13 + T * 5), y, 0), v = clamp01(1.5 - u * 1.1 - 0.42 * rnd(sd, Math.round(f * 7))), g = Math.min(1, u * 8) * Math.min(1, v * 2) * kNear(q[2]) * Math.sqrt(Math.sin(PI * (0.02 + 0.96 * f)));
+      const H = h * q[2] * g * Math.max(0.12, 0.66 + 0.34 * Math.sin(f * 21 + T * 11) + 0.24 * Math.sin(f * 43 - T * 8)); lw = Math.max(lw, q[2]); A.push([q[0] + H * 0.25 * Math.sin(f * 21 + T * 11 + 1), q[1] - H]); B.push([q[0], q[1] + 4 * q[2] * g, H]);
+    }
+    const m = A.length; if (m < 4) return; const run = (P, k0, dir) => { for (let j = 1; j < m - 1; j++) { const a = P[k0 + dir * j], b = P[k0 + dir * (j + 1)]; ctx.quadraticCurveTo(a[0], a[1], (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); } ctx.lineTo(P[k0 + dir * (m - 1)][0], P[k0 + dir * (m - 1)][1]); };
+    const body = (E) => { ctx.beginPath(); ctx.moveTo(A[0][0], A[0][1]); run(A, 0, 1); ctx.lineTo(E[m - 1][0], E[m - 1][1]); run(E, m - 1, -1); ctx.closePath(); };
+    body(B); inked(ctx, C[0], clamp(2.2 * lw, 2, 4)); body(A.map((a, i) => [lerp(a[0], B[i][0], 0.34), a[1] + B[i][2] * (0.26 + 0.16 * Math.sin(i * 1.9 - T * 9))])); ctx.fillStyle = C[1]; ctx.fill();
+    ctx.beginPath(); for (let i = 1; i < m - 1; i += 2) { const w = (T * 1.8 + rnd(sd, i)) % 1, R = B[i][2] * 0.2 * Math.sin(PI * w) + 0.01; if (R > 0.8) pE(ctx, A[i][0], A[i][1] - B[i][2] * 0.7 * w, R, R, 0); } inked(ctx, C[1], 1.8);
+  }
   const dustRow = (ctx, s, r, n, col, u, sd, size) => { if (u <= 0 || u >= 1) return; for (let i = 0; i < n; i++) { const y = 306 + (i + 0.5) / n * 198, dy = y - s.y0, d2 = r * r - dy * dy; if (d2 < 0) continue; const q = at3(s, s.x0 + Math.sqrt(d2), y, 0), nr = kNear(q[2]); puffLive(ctx, q[0], q[1], Math.min(26, size * (0.6 + 0.8 * rnd(sd, i)) * q[2]) * nr, i + sd, clamp01(u + 0.12 * rnd(sd, i + 4)), col, pxNow()); } };
 
   /** Alkaios: the lion of Nemea roars out of the hide: its head rises over him, the jaw drops, gold waves run up the road, and it blows away in tufts of its own mane. */
@@ -10403,9 +10505,43 @@ window.G = window.G || {};
     if (fall >= 1) { ctx.beginPath(); for (let i = 0; i < 3; i++) { const u = (T * 1.1 + i / 3) % 1; dropP(ctx, x + (i - 1) * w * 0.62, y + w * 1.4 + u * u * w * 0.8, w * 0.13 * (1 - 0.5 * u), PI / 2); } inked(ctx, '#7CFF6B', lw * 0.8); const u = (T * 0.8) % 1; puffLive(ctx, x + w * 0.5 * Math.sin(sd), y - w * 0.4 * u, w * 0.4, sd % 9, u, 'venom', pxNow()); }
   };
 
-  /** Atalanta: the wind of her leap: ribbons that follow her path and catch up with her, leaves whirled off it. */
+  /** Deianira, the cast itself: the robe of Nessus flies out over the road, its sleeves beating, venom dripping from the hem, two waves of poison roll up the road under it; it drops on the
+   * pack, tears, and the rags whirl off and are eaten away. */
+  WFX.ab_poisoned_gift = function (ctx, s) {
+    const t = s.age, FLY = 1.15, V = ['#5DB83A', '#C9F58C']; if (t > 2.5) return;
+    for (let j = 0; j < 2; j++) { const u = (t - 0.12 - 0.55 * j) / 1.25; if (u > 0 && u < 1) { rollWave(ctx, s, 60 + 560 * u, 21 - 4 * j, V, u, 5 + j * 9); dustRow(ctx, s, 34 + 560 * u, 5, 'venom', u, 3 + j, 9); } }
+    const at = (a, side) => { const v = clamp01(a / FLY), f = 1 - Math.pow(1 - v, 1.7); return at3(s, s.x0 + 26 + 300 * f, lerp(s.y0, 405, f) + (side || 0), 46 + 84 * Math.sin(PI * (0.1 + 0.8 * v)) - 60 * Math.pow(v, 6)); };
+    ctx.beginPath(); let any = 0; for (let i = 0; i < 9; i++) { const a = 0.16 + 0.11 * i, v = (t - a) / 0.42; if (v <= 0 || v >= 1.25) continue; const q = at(a, (rnd(4, i) - 0.5) * 60), g = at3(s, s.x0 + 26 + 300 * (1 - Math.pow(1 - clamp01(a / FLY), 1.7)), 405 + (rnd(4, i) - 0.5) * 60, 0), k = Math.min(2, q[2]); any = 1; if (v < 1) dropP(ctx, q[0], lerp(q[1] + 30 * k, g[1], v * v), 5.2 * k, PI / 2); else for (let j = -1; j < 2; j++) dropP(ctx, g[0] + j * 26 * k * (v - 1) * 2, g[1] - 20 * k * bell((v - 1) * 4) - 1, 2.6 * k, -PI / 2 + j * 0.7); }
+    if (any) inked(ctx, '#7CFF6B', 2.4);
+    if (t < FLY + 0.08) {   // the robe on the wing
+      const q = at(t), k = Math.min(2.2, q[2]) * ovr(t / 0.2) * 1.28, b = Math.sin(t * 13), b1 = Math.sin(t * 13 - 0.9), dn = clamp01((t - 0.95) / 0.2); ctx.save(); ctx.translate(q[0], q[1]); ctx.rotate(0.15 * Math.sin(t * 6.5)); ctx.scale(k * (1 + 0.35 * dn), k * (1 - 0.3 * dn));
+      for (const d of [-1, 1]) { ctx.beginPath(); softP([d * 11, -31, d * 30, -30 - 9 * b, d * 50, -27 - 22 * b1, d * 60, -12 - 26 * b1, d * 44, -5 - 17 * b1, d * 27, -9 - 6 * b, d * 12, -8])(ctx); inked(ctx, d < 0 ? '#5A2E94' : '#7C4ABC', 2.6 / Math.max(0.7, k) * 1.2); ctx.beginPath(); ctx.moveTo(d * 48, -24 - 21 * b1); ctx.quadraticCurveTo(d * 53, -14 - 22 * b1, d * 45, -8 - 18 * b1); ctx.strokeStyle = '#E8C04A'; ctx.lineWidth = 2.4; ctx.stroke(); }
+      const H = [-15, -32, 0, -27, 15, -32]; for (let i = 0; i <= 8; i++) { const f = 1 - i / 4; H.push(f * (27 + 5 * Math.sin(t * 10 + i * 0.8)), 40 + (i & 1 ? 9 : -2) + 6 * Math.sin(t * 12 + i * 1.5)); } ctx.beginPath(); softP(H)(ctx); inked(ctx, '#6A3AA8', 2.6 / Math.max(0.7, k) * 1.2);
+      ctx.beginPath(); for (let i = -1; i < 2; i++) { ctx.moveTo(i * 6, -18); ctx.quadraticCurveTo(i * 11 + 4 * Math.sin(t * 10 + i), 10, i * 17 + 4 * Math.sin(t * 12 + i * 2), 36); } ctx.strokeStyle = '#43206F'; ctx.lineWidth = 2.4; ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-13, -29); ctx.quadraticCurveTo(0, -17, 13, -29); ctx.strokeStyle = '#E8C04A'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.beginPath(); for (let i = 0; i < 4; i++) { const w = 4.4 + 1.6 * Math.sin(t * 9 + i * 2); pE(ctx, [-12, 8, -3, 16][i], [2, 10, 24, 28][i], w, w * 0.8, i); } ctx.fillStyle = '#7CFF6B'; ctx.fill(); ctx.restore();
+    }
+    const o = t - FLY; if (o > 0) {   // it is down: a gulp of poison, and nine rags
+      for (let i = 0; i < 6; i++) { const u = o / 0.75 - 0.05 * i; if (u > 0 && u < 1) { const q = at3(s, s.x0 + 326 + 30 * (i & 1), 405 + (i - 2.5) * 34 * (0.5 + 0.7 * eOut(u)), 6 + 34 * u * rnd(8, i)); puffLive(ctx, q[0], q[1], 17 * q[2], i, u, 'venom', pxNow()); } }
+      for (let i = 0; i < (LENS.low ? 6 : 9); i++) { const u = (o - 0.018 * i) / (0.95 + 0.35 * rnd(6, i)); if (u <= 0 || u >= 1) continue; const q = at3(s, s.x0 + 326 - 150 * u * rnd(6, i + 11), 405 + (i - 4) * (9 + 26 * eOut(u)), 40 + 120 * u * (1.35 - u) * (0.5 + rnd(6, i + 22)) + 5 * Math.sin(u * 17 + i)), nr = kNear(q[2]), w = (11 + 6 * rnd(6, i + 33)) * Math.min(2, q[2]) * (1 - Math.pow(u, 3)) * nr; if (w < 1.5) continue; const T = t * 11 + i * 2, m = [];
+        m.push(-w, -w * 0.5, 0, -w * (0.62 + 0.2 * Math.sin(T)), w, -w * 0.5); for (let j = 0; j < 5; j++) { const f = 1 - j / 2; m.push(f * w * (1.15 - 0.5 * u), w * (0.75 + (j & 1 ? 0.7 : 0) * (1 - 0.6 * u) + 0.24 * Math.sin(T + j * 1.6))); }
+        ctx.save(); ctx.translate(q[0], q[1]); ctx.rotate(i + u * (i & 1 ? 5 : -5) + 0.5 * Math.sin(T * 0.6)); ctx.scale(1, 0.35 + 0.65 * Math.abs(Math.cos(u * 9 + i))); ctx.beginPath(); softP(m)(ctx); inked(ctx, ['#6A3AA8', '#7C4ABC', '#5A2E94'][i % 3], 2.6); ctx.beginPath(); pE(ctx, w * 0.2, w * 0.1, w * 0.3 * (1 + u), w * 0.24 * (1 + u), 0); ctx.fillStyle = '#7CFF6B'; ctx.fill(); ctx.restore(); }
+    }
+  };
+
+  /** Atalanta: the wind of her leap: ribbons that follow her path and catch up with her, leaves whirled off it; it stays wound round her for as long as she shoots twice as fast, and then it
+   * is let go: it unwinds and flies off up the road with the leaves. */
+  const leafP = (ctx, x, y, r, a, fl) => { if (r < 0.8) return; const c = Math.cos(a), d = Math.sin(a), sq = 0.25 + 0.75 * Math.abs(fl); ctx.moveTo(x - c * r * 1.4, y - d * r * 1.4); ctx.quadraticCurveTo(x - d * r * sq, y + c * r * sq, x + c * r * 1.4, y + d * r * 1.4); ctx.quadraticCurveTo(x + d * r * sq, y - c * r * sq, x - c * r * 1.4, y - d * r * 1.4); ctx.closePath(); };
   WFX.ab_swift_foot = function (ctx, s) {
-    const t = s.age * 0.64, h = foot(s), x0 = s.x0 - 40, n = 11; if (t > 0.95) return;
+    const t = s.age * 0.64, h = foot(s), x0 = s.x0 - 40, n = 11;
+    { const T = s.age, on = clamp01((T - 0.35) / 0.4), off = s.left < 0 ? clamp01(-s.left / 0.58) : 0, k = Math.min(2, h[2]), N = 13; if (on > 0 && off < 1) {
+      for (let i = 0; i < 2; i++) for (let half = 0; half < 3; half++) {   // two ribbons wound round her; the far half of a turn is drawn behind her, the near half before her
+        const Q = [], a0 = T * 9 + i * PI + half * 2.1; for (let j = 0; j < N; j++) { const f = j / (N - 1), a = a0 - f * 2.1, near = Math.sin(a) > 0; if (near !== !!s.front) { if (Q.length > 2) break; Q.length = 0; continue; } const H = 8 + 62 * ((half + f) / 3) + 26 * i, r = (25 + 5 * Math.sin(a * 2 + T * 5)) * on * (1 + 0.5 * off); const g = off * (0.6 + 0.4 * f); Q.push(off ? (() => { const q = at3(s, s.hx + 430 * g * g + 6, s.hy + Math.cos(a) * r, H * (1 - 0.3 * g)); return [q[0], q[1] - Math.sin(a) * -r * 0.3 * q[2]]; })() : [h[0] + Math.cos(a) * r * k, h[1] - H * k + Math.sin(a) * r * 0.3 * k]); }
+        if (Q.length > 2) windStreak(ctx, Q, (i ? 5.4 : 7.4) * k * 0.62 * on * (1 - 0.7 * off), i ? '#F4FFE0' : '#9BE06A');
+      }
+      three(ctx, (m) => { for (let i = 0; i < (LENS.low ? 5 : 8); i++) { const a = T * (6.5 + i % 3) + i * 2.4; if ((Math.sin(a) > 0) !== !!s.front) continue; const g = clamp01(off * 1.25 - 0.03 * i), r0 = (30 + 9 * (i % 3)) * on, H = 14 + 9 * i + 6 * Math.sin(T * 5 + i), q = g > 0 ? at3(s, s.hx + 480 * g * g, s.hy + Math.cos(a) * r0 * (1 + g), H + 30 * bell(g)) : [h[0] + Math.cos(a) * r0 * k, h[1] - H * k + Math.sin(a) * r0 * 0.3 * k, k]; leafP(ctx, q[0], q[1], 7.4 * Math.min(2, q[2]) * (1 - g * 0.4) * (m ? 0.5 : 1), a * 1.3 + i, Math.cos(T * 13 + i)); } }, 2.6, ['#5E9A3C', '#B8E07A']);
+    } }
+    if (t > 0.95 || s.front) return;
     for (let i = 0; i < 5; i++) { const a = clamp01(t * 1.7 - 0.12 * i - 0.2), b = Math.min(1, t * 5), pts = []; if (b - a < 0.03) continue; for (let j = 0; j < n; j++) { const f = lerp(b, a, j / (n - 1)); pts.push(at3(s, lerp(x0, s.hx, f), lerp(s.y0, s.hy, f) + 5 * Math.sin(f * 8 + i), 10 + 17 * i + 9 * Math.sin(f * 7 + i * 1.3 + t * 9))); } windStreak(ctx, pts, (i & 1 ? 8 : 12) * h[2] * 0.62, i & 1 ? '#F4FFE0' : '#9BE06A'); }
     three(ctx, (m) => { for (let i = 0; i < 9; i++) { const u = clamp01(t * 1.15 - 0.03 * i), f = rnd(5, i), q = at3(s, lerp(x0, s.hx, f), lerp(s.y0, s.hy, f) + 34 * (rnd(5, i + 20) - 0.5) * (1 + 2 * u), 12 + 60 * rnd(5, i + 40) * (0.4 + u) - 40 * u * u), r = 10 * (1 - u) * (m ? 0.5 : 1), a = u * 9 + i, sq = 0.25 + 0.75 * Math.abs(Math.cos(u * 14 + i)); if (u <= 0 || r < 0.8) continue; const c = Math.cos(a), d = Math.sin(a); ctx.moveTo(q[0] - c * r * 1.4, q[1] - d * r * 1.4); ctx.quadraticCurveTo(q[0] - d * r * sq, q[1] + c * r * sq, q[0] + c * r * 1.4, q[1] + d * r * 1.4); ctx.quadraticCurveTo(q[0] + d * r * sq, q[1] - c * r * sq, q[0] - c * r * 1.4, q[1] - d * r * 1.4); ctx.closePath(); } }, 3, ['#5E9A3C', '#B8E07A']);
     for (let i = 0; i < 4; i++) { const u = clamp01(t * 1.5 - 0.08 * i), q = at3(s, lerp(x0, s.hx, i / 4), lerp(s.y0, s.hy, i / 4), 0); if (u > 0 && u < 1) puffLive(ctx, q[0], q[1], 10 * q[2], i, u, 'dust', pxNow()); }
@@ -10460,9 +10596,25 @@ window.G = window.G || {};
     }
   };
 
+  /** The lyre that Orpheus' song builds: two horns of gold grow out of the road behind the pack, the yoke snaps across, seven strings are plucked one after another and notes jump off them; when
+   * the song is over the strings break one by one and curl up, the horns lean out and fall, the notes fly off. */
+  function lyreBig(ctx, s) {
+    const T = s.age - 0.22, e = clamp01((0.14 - s.left) / 0.46); if (T <= 0 || e >= 1) return; if (s.lyX == null || T < 0.05) s.lyX = s.hx + 520;
+    const q = at3(s, s.lyX, 405, 0), k = q[2] * 1.9, g = ovr(T / 0.34), y = ovr((T - 0.26) / 0.2), lw = clamp(3 / k, 1.6, 6), fall = Math.pow(e, 1.6); if (k < 0.12) return;   // the strings snap as the enemies wake, and it is down a third of a second later
+    for (let i = 0; i < 5; i++) { const u = e > 0 ? e * 1.1 - 0.05 * i : T / 0.7 - 0.05 * i; if (u > 0 && u < 1) puffLive(ctx, q[0] + (i - 2) * 26 * k, q[1] - 3 * k, 13 * k, i, 0.1 + 0.88 * u, 'dust', pxNow()); }
+    ctx.save(); ctx.translate(q[0], q[1]); ctx.scale(k, k);
+    for (const d of [-1, 1]) {   // a horn: it grows, sways with the plucking, and at the end leans out and goes down
+      ctx.save(); ctx.translate(d * 34, 0); ctx.rotate(d * (0.02 * Math.sin(T * 9 + d) + 1.5 * fall)); ctx.scale(1, Math.max(0.01, g) * (1 - 0.25 * fall)); ctx.beginPath(); softP([d * -8, 2, d * 9, 2, d * 27, -34, d * 31, -70, d * 17, -104, d * 21, -122, d * 34, -128, d * 27, -136, d * 12, -130, d * 5, -106, d * 18, -70, d * 13, -38])(ctx); inked(ctx, '#E3A92F', lw); ctx.beginPath(); softP([d * 6, -8, d * 21, -38, d * 25, -68, d * 16, -92, d * 21, -68, d * 16, -40])(ctx); ctx.fillStyle = '#FFE9A0'; ctx.fill(); ctx.restore();
+    }
+    const up = -108 * Math.min(1, Math.max(0, g)) + 34 * fall;   // the strings, from the yoke to the sound box
+    for (let pass = 0; pass < 2; pass++) { ctx.beginPath(); for (let i = 0; i < 7; i++) { const X = (i - 3) * 9, cut = clamp01(e * 3.2 - 0.3 * ((i * 3) % 7)), ph = (T * 1.7 - i * 0.13) % 1, A = 6 * Math.exp(-3.4 * Math.max(0, ph)) * Math.sin(T * 46 + i) * (T > 0.3 ? 1 : 0); if (y <= 0.05) continue; if (cut <= 0) { ctx.moveTo(X, up); ctx.quadraticCurveTo(X * 0.8 + A * 1.6, up * 0.5 - 6, X * 0.6, -16); } else { const l = 38 * (1 - cut), sg = i & 1 ? 1 : -1; ctx.moveTo(X, up); ctx.bezierCurveTo(X, up + l, X + sg * 14 * cut, up + l * 1.1, X + sg * 15 * cut, up + l * 0.4); ctx.moveTo(X * 0.6, -16); ctx.bezierCurveTo(X * 0.6, -16 - l, X * 0.6 - sg * 14 * cut, -16 - l * 1.1, X * 0.6 - sg * 15 * cut, -16 - l * 0.4); } } ctx.strokeStyle = pass ? '#FFFBE0' : INK; ctx.lineWidth = pass ? 1.9 : 1.9 + lw * 0.9; ctx.stroke(); }
+    if (y > 0) { ctx.save(); ctx.translate(0, up - 4 + 50 * fall); ctx.rotate(0.5 * fall); ctx.scale(y, 1); ctx.beginPath(); softP([-52, -4, 0, -8, 52, -4, 52, 4, 0, 1, -52, 4])(ctx); inked(ctx, '#C98A28', lw); ctx.restore(); }
+    ctx.save(); ctx.scale(Math.max(0.01, g), Math.max(0.01, g) * (1 - 0.5 * fall)); ctx.beginPath(); softP([-46, 0, -40, -17, -14, -23, 14, -23, 40, -17, 46, 0, 30, 9, -30, 9])(ctx); inked(ctx, '#8A4A1E', lw); ctx.beginPath(); softP([-34, -8, -12, -16, 12, -16, 34, -8, 14, -11, -14, -11])(ctx); ctx.fillStyle = '#C97A3A'; ctx.fill(); ctx.restore(); ctx.restore();
+    for (let i = 0; i < (LENS.low ? 5 : 8); i++) { const r = T * 0.75 + i / 8, n = Math.floor(r), u = e > 0 ? clamp01(0.3 + 0.7 * e) : r - n, sg = (i + n) & 1 ? 1 : -1; if (T < 0.35 || (e <= 0 && r < 1)) continue; const X = q[0] + ((i % 7) - 3) * 9 * k + sg * u * (30 + 9 * i) * k * (1 + e), Y = q[1] - (62 + 84 * u + 14 * Math.sin(u * 5 + i)) * k, S = 1.5 * Math.min(1.4, k) * bell(0.1 + 0.88 * u); if (S > 0.15) put(ctx, 's_note', false, cyc(T, 8, 4, i), X, Y, 0.4 * Math.sin(T * 6 + i), S); }
+  }
   /** Orpheus: five strings of the lyre run up the road through the air and swing; notes ride on them; at the end the strings let go and curl up. */
   WFX.ab_song_of_stillness = function (ctx, s) {
-    const t = s.age, end = clamp01((s.left < 0 ? 1 : 0) + (0.45 - Math.max(0, s.left)) / 0.45), hd = eOut(clamp01(t / 0.45)), tl = end * 0.97, n = 18; if (hd - tl < 0.03) return; const at = (i, f, o) => { const am = (0.35 + 0.65 * f) * bell(0.12 + f * 0.8) * (1 + 2.4 * end); return at3(s, s.hx + 16 + 700 * f * f, lerp(s.hy + (i - 2) * 3, 405 + (i - 2) * 34, Math.min(1, f * 1.5)) + o + 7 * am * Math.sin(f * 7 - t * 8 + i), 54 + (i - 2) * 2 + 15 * am * Math.sin(f * 9 - t * 10 + i * 0.9)); };
+    if (s.far) { lyreBig(ctx, s); return; } const t = s.age, end = clamp01((s.left < 0 ? 1 : 0) + (0.45 - Math.max(0, s.left)) / 0.45), hd = eOut(clamp01(t / 0.45)), tl = end * 0.97, n = 18; if (hd - tl < 0.03) return; const at = (i, f, o) => { const am = (0.35 + 0.65 * f) * bell(0.12 + f * 0.8) * (1 + 2.4 * end); return at3(s, s.hx + 16 + 700 * f * f, lerp(s.hy + (i - 2) * 3, 405 + (i - 2) * 34, Math.min(1, f * 1.5)) + o + 7 * am * Math.sin(f * 7 - t * 8 + i), 54 + (i - 2) * 2 + 15 * am * Math.sin(f * 9 - t * 10 + i * 0.9)); };
     const L = []; for (let i = 0; i < 5; i++) { const Q = []; for (let j = 0; j <= n; j++) Q.push(at(i, lerp(tl, hd, j / n), 0)); L.push(Q); }
     for (let pass = 0; pass < 2; pass++) { ctx.beginPath(); for (const Q of L) { ctx.moveTo(Q[0][0], Q[0][1]); for (let j = 1; j < n; j++) ctx.quadraticCurveTo(Q[j][0], Q[j][1], (Q[j][0] + Q[j + 1][0]) / 2, (Q[j][1] + Q[j + 1][1]) / 2); } ctx.strokeStyle = pass ? '#FFE27A' : INK; ctx.lineWidth = pass ? 2.8 : 5.4; ctx.stroke(); }
     for (let i = 0; i < 7; i++) { const u = (t * 0.5 + i / 7) % 1, f = 0.12 + 0.86 * u; if (f > hd || f < tl) continue; const q = at((i * 2) % 5, f, 0), k = Math.min(1.8, q[2]) * 1.25 * bell(u * 0.92 + 0.08); if (k > 0.15) put(ctx, 's_note', false, cyc(t, 8, 4, i), q[0], q[1] - 8 * k, 0.3 * Math.sin(t * 6 + i), k); }
@@ -10552,8 +10704,15 @@ window.G = window.G || {};
 
   /** Hermes: wings beat at his heels, the air streams past him towards us, and feathers come off. */
   WFX.ab_winged_sprint = function (ctx, s) {
-    const t = s.age, f = foot(s), k = f[2], e = s.left < 0 ? clamp01(-s.left / 0.4) : 0, g = Math.min(1, t * 5) * (1 - e), n = 10; if (g <= 0.02) return;
-    if (!s.front) { for (let i = 0; i < 6; i++) { const u = (t * 1.5 + i * 0.37) % 1.4, Q = [], sg = i & 1 ? 1 : -1, off = sg * (24 + 26 * ((i * 5) % 3)); for (let j = 0; j < n; j++) { const v = clamp01(u - 0.42 * j / (n - 1)); Q.push(at3(s, s.hx + 240 - 330 * v, clamp(s.hy + off + 7 * Math.sin(v * 9 + i), 302, 508), 12 + 26 * (i % 3) + 6 * Math.sin(v * 11 + i * 2))); if (v <= 0) break; } if (Q.length > 2) { ctx.globalAlpha = kNear(Q[0][2]) * g * clamp01((1.4 - u) * 4); windStreak(ctx, Q, (i % 3 ? 5 : 7) * Math.min(2, Q[0][2]) * 0.55, i % 3 ? '#FFFFFF' : '#FFC98A'); } } ctx.globalAlpha = 1; return; }
+    const t = s.age, f = foot(s), k = f[2], e = s.left < 0 ? clamp01(-s.left / 0.4) : 0, g = Math.min(1, t * 5) * (1 - e), n = 10;
+    if (!s.front) {   // his heels throw up dust and feathers all the way; when he brakes, the wind he brought runs on without him
+      for (let i = 0; i < 6; i++) { const r = t * 2.3 + i / 6, u = r - Math.floor(r), c = i + 7 * Math.floor(r); if (e > 0 && u < e) continue; const q = at3(s, s.hx - 6 - 74 * u, clamp(s.hy + (i & 1 ? 1 : -1) * (7 + 30 * u * (0.5 + rnd(9, c))), 302, 508), 3 + 20 * u * rnd(9, c + 3)); puffLive(ctx, q[0], q[1], (5 + 9 * u) * Math.min(2.1, q[2]) * kNear(q[2]), c % 9, 0.08 + 0.9 * u, 'dust', pxNow()); }
+      if (s.left < 0) { const u = -s.left / 0.6;
+        for (let i = 0; i < (LENS.low ? 5 : 8); i++) { const hd = clamp01(u * 1.7 - 0.07 * ((i * 5) % 8)), tl = clamp01(u * 1.7 - 0.62 - 0.07 * ((i * 5) % 8)), Q = [], Y = 306 + 28 * i; if (hd - tl < 0.04) continue; for (let j = 0; j < n; j++) { const v = lerp(hd, tl, j / (n - 1)); Q.push(at3(s, s.hx - 6 + 430 * v, lerp(lerp(s.hy, Y, 0.35), Y, Math.min(1, v * 1.8)), 8 + 15 * (i % 3) + 26 * v * v + 9 * Math.sin(v * 9 + i))); } windStreak(ctx, Q, (i % 3 ? 10 : 15) * Math.min(1.8, Q[n - 1][2]) * 0.7, i % 3 ? '#FFFFFF' : i & 1 ? '#FFB45E' : '#FFD98A'); }
+        dustRow(ctx, Object.assign(Object.create(s), { x0: s.hx, y0: s.hy }), 20 + 330 * eOut(u), 6, 'dust', 0.08 + 0.9 * u, 6, 9); three(ctx, (m) => { for (let i = 0; i < 11; i++) { const v = clamp01(u * 1.25 - 0.03 * (i % 5)), q = at3(s, s.hx + 10 + (60 + 330 * rnd(4, i)) * eOut(v), s.hy + (i - 5) * (3 + 15 * v), 24 + 80 * bell(v * 0.85) * (0.4 + rnd(4, i + 9)) - 16 * v); leafP(ctx, q[0], q[1], 9.5 * Math.min(1.9, q[2]) * (1 - v * v) * (m ? 0.45 : 1), i + v * 8, Math.cos(v * 15 + i)); } }, 2.6, ['#FFF6E2', '#FFFFFF']); }
+    }
+    if (g <= 0.02) return;
+    if (!s.front) { for (let i = 0; i < (LENS.low ? 5 : 8); i++) { const u = (t * 1.5 + i * 0.37) % 1.4, Q = [], sg = i & 1 ? 1 : -1, off = sg * (24 + 26 * ((i * 5) % 3)); for (let j = 0; j < n; j++) { const v = clamp01(u - 0.42 * j / (n - 1)); Q.push(at3(s, s.hx + 240 - 330 * v, clamp(s.hy + off + 7 * Math.sin(v * 9 + i), 302, 508), 12 + 26 * (i % 3) + 6 * Math.sin(v * 11 + i * 2))); if (v <= 0) break; } if (Q.length > 2) { ctx.globalAlpha = kNear(Q[0][2]) * g * clamp01((1.4 - u) * 4); windStreak(ctx, Q, (i % 3 ? 8 : 12) * Math.min(2, Q[0][2]) * 0.62, i % 3 ? '#FFFFFF' : i & 1 ? '#FFB45E' : '#FFD98A'); } } ctx.globalAlpha = 1; return; }
     for (const d of [-1, 1]) { const st = 0.5 + 0.5 * Math.sin(t * 24 + d), a = lerp(-1.15, 0.35, st), X = f[0] + d * 9 * k, Y = f[1] - (7 + 3 * Math.abs(Math.sin(t * 12 + (d > 0 ? 0 : 1.6)))) * k; ctx.beginPath(); for (let i = 0; i < 4; i++) { const b = a + i * 0.34, l = (24 - 3.4 * i) * k * 0.72 * g, c = Math.cos(b) * d, z = Math.sin(b), w = 3 * k * 0.72 * g; ctx.moveTo(X, Y); ctx.quadraticCurveTo(X + c * l * 0.6 + z * w * d, Y + z * l * 0.6 - w, X + c * l, Y + z * l); ctx.quadraticCurveTo(X + c * l * 0.6 - z * w * d, Y + z * l * 0.6 + w, X, Y + 3); ctx.closePath(); } inked(ctx, '#FFF6E2', 2.6); }
     three(ctx, (m) => { for (let i = 0; i < 5; i++) { const u = (t * 0.9 + i / 5) % 1, q = at3(s, s.hx - 10 - 70 * u, clamp(s.hy + 60 * Math.sin(i * 2.4 + Math.floor(t * 0.9 + i / 5)) * (0.3 + u), 302, 508), 8 + 30 * bell(u)), r = 6 * (m ? 0.5 : 1) * bell(u) * kNear(q[2]) * g, b = 1.1 * Math.sin(u * 11 + i), c = Math.cos(b), z = Math.sin(b); if (r < 0.8) continue; ctx.moveTo(q[0] - c * r * 1.7, q[1] - z * r * 1.7); ctx.quadraticCurveTo(q[0] - z * r * 0.8, q[1] + c * r * 0.8, q[0] + c * r * 1.7, q[1] + z * r * 1.7); ctx.quadraticCurveTo(q[0] + z * r * 0.6, q[1] - c * r * 0.6, q[0] - c * r * 1.7, q[1] - z * r * 1.7); ctx.closePath(); } }, 2.4, ['#F2D2A0', '#FFFFFF']);
   };
@@ -10597,6 +10756,7 @@ window.G = window.G || {};
   }
   FX.zone = (function (old) {
     return function (ctx, x, y, s, p, sd) {
+      if (LOOK[s.look]) { fxAge(s, p); LOOK[s.look](ctx, x, y, s, p, sd); return; }   // RIVALS (X1)
       if (FLAT > 0 && s.hostile !== false) {
         const look = s.look; fxAge(s, p);
         if (look === 'loom' || look === 'snare') { loomZone(ctx, s, x, y, num(s.w, num(s.width, 190)), num(s.h, num(s.height, 40))); return; }
@@ -10643,5 +10803,33 @@ window.G = window.G || {};
       decals: Object.keys(DECAL),
       icons: { weapon: Object.keys(WI), blessing: Object.keys(BLESS), upgrade: Object.keys(UPG), ability: Object.keys(ABIL), trait: Object.keys(TRAIT), mount: Object.keys(MOUNT), ui: Object.keys(UI) },
     };
+  };
+  /* RIVALS (RIVALS.md C5, X1): the kit for the pictures of the worlds' own rivals (js/art_rivals_*.js, loaded right after this file). Nothing here is used unless such a file registers something.
+   *   K.PJ[kind] = (ctx, x, y, angle, s, sub, hostile)     a shot; core draws it 22 above the road: what stands or rolls on the road moves itself down by 22 (K.road(fn) does it)
+   *   K.lane(kind, (ctx, kind, u, s) => …)                 a lane picture, standing on the road at (0, 0): u 0..1 of its life, s = { t seconds, w, lane, q, reduced }; K.laneHalf(s) = half its width as drawn
+   *   K.LOOK[look] = (ctx, x, y, s, p, seed)               a ground picture (a zone of that look): s.w s.h or s.r, s.stage, s.winter, s.age, s.left in seconds
+   *   K.FX[kind] = (ctx, x, y, s, p, seed)                 an effect; p 0..1
+   *   K.WFX[kind] or K.WFX['ab_' + ultimate] = (ctx, s, p, seed)    over the road in css px, places from s.P(x, y, alt, out); say where: K.UP_FX[kind] = 1 | 2 | 3, K.UP_AB[ultimate] = [1 | 3 | 4, seconds after the cast] (core.js, UP_FX)
+   *   K.HAND_SHOT[kind] = 'w' | 'o' | 'm'                  the picture of this boss shot starts in his weapon hand, the other one, between both (core.js, HAND_SHOT)
+   *   K.RIB[kind] = 0 | 1 | 2 | 3                          the ribbon behind a shot: none, steel, light (when nothing is said), water
+   *   K.def(name, w, h, ax, ay, frames, (g, P, f) => …, palette)    a sprite; K.spr / K.blit / K.emblem draw it
+   *   K.hero(id, banner, attackWeapon)                     his colour on the badges and his weapon on the oath badge
+   *   K.weaponIcon(id, [sprite, turn, frame, size, 'A' | 'B'], evolved);  K.ABIL[id] = K.TRAIT[id] = K.MOUNT[id] = [runner id, (g) => … in a 100 x 100 box] */
+  ART.FXKIT = { PJ, FX, WFX, LANE, LOOK, RIB, ABIL, TRAIT, MOUNT, WI, EVOS, BANNER, RUNNER_A, GOD_WI, GOD_BANNER, DECAL, SDEF, PF, LENS, INK, WHITE, HAZ, MAG, TAU, PI, UP_FX: {}, UP_AB: {}, HAND_SHOT: {}, FLAT_SHOT: {},
+    get NOW() { return NOW; }, get FLAT() { return FLAT; }, marksOver, onMark, marksN: () => MARKS.n,
+    lane(kind, fn) { LANE[kind] = fn; RIB[kind] = 0; PJ[kind] = laneShot(kind); },
+    laneHalf(s) { const f = G.CAM && G.CAM.frame ? G.CAM.frame() : null; return num(s.w, 66) / 2 * num(f && f.latMul, 1.15); },
+    road(fn) { return (ctx, x, y, ang, s, sub, H) => fn(ctx, x, s.view ? y + 22 : y, ang, s, sub, H); },
+    weaponIcon(id, row, evolved) { WI[id] = row; if (evolved) EVOS.add(id); },
+    hero(id, banner, attack) { BANNER[id] = banner; if (attack) RUNNER_A[id] = attack; },
+      num, clamp, clamp01, lerp, eOut, eOut3, eIn2, lEase, hashi, rnd, strHash, hexRgb, rgba, shade, darken, pC, pE, pR, pP, pStar, pal, form, F, F3, inkLine, limb,
+      limbQ, ringS, halo, streak, def, spr, blit, blitA, blitR, softSprite, glowS, blobS, puffS, addGlow, frameOf, bucketOf, stand, standAt, sprAt, tOf, salt, missile,
+      homingHostile, withSubs, laneShot, flyer, flyerGlow, put, rollFly, onBall, sizeK, onRoad, roadLat, spot, nearAt, lens, warpOn, zoneAge, fxAge, blobPath, remains,
+      spotFilm, spotCracks, A_pool, A_puffCloud, A_burnLane, A_strip, A_cone, A_impact, stoneOn, shadowEll, flameAt, flamePath, puffAt, puffLive, puffSet, drawBreath,
+      shardPath, sparkOn, dropP, inked, ribPath, ringStroke, flashDisc, spikes, parts, puffs, FX_BURST, FX_CONFETTI, burstLiquid, burstFire, burstStone, burstMagic,
+      burstCloth, burstSet, burstCol, burstInk, inkedRing, burstStar, dustPuff, shoutArcs, p3Line, p3Spark, p3Puff, lowRipple, lowCol, lordStones, lordDrops, lordFan,
+      lordRip, lpuff, w4Bolt, w4Soul, w4Spout, w4Drops, w4Arc, w4Cracks, w4Rings, w4Flame, gp, unskew, crest, crestRow, seaWave, snakeRun, cloudL, windStreak, boltBody,
+      zigP, boltLine, graveHand, kNear, ovr, at3, discBack, hexBack, diamondBack, plaqueBack, shieldBack, laurel, star5, emblem, ico, gCoin, gHeart, gFlowerDrop, gSun,
+      gTrident, gBoar, gBull, gDragon, gHounds, gHorseHead, gGorgon, gSandal, gHelm, gOwl, gTemple,
   };
 })();

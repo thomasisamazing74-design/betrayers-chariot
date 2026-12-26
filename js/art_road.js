@@ -580,5 +580,6 @@ window.G = window.G || {};
     ctx.save(); ctx.scale(Math.max(0.22, Math.abs(k)), 1); shape(ctx, poly(P), k < 0 ? T.low : T.body, 2.6, (g) => { g.fillStyle = k < 0 ? T.deep : T.hi; g.fillRect(-9, -20, 4, 40); g.fillRect(6, -20, 3, 40); g.fillStyle = GOLD; g.beginPath(); poly([[-20, 5 + 2 * f], [20, 1 - 3 * f], [20, 6 - 3 * f], [-20, 10 + 2 * f]])(g); g.fill(); }); ctx.restore();
   };
   RD._worlds = WORLDS; RD._tiles = TILE; RD._paint = PAINT; RD._lerp = lerp; RD._clamp01 = clamp01;
+  RD.SIGN = SIGN;   // RIVALS (S1): the worlds' own rivals bring their signs, RD.SIGN.<id> = (g) => a closed path, about 34 x 30 round (0, 0)
   G.ART_ROAD = RD;
 })(window.G);

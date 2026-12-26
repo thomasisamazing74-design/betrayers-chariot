@@ -521,6 +521,10 @@
     .ctl-hint { top: auto; bottom: calc(24px + var(--sab)); }
   }
 
+  /* a phone on its side: a box of text stands on the grass at the left, never over the hero or the road ahead of him (js/ui.js besideRoad sets its place and width) */
+  .hud-banner.beside { transform: none; text-align: left; animation-name: fadeleft; width: max-content; }
+  .hud-banner.beside.long:not(.tip) { font-size: 17px; }
+  .ctl-hint.beside { box-sizing: border-box; padding: 8px 12px; }
   /* ---------------------------------------------------------------- level-up */
   /* safe centring: when the cards do not fit, the top stays reachable by scrolling */
   #scr-levelup { justify-content: flex-start; padding-top: calc(var(--hud-top) + 8px + var(--sat-ui)); }
@@ -1497,6 +1501,8 @@
   .aim-tip { position: absolute; z-index: 6; max-width: min(260px, calc(100% - 20px)); padding: 10px 14px; background: #FFF7E6; color: var(--cink); border: 3px solid var(--cink);
     border-radius: 16px; box-shadow: 0 4px 0 var(--cink); font-family: var(--hud); font-size: 17px; line-height: 1.2; pointer-events: none; animation: aimtipin 0.25s ease-out both; }
   .aim-tip::after { content: ''; position: absolute; left: var(--ax, 50%); bottom: -12px; margin-left: -10px; border: 10px solid transparent; border-bottom: 0; border-top-color: var(--cink); }
+  .aim-tip.beside { box-sizing: border-box; }
+  .aim-tip.beside::after { display: none; }      /* its tail pointed at ATTACK; there it stands across the road from it */
   @keyframes aimtipin { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
   @media (prefers-reduced-motion: reduce) { .aim-tip { animation: none; } }
   /* ------------------------------------------------------------------ TUTORIAL C: the prologue */
@@ -1857,15 +1863,24 @@
     <div id="fx" aria-live="polite"></div>
   </div>
 </div>
+<script src="js/rivals_underworld.js"></script>
+<script src="js/rivals_ocean.js"></script>
+<script src="js/rivals_olympus.js"></script>
 <script src="js/data.js"></script>
 <script src="js/cam.js"></script>
 <script src="js/art_world.js"></script>
 <script src="js/art_chars.js"></script>
 <script src="js/art_fx.js"></script>
 <script src="js/art_road.js"></script>
+<script src="js/art_rivals_underworld.js"></script>
+<script src="js/art_rivals_ocean.js"></script>
+<script src="js/art_rivals_olympus.js"></script>
 <script src="js/audio.js"></script>
 <script src="js/weapons.js"></script>
 <script src="js/foes.js"></script>
+<script src="js/fight_underworld.js"></script>
+<script src="js/fight_ocean.js"></script>
+<script src="js/fight_olympus.js"></script>
 <script src="js/core.js"></script>
 <script src="js/gacha.js"></script>
 <script src="js/road.js"></script>

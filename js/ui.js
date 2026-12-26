@@ -397,6 +397,8 @@ window.G = window.G || {};
    * Draws a runner's boss form (mount and thrall rider) fitted into a w×h canvas, by rendering it once
    * large and cropping to its drawn pixels. Returns false when the art is missing.
    */
+  /** RIVALS (U3): a rival without a mount stands on his own feet on the card too; for everybody else the picture decides as before. */
+  const cardForm = (id) => { const B = bossOf(id); return B && !B.final && !B.mountId ? false : undefined; };
   const bossFitCache = new Map();
   function paintBossFit(c, bossId, w, h) {
     const r = dprOf();
@@ -413,7 +415,7 @@ window.G = window.G || {};
           big.width = 720; big.height = 560;
           const x = big.getContext('2d');
           x.save();
-          G.ART.drawBoss(x, bossId, 330, 470, { view: 'front', t: 0.6, flash: 0, hp: 1, anim: 'idle', facing: -1, vx: 0, depth: 1, alt: 0, alpha: 1, uid: 'card-' + bossId, telegraph: 0, scale: 1, phase: 0, attack: null, attackT: 0, thrall: 1, mountGone: 0, airborne: 0, final: !!(bossOf(bossId) || {}).final });
+          G.ART.drawBoss(x, bossId, 330, 470, { view: 'front', t: 0.6, flash: 0, hp: 1, anim: 'idle', facing: -1, vx: 0, depth: 1, alt: 0, alpha: 1, uid: 'card-' + bossId, telegraph: 0, scale: 1, phase: 0, attack: null, attackT: 0, thrall: 1, mountGone: 0, airborne: 0, mounted: cardForm(bossId), final: !!(bossOf(bossId) || {}).final });
           x.restore();
           const d = x.getImageData(0, 0, big.width, big.height).data;
           // Bounds from rows and columns with real coverage, so the thin thrall thread above the boss does not
@@ -3653,7 +3655,8 @@ window.G = window.G || {};
       const bf = el('div', 'rc-boss');
       // WORLDS F.5: a later world's final boss shows his boss form once the player has met him at the end of that road
       const b = bossOf(rid), fw = b && b.final ? (D().WORLDS || []).find((w) => w.final === b.id) : null;
-      const metBoss = !fw || fw === D().WORLDS[0] || num((save.runnerStats[rid] || {}).met, 0) > 0 || num((save.worlds[fw.id] || {}).cleared, 0) > 0;
+      const metBoss = b && b.world ? num((save.runnerStats[rid] || {}).met, 0) > 0   // RIVALS (U4): a world's own rival shows his boss form once he has been met
+        : !fw || fw === D().WORLDS[0] || num((save.runnerStats[rid] || {}).met, 0) > 0 || num((save.worlds[fw.id] || {}).cleared, 0) > 0;
       if (b && metBoss) {
         const cv = el('canvas');
         if (!paintBossFit(cv, rid, 140, 100)) paintBossFallback(cv, rid, 140, 100);
@@ -3663,7 +3666,7 @@ window.G = window.G || {};
         if (fw) bx.appendChild(el('div', 'mnote', fmtD(STORYT('finalBossOf', 'Final boss of {world}'), { world: fw.name })));
         bf.appendChild(bx);
       } else {
-        bf.appendChild(el('div', 'mn', STORYT('neverInThrall', 'Never a rival on this road.')));
+        bf.appendChild(el('div', 'mn', b && b.world ? STORYT('rivalNotMet', 'You have not met this rival yet.') : STORYT('neverInThrall', 'Never a rival on this road.')));
       }
       card.appendChild(bf);
       card.appendChild(el('div', 'rc-sect', 'Record'));
@@ -4049,9 +4052,30 @@ window.G = window.G || {};
     },
   };
   const coarsePointer = () => { try { return window.matchMedia('(pointer: coarse)').matches; } catch (e) { return false; } };
-  /** Puts a tip bubble beside ATTACK (r: its box). */
+  /** A phone on its side: puts a box of text on the grass at the left, under the counters, as wide as the road leaves it there. So it is never on the hero, on the road ahead of him or on
+   *  what comes along it (the tips lay over all three). n is in the page already. false: upright, or no camera. */
+  function besideRoad(n) {
+    const A = appBox(), C = G.CAM;
+    if (!(A.w > A.h) || !(C && C.project)) return false;
+    const T = hudEl && hudEl.querySelector('.hud-tl'), q = T ? T.getBoundingClientRect() : null, rx = num(D().VIEW && D().VIEW.runnerX, 288), g = {};
+    const l = Math.round(Math.max(10, q && q.width > 0 ? q.left : 0)), edge = (b) => { C.project(rx, 335, 0, g); let m = g.sx - 27 * num(g.k, 1); for (let x = rx - 90; x < rx + 900; x += 15) { C.project(x, 288, 0, g); if (g.sy <= b) { m = Math.min(m, g.sx); break; } } return m; };
+    n.classList.add('beside');
+    n.style.left = l + 'px'; n.style.bottom = 'auto';
+    const top0 = Math.max(num(A.h, 390) * 0.34, q && q.height > 0 ? q.bottom + 8 : 0);
+    let h = 60, top = top0;
+    for (let i = 0; i < 4; i++) {
+      n.style.maxWidth = Math.round(clamp(edge(top + h) - l - 12, 110, 260)) + 'px';
+      const h1 = n.offsetHeight || h; top = Math.max(60, Math.min(top0, A.h - h1 - 12));
+      if (h1 <= h) break;
+      h = h1;
+    }
+    n.style.top = Math.round(top) + 'px';
+    return true;
+  }
+  /** Puts a tip bubble beside ATTACK (r: its box); on a phone on its side beside the road. */
   function placeTip(n, r) {
     fxEl.appendChild(n);
+    if (besideRoad(n)) return;
     const W = appBox().w;
     // fixer (verify6): never over the ULTIMATE button or its READY! label: the tip sits left of the button column,
     // above SPECIAL, with its tail at the right end (toward ATTACK); taps pass through it (pointer-events: none)
@@ -4811,6 +4835,7 @@ window.G = window.G || {};
     if (hudEl.querySelector('.goal-pill')) b.classList.add('low');      // the note GOAL DONE is up (js/deeds.js): the caption goes under it
     b.setAttribute('role', 'status');
     hudEl.appendChild(b);
+    if (b.classList.contains('long') && !b.classList.contains('tip') && appBox().h <= 600) besideRoad(b);      // two lines of it hung over his head and over the next wall
     setTimeout(() => { if (b.parentNode) b.parentNode.removeChild(b); }, ms || 2500);
   }
   /** ULTIMATE: a 0.6 s portrait cut-in sliding in from the right at 0.22 H (RESTYLE §6.5). */
@@ -5577,6 +5602,14 @@ window.G = window.G || {};
     const t = el('div', 'ctl-hint', (UIT().ctlHint || {})[coarse ? 'touch' : 'keys'] || (coarse ? 'Drag or tap to move. Swipe sideways to dash. Swipe up to JUMP.' : 'Arrows / WASD, drag or click to move. Shift to dash. I to jump.'));
     t.setAttribute('role', 'status');
     hudEl.appendChild(t);
+    if (!besideRoad(t) && G.CAM && G.CAM.project && hud.btn && hud.btn.special) {      // upright: under his feet, left of SPECIAL, where the sky card stands too
+      const g = {}, A = appBox(), q = hud.btn.special.node.getBoundingClientRect(), l = hud.btn.special.lay && hud.btn.special.lay.getBoundingClientRect();
+      G.CAM.project(num(D().VIEW && D().VIEW.runnerX, 288), 405, 0, g);
+      if (q.width > 0 && g.sy > 0) {
+        t.style.boxSizing = 'border-box'; t.style.left = '8px'; t.style.padding = '7px 10px'; t.style.width = Math.round(clamp((l && l.width > 0 ? Math.min(q.left, l.left) : q.left) - 14, 132, 260)) + 'px';
+        t.style.top = Math.round(Math.max(10, Math.min(g.sy + 26, A.h - 6 - t.offsetHeight))) + 'px';
+      }
+    }
     setTimeout(() => { if (t.parentNode) t.parentNode.removeChild(t); }, 3500);
   }
   /** Core raised a run hook without the UI starting the run (a debug path): adopt it. */

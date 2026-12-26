@@ -31,6 +31,8 @@ window.G = window.G || {};
   const runnerOf = (id) => (D().RUNNERS || {})[id] || null;
   /** GODS §1.1: one of the 11 runners only the Loom gives (never freed, never a boss). */
   const isGachaOnlyRunner = (id) => (typeof D().isGachaOnly === 'function' ? D().isGachaOnly(id) : !!(runnerOf(id) && runnerOf(id).gachaOnly));
+  /** RIVALS (U1): a Summon hero who is a rival of a later world counts as beaten for the first time like the eight (a final boss does not, as before). */
+  const neverFreed = (id) => { const B = (D().BOSSES || {})[id]; return isGachaOnlyRunner(id) && !(B && B.world); };
   const warn = (m, e) => { try { console.warn('[gacha] ' + m, e || ''); } catch (x) { /* ignore */ } };
 
   /** mulberry32: a small seeded generator in [0, 1). */
@@ -507,7 +509,7 @@ window.G = window.G || {};
     const freedList = Array.isArray(result.beaten) ? result.beaten : Array.isArray(result.freed) ? result.freed : chain.slice(1);
     let firstThreads = 0;
     for (const rid of freedList) {
-      if (rid === FIRST() || !runnerOf(rid) || isGachaOnlyRunner(rid) || g.firsts.freed.indexOf(rid) >= 0) continue;
+      if (rid === FIRST() || !runnerOf(rid) || neverFreed(rid) || g.firsts.freed.indexOf(rid) >= 0) continue;
       g.firsts.freed.push(rid); out.firsts.freed.push(rid); firstThreads += E.firstFree;
     }
     const legs = int0(result.legs);
@@ -608,7 +610,7 @@ window.G = window.G || {};
     const freed = [], legs = [], worlds = [];
     if (isObj(f)) {
       // GODS §1.1: only a relay runner can be freed from the thrall (a gacha-only runner never is)
-      if (Array.isArray(f.freed)) for (const r of f.freed) if (typeof r === 'string' && runnerOf(r) && r !== FIRST() && !isGachaOnlyRunner(r) && freed.indexOf(r) < 0) freed.push(r);
+      if (Array.isArray(f.freed)) for (const r of f.freed) if (typeof r === 'string' && runnerOf(r) && r !== FIRST() && !neverFreed(r) && freed.indexOf(r) < 0) freed.push(r);
       if (Array.isArray(f.legs)) for (const n of f.legs) { const v = Math.floor(Number(n)); if (v >= 2 && v <= 10 && legs.indexOf(v) < 0) legs.push(v); }
       // PLAYTEST3 C2.4: the first clear of each world, paid once
       if (Array.isArray(f.worlds)) for (const w of f.worlds) if (typeof w === 'string' && w && worlds.indexOf(w) < 0) worlds.push(w);
@@ -627,6 +629,11 @@ window.G = window.G || {};
     out.sort((a, b) => a.at - b.at);
     return out.slice(-GD().historyMax);
   }
+  /** RIVALS (U2): the updates whose news line this save has seen (world ids of GACHA.text.news). The field is only there once one was seen, so older saves stay as they are. */
+  function setNews(g, list) {
+    const o = []; if (Array.isArray(list)) for (const w of list) if (typeof w === 'string' && w && w.length < 40 && o.indexOf(w) < 0 && o.length < 20) o.push(w);
+    if (o.length) g.newsSeen = o; else delete g.newsSeen;
+  }
   function normGacha(src) {
     const gd = GD();
     const s = isObj(src) ? src : {};
@@ -639,6 +646,7 @@ window.G = window.G || {};
     g.firsts = normFirsts(s.firsts);
     g.history = normHistory(s.history);
     g.seenPoolNews = s.seenPoolNews === true;   // GODS §3.4 (normalize like seenDuelTip)
+    setNews(g, s.newsSeen);
     // ECONOMY §4.2: the three kinds of copy with a gacha (the copy with none is normalize's migration)
     const kind = econKind(s);
     if (kind === 'pre') {
@@ -693,7 +701,7 @@ window.G = window.G || {};
       const g = freshGacha();
       const met = Array.isArray(src.met) ? src.met : (Array.isArray(out.met) ? out.met : []);
       const stats = isObj(src.stats) ? src.stats : (isObj(out.stats) ? out.stats : {});
-      const firsts = normFirsts({ freed: met, legs: [] });
+      const firsts = normFirsts({ freed: met.filter((r) => !isGachaOnlyRunner(r)), legs: [] });   // a save this old knows only the eight as rivals
       const best = Math.min(10, int0(stats.bestLegs));
       for (let n = 2; n <= best; n++) if (gd.earn.legMilestones.indexOf(n) >= 0) firsts.legs.push(n);
       g.firsts = firsts;
@@ -764,6 +772,7 @@ window.G = window.G || {};
     g.pityLeg = clamp(g.pityLeg, 0, gd.pityLegMax);
     g.freeUsed = r.freeUsed === true || l.freeUsed === true;
     g.seenPoolNews = r.seenPoolNews === true || l.seenPoolNews === true;   // GODS §3.4: OR
+    setNews(g, (Array.isArray(r.newsSeen) ? r.newsSeen : []).concat(Array.isArray(l.newsSeen) ? l.newsSeen : []));   // RIVALS (U2): union
     // copies, the _unknown sub-object too
     const cb = isObj(b.copies) ? b.copies : {}, cl = isObj(l.copies) ? l.copies : {}, cr = isObj(r.copies) ? r.copies : {};
     const keys = {};
@@ -2338,13 +2347,18 @@ window.G = window.G || {};
     wrap.appendChild(body);
     // GODS §3.1: the pool-news line, shown once after this update (gacha.seenPoolNews)
     const sv0 = getSave();
-    if (sv0 && GD().text.poolNews && !(isObj(sv0.gacha) && sv0.gacha.seenPoolNews === true)) {
+    // RIVALS (U2): one line for a world whose own rivals came with an update, shown once
+    const news = GD().text.news || {}, saw = sv0 && isObj(sv0.gacha) && Array.isArray(sv0.gacha.newsSeen) ? sv0.gacha.newsSeen : [], fresh = sv0 ? Object.keys(news).filter((w) => saw.indexOf(w) < 0) : [];
+    // never more than one box, the newest: two of them push WEAVE, ODDS and OFFERINGS off a small screen. All that were due count as seen
+    const old = !!(sv0 && GD().text.poolNews && !(isObj(sv0.gacha) && sv0.gacha.seenPoolNews === true)), w1 = fresh[fresh.length - 1];
+    if (w1 || old) {
       // PLAYTEST1 §2.3: one line ("New: Zeus, Poseidon + 9 more"); the details are on the Odds sheet
-      const nw = el('div', 'g-note g-news', newsLine());
-      nw.setAttribute('data-news', 'pool');
+      const nw = el('div', 'g-note g-news', w1 ? news[w1] : newsLine());
+      nw.setAttribute('data-news', w1 || 'pool');
       wrap.insertBefore(nw, body);
-      mutate((s2) => { gOf(s2).seenPoolNews = true; }, false);
     }
+    if (old) mutate((s2) => { gOf(s2).seenPoolNews = true; }, false);
+    if (fresh.length) mutate((s2) => { const g2 = gOf(s2); setNews(g2, (Array.isArray(g2.newsSeen) ? g2.newsSeen : []).concat(fresh)); }, false);
     root.appendChild(wrap);
     loom.cv = cv; loom.g = cv.getContext('2d'); loom.stagebox = box; loom.body = body;
     loom.bg = bakeBg(S);

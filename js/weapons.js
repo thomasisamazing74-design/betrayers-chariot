@@ -3070,35 +3070,45 @@ window.G = window.G || {};
     const r = DATA().RUNNERS && DATA().RUNNERS[rid];
     return (r && r.slots && r.slots.A) || (r && r.startWeapon) || SLOT_A[rid] || null;
   }
+  /** The copy of a weapon that Borrowed Gift lends, at its level. */
+  function lentOf(w, wid, lvl) {
+    const L = w.mem.lent || (w.mem.lent = {}), ws = DATA().weaponStats, st = typeof ws === 'function' ? ws(wid, lvl, false) : null;
+    let bw = L[wid];
+    if (!bw) bw = L[wid] = { id: wid, level: lvl, evolved: false, timer: 0, stats: st, mem: {}, borrowed: true, mute: true, origin: w.origin || null, owner: w };
+    bw.level = lvl; bw.stats = st || bw.stats; bw.origin = w.origin || null;
+    return bw;
+  }
+  /** Is there anybody it can reach now? The axes only cut what comes into their ring. */
+  function lentReaches(bw, world) {
+    const c = ctx(bw, world);
+    return !!(bw.id === 'labrys_whirl' ? nearest(world, c.o.x, c.o.y, (num(c.S.area, 90) + num(c.S.radius, 20)) * c.am + 20) : pickIn(c, null));
+  }
+  const GIFT_RETRY = 0.4;   // nobody in reach of any lent weapon: look again after this time, the cooldown does not start
+
   SPEC.borrowed_gift = {
     fire(c) {
       const { S: Sx, w, world } = c;
       const m = w.mem;
       if (!m.borrowed) m.borrowed = {};
+      if (nowT(world) < num(m.lookAt, 0)) return false;
+      const lvl = clamp(Math.round(num(Sx.borrowLevel, 3)), 1, 5);
       const pool = metRunnersOf(world).filter(r => slotAOf(r) && IMPL[slotAOf(r)]);
       if (!pool.length) return false;
       const want = Math.max(1, num(Sx.count, 1));
-      const lvl = clamp(Math.round(num(Sx.borrowLevel, 3)), 1, 5);
-      const picks = [];
+      const picks = [], pick = (L) => L[Math.floor(rnd(world) * L.length) % L.length], can = (r) => lentReaches(lentOf(w, slotAOf(r), lvl), world);
       for (let i = 0; i < want; i++) {
         const choices = pool.filter(r => r !== m.last && picks.indexOf(r) < 0);
         const from = choices.length ? choices : pool.filter(r => picks.indexOf(r) < 0);
         if (!from.length) break;
-        const r = from[Math.floor(rnd(world) * from.length) % from.length];
+        // a swing or a throw at nothing would cost the whole cooldown: then one is lent that does reach somebody (if need be the same as last time)
+        let r = pick(from);
+        if (!can(r)) { let near = from.filter(can); if (!near.length) near = pool.filter(q => picks.indexOf(q) < 0 && can(q)); if (!near.length) break; r = pick(near); }
         picks.push(r);
         m.last = r;
       }
       let fired = 0;
       for (const rid of picks) {
-        const wid = slotAOf(rid);
-        let bw = m.borrowed[wid];
-        const ws = DATA().weaponStats;
-        const st = typeof ws === 'function' ? ws(wid, lvl, false) : null;
-        if (!bw) {
-          bw = { id: wid, level: lvl, evolved: false, timer: 0, stats: st, mem: {}, borrowed: true, mute: true, origin: w.origin || null, owner: w };
-          m.borrowed[wid] = bw;
-        }
-        bw.level = lvl; bw.stats = st || bw.stats; bw.origin = w.origin || null;
+        const wid = slotAOf(rid), bw = m.borrowed[wid] = lentOf(w, wid, lvl);
         if (wid === 'labrys_whirl') {
           const lend = DATA().BORROWED_GIFT && DATA().BORROWED_GIFT.special && DATA().BORROWED_GIFT.special.labrys_whirl;
           bw.mem.lendUntil = nowT(world) + num(lend && lend.sec, 3);
@@ -3106,11 +3116,13 @@ window.G = window.G || {};
           fired++;
         } else {
           const impl = IMPL[wid];
-          if (impl && impl.fire(bw, world) !== false) fired++;
+          if (!impl || impl.fire(bw, world) === false) { bw.mem.pending = false; continue; }   // (it does not wait on its own for somebody: the gift looks again)
+          fired++;
         }
         csfx(c, 'fire_borrowed_gift', { weapon: wid });
       }
-      return fired > 0 ? true : false;
+      if (!fired) m.lookAt = nowT(world) + GIFT_RETRY;
+      return fired > 0;
     },
     update(c, dt) {
       const m = c.w.mem;
@@ -5657,6 +5669,43 @@ window.G = window.G || {};
   defineHidden(IMPL, '__state', S);
   defineHidden(AB, '__errors', ERRORS);
   defineHidden(AB, 'dangerAt', (world, x, y) => guard('dangerAt', () => dangerAt(world, x, y), 0));
+
+  /* RIVALS (RIVALS.md C5, W1): the kit for the heroes of the worlds' own rivals (js/fight_*.js). Nothing here is used unless such a file registers something.
+   *   K.addHero(id, { attack, ability, trait })      his slot A, whose ultimate and whose trait it is (the trait's numbers come from its data row, fx)
+   *   K.addWeapon(id, spec, { aim, evo })            spec as SPEC.<id>; aim: 'shot' | 'boomerang' | 'melee' | 'placed' | 'radial' (ATTACK weapons); evo: the id of its evolved form
+   *   K.addAbility(id, spec)                         spec as for makeAbility; call addHero first */
+  G.WEAPONS_KIT = { SPEC, AB, IMPL, HELPERS, AIM_CLASS, SLOT_A, ABILITY_RUNNER, RUNNER_ABILITY, TRAIT_RUNNER, RUNNER_TRAIT, EVO_BASE, BASE_EVO, KINDS, GOD_EFFECTS, FLAT_FX, LAY, BUFF_MUL, STAB, MIRROR, TAU, DEG, BIG,
+    addHero(id, o) {
+      if (o.attack) SLOT_A[id] = o.attack;
+      if (o.ability) { ABILITY_RUNNER[o.ability] = id; RUNNER_ABILITY[id] = o.ability; }
+      if (o.trait) { TRAIT_RUNNER[o.trait] = id; RUNNER_TRAIT[id] = o.trait; pub('ABILITIES_IMPL', AB, o.trait, makeTrait(o.trait, () => traitFxOf(o.trait))); }
+    },
+    addWeapon(id, spec, o) {
+      o = o || {}; SPEC[id] = spec; KINDS.push(id); pub('WEAPONS_IMPL', IMPL, id, makeWeapon(id));
+      if (o.aim) AIM_CLASS[id] = HELPERS.AIM_CLASS[id] = o.aim;
+      if (o.evo) { EVO_BASE[o.evo] = id; BASE_EVO[id] = o.evo; KINDS.push(o.evo); pub('WEAPONS_IMPL', IMPL, o.evo, IMPL[id]); if (o.aim) HELPERS.AIM_CLASS[o.evo] = o.aim; }
+      return IMPL[id];
+    },
+    addAbility(id, spec) { return pub('ABILITIES_IMPL', AB, id, makeAbility(id, spec)); },
+      guard, DATA, viewOf, viewW, roadTop, roadBottom, laneYs, laneHalf, chariotBox, runnerOf, rstats, multOf, areaM, cdM, countA, pierceA, projM, knockM, durM, critC,
+      rnd, nowT, charLevel, abilityMult, distKm, coinScale, scrollSpeed, runnerIdOf, traitOn, tempoEvery, abilityData, abNum, shadeRehit, shadeSummonMax, rootOf, S,
+      tick, defer, watchKill, withLay, layNow, layerOf, canHit, aheadOk, layOpts, AR, NR, roadY, trackPoison, isDead, alive, hasStatus, charmed, hittable, aimable,
+      isElite, isRegular, isHeartRunner, safeStatus, ctlSec, enemiesOf, eR, inCircle, inRect, angDiff, inCone, nearestN, nearest, foxUltHit, sideNearest,
+      secondThrowAngle, randomIn, strongestN, densestCells, screenEnemies, countWithin, laneOfY, adjacentLaneY, hostileShots, shotLive, killShot, shotsNear, fxAdd,
+      airOf, fxOn, boltFx, sfx, csfx, status, stSlow, stBossSlow, addVuln, applyStatus, pushEnemy, dropCoins, pigEnemy, healRunner, setInvuln, setTraitFx, traitFxSet,
+      baseIdOf, evoIdOf, isEvolved, statsOf, paramsOf, l1Size, ctx, ruleOf, handOf, reachOf, pickIn, aimLayer, volley, aimFor, hsrc, actx, hitE, quiet, wrapHooks, addP,
+      proj, carrier, addAllyObj, liveRef, markTarget, steer, launch, stillAhead, aimAt, aimCfg, aimAngOf, aimPick, aimRetarget, aimOrder, aimGap, aimBoomGap, onMark,
+      clampRoad, sinkIn, sunkUpdate, shotUpdate, topUp, shotHitCommon, shot, skyShot, emptySky, skyTarget, airShot, airFlight, airMove, airHitOne, airStrikeAll,
+      airPuff, airUpdate, hittableAny, skyFall, boomerang, boomerangUpdate, lobVel, lobX, lob, lobUpdate, zone, zoneEnd, zoneUpdate, outward, pulse, pulseUpdate,
+      burstAt, strip, stripUpdate, orbitSync, orbitClear, effCd, runQueue, enqueue, fireIn, makeWeapon, discusHit, lobZone, groupAt, robeSky, atalantaHome,
+      markTurnRate, appleUpdate, appleBurst, markUpdate, pinTo, refundAbility, contactDamageOf, spawnWarrior, allyTarget, warriorEnd, warriorUpdate, teethAlive,
+      sowTooth, cauldronPoolUpdate, wandHit, segDist2, pigRoll, wandUpdate, threadPts, threadUpdate, squareUpdate, wispHit, launchWisp, swarmStep, woeUpdate,
+      metRunnersOf, slotAOf, waveLines, noteUpdate, hintOf, fanA, fanGap, laneOrder, inSeg, petrifySt, stunSt, mergeSt, sweepShot, stabTip, overRoad, stabReach,
+      stabJump, stabPts, stabUpdate, stab, coneStrike, lightBlade, owlSplit, houndUpdate, plagueZoneUpdate, cadRicochet, moonArrows, mirrorAt, hpFrac, shotsWithin,
+      enemiesWithin, dangerAt, makeAbility, autoCfg, roarUpdate, gateWalls, gateNear, gateUpdate, lidData, autoGeneric, abHs, screenH, screenAndBoss, buffFx,
+      applyBuffs, windowLeft, achillesShock, traitData, makeTrait, traitFxOf, hostileOrPlayer,
+  };
+  function pub(table, own, id, v) { own[id] = v; if (G[table] && G[table] !== own) G[table][id] = v; return v; }
 
   } catch (e) {
     report('load', e);

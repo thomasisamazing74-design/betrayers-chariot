@@ -942,7 +942,7 @@ window.G = window.G || {};
     R.holds = {};
     for (let i = 0; i < q.length; i++) {
       const h = H[i + 1], last = i === n - 1;
-      if (!h || (last ? h.id !== w.final : !canBeBoss(h.id) || h.id === R.startRunner || h.id === w.final)) continue;
+      if (!h || (last ? h.id !== w.final : !canBeBoss(h.id) || G.DATA.rivalsOf(w.id, R.startRunner).indexOf(h.id) < 0 || h.id === R.startRunner || h.id === w.final)) continue;
       const j = q.indexOf(h.id);
       if (j >= 0) q[j] = q[i];
       q[i] = h.id;
@@ -1667,6 +1667,11 @@ window.G = window.G || {};
     const info = sourceInfo(src);
     const dotKind = opts.dot || (opts.type === 'poison' || opts.type === 'burn' ? opts.type : null);
     let dmg = 0, crit = false;
+    if (e.isBoss && amount > 0 && !dotKind && !wrld.isShade) {
+      const w1 = info.weapon && btnWeapon('attack');
+      if (opts.viaStrike || (w1 && w1.id === info.weapon.id) || isSpecialHit(opts, src, wrld) || (info.ability && !info.weapon)) e.ownHits = num(e.ownHits, 0) + 1;
+    }
+    if (e.isBoss && num(e.guard01, 0) > 0) { if (amount > 0 && !opts.noEffect) addEffect('guard_ring', e.x - num(e.radius, 40) * 0.6, e.y, { life: 0.15, r: 24, on: e }); return 0; }
     if (amount > 0) {
       let sum = num(rs.damageSum, 0);
       if ((e.elite || e.isBoss) && rs.eliteDamageMult) sum += rs.eliteDamageMult;
@@ -2078,6 +2083,7 @@ window.G = window.G || {};
       if (hazard) ev.push({ at: q.hazard * v / len, id: hazard, fired: false }); else stones(q.hazard + 5, 1);
     }
     if (lite) return { hazard };
+    if (q.stone != null) stones(q.stone, 1);
     // the banners and the last wall
     const ends = n >= 5 ? q.b[1] + 4.1 : 1e6;
     add('cloth', num(bn.a, 6.5), { i: 0 }); add('cloth', q.b[0], { i: 1 });
@@ -2089,10 +2095,9 @@ window.G = window.G || {};
     ev.sort((p, c) => p.at - c.at);
     // the waves: { m, sec: what it is worth, in seconds of the road's points, u: for its leader }. Where no hazard was to be had a wave stands in its place and takes a third of the one before and of the one after
     const W = (M.waveSec || EMPTY_LIST)[i0], sec = num(W && typeof W === 'object' ? W[ab] : W, 9), waves = q.waves.map((w) => ({ m: w[0] * v, sec, u: 0 }));
-    if (q.hazard != null && !hazard) {
-      const m = (q.hazard + 7) * v, i = waves.findIndex((w) => w.m > m), near = [waves[i - 1], waves[i]].filter(Boolean);
-      near.forEach((w) => { w.sec *= 2 / 3; }); waves.splice(i < 0 ? waves.length : i, 0, { m, sec: near.length * sec / 3, u: 0 });
-    }
+    const between = (s) => { const m = s * v, i = waves.findIndex((w) => w.m > m), near = [waves[i - 1], waves[i]].filter(Boolean); let give = 0; near.forEach((w) => { give += w.sec / 3; w.sec *= 2 / 3; }); waves.splice(i < 0 ? waves.length : i, 0, { m, sec: give, u: 0 }); };
+    if (q.hazard != null && !hazard) between(q.hazard + 7);
+    if (q.quiet != null && (hazard || Math.abs(q.hazard + 7 - q.quiet) > 4)) between(q.quiet);      // where 14 s and more lay between two waves, the road was empty for up to 7 s: the same foes, in three parts
     for (const w of waves) w.u = rnd();
     const trails = marchTrails(M, n, v, len, q, beats, ev, rnd, f0), pays = num((M.coins || EMPTY).pay, 1.15), every = num(dget('ROAD.milestoneEvery', 500), 500);
     let sum = 0; for (let k = Math.floor(d0 / every) + 1; k * every <= d0 + len; k++) sum += num(D.milestoneCoins(k * every / 1000), 0);      // what the 500 m marks of this stage pay on the old road
@@ -2112,6 +2117,7 @@ window.G = window.G || {};
     for (const b of cloths) put('to', b.m / v - num(K.lead, 0.85), N);
     if (course.length) put('gap', course[0].m / v, N2, course[0].bit);
     if (n > 1) { const r = rows.find((b) => b.solo && b.m / v > num(q.surge[0], 51) + 3); if (r) put('gap', r.m / v, N2, r.bit); }
+    if (q.stone != null) { const r = rows.find((b) => Math.abs(b.m / v - q.stone) < 0.1); if (r) put('gap', r.m / v, N2, r.bit); }
     for (const w of walls) put('arc', w.m / v, arc.length);
     if (n >= 5) put('step', T - 4, N2);                              // the last one lies on the free way to the gate
     put('step', num(bn.a, 6.5) + num(f0 ? bn.winFirst : bn.win, 3.2) + 0.85 + sec(N), N);      // between banner A and the first wave nothing else asks for him
@@ -4214,7 +4220,12 @@ window.G = window.G || {};
     const mount = upper(String(B.mountName || '').replace(/^the /i, 'the '));
     return fmt(typeof c === 'string' ? c : (c && c[id]) || '', { NAME: sceneName(id), MOUNT: mount });
   }
-  function sceneCaption(text, sec, low) { if (!text) return; compact(R.banners, q => q.kind !== 'caption'); banner(text, 'caption', sec || 2); const q = R.banners[R.banners.length - 1]; if (q && low) q.low = true; }
+  /** low: it stands where the three buttons are in a fight, so it is gone when the scene ends (they come back then). */
+  function sceneCaption(text, sec, low) {
+    if (!text) return;
+    if (low && R.cut) sec = Math.min(sec || 2, Math.max(0.3, R.cut.sec - R.cut.t - 0.02));
+    compact(R.banners, q => q.kind !== 'caption'); banner(text, 'caption', sec || 2); const q = R.banners[R.banners.length - 1]; if (q && low) q.low = true;
+  }
   function sceneEvent(on, o) { emit(Object.assign({ type: on ? 'scene_start' : 'scene_end' }, o)); }
   function startCut(kind, id, opts) {
     const b = R && R.boss, K = SCN(kind, null), d = R && R.duel;
@@ -4369,7 +4380,8 @@ window.G = window.G || {};
         if (t >= comeAt && t < sad) sceneDust(c, t, 0.16, [{ x: b.x + mountGap(c, t) + 14, y: b.y }]);
       };
       c.place = () => { b.x = holdSpot(b); b.y = y0; };
-      cutAt('call', callAt, () => { sceneCaption(sceneText('mount', b.id), 2.1, true); sfx('mount_call', panOpts(b.x, b.y)); }, true);
+      cutAt('text', c.reduced ? 0 : callAt, () => sceneCaption(sceneText('mount', b.id), 2.1, true), true);
+      cutAt('call', callAt, () => sfx('mount_call', panOpts(b.x, b.y)), true);
       cutAt('come', comeAt, () => sfx(voice, panOpts(b.x + 200, b.y, { vol: 0.7 })), true);
       cutAt('near', sad, () => { if (G.ART && typeof G.ART.relockBucket === 'function') safe('ART.relockBucket', G.ART.relockBucket, G.ART, 'b:'); }, true);   // the mount has come close: draw it at the fight's size, not the size it had far up the road
       cutAt('saddle', sad + 0.28, () => { sfx('slam_land', panOpts(b.x, b.y)); sceneShake(0.4); addEffect('slam', b.x, b.y, { life: 0.5, r: 80, ground: true }); }, true);
@@ -4391,7 +4403,8 @@ window.G = window.G || {};
       };
       c.place = () => { b.x = holdSpot(b); b.y = y0; };
       cutAt('strike', hitAt, () => { sfx('slam_land', panOpts(b.x, b.y)); sceneShake(0.35); addEffect('slam', b.x - 30, b.y, { life: 0.5, r: 70, ground: true }); }, true);
-      cutAt('roar', roar, () => { sceneCaption(sceneText('enrage', b.id), 1.8, true); sfx('atk_war_shout', panOpts(b.x, b.y)); addEffect('phase_change', b.x, b.y, { life: 0.6, r: 110, h: 70, color: '#FF8A3A' }); }, true);
+      cutAt('text', c.reduced ? 0 : 0.4, () => sceneCaption(sceneText('enrage', b.id), 1.8, true), true);   // from the moment he gathers himself: there is time to read it before the scene is over
+      cutAt('roar', roar, () => { sfx((bossDef(b.id) || EMPTY).rageSound || 'atk_war_shout', panOpts(b.x, b.y)); addEffect('phase_change', b.x, b.y, { life: 0.6, r: 110, h: 70, color: '#FF8A3A' }); }, true);
       void r;
     },
     phase2(c, b, r) { finalScene(c, b); void r; },
@@ -4426,7 +4439,8 @@ window.G = window.G || {};
       b.attack = pose && t >= 0.4 && t < 2.3 ? pose : null; b.entryT = clamp01((t - 0.4) / 1.6); b.attackT = b.entryT;
     };
     c.place = () => { b.x = holdSpot(b); b.y = y0; };
-    cutAt('call', 0.45, () => { sceneCaption(sceneText(c.kind, b.id), 2.1, true); sfx(three ? 'boss_warn' : 'mount_call', panOpts(b.x, b.y)); if (pose) addEffect(weaponDef(pose) ? 'phase_change' : pose, b.x, b.y, { life: weaponDef(pose) ? 0.6 : 1.6, r: 160, h: 200, hostile: true }); }, true);   // Ares's pose is called like a weapon (war_cry): its art is a horn's cone, not his roar
+    cutAt('text', c.reduced ? 0 : 0.45, () => sceneCaption(sceneText(c.kind, b.id), 2.1, true), true);
+    cutAt('call', 0.45, () => { sfx(three ? 'boss_warn' : 'mount_call', panOpts(b.x, b.y)); if (pose) addEffect(weaponDef(pose) ? 'phase_change' : pose, b.x, b.y, { life: weaponDef(pose) ? 0.6 : 1.6, r: 160, h: 200, hostile: true }); }, true);   // Ares's pose is called like a weapon (war_cry): its art is a horn's cone, not his roar
     cutAt('change', hit, () => { sfx(snd, panOpts(b.x, b.y)); sceneShake(0.4); if (!c.reduced) { flashSet(0.25, 0.3, '#FFFFFF'); zoomHold(1.06, 0.7, b); } addEffect('phase_change', b.x, b.y, { life: 0.6, r: 120, h: 80 }); }, true);
   }
 
@@ -4698,7 +4712,7 @@ window.G = window.G || {};
     }
     if (bossAirborne(b)) v *= num(DU('poise.airMult', 0.8), 0.8);
     if (!(v > 0)) return 0;
-    b.poise -= v; b.poiseIdle = 0;
+    b.poise = b.steady ? Math.max(Math.min(1, b.poise), b.poise - v) : b.poise - v; b.poiseIdle = 0;   // RIVALS: steady (foes.js): the question of a world's own rival is asked to its end once in each half; his guard breaks at the first hit after it
     if (b.poise <= 0) duelBreak(b);
     return v;
   }
@@ -4889,14 +4903,14 @@ window.G = window.G || {};
     const arc = num(st.arc, 120) * Math.PI / 180;
     if (b && !b.defeated && targetable(b) && dist(r.x, r.y, b.x, b.y) - b.radius <= sw.reach) {
       hitBoss = true;
-      const armored = armoredNow(b);
+      const armored = armoredNow(b) || num(b.guard01, 0) > 0;   // his blow rings off the shield: no knock, no big flash
       const before = b.hp;
       dealDamage(b, dmg, { source: w.id, viaStrike: true, layer: 'both', crit: sw.crit, duelPoise: poise, hitX: b.x - b.radius * 0.5, hitY: b.y, dirX: 1, noSfx: true, noEffect: true });
       const dealt = before - b.hp;
       if (!b.defeated) strikeFeedback(b, sw, armored, dealt);
       if (!b.defeated && ex.knockBoss && !armored && !(b.broken > 0) && !bossAirborne(b)) d.bossKnock = { t: 0, T: num(DU('combo.finalKnockSec', 0.12), 0.12), dx: num(ex.knockBoss, 0) };
-      if (!b.defeated && ex.slow) applyStatus(b, { slow: { mult: num(ex.slow.mult, 0.2), sec: num(ex.slow.sec, 1) } }, w.id, r.stats, W);
-      if (!b.defeated && ex.burn) applyStatus(b, { burn: { dps: num(ex.burn.dps, 0.15) * dmg, sec: num(ex.burn.sec, 2) } }, w.id, r.stats, W);
+      if (!b.defeated && ex.slow && !(num(b.guard01, 0) > 0)) applyStatus(b, { slow: { mult: num(ex.slow.mult, 0.2), sec: num(ex.slow.sec, 1) } }, w.id, r.stats, W);
+      if (!b.defeated && ex.burn && !(num(b.guard01, 0) > 0)) applyStatus(b, { burn: { dps: num(ex.burn.dps, 0.15) * dmg, sec: num(ex.burn.sec, 2) } }, w.id, r.stats, W);
     }
     // regular enemies in reach and arc toward +x
     let n = 0;
@@ -5747,7 +5761,7 @@ window.G = window.G || {};
     const side = r.y < 352 ? 1 : -1;   // on the runner's left, where the free hand is
     const x0 = b ? b.x : r.x + 230, y0 = clamp(b ? b.y : 405, V().roadTop + 16, V().roadBottom - 16);
     R.death = { kind: 'boss', phase: 'kill', t: 0, bossId: b ? b.id : who, fromId: R.runnerId, killId: K.id, final: false, skipped: false, K, hit: false, bx: x0, by: y0, bg: b ? b.groundY : null, test: !!test, hp0: num(r.hp, 1), fired: {},
-      k: { id: who, x0, y0, side, alt0: b && b.mounted ? 70 * num(b.scale, 1) : 0, x: x0, y: y0, px: x0, py: y0, alt: 0, st: 0, full, scale: num((bossDef(who) || EMPTY).footScale, 1.7), hitAt: num(B0.hitAt, 2.9) } };
+      k: { id: who, x0, y0, side, alt0: b && b.mounted ? 70 * num(b.scale, 1) : 0, goes: !!(b && b.mounted && (bossDef(b.id) || EMPTY).world), x: x0, y: y0, px: x0, py: y0, alt: 0, st: 0, full, scale: num((bossDef(who) || EMPTY).footScale, 1.7), hitAt: num(B0.hitAt, 2.9) } };
     poseBetrayer(R.death);
     R.death.k.px = R.death.k.x; R.death.k.py = R.death.k.y;
     compact(R.banners, q => q.kind !== 'caption');
@@ -5772,10 +5786,17 @@ window.G = window.G || {};
     const past = dget('BETRAYALS.' + k.id + '.past', null);
     if (past != null && st > hit - 0.08) k.x = lerp(bx, r.x + past, smooth(clamp01((st - hit + 0.08) / 0.12)));
     if (st > away) { const u = clamp01((st - away) / Math.max(0.1, k.full - away)), x1 = k.x; k.x = lerp(x1, r.x + 470, u * u * (1.5 - 0.5 * u));
-      // his mount waits in the road: he runs past it on his own side, not through its legs
-      k.y = k.alt0 > 0 ? lerp(k.y, clamp(k.y0 + 118 * k.side, V().roadTop + 4, V().roadBottom - 6), smooth(clamp01(u * 2.2))) : lerp(k.y, 405, smooth(u)); }
+      // his mount waits in the road: he runs past it on his own side, not through its legs (a mount as wide as the road has gone before: betrayMount)
+      k.y = k.alt0 > 0 && !k.goes ? lerp(k.y, clamp(k.y0 + 118 * k.side, V().roadTop + 4, V().roadBottom - 6), smooth(clamp01(u * 2.2))) : lerp(k.y, 405, smooth(u)); }
     k.kMul = st < 1.2 ? lerp(k.scale, 1.18, smooth(clamp01(st / 1.2))) : st > away ? lerp(1.18, 1, clamp01((st - away) / 0.5)) : 1.18;
     if (S.reducedMotion && st < hit) { k.x = st < turn ? nx : bx; k.y = ny; k.alt = 0; k.kMul = 1.18; }
+  }
+  /** RIVALS: the mounts of the worlds' own rivals are as wide as the road (the Ferry, the Two-Headed Snake): nobody can run past them. So the mount goes first, right after
+   *  the blow: it runs off up the road or sinks into it, as after a lost fight, and he runs after it with a free road. */
+  function betrayMount(d, b) {
+    const k = d.k, B = b && bossDef(b.id);
+    if (!k.goes || !B) return;
+    b.mountGone = clamp01((k.st - k.hitAt - 0.1) / (B.freed === 'flee' ? 1.1 : num(dget('BOSS_RULES.crumbleSec', 0.6), 0.6)));
   }
   function betrayBeats(d) {
     const k = d.k, B0 = SCN('betray', EMPTY) || EMPTY, f = d.fired, st = k.st;
@@ -5824,7 +5845,7 @@ window.G = window.G || {};
       if (R.forceDeath) endRun('death'); else loseHeart();
     } else if (d.phase === 'kill' || d.phase === 'defeat') {
       const K = d.K;
-      if (d.k) { poseBetrayer(d); betrayBeats(d); if (b) { b.px = b.x; b.py = b.y; } } else if (b) poseKiller(b, d);
+      if (d.k) { poseBetrayer(d); betrayMount(d, b); betrayBeats(d); if (b) { b.px = b.x; b.py = b.y; } } else if (b) poseKiller(b, d);
       if (!d.hit && d.t >= K.hitAt) {
         d.hit = true;
         addTrauma(num(K.trauma, 0.5));
@@ -5852,7 +5873,7 @@ window.G = window.G || {};
       }
     } else if (d.phase === 'takeover') {
       const T = num(dget('TAKEOVER.sec', 1.2), 1.2);
-      if (b) { mountLeaves(b, d.t, dt); if (d.t >= T) dropBoss(b); }
+      if (b) { if (!(d.k && d.k.goes)) mountLeaves(b, d.t, dt); if (d.t >= T) dropBoss(b); }   // (goes: it has left already)
       if (!d.named && d.t >= T * 0.5) { d.named = true; compact(R.banners, q => q.kind !== 'caption'); banner(d.info.captions.takes, 'caption', 2.2); }
       if (d.t >= T) openTakeoverCard(d);
     }
@@ -6647,7 +6668,7 @@ window.G = window.G || {};
     const a = btnWeapon('attack'), sp = btnWeapon('special');
     for (let i = 0; i < R.weapons.length; i++) { const w = R.weapons[i]; w.manual = w === a ? 'attack' : w === sp ? 'special' : false; }
   }
-  function autoFireOn() { return !!(!(R && R.prologue) && (S.autoFire || (R && (R.autopilot || R.debugAuto)))); }
+  function autoFireOn() { return !!(!(R && R.prologue) && !(R && R.boss && R.boss.noAuto) && (S.autoFire || (R && (R.autopilot || R.debugAuto)))); }
   function clearButtons() {
     if (!R || !R.btn) return;
     R.btn.attack.held = false; R.btn.attack.queued = -1; R.btn.special.queued = -1; R.btn.ultimate.queued = -1; R.spAim = null;
@@ -9659,7 +9680,7 @@ window.G = window.G || {};
       // ONE MORE RUN: the streak and its clock, the way to the best mark (null: none on this road)
       streak: { n: R.streak.n, tier: R.streak.tier, more: R.streak.more, name: rankName(), t01: clamp01(R.streak.left / Math.max(0.1, num(SK('windowSec', 2.5), 2.5))), best: R.streak.best, frozen: bossOnly() },
       best: bestShown() && !R.prologue ? { m: R.bestMark.m, left: Math.max(0, R.bestMark.m - roadPos()), past: Math.max(0, roadPos() - R.bestMark.m), passed: R.bestMark.passed, duel: R.stage === 'boss' } : null,
-      coins: Math.floor(R.coins), distance: R.distance, leg: R.leg, legProgress, biomeName: bn, biomeId: R.biome ? R.biome.id : null, timeSec: R.timeSec,
+      coins: Math.max(0, Math.floor(R.coins) - (R.boss && !R.boss.defeated ? num(R.boss.heldCoins, 0) : 0)), distance: R.distance, leg: R.leg, legProgress, biomeName: bn, biomeId: R.biome ? R.biome.id : null, timeSec: R.timeSec,
       weapons: R.weapons.map(w => ({ id: w.evolved && w.evoId ? w.evoId : w.id, base: w.id, level: w.level, evolved: !!w.evolved, slot: w.slot })),
       blessings: Object.keys(R.blessings).filter(k => R.blessings[k] > 0).map(k => ({ id: k, level: R.blessings[k] })),
       ability: a ? { id: a.id, name: a.name, charge: clamp01(a.charge), ready: a.charge >= 1 && !busySeq() && !R.modal, active: !!a.active } : null,
@@ -9792,6 +9813,9 @@ window.G = window.G || {};
       const maxK = (it.sy - hb - num(ccfg('bossHudGapPx', 10), 10)) / hpx;
       k = clamp(Math.min(boost, maxK), Math.min(boost, bmin), boost);
     }
+    // RIVALS: the rivals of the other worlds stand tall (horse-hair crest, crown, raised staff, a king on a stone): on a short phone they are drawn a little smaller, so that
+    // their faces stay under the name plate in every pose. From 800 px of height on nothing changes
+    if (!land && !e.final && (bossDef(e.id) || EMPTY).world) k *= shortPhone(0.86);
     // DUEL §3.2: a charge never grows the boss past maxBossKRatio × its hold-point scale
     if (bl > 0 && R && R.duel && R.duel.phase !== 'off' && !e.defeated) {
       const hk = bossHoldScale(e);
@@ -9800,6 +9824,8 @@ window.G = window.G || {};
     }
     return k;
   }
+  /** v on a short phone (680 px and less), 1 from 800 px on. */
+  function shortPhone(v) { return lerp(v, 1, clamp01((num(S.cssH, 844) - 680) / 120)); }
   /** How high he stands, as a share of his size. On a phone held sideways a final boss's own number for his phase (crown, helm, flames, on the
    *  sea-horses' backs), so that his face never stands behind the boss card; in the scene of the change it grows with his new look. */
   function bossTopFrac(e, land) {
@@ -10298,7 +10324,7 @@ window.G = window.G || {};
           x += num(ccfg('bossIntroPush', 600), 600) * (1 - (1 - (1 - u) * (1 - u)));
         }
         // BOSSES2 PA: in the betrayal and after a win the rival is an item of his own; what is left here is his mount
-        if (riderOff() && e.mounted === false) continue;
+        if (riderOff() && (e.mounted === false || num(e.mountGone, 0) >= 1)) continue;   // (gone: not even its shadow stays)
         const run = !e.final && num(e.mountGone, 0) > 0 && e.id !== 'medea' && bossDef(e.id) && bossDef(e.id).freed === 'flee' ? clamp01(e.mountGone) : 0; e._gr = run; if (run > 0) { x += 1500 * run * run; y = lerp(y, 405, run); }   // ANIM: the freed mount runs up the road to where it ends, by the camera's own rule
         const it = item(K_BOSS, e);
         projB(x, y, 0, it, e.groundY, typeof e.alt === 'number' && e.alt > 0 ? e.alt : null);
@@ -10316,8 +10342,8 @@ window.G = window.G || {};
         // BOSSES2 PA, A6: his mount comes down the road to him
         const cm = R.cut && R.cut.kind === 'mount' && !R.cut.reduced ? R.cut : null, ct = cm ? cutTime(cm, a) : 0;
         if (cm && ct >= cm.data.comeAt && ct < cm.data.sad) {
-          const m = item(K_MOUNT, e), air = e.id === 'medea', u = clamp01((ct - cm.data.comeAt) / Math.max(0.1, cm.data.sad - cm.data.comeAt));
-          const jar = e.id === 'pandora';
+          const come = dget('MOUNTS.' + (bossDef(e.id) || EMPTY).mountId, EMPTY).come, m = item(K_MOUNT, e), air = come === 'air', u = clamp01((ct - cm.data.comeAt) / Math.max(0.1, cm.data.sad - cm.data.comeAt));
+          const jar = come === 'rise';
           const side = y > 400 ? -1 : 1;   // it comes past his shoulder, where it is seen, and slips in under him at the end
           projW(x + (jar ? 30 : air ? mountGap(cm, ct) * 0.55 : mountGap(cm, ct)) + 6, y + side * (jar ? 96 : 104) * (1 - u * u * u * u), air ? 760 * (1 - u) * (1 - u) : 0, m);   // (ANIM: the Drakon drops out of the sky, from over the top edge)
           m.kMul = it.kMul; m.r = it.r; m.ang = jar ? u : 1; m.shadow = m.alt > 4 ? 2 : 1; m.alpha = 1;
@@ -10521,7 +10547,8 @@ window.G = window.G || {};
   }
   /* ANIM repair: a boss's shot leaves the hand that throws it. The rules keep their start beside him (its height is folded into y); only the picture starts where the art last drew
    * that hand (b._s.handOut, in the units of his drawing) and runs over into the true way long before the runner: near him it is always exactly where it hurts. w = the weapon hand, o = the other, m = between them. */
-  const HAND_SHOT = { arrow_stream: 'w', quick_shot: 'w', wand_bolts: 'w', whirling_labrys: 'w', dart_fan: 'o', pelta_throw: 'o', hex_bolts: 'm', hecate_orbs: 'm', star_shards: 'm', chaos_spirits: 'm', jar_wisps: 'w', ills_burst: 'w', skipping_note: 'm', robe_toss: 'o', black_blood: 'o', sown_teeth: 'w', kykeon_spill: 'o' }, HPT = { lat: 0, alt: 0 };
+  const RKIT = (k) => (G.ART && G.ART.FXKIT && G.ART.FXKIT[k]) || EMPTY;   // RIVALS (X1): what the picture files of the worlds' own rivals add to these tables
+  const HAND_SHOT = { arrow_stream: 'w', quick_shot: 'w', wand_bolts: 'w', whirling_labrys: 'w', dart_fan: 'o', pelta_throw: 'o', hex_bolts: 'm', hecate_orbs: 'm', star_shards: 'm', chaos_spirits: 'm', jar_wisps: 'w', ills_burst: 'w', skipping_note: 'm', robe_toss: 'o', black_blood: 'o', sown_teeth: 'w', kykeon_spill: 'o' }, HPT = { lat: 0, alt: 0 }; Object.assign(HAND_SHOT, RKIT('HAND_SHOT'));
   function handAt(b, which) {
     const h = b._s && b._s.handOut, P = b._hi; if (!h || !P || Math.abs(num(R.tDraw, 0) - h.t) > 0.25) return null;
     const x = which === 'w' ? h.wx : which === 'o' ? h.ox : (h.wx + h.ox) / 2, y = which === 'w' ? h.wy : which === 'o' ? h.oy : Math.min(h.wy, h.oy);
@@ -10604,7 +10631,7 @@ window.G = window.G || {};
   /** An effect with ground: true lies on the road (these few were drawn for the upright pass and stay there). */
   const UPRIGHT_FX = { jump_dust: 1, land_dust: 1, jump_clear: 1, tap_mark: 1, ult_release: 1 };
   function flatFx(e) { return !!(e.s && e.s.ground) && !UPRIGHT_FX[e.kind]; }
-  const FLAT_SHOT = { skipping_note_burst: 1 };   // hostile shots that are places on the road (drawGround)
+  const FLAT_SHOT = Object.assign({ skipping_note_burst: 1 }, RKIT('FLAT_SHOT'));   // hostile shots that are places on the road (drawGround)
   /** Step 2: the ground layer (zones, landed player zones, rings, telegraphs) and the batched contact shadows. */
   function drawGround(ctx, a) {
     const c = CAM();
@@ -10616,7 +10643,7 @@ window.G = window.G || {};
       const tot = z.life === Infinity ? 0 : z.t + z.life;
       s.t = tot > 0 ? clamp01(z.t / tot) : 0.5; s.r = num(z.r, 40); s.look = look; s.hostile = true; s.w = z.w; s.h = z.h; s.angle = z.angle; s.spread = z.spread; s.len = z.len || z.r;
       s.view = 'back'; s.ground = true; s.depth = 1; s.alt = 0;
-      s.kind = z.kind; s.rim = z.rim; s.age = z.t + num(z.pre, 0); s.left = z.life === Infinity ? 9 : z.life; s.lit = z.lit;   // ANIM P2, F2, V3
+      s.kind = z.kind; s.rim = z.rim; s.age = z.t + num(z.pre, 0); s.left = z.life === Infinity ? 9 : z.life; s.lit = z.lit; s.stage = num(z.stage, 0); s.winter = !!z.winter;   // ANIM P2, F2, V3
       const gx = z.shape === 'rect' && z.x0 != null ? (z.x0 + z.x1) / 2 : z.x, gy = z.shape === 'rect' && z.y0 != null ? (z.y0 + z.y1) / 2 : z.y;
       groundCall(ctx, c, latMul, gx, gy, s, 'drawEffect', z.effect || 'zone');
     }
@@ -10674,6 +10701,7 @@ window.G = window.G || {};
     for (let i = 0; i < DRAW.length; i++) {
       const it = DRAW[i];
       if (!it.shadow || it.vis <= 0.02 || (it.kind === K_CHARIOT && jz > 0)) continue;
+      if (it.kind === K_BOSS && it.ref && it.ref._rig && it.ref._rig.span01 === 0) continue;   // his mount is not drawn (Sisyphus takes his stone along when he betrays you): no shadow either
       let rr = it.shadow === 3 ? clamp(it.r * 0.8, 3, 18) * clamp01((it.z - 135) / 90) : it.r * ra * (it.kind === K_BOSS ? it.kMul : 1);   // ANIM REPAIR (effects): the shadow of a shot goes with it before the camera
       if (rr < 0.5) continue;
       let offL = 0, offW = 1; if (it.kind === K_CHARIOT && R.death) { const d = R.death; if (d.kind !== 'road') { rr *= num(d.shadowK, 1); if (rr < 1) continue; } offL = num(d.shadowX, 0) / 1.15; offW = 1 + 0.45 * num(d.lie01, 0); }   // ANIM REPAIR (effects): his shadow lies under his body, wherever he falls
@@ -10830,7 +10858,7 @@ window.G = window.G || {};
     const os = num(fr.overscan, 16), W0 = S.cssW || 960, H0 = S.cssH || 540;
     if (R.hurtEdge > 0 && flashesOn()) {
       const vc = vignetteCanvas();
-      if (vc) { ctx.globalAlpha = clamp01(R.hurtEdge / 0.3) * 0.6; ctx.drawImage(vc, -os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
+      if (vc) { ctx.globalAlpha = clamp01(R.hurtEdge / 0.3) * 0.6; softFull(ctx, vc, -os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
     }
     if (R.flash > 0 && flashesOn()) { ctx.globalAlpha = clamp01(R.flash * 0.55); ctx.fillStyle = R.flashCol || '#FFFFFF'; ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
     if (R.victory && num(R.victory.flash01, 0) > 0) { ctx.globalAlpha = smooth(R.victory.flash01); ctx.fillStyle = paleOf((worldRow().portal || EMPTY).color, 0.85); ctx.fillRect(-os, -os, W0 + 2 * os, H0 + 2 * os); ctx.globalAlpha = 1; }
@@ -11117,10 +11145,10 @@ window.G = window.G || {};
   const PK_S = {};
   /* ANIM P2, S7 and the ULTIMATES: what stands or flies over the road (a gust, a flood, a storm) is drawn in css px, outside any item's scale, and asks where a place of the world is on
    * the screen: s.P(x along the road, y across it, alt over it, out) = [sx, sy, css px a unit]. Drawing only, no rule reads it. UP_FX, by kind of effect: 1 just behind the hero, 2 at
-   * its own depth, 3 behind everyone; UP_AB, by ultimate: [the same, or 4: one part behind the hero and one before him; seconds it goes on after the cast (longer while it is active)] */
-  const UP_FX = { wing_gust: 1, quake_ring: 3, flood: 3, rift: 2, lightning_strike: 2, nessus_mark: 2 }, WFQ = {};
-  const UP_AB = { wrath_of_olympus: [3, 0], nemean_roar: [1, 1.45], swift_foot: [1, 1.5], swinefall: [1, 1.35], amazon_charge: [1, 1.1], open_the_lid: [1, 2.2], song_of_stillness: [1, 1], noonday_sun: [3, 1.9], moonfall: [3, 1],
-    gorgons_gaze: [1, 1.65], gorgon_shriek: [1, 1.6], owl_strategy: [4, 0.5], bloodlust: [4, 0.7], wrath_of_achilles: [4, 0.7], winged_sprint: [4, 0.4] };
+   * its own depth, 3 behind everyone; UP_AB, by ultimate: [the same, or 4: one part behind the hero and one before him, or 5: one part behind everyone and one just behind the hero; seconds it goes on after the cast (longer while it is active)] */
+  const UP_FX = { wing_gust: 1, quake_ring: 3, flood: 3, rift: 2, lightning_strike: 2, nessus_mark: 2 }, WFQ = {}; Object.assign(UP_FX, RKIT('UP_FX'));
+  const UP_AB = { wrath_of_olympus: [3, 0], nemean_roar: [1, 1.45], swift_foot: [4, 1.5], poisoned_gift: [1, 2.5], swinefall: [1, 1.35], amazon_charge: [1, 1.1], open_the_lid: [1, 2.2], song_of_stillness: [5, 1], noonday_sun: [3, 1.9], moonfall: [3, 1],
+    gorgons_gaze: [1, 1.65], gorgon_shriek: [1, 1.6], owl_strategy: [4, 0.5], bloodlust: [4, 0.7], wrath_of_achilles: [4, 0.7], winged_sprint: [4, 0.4] }; Object.assign(UP_AB, RKIT('UP_AB'));
   function wfxP(x, y, alt, out) { projW(x, y, num(alt, 0), WFQ, y); out[0] = WFQ.sx; out[1] = WFQ.sy; out[2] = WFQ.k; return out; }
   function wfxZ(it, m) { it.wm = m; if (m === 3) it.z = 9000; else if ((m === 1 || m === 4) && R.runner) { projW(num(R.runner.x, 200), num(R.runner.y, 405), 0, WFQ); it.z = WFQ.z + (m === 4 ? -3 : 3); } it.vis = 1; return it; }
   function worldFx(ctx, it) {
@@ -11129,7 +11157,7 @@ window.G = window.G || {};
     s.lifeS = num(e.life, 1); s.t = e.s ? clamp01(e.age / e.life) : num(e.t01, 0); s.age = e.s ? e.age : t - num(e.use, s.t0); s.left = e.s ? e.life - e.age : num(e.left, 9);
     if (e.follow && (e.follow.dead || e.follow.dying)) { if (s.offT == null) s.offT = t; s.left = Math.min(s.left, 0.45 - (t - s.offT)); }
     s.P = wfxP; s.ox = ip(e, 1, 'x'); s.oy = ip(e, 1, 'y'); s.sx = it.sx; s.sy = it.sy; s.sk = it.k * num(it.kMul, 1); s.hx = ip(R.runner, 1, 'x'); s.hy = ip(R.runner, 1, 'y'); s.hz = jumpZDraw();
-    s.run = R.scrollXDraw - s.rx0; s.lat = num(S.lay && S.lay.latMul, 1.15); s.W = S.cssW || 390; s.H = S.cssH || 844; s.px = S.dpr * XF.Z; s.front = it.wm === 4; s.ab = R.ability; drawInfo(s, 1, 400, true); s.view = 'back'; s.ground = false;
+    s.run = R.scrollXDraw - s.rx0; s.lat = num(S.lay && S.lay.latMul, 1.15); s.W = S.cssW || 390; s.H = S.cssH || 844; s.px = S.dpr * XF.Z; s.front = it.wm === 4; s.far = it.wm === 3; s.ab = R.ability; drawInfo(s, 1, 400, true); s.view = 'back'; s.ground = false;
     drawCall('drawWorldFx', ctx, it.wk, 0, 0, s);
   }
   /** What an ultimate does to the air round the hero and to the sky: from the cast on, for as long as it is active and a little longer (o.left below 0: how long it is over). */
@@ -11140,7 +11168,7 @@ window.G = window.G || {};
     if (ab.active) { o.off = null; o.left = Math.max(0.001, num(ab.timeLeft, 1)); }
     else { if (o.off === null) o.off = t; o.left = o.off - t; if (!(o.left > -0.6) && !(t - o.use < m[1])) return; }
     o.x = R.runner.x; o.y = R.runner.y; o.px = R.runner.px; o.py = R.runner.py;
-    for (let i = m[0] === 4 ? 0 : 1; i < 2; i++) { const it = item(K_WFX, o); it.wk = 'ab_' + ab.id; projW(o.x, o.y, 0, it); wfxZ(it, m[0] === 4 ? (i ? 4 : 1) : m[0]); DRAW.push(it); }
+    for (let i = m[0] > 3 ? 0 : 1; i < 2; i++) { const it = item(K_WFX, o); it.wk = 'ab_' + ab.id; projW(o.x, o.y, 0, it); wfxZ(it, m[0] === 4 ? (i ? 4 : 1) : m[0] === 5 ? (i ? 1 : 3) : m[0]); DRAW.push(it); }
   }
   function drawFxItem(ctx, it, px) {
     const e = it.ref;
@@ -11189,7 +11217,7 @@ window.G = window.G || {};
   function drawRivalItem(ctx, it, px) {
     const q = it.ref, d = R.death, tr = R.turning, s = R._rv || (R._rv = {});
     s.t = R.tDraw; s.px = px; s.alt = num(q.alt, 0); drawInfo(s, it.k * it.kMul, it.z); s.facing = 1; s.speed = Math.max(150, num(R.scroll, 0)); s.flash = 0;
-    if (d) { s.scene = 'betray'; s.sceneT = q.st; s.hitAt = q.hitAt; s.full = q.full; s.dirX = projW(q.x, q.y, 0, PJ).sx - projW(R.runner.x, R.runner.y, 0, PJ2).sx; s.killId = d.killId; s.rise = 0; }
+    if (d) { s.scene = 'betray'; s.sceneT = q.st; s.hitAt = q.hitAt; s.full = q.full; if (s._dq !== q || q.st < num(dget('SCENES.betray.awayAt', 3.4), 3.4)) { s._dq = q; s.dirX = projW(q.x, q.y, 0, PJ).sx - projW(R.runner.x, R.runner.y, 0, PJ2).sx; }   /* running off he crosses the road: he does not turn into his mirror picture */ s.killId = d.killId; s.rise = 0; }
     else { s.scene = 'join'; s.sceneT = tr ? tr.T : 0; s.kneelAt = winCfg('kneelAt', 0.3); s.riseAt = winCfg('riseAt', 1); s.joinAt = winCfg('joinAt', 1.6); s.rise = num(q.rise, 0); s.side = 1; s.killId = null; }
     if (!drawCall('drawRival', ctx, q.id, 0, 0, s)) { ctx.fillStyle = '#E0A040'; ctx.fillRect(-6, -56, 12, 56); }
   }
@@ -11197,7 +11225,7 @@ window.G = window.G || {};
     const s = b._s || (b._s = { uid: b.uid, seed: b.uid });
     drawInfo(s, it.k * it.kMul, it.z); s.br = b.breath || null;   // ANIM: the stream he breathes (foes.js drakonBreath)
     // a hit flashes the boss at 55% so a stream of hits never strobes; phase changes and the defeat flash fully
-    s.t = R.tDraw; s.flash = b.flashT > 0.1 ? 1 : b.flashT > 0 ? 0.55 * clamp01(b.flashT / num(dget('JUICE.hitFlashSec', 0.06), 0.06)) : 0; s.hp = clamp01(b.hp / b.maxHp); s.anim = b.anim || null; s.facing = b.facing; s.telegraph = num(b.telegraph, 0);
+    s.art = b.art || null; s.t = R.tDraw; s.flash = b.flashT > 0.1 ? 1 : b.flashT > 0 ? 0.55 * clamp01(b.flashT / num(dget('JUICE.hitFlashSec', 0.06), 0.06)) : 0; s.hp = clamp01(b.hp / b.maxHp); s.anim = b.anim || null; s.facing = b.facing; s.telegraph = num(b.telegraph, 0);
     s.scale = num(b.scale, 1); s.phase = b.phase; s.attack = b.attack && b.duelMove && b.duelMove.id ? b.duelMove.id : b.attack; s.attackT = clamp01(num(b.attackT, 0)); s.thrall = clamp01(num(b.thrall, 1));
     s.goneRoad = num(b._gr, 0) > 0; s.mountGone = clamp01(num(b.mountGone, 0)); s.airborne = typeof b.airborne === 'number' ? clamp01(b.airborne) : (bossAirborne(b) ? 1 : 0);
     s.aimPt = null; if (b.aimXY && s.attack === 'swine_hex' && s.telegraph > 0) { projW(b.aimXY.x, b.aimXY.y, 8, PJ2); const k = Math.max(1e-4, it.k * it.kMul); s.aimPt = [(PJ2.sx - it.sx) / k, (PJ2.sy - it.sy) / k]; }
@@ -11207,7 +11235,7 @@ window.G = window.G || {};
     // the freed rider leaves the mount (drawn as its own leap item from then on)
     s.rider = riderOff() ? false : undefined;
     // BOSSES2 PA, A5: his form in this phase, and the scene that changes it (art draws the change from the kind and its time)
-    s.mounted = b.mounted; s.mates = b.mates; s.shield = b.shield; s.helm = b.helm; s.fury = b.fury; s.liftK = S.lay && !S.lay.portrait ? 0.3 : 1; s.form01 = num(b.form01, 1);
+    s.mounted = b.mounted; s.mates = b.mates; s.shield = b.shield; s.helm = b.helm; s.fury = b.fury; s.liftK = S.lay && !S.lay.portrait ? 0.3 : 1; s.jumpK = s.liftK * shortPhone(0.4); s.form01 = num(b.form01, 1);   // (jumpK: how high his leaps may go: on a short phone they would end behind his name plate)
     { const c = R.cut; s.scene = c ? c.kind : null; s.sceneT = c ? cutTime(c, a) : 0; s.sceneCfg = c ? c.K : null; s.sceneCalm = !!(c && c.reduced); if (c && c.kind !== 'catchup' && s.sceneT > 0 && !c.reduced) s.form01 = clamp01((s.sceneT - num(c.data.sad, num(c.data.roar, num(c.data.hitAt, 0)))) / 0.3); }
     if (R.cut && R.cut.kind === 'catchup' && !R.cut.reduced && s.sceneT < num(R.cut.data.turnAt, 1.7)) { drawAheadItem(ctx, b, px, s); return; }
     s.roomL = num(b._roomL, 0); s.roomR = num(b._roomR, 0);
@@ -11674,6 +11702,8 @@ window.G = window.G || {};
       return c;
     } catch (err) { return null; }
   }
+  /** A soft gradient over the whole screen. Unsmoothed it looks the same (one step of it is under 1% of colour) and costs a third: a slow phone paid more for it than for the Drakon. */
+  function softFull(ctx, c, x, y, w, h) { const q = ctx.imageSmoothingEnabled; ctx.imageSmoothingEnabled = !(S.phone && S.dpr < 1); ctx.drawImage(c, x, y, w, h); ctx.imageSmoothingEnabled = q; }
   function vignetteCanvas() { return radialCanvas('red', 0.55, '200,0,30'); }
   /** The low-HP vignette over the full W x H (RESTYLE §1.5 table). */
   function drawVignette(ctx) {
@@ -11686,7 +11716,7 @@ window.G = window.G || {};
     if (!c) return;
     const os = num(ccfg('overscan', 16), 16), W0 = S.cssW || 960, H0 = S.cssH || 540;
     ctx.globalAlpha = clamp01(k) * num(dget('JUICE.lowHp.vignetteMax', 0.5), 0.5) * beat;
-    ctx.drawImage(c, -os, -os, W0 + 2 * os, H0 + 2 * os);
+    softFull(ctx, c, -os, -os, W0 + 2 * os, H0 + 2 * os);
     ctx.globalAlpha = 1;
   }
   /** The HUD's lettering (index.html --hud), so a caption on the canvas matches the banners in the page. */
@@ -11980,6 +12010,16 @@ window.G = window.G || {};
     W.reelPickups = function (x, y, r) { return reelPickups(x, y, r); };
     W.vacuumPickups = W.reelPickups;
     W.addCoins = function (n) { if (R && n > 0) addCoins(n, 'other'); };
+    W.holdCoins = function (n) { if (R && R.boss) R.boss.heldCoins = Math.max(0, Math.min(num(n, 0), Math.floor(R.coins))); };   // on the boss: gone with him, whoever wins
+    /** A blow of the boss that hits himself (the smith's tripod): a share of his full health, never past the end of this half. */
+    W.bossSelfHit = function (e, frac, poise) {
+      if (!R || !e || e.dead || e.defeated || !(frac > 0)) return 0;
+      const dmg = Math.min(num(e.maxHp, 0) * frac, Math.max(0, e.hp - Math.max(1, phaseFloor(e))));
+      e.hp -= dmg; e.flashT = num(dget('JUICE.bossFlashSec', 0.06), 0.06); squashHit(e, dmg);
+      damageNumber(e.x, e.y, dmg, 'crit', null, num(e.radius, 16) * 1.2, e);
+      poiseHit(e, num(poise, 0), true);
+      return dmg;
+    };
     W.addXp = function (n) { if (R && n > 0) addXp(n); };
     W.setInvuln = function (sec) { if (R) R.runner.invuln = Math.max(num(R.runner.invuln, 0), num(sec, 0)); };
     W.removeShot = function (p) { if (p) { p.dead = true; p.life = 0; } };

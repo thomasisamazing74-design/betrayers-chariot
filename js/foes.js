@@ -1782,7 +1782,7 @@ window.G = window.G || {};
     m.timers = {}; m.list = []; m.ready = false;
     m.ret = false; m.driftY = clampRoadY(world, b.y, 30); m.driftWait = 0.5;
     m.enter = { t: 0, sec: Math.max(0.1, duelExpected(world) ? N(DU('entranceSec', 0.8), 0.8) : N(BR('entranceSec', 2), 2)), x0: b.x, y0: b.y };
-    m.duel = false; m.stun = null; m.brk = false; m.duelGap = 0; m.ry = []; m.feintT = 5; m.feint = 0;
+    m.duel = false; m.stun = null; m.brk = false; m.duelGap = 0; m.ry = []; m.feintT = 5; m.feint = 0; m.askedIn = null; m.lastId = null; b.steady = false;
     b.duelMove = null; b.duelPose = 'idle'; b.opening = 0; b.grounded = 0;
     m.lastHits = 0; m.lastDash = -99; m.lastHex = -99;
     b.facing = 1; b.vx = 0; b.vy = 0; b.mvx = 0; b.mvy = 0;
@@ -1879,6 +1879,7 @@ window.G = window.G || {};
     run.done = true;
     cleanRun(b, world, run, false);
     if (run.spec.finish) run.spec.finish(b, run, world);
+    if (run.id === questionOf(b) && !run.spec.lasts) asked(b);
     const i = m.active.indexOf(run);
     if (i >= 0) m.active.splice(i, 1);
     if (m.mountA === run) m.mountA = null;
@@ -1950,7 +1951,7 @@ window.G = window.G || {};
     if (!r && m.linger) { m.linger.lt -= dt; if (m.linger.lt > 0) r = m.linger; else m.linger = null; }
     // a run past its last hit can stop showing its attack pose (the Drakon flying back after a Strafing Run)
     if (r && r.hidden) r = null;
-    b.attack = r ? r.id : null;
+    b.attack = r ? (r.showSub && r.sub ? r.sub.id : r.id) : null;
     b.telegraph = r ? clamp01(N(r.tel, 0)) : 0;
     b.attackT = r ? clamp01(N(r.at, 0)) : 0;
   }
@@ -2101,7 +2102,7 @@ window.G = window.G || {};
     if (imp && imp.defeat) imp.defeat(b, world);
     b.attack = null; b.telegraph = 0; b.attackT = 0; b.invuln = false; b.pauseSpawns = false;
     b.hitCircles = [];
-    m.stun = null; m.brk = false; b.duelMove = null; b.duelPose = 'idle'; b.opening = 0; b.grounded = 0; b.feint01 = 0;
+    m.stun = null; m.brk = false; b.duelMove = null; b.duelPose = 'idle'; b.opening = 0; b.steady = false; b.grounded = 0; b.feint01 = 0;
     b.facing = 1;
     ST.dots.length = 0;
   }
@@ -2169,6 +2170,28 @@ window.G = window.G || {};
     const out = [];
     for (let i = 0; i < L.length; i++) if (B && B.attacks && B.attacks[L[i]] && out.indexOf(L[i]) < 0) out.push(L[i]);
     return out;
+  }
+  /* ---- RIVALS: the question of a world's own rival (RIVALS.md A14): always the second move of each half. A player who holds ATTACK breaks the guard every eight seconds,
+   * so the list that began anew after each broken guard showed him the same plain blow three or four times and the question hardly ever. Now (a) after a broken guard the question
+   * comes first until it was played to its end once in this half, then the list goes on behind the move that came last; (b) while it is played for the first time in this half his
+   * guard holds on a last thread (b.steady, core poiseHit) and breaks at the first hit after it. The eight of World 1 and the final bosses have no such row and fight as before. */
+  function questionOf(b) { const B = bossDef(b.id), P = B && B.world && !B.final ? phasesOf(b)[N(b.phase, 0)] : null; return P && Array.isArray(P.duel) && P.duel.length > 2 ? P.duel[1] : null; }
+  /** It was asked to its end in this half. */
+  function asked(b) { if (b.mem) b.mem.askedIn = N(b.phase, 0); }
+  function isAsked(b) { return !!b.mem && b.mem.askedIn === N(b.phase, 0); }
+  /** The order his moves come in after a broken guard. */
+  function listAfterBreak(b, L) {
+    const q = questionOf(b), i = L.indexOf(b.mem.lastId);
+    if (!q || L.indexOf(q) < 0) return L;
+    const on = i < 0 ? L.slice() : L.slice(i + 1).concat(L.slice(0, i + 1));
+    return isAsked(b) ? on : [q].concat(on.filter((id) => id !== q));
+  }
+  /** Does his guard hold on a last thread now? A rival whose question goes on beside other moves says so himself (asking). */
+  function steadyNow(b) {
+    const q = questionOf(b), m = b.mem, imp = BOSSES[b.id];
+    if (!q || isAsked(b) || b.defeated || N(b.broken, 0) > 0) return false;
+    for (let i = 0; i < m.active.length; i++) if (m.active[i].id === q && !m.active[i].done) return true;
+    return !!(imp && imp.asking && imp.asking(b));
   }
   function duelMinGap() { return N(DU('minGap', 70), 70); }
   function bRad(b) { return N(b.radius, bHalf(b) * 0.8); }
@@ -2284,7 +2307,7 @@ window.G = window.G || {};
           const P = phasesOf(b)[b.phase];
           if (id === 'dive_strike') { m.dived = true; m.airN = 0; } else if (bAir(b)) m.airN = N(m.airN, 0) + 1;
           m.timers[id] = Math.max(0.5, N(a.cooldown, 5) * N(b.cdMult, 1) * N(b.formCd, 1) * N(P && P.cdMult, 1));
-          dueAt[id] = null;
+          dueAt[id] = null; m.lastId = id;
           return;
         }
       }
@@ -2354,7 +2377,7 @@ window.G = window.G || {};
   function duelPost(b, world) {
     const m = b.mem, r = runnerOf(world);
     if (!b.entering && !bAir(b) && !m.trans) b.x = Math.max(b.x, r.x + duelMinGap());
-    b.feint01 = 0;
+    b.feint01 = 0; b.steady = steadyNow(b);
     // WORLDS C.1: how far the boss has faded (helm_veil), and the index of the current hit or wave, both for the art
     b.veil01 = 0; b.hitI = 0;
     if (b.lowNow && !(m.active.length && m.T <= N(b.lowNow.until, 0))) b.lowNow = null;
@@ -2418,7 +2441,7 @@ window.G = window.G || {};
       const ts = specOf(b, 'take_off');
       if (ts) { startRun(b, world, 'take_off', bAtk(b, 'take_off', b.phase) || { id: 'take_off' }, ts); return; }
     }
-    m.list = phaseList(b, b.phase);
+    m.list = listAfterBreak(b, phaseList(b, b.phase));
     m.timers = {}; m.dueAt = {};
     const fa = tempo(b, 'restart', N(DU('break.restartDelay', N(DU('firstAttackDelay', 1.2), 1.2)), 1.2)), stg = N(BR('attackStagger', 1), 1);
     for (let i = 0; i < m.list.length; i++) {
@@ -2434,6 +2457,7 @@ window.G = window.G || {};
     if (!m || !m.init || m.brk) return;
     const cur = duelCurrent(b);
     const id = cur ? cur.dm.id : (b.duelMove && b.duelMove.id) || null;
+    if (cur && cur.id === questionOf(b)) asked(b);   // a clash or an interrupt is an answer too
     abortAll(b, world);
     m.ret = false; m.feint = 0;
     m.stun = { kind, t: 0, T: Math.max(0.05, sec), id };
@@ -2475,6 +2499,7 @@ window.G = window.G || {};
       const cy = at === 'runner' ? r.y : b.y;
       q = { x: cx, y: clampRoadY(world, cy, 6), r: N(t.r, 100) };
     }
+    if (sh === 'ring') q.r0 = N(t.r0, q.r - 20);
     q.shape = sh === 'line' ? 'line' : sh;
     return q;
   }
@@ -2512,7 +2537,7 @@ window.G = window.G || {};
   function blowFx(b, world, run, q) {
     const a = run.a, F = BLOW[run.id] || (/^(ares|hades|poseidon|zeus)$/.test(b.id) ? '' : 'blade'); if (F === 'none') return;
     if (!F) { fx(world, run.id, q.x, q.y, { life: 0.35, r: N(q.r, N(q.width, 60)), angle: q.angle, hostile: true }); return; }
-    fx(world, F === 'wave' ? 'venom_wave' : 'blow', q.x, q.y, { life: F === 'wave' ? 0.55 : N(a.tick, 0) > 0 ? Math.max(0.35, run.act) : 0.35, r: N(q.r, N(q.width, 60)), angle: q.angle, hostile: true, ground: true, blow: F, move: run.id, shape: q.shape, spread: q.spread, len: q.len, r0: q.r0, width: q.width, dir: q.dir, low: !!a.low, n: run.i, pal: b.id });
+    fx(world, F === 'wave' ? 'venom_wave' : 'blow', q.x, q.y, { life: F === 'wave' ? 0.55 : N(a.tick, 0) > 0 ? Math.max(0.35, run.act) : F === 'thrust' ? 0.55 : 0.35, r: N(q.r, N(q.width, 60)), angle: q.angle, hostile: true, ground: true, blow: F, move: run.id, shape: q.shape, spread: q.spread, len: q.len, r0: q.r0, width: q.width, dir: q.dir, low: !!a.low, n: run.i, pal: b.id });
   }
   function duelImpact(b, world, run) {
     const a = run.a, q = run.q;
@@ -2679,6 +2704,34 @@ window.G = window.G || {};
     },
     abort(b, run, world) { b.linkN = null; const s = run.sub; if (s && !s.done && s.spec.abort) s.spec.abort(b, s, world); },
   };
+  /** An own move that plays another move of the same boss as a part of itself (Charon's oar). mods: numbers for this once. */
+  function linkStart(b, run, world, id, mods, last) {
+    const a = bAtk(b, id, b.phase), spec = specOf(b, id);
+    if (!a || !spec || spec === CHAIN_SPEC) return false;
+    Object.assign(a, mods);
+    run.linkK = N(run.linkK, -1) + 1; run.showSub = true;
+    const sub = { id, a, spec, t: 0, tel: 0.01, at: 0, done: false, own: run.own, shots: run.shots, b, fresh: true,
+      inst: run.inst + ':L' + run.linkK, mount: true, state: 'start', chain: run.id, last: last !== false };
+    run.sub = sub;
+    if (!spec.silent) sfx(world, atkSound(id, a));
+    spec.start(b, sub, world);
+    if (sub.dm) { sub.dm.chain = run.id; run.dm = sub.dm; }
+    return true;
+  }
+  /** One frame of that part; true when it is over. */
+  function linkStep(b, run, dt, world) {
+    const sub = run.sub;
+    if (!sub) return true;
+    if (sub.fresh) sub.fresh = false; else sub.t += dt;
+    const fin = !!sub.spec.update(b, sub, dt, world);
+    if (sub.dm) { run.dm = sub.dm; sub.dm.chain = run.id; }
+    run.tel = sub.tel; run.at = sub.at;
+    if (!fin) return false;
+    sub.done = true;
+    if (sub.spec.finish) sub.spec.finish(b, sub, world);
+    run.sub = null;
+    return true;
+  }
   function chainNext(b, run, world) {
     while (++run.k < run.links.length) {
       const L = run.links[run.k];
@@ -2772,7 +2825,7 @@ window.G = window.G || {};
       c.lanes = [k];
     } else if (run.n === 2) {
       const near = run.safe == null ? [0, 1, 2] : [0, 1, 2].filter((k) => Math.abs(k - run.safe) <= 1);
-      run.safe = near[Math.min(near.length - 1, Math.floor(rng(world) * near.length))];
+      run.safe = run.pick ? run.pick() : near[Math.min(near.length - 1, Math.floor(rng(world) * near.length))];
       c.safe = run.safe;
       c.lanes = c.lanes.filter((k) => k !== run.safe);
     }
@@ -4511,6 +4564,11 @@ window.G = window.G || {};
   makeBoss('zeus');
 
   /* ================================================================== exports */
+  G.FOES_KIT = { SPECS, BOSSES, BLOW, RIDER_AT, makeBoss, MELEE_SPEC, CHAIN_SPEC, LANES_SPEC, linkStart, linkStep,
+    laneWarn, laneShow, mkDm, duelAim, duelTele, duelHit, duelImpact, duelMinGap, blowFx,
+    lob, bTele, bInfo, bShot, bZone, bRing, strike, impactMark, spaced, cancelTg, startRun, asked, isAsked, bAtk, bDm, bHoldX, bRad, bHalf, bossDef, riderXY, frontX, tsec, minTele,
+    runnerOf, runnerIn, inShape, hurt, fx, sfx, shake, scrollSpeed, laneOf, lanes, laneH, roadTop, roadBot, VW, phasesOf,
+    angTo, dist, approach, smooth, lerp, clamp, clamp01, rng, rnd, N, DEG, TAU };
   G.FOES_IMPL = FOES;
   G.BOSSES_IMPL = BOSSES;
 })();

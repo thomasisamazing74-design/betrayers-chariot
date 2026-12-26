@@ -5797,6 +5797,7 @@ window.G = window.G || {};
   // ---- figure parts ----------------------------------------------------------------------------
   function armGeo(A, bw) {
     const side = A.side, sx = side * 11.2 * bw, sy = -46.5;
+    if (A.pts) { const q = A.pts; return { sx, sy, ex: q[0], ey: q[1], hx: q[2], hy: q[3], ang: A.pa != null ? A.pa : Math.atan2(q[3] - q[1], q[2] - q[0]) }; }   // KIT: elbow and hand in body units
     if (A.rel) {
       // PLAYTEST1 §4.1: a run arm given as projected elbow and hand points relative to the shoulder
       const ex = sx + A.ex, ey = sy + A.ey, hx = sx + A.hx, hy = sy + A.hy;
@@ -5806,7 +5807,7 @@ window.G = window.G || {};
     const l1 = 12 * L, l2 = 11 * L, a1 = A.a, a2 = A.a + (A.e || 0);
     const ex = sx + side * Math.sin(a1) * l1, ey = sy + Math.cos(a1) * l1;
     const hx = ex + side * Math.sin(a2) * l2, hy = ey + Math.cos(a2) * l2;
-    return { sx, sy, ex, ey, hx, hy, ang: Math.atan2(hy - ey, hx - ex) };
+    return { sx, sy, ex, ey, hx, hy, ang: A.pa != null ? A.pa : Math.atan2(hy - ey, hx - ex) };   // KIT: pa = the weapon's own angle on the screen
   }
   function toonArm(c, D, A, bw, front, P) {
     const g = armGeo(A, bw);
@@ -5818,6 +5819,7 @@ window.G = window.G || {};
       if (pk !== 1) c.restore();
     }
     tLimb(c, [g.sx, g.sy, g.ex, g.ey, g.hx, g.hy], w, D.skin);
+    if (D.overArm) D.overArm(c, D, g, A, bw, front, P, w);   // KIT: a sleeve, a cuff (under the shoulder cap and the hand)
     if (A.prop && P && P.propTint && !TV.far && GOD_PROPS.indexOf(P && P.duelProp && D.duelProp ? D.duelProp : D.prop) >= 0) {
       // GODS §2: a god's relic also binds a cuff in its tint round the weapon wrist, with the relic's charm on it (the
       // slim new weapons are often half hidden behind the body, so the relic must read on the arm as well)
@@ -5840,6 +5842,7 @@ window.G = window.G || {};
   function legGeo(P, side, bw, gY, back) {
     const hx = side * 4.6 * bw, hy = -25;
     const by = (P.by || 0);
+    if (P.legPts && P.legPts[side]) return P.legPts[side];   // KIT: [hip x, y, knee x, y, foot x, y, sole 0..1, over]
     const plant = () => [hx, hy, side * 5.2 * bw, -12.6 + gY * 0.5, side * 5.6 * bw, gY - 2.6, 0, false];
     if (P.run != null || P.legRun) return runLegGeo(P, side, bw, gY, back);
     if (P.legPose === 'wide') return [hx, hy, side * 8.2 * bw, -13 + gY * 0.5, side * 9.4 * bw, gY - 2.6, 0, false];
@@ -5875,6 +5878,8 @@ window.G = window.G || {};
       toon(c, (cc) => ell(cc, ax, ay, 2.4, w * 0.62, a), '#FFFFFF', { sh: 0, lw: 1.1 });
     }
     const fsc = L[8] || 1;
+    if (D.overLeg) D.overLeg(c, D, L, side, w, back, P);   // KIT: trousers, a brace, a bandage (under the boot)
+    if (D.boots) D = Object.assign(Object.create(D), { boot: D.boots[side < 0 ? 0 : 1] });   // KIT: [boot on the screen's left, right]
     if (L[6] > 0.5) {
       // the sole toward the camera: a taller boot ellipse with a darker tread
       toon(c, (cc) => ell(cc, L[4] + side * 0.4, L[5] + 0.4, w * 0.66 * fsc, w * 0.62 * fsc, 0), D.boot, { sh: 1 });
@@ -5928,7 +5933,8 @@ window.G = window.G || {};
       cc.closePath();
     };
   }
-  function toonTorso(c, D, P, bw, front) {
+  function toonTorso(c, D, P, bw, front) { return D.drawTorso ? D.drawTorso(c, D, P, bw, front) : toonTorso0(c, D, P, bw, front); }
+  function toonTorso0(c, D, P, bw, front) {
     const dress = D.dress && !P.seated;
     const hem = P.ghost ? -24 : dress ? -4 : -15, hw = (dress ? 15.5 : 13) * bw;
     // GODS §1.7: a coloured cuirass (`cuirass: '#hex'`) is the torso itself, and the skirt is then `cloth`
@@ -5967,7 +5973,8 @@ window.G = window.G || {};
       toon(c, (cc) => { cc.moveTo(-hw + 1, hem); cc.quadraticCurveTo(-8, -10, s - 2, -2); cc.quadraticCurveTo(s + 1, 2, s + 3, -3); cc.quadraticCurveTo(9, -12, hw - 1, hem); cc.closePath(); }, D.cloth2, { sh: 1.6 });
     }
   }
-  function toonFace(c, D, P) {
+  function toonFace(c, D, P) { return D.drawFace ? D.drawFace(c, D, P) : toonFace0(c, D, P); }
+  function toonFace0(c, D, P) {
     const ey = -60.4, ex = 4.3;
     const em = P.eyes;
     const thr = TV.thrall;
@@ -5994,9 +6001,14 @@ window.G = window.G || {};
         if (em === 'sly') tLine(c, (cc) => { cc.moveTo(x - 3.2, ey - 0.3); cc.lineTo(x + 3.2, ey - 0.3); }, TINK, 1.3, true);
       }
     }
+    if (P.lid > 0 && !thr && (em === 'open' || !em)) for (const sd of [-1, 1]) {   // KIT: lid 0..1 = the upper lids pulled down towards the nose: a hard look
+      const x = sd * ex, yi = ey - 4.4 + 5 * P.lid, yo = ey - 4.4 + 1.8 * P.lid;
+      c.save(); c.beginPath(); ell(c, x, ey, 3.7, 4.5, 0); c.clip(); c.beginPath(); c.moveTo(x - sd * 5, ey - 6); c.lineTo(x + sd * 5, ey - 6); c.lineTo(x + sd * 5, yo - 0.4); c.lineTo(x - sd * 5, yi + 0.4); c.closePath(); c.fillStyle = tc(D.skin); c.fill(); c.restore();
+      tLine(c, (cc) => { cc.moveTo(x - sd * 3.4, yi); cc.lineTo(x + sd * 3.9, yo); }, TINK, 1.7, true);
+    }
     // brows, nose
     tLine(c, (cc) => {
-      const ang = P.mouth === 'grit' || em === 'sly' ? 0.9 : 0;
+      const ang = P.brow != null ? P.brow : P.mouth === 'grit' || em === 'sly' ? 0.9 : 0;   // KIT: brow > 0 angry, < 0 worried
       for (const sd of [-1, 1]) { cc.moveTo(sd * 6.6, -65.4 - ang * 0.6); cc.lineTo(sd * 2.4, -65.6 + ang); }
       cc.moveTo(0.2, -58.6); cc.quadraticCurveTo(1.6, -57, 0.2, -56.4);
     }, TINK, 1.15, true);
@@ -6231,7 +6243,8 @@ window.G = window.G || {};
     q(4.8, 0.8, 0.6, 1.4);
     cc.closePath();
   }
-  function toonKey(c, D, id, layer, front, P) {
+  function toonKey(c, D, id, layer, front, P) { return D.drawKey ? D.drawKey(c, D, id, layer, front, P) : toonKey0(c, D, id, layer, front, P); }   // RIVALS A2
+  function toonKey0(c, D, id, layer, front, P) {
     const fl = Math.sin((P.ph || 0) * TAU), sw = fl * 2.2;
     switch (D.key) {
       case 'under_lord': case 'sea_lord': case 'sky_lord': if (front) LORD_KEY[D.key](c, D, layer, P, D.build); return;
@@ -6704,13 +6717,20 @@ window.G = window.G || {};
     if (D.hold && (P.run != null || P.jump) && arms.length && !arms.some((A) => A.prop)) arms = [Object.assign({}, arms[0], { prop: true })].concat(arms.slice(1));
     const shieldArm = D.offProp && arms.length > 1 && arms[0].prop && !P.closeup ? arms[1] : null;
     const armDraw = (A) => {
+      if (A.before) A.before(c, D, armGeo(A, bw), front, P);   // KIT: something of its own under this arm …
       toonArm(c, D, A, bw, front, P);
+      if (A.after) A.after(c, D, armGeo(A, bw), front, P);     // … or over its hand (a shield, a bag)
       if (A === shieldArm || (P.lord && A === arms[1])) { const g = armGeo(A, bw); if (P.lord) { if (P.shield > 0) lordShield(c, g.hx, g.hy - 1, 11.4 * P.shield); } else drawRoundShield(c, g.hx, g.hy - 1, 9.2, D.offProp); }
     };
+    // KIT: P.bend turns everything above the hip (0, -27) and leaves the legs where they stand; P.headTilt turns the head on the neck
+    const bent = (on) => { if (!P.bend) return; if (on) { c.save(); c.translate(0, -27); c.rotate(P.bend); c.translate(0, 27); } else c.restore(); };
+    bent(1);
     if (front) { const hd = P.seated || P.drop ? P.headDrop || 0 : 0; if (hd) c.translate(0, hd); toonKey(c, D, id, 'back', true, P); if (hd) c.translate(0, -hd); }
     if (front) slungKit(c, D, P, true);
     for (const A of arms) if (before(A)) armDraw(A);
+    bent(0);
     if (!P.ghost && !P.closeup) toonLegs(c, D, P, bw, 'under', !front);
+    bent(1);
     toonTorso(c, D, P, bw, front);
     if (P.slungClub && front) { /* the club is on the far side of the body */ }
     if (!front && !P.ghost && D.key !== 'lion') {
@@ -6724,14 +6744,19 @@ window.G = window.G || {};
     }
     // the lion pelt hangs to the knees: a heel kicked toward the camera is drawn over it (PLAYTEST1 §4.1)
     const lateOver = !front && D.key === 'lion';
+    bent(0);
     if (!P.ghost && !P.closeup && !lateOver) toonLegs(c, D, P, bw, 'over', !front);
+    bent(1);
     if (P.headDrop) c.translate(0, P.headDrop);
+    if (P.headTilt || P.headDx) { c.save(); c.translate(P.headDx || 0, -51); c.rotate(P.headTilt || 0); c.translate(0, 51); }
     toonHead(c, D, id, P, front);
+    if (P.headTilt || P.headDx) c.restore();
     if (!front) toonKey(c, D, id, 'back', false, P);
     if (P.headDrop) c.translate(0, -P.headDrop);
     if (!P.ghost && !P.closeup && lateOver) toonLegs(c, D, P, bw, 'over', !front);
     if (!front) slungKit(c, D, P, false);
     for (const A of arms) if (!before(A)) armDraw(A);
+    bent(0);
     c.restore();
     if (P.shade) {
       // DUEL §1.1: a Shade's feet fade out (baked once into the sprite)
@@ -6742,16 +6767,18 @@ window.G = window.G || {};
       c.fillStyle = g; c.fillRect(-70, -30, 140, 40);
       c.restore();
     }
-    const e1 = tPt(D, P, -4.3, -60.4), e2 = tPt(D, P, 4.3, -60.4);
+    const bPt = (x, y) => { if (!P.bend) return tPt(D, P, x, y); const q = rotP(x, y + 27, P.bend); return tPt(D, P, q.x, q.y - 27); };   // KIT
+    const hPt = (x, y) => { if (!P.headTilt && !P.headDx) return bPt(x, y + (P.bend ? P.headDrop || 0 : 0)); const q = rotP(x, y + 51, P.headTilt || 0); return bPt(q.x + (P.headDx || 0), q.y - 51 + (P.headDrop || 0)); };
+    const e1 = hPt(-4.3, -60.4), e2 = hPt(4.3, -60.4);
     // hand: the weapon hand (x, y), the weapon's screen angle and the off hand, for the reveal's effects
     let hand = null;
     if (arms.length > 1) {
-      const A = arms.find((q) => q.prop) || arms[0], B = arms.find((q) => q !== A) || A, g = armGeo(A, bw), g2 = armGeo(B, bw), a = tPt(D, P, g.hx, g.hy), f2 = tPt(D, P, g2.hx, g2.hy);
-      hand = [a[0], a[1], g.ang + (P.tilt || 0), f2[0], f2[1]];
+      const A = arms.find((q) => q.prop) || arms[0], B = arms.find((q) => q !== A) || A, g = armGeo(A, bw), g2 = armGeo(B, bw), a = bPt(g.hx, g.hy), f2 = bPt(g2.hx, g2.hy);
+      hand = [a[0], a[1], g.ang + (P.tilt || 0) + (P.bend || 0), f2[0], f2[1]];
     }
     let tip = null;
     if (P.spear && arms[0]) { const g = armGeo(arms[0], bw), S = P.spear, d = 78 * S.k - S.g * S.k + 9 * (S.big || 1); tip = tPt(D, P, g.hx + Math.cos(S.a) * d, g.hy + Math.sin(S.a) * d); }
-    return { eyes: front ? [e1[0], e1[1], e2[0], e2[1]] : null, head: tPt(D, P, 0, -61), hand, tip };
+    return { eyes: front ? [e1[0], e1[1], e2[0], e2[1]] : null, head: hPt(0, -61), hand, tip };
   }
   // §2.4: an unknown id with a view draws a palette-coloured outlined capsule, 60 u tall, with eyes in front
   function renderToonFallback(c, view, P) {
@@ -6856,7 +6883,8 @@ window.G = window.G || {};
     c.restore();
   }
   const GOD_PROPS = ['bolt', 'trident', 'bident', 'spear', 'sword', 'sun_bow', 'silver_bow', 'caduceus', 'harpe', 'gaze'];
-  function toonProp(c, D, g, front, P) {
+  function toonProp(c, D, g, front, P) { return D.drawProp ? D.drawProp(c, D, g, front, P) : toonProp0(c, D, g, front, P); }   // RIVALS A2
+  function toonProp0(c, D, g, front, P) {
     const x = g.hx, y = g.hy;
     // a held god prop (Zeus' bolt, Hermes' staff) is carried raised while running, so the stride swing never throws
     // it outside the 80 × 120 u run box
@@ -7039,7 +7067,7 @@ window.G = window.G || {};
   function toonFig(id, view, anim, k, b, mode, seated, o) {
     const key = figKey(id, view, anim, k, b, mode, seated, o);
     const onFoot = !!(o && o.onFoot), tint = o && o.tint, decal = o && o.decal;
-    return sprite(key, onFoot && !(o.up || o.armed) ? RUN_BOX : TFIG_BOX, b, (c) => {
+    return sprite(key, onFoot && !(o.up || o.armed) ? (!o.nb && TOON[id].runBox) || RUN_BOX : TFIG_BOX, b, (c) => {   // runBox: what stands out at her side is not cut off
       const P = onFoot ? footPose(id, anim, k, view, o) : toonPose(id, anim, k, view, o);
       if (seated) P.seated = true;
       if (tint) P.propTint = tint;
@@ -7110,6 +7138,7 @@ window.G = window.G || {};
     throw: [[0, 0], [0.5, 22, -57, -0.9, 1, 1, -18, -58, 0], [1, 19, -71, -1.1, 1, 1, -16, -73, 0], [1.3, 14, -80, -1.45, 0.9, 1, -20, -62, 0], [1.6, 5, -76, -1.6, 0.75, 0, -22, -47, 1], [2, -5, -46, -2.3, 0.8, 0, -20, -35, 1], [2.5, 3, -33, -2.4, 0.8, 0, -18, -34, 1], [3, 0]],
     stab: [[0, 0], [0.5, 22, -58, -1.2, 1, 1, -17, -50, 1], [1, 22, -64, -1.3, 1, 1, -14, -62, 0], [1.3, 13, -75, -1.4, 0.95, 1, -20, -45, 1], [2.1, 14, -74, -1.4, 0.95, 1, -20, -42, 1], [2.55, 19, -60, -1.25, 1, 1, -18, -36, 1], [3, 0]],   // ANIM REPAIR (effects): the spear goes forward out of his hand (stabShaft)
     cast: [[0, 0], [0.5, 21, -45, -0.8, 1, 1, -17, -42, 1], [1, 23, -57, -0.45, 1, 1, -19, -35, 1], [1.35, 17, -77, -1.35, 0.85, 1, -21, -41, 1], [1.7, 12, -79, -1.5, 0.75, 0, -21, -40, 1], [2.2, 13, -78, -1.5, 0.75, 0, -20, -37, 1], [2.6, 18, -60, -1.2, 0.92, 1, -18, -34, 1], [3, 0]],
+    sow: [[0, 0], [0.5, 26, -42, 0.1, 1, 1, -17, -42, 1], [1, 30, -40, 0.35, 1, 1, -19, -35, 1], [1.35, 30, -64, -0.95, 1, 1, -21, -41, 1], [1.8, 25, -73, -1.2, 0.95, 1, -21, -40, 1], [2.2, 25, -70, -1.15, 0.95, 1, -20, -37, 1], [2.6, 23, -54, -1, 1, 1, -18, -34, 1], [3, 0]],   // Persephone flings the seeds out at her side: straight up before her, arm and staff vanish behind her crown
     pulse: [[0, 0], [0.5, 21, -40, -1.1, 0.95, 1, -21, -40, 1], [1, 17, -51, -1.35, 0.9, 1, -17, -51, 1], [1.4, 20, -70, -1.2, 1, 1, -20, -70, 1], [2, 25, -61, -0.85, 1, 1, -25, -61, 1], [2.5, 22, -45, -0.9, 1, 1, -22, -45, 1], [3, 0]],
     hurt: [[0, 0], [0.3, 27, -61, -0.5, 1, 1, -27, -63, 1], [0.9, 26, -66, -0.35, 1, 1, -26, -67, 1], [1.7, 22, -46, -0.9, 1, 1, -21, -44, 1], [3, 0]],
     bow: [[0, 0], [0.45, 5, -72, -1.5, 1, 0, 1, -80, 0], [1, 17, -62, -1.5, 1, 1, 3, -86, 0], [1.15, 24, -52, -1.5, 1.04, 1, 3, -88, 0], [1.7, 25, -43, -1.5, 1, 1, 1, -85, 0], [2.3, 20, -36, -1.6, 1, 1, -10, -66, 0], [3, 0]]
@@ -7118,14 +7147,14 @@ window.G = window.G || {};
   const ACT_UP = { flame: 1, spool: 1, jar: 1, lyre: 1, robe: 1, gaze: 1, vial: 1, apple: 1, pelta: 1, disc: 1 };   // carried upright, whatever the arm does
   const ACT_BOX = { x0: -32, y0: -32, w: 72, h: 64 };
   const AP = [0, 0, 0, 1, 1, 0, 0, 1], AQ = [0, 0];
-  const ACTN = { v: 0, kind: 'throw', prop: 'spear', leave: 0, special: false, w: null, am: 1 };
+  const ACTN = { v: 0, kind: 'throw', prop: 'spear', leave: 0, special: false, w: null, am: 1, live: null, now: 0 };   // live: a row of ACT_OF may name in its 4th place a function that draws what he holds from line to line (Charon's pole, Persephone's staff): live(ctx, hand, A, o)
   /** The attack of this draw as ACTN, or null: which motion, how far. s.act as core gives it. */
   function actOf(id, s) {
     const a = s && s.act, D = TOON[id]; if (!a || !D) return null;
-    if (a.hurt != null) { const v = 0.3 + 2.7 * num(a.hurt, 0); if (v >= 2.99) return null; ACTN.v = v; ACTN.kind = 'hurt'; ACTN.prop = D.prop; ACTN.leave = 0; ACTN.special = false; ACTN.w = null; ACTN.am = s.reduced ? 0.5 : 1; return ACTN; }   // B12: hit, he runs on: both arms fly up
+    if (a.hurt != null) { const v = 0.3 + 2.7 * num(a.hurt, 0); if (v >= 2.99) return null; ACTN.v = v; ACTN.kind = 'hurt'; ACTN.prop = D.prop; ACTN.live = null; ACTN.leave = 0; ACTN.special = false; ACTN.w = null; ACTN.am = s.reduced ? 0.5 : 1; return ACTN; }   // B12: hit, he runs on: both arms fly up
     const M = ACT_OF[a.w] || [ACT_KIND[D.prop] || 'throw', D.prop], T = a.special ? [0.12, 0.06, 0.25] : [0.07, 0.05, 0.15], t = num(a.tau, 0), v = t < 0 ? 1 + t / T[0] : t < T[1] ? 1 + t / T[1] : 2 + (t - T[1]) / T[2];
     if (!(v > 0) || v >= 3) return null;
-    ACTN.v = v; ACTN.kind = M[0]; ACTN.prop = M[1]; ACTN.leave = a.keep ? 0 : M[2] || 0; ACTN.special = !!a.special; ACTN.w = a.w; ACTN.am = s.reduced ? 0.5 : 1; return ACTN;
+    ACTN.v = v; ACTN.kind = M[0]; ACTN.prop = M[1]; ACTN.live = M[3] || null; ACTN.now = num(s.now, num(s.t, 0)); ACTN.leave = a.keep ? 0 : M[2] || 0; ACTN.special = !!a.special; ACTN.w = a.w; ACTN.am = s.reduced ? 0.5 : 1; return ACTN;
   }
   function actAt(kind, v) {
     const K = ACT_KEYS[kind] || ACT_KEYS.throw; let i = 0; while (i < K.length - 2 && v >= K[i + 1][0]) i++;
@@ -7187,9 +7216,15 @@ window.G = window.G || {};
     const n = TRL.length / 4; if (n < 3) return; c.beginPath(); for (let i = 0; i < n; i++) if (i) c.lineTo(TRL[i * 4], TRL[i * 4 + 1]); else c.moveTo(TRL[0], TRL[1]);
     for (let i = n - 1; i > 0; i--) { const w = Math.pow(i / (n - 1), 1.3), k = i * 4; c.lineTo(lerp(TRL[k], TRL[k + 2], w), lerp(TRL[k + 1], TRL[k + 3], w)); } c.closePath(); c.lineJoin = 'round'; c.strokeStyle = TINK; c.lineWidth = 1.5; c.stroke(); c.fillStyle = col; c.fill();
   }
-  function stabShaft(c, two, v, tint) {
+  /** Where the point of the blow is now, in the units of c: {x, y, k: how small things are there, f: 0 in the hand .. 1 out at the enemy}. */
+  const AIM = { x: 0, y: 0, k: 1, f: 0 };
+  function stabAim(c, v) {
     const m = c.getTransform ? c.getTransform() : null, a0 = AR.pa; let px = AR.x + Math.cos(a0) * 24, py = AR.y + Math.sin(a0) * 24, kt = 1; const f = v < 1 ? 0 : v < 1.4 ? ease((v - 1) / 0.4) : v < 2.2 ? 1 : 1 - ease((v - 2.2) / 0.8);
     if (m && STABP.on && f > 0) { const d = m.a * m.d - m.b * m.c; if (Math.abs(d) > 1e-9) { const X = STABP.x - m.e, Y = STABP.y - m.f, qx = (m.d * X - m.c * Y) / d, qy = (m.a * Y - m.b * X) / d; px = lerp(px, qx, f); py = lerp(py, qy, f); kt = lerp(1, clamp(STABP.k, 0.3, 1), f); } }
+    AIM.x = px; AIM.y = py; AIM.k = kt; AIM.f = f; return AIM;
+  }
+  function stabShaft(c, two, v, tint) {
+    const Z = stabAim(c, v), px = Z.x, py = Z.y, kt = Z.k, f = Z.f;
     const dx = px - AR.x, dy = py - AR.y, L = Math.hypot(dx, dy) || 1, bt = 13 - 5 * f, w0 = 1.9, w1 = Math.max(1, 1.8 * kt), h = Math.min(L * 0.5, (two ? 15 : 12) * kt), hb = (two ? 4.6 : 3.8) * kt, head = tint || (two ? '#E8DCFF' : '#FFE9A8');
     c.save(); c.translate(AR.x, AR.y); c.rotate(Math.atan2(dy, dx)); c.lineJoin = c.lineCap = 'round'; c.strokeStyle = TINK;
     if (v > 1.05 && v < 1.95) { const g = (v - 1.05) / 0.9, x0 = lerp(0.05, 0.75, g) * L, w = 7.5 * Math.sin(Math.min(1, 0.35 + g * 0.65) * Math.PI) + 0.5; c.beginPath(); c.moveTo(x0, 0); c.quadraticCurveTo(lerp(x0, L, 0.6), -w * 1.25, L + 2, 0); c.quadraticCurveTo(lerp(x0, L, 0.6), w * 1.25, x0, 0); c.closePath(); c.lineWidth = 1.4; c.stroke(); c.fillStyle = tint || (two ? '#A98AF0' : '#FFD766'); c.fill(); c.lineWidth = TOL; }   // the light of the thrust, along the shaft
@@ -7202,14 +7237,16 @@ window.G = window.G || {};
   function actDraw(c, id, D, A, over, b, mode, rim, tint, decal) {
     const far = mode === 'f', bow = A.kind === 'bow', show = !(A.leave && A.v > 1.25) && A.prop !== 'gaze', PQ = bow ? AO : AR, sh = D.offProp;
     const prop = () => {
+      if (A.live) return;
       if (A.kind === 'stab') { stabShaft(c, A.prop === 'bident', A.v, tint); return; }
       if (TRL.length) drawTrail(c, tint || (A.prop === 'sword' ? '#FFD9C0' : '#FFF3D0'));
       const f = bow && A.v > 0.35 && A.v < 1.03 ? 1 : 0, e = actProp(A.prop, b, mode, tint, decal, A.w, f), up = ACT_UP[A.prop]; c.save(); c.translate(AR.x, AR.y); c.rotate(up ? (AR.pa + 1.4) * 0.3 : AR.pa); if (AR.pk !== 1 && !up) c.scale(AR.pk, 1); actPut(c, e, over ? 0 : rim); c.restore();
-      if (A.kind === 'cast' && A.v > 1 && A.v < 2.5) {   // sparks fly from its tip
+      if ((A.kind === 'cast' || A.kind === 'sow') && A.v > 1 && A.v < 2.5) {   // sparks fly from its tip
         const u = (A.v - 1) / 1.5, ang = up ? -Math.PI / 2 : AR.pa, x0 = AR.x + Math.cos(ang) * (up ? 10 : 22) * AR.pk, y0 = AR.y + Math.sin(ang) * (up ? 10 : 22) * AR.pk, r = 4.4 * Math.sin(Math.min(1, u * 1.15 + 0.1) * Math.PI) + 0.4;
         c.beginPath(); for (let i = 0; i < 4; i++) { const q = i * 1.7 + 0.5, R = 4 + u * 13; star(c, x0 + Math.cos(q) * R, y0 + Math.sin(q) * R - u * 5, r * (i % 2 ? 0.7 : 1), r * 0.35, 4); } c.fillStyle = ACT_GLOW[A.prop] || '#FFF2C0'; c.strokeStyle = TINK; c.lineWidth = 1.1; c.lineJoin = 'round'; c.fill(); c.stroke();
       }
     };
+    const layer = A.live && A.live.layer ? A.live.layer(A.v, AR.over) : AR.over; if (A.live && !!over === !!layer) A.live(c, AR, A, { b, mode, far, rim: 0, aim: stabAim, stab: STABP });
     if (AO.over === !!over) { actArm(c, D, AO, far); if (sh && !bow) { const e = actOff(sh, b, mode); c.save(); c.translate(AO.hx, AO.hy - 1); actPut(c, e, 0); c.restore(); } if (bow && show) prop(); }
     if (AR.over === !!over) { if (!bow && show && over) prop(); actArm(c, D, AR, far); if (!bow && show && !over) prop(); }
     void PQ; void id;
@@ -7314,7 +7351,7 @@ window.G = window.G || {};
       const phi = runPhaseOf(s), kr = Math.floor(phi * RUN_N) % RUN_N;
       const er = toonFig(id, view, 'run', kr, b, mode, false, { onFoot: true });
       const ga = ctx.globalAlpha;
-      blit(ctx, ultBlend > 0.5 ? er : e, 0, 0, 1);   // ANIM REPAIR (effects): from one picture to the next, no two half-clear ones (he was see-through for a moment)
+      { const q = ultBlend > 0.5 ? er : e; if (!(s.rim > 0 && !ghost && blitRim(ctx, q, 0, 0, 1, num(s.rim, 0)))) blit(ctx, q, 0, 0, 1); }   // with his white line, as before and after; ANIM REPAIR (effects): from one picture to the next, no two half-clear ones (he was see-through for a moment)
       ctx.globalAlpha = ga;
     } else if (anim === 'ability') {
       const p = 0.5 + 0.5 * Math.sin(t * 9);
@@ -7323,7 +7360,7 @@ window.G = window.G || {};
     }
     if (act) {   // ANIM B2: what is behind him, he, what is before him
       const P0 = actFrame(id, ka, view), rim = num(s.rim, 0), bt = act.special ? 'special' : 'attack', tn = s.tint && typeof s.tint[bt] === 'string' ? s.tint[bt] : null, dc = s.relic && typeof s.relic[bt] === 'string' ? s.relic[bt] : null, into = () => { ctx.save(); ctx.translate(P0.bx || 0, P0.by || 0); if (P0.tilt) ctx.rotate(P0.tilt); ctx.scale(D2.h * (P0.sx || 1), D2.h * (P0.sy || 1)); };
-      into(); if (rim > 0) { actRim(ctx, AO, rim * 0.8); actRim(ctx, AR, rim * 0.8); } actDraw(ctx, id, D2, act, 0, b, mode, rim, tn, dc); ctx.restore();
+      into(); if (rim > 0) { actRim(ctx, AO, rim * 0.8); actRim(ctx, AR, rim * 0.8); if (act.live) act.live(ctx, AR, act, { b, mode, far, rim: rim * 0.8, aim: stabAim, stab: STABP }); } actDraw(ctx, id, D2, act, 0, b, mode, rim, tn, dc); ctx.restore();
       if (!(rim > 0 && blitRim(ctx, e, 0, 0, 1, rim))) blit(ctx, e, 0, 0, 1);
       into(); actDraw(ctx, id, D2, act, 1, b, mode, rim, tn, dc); ctx.restore(); TRL.length = 0; STABP.on = false;
     } else if (!ultBlend && !(s.rim > 0 && !ghost && blitRim(ctx, e, 0, 0, 1, num(s.rim, 0)))) blit(ctx, e, 0, 0, 1);
@@ -7954,12 +7991,15 @@ window.G = window.G || {};
     ctx.save(); ctx.globalAlpha *= alpha;
     const p = 0.5 + 0.5 * Math.sin(t * 3), fury = !!s.fury && (s.scene !== 'enrage' || num(s.form01, 1) > 0), H = 72 * sc;
     if (thr > 0.01) { glowCore(ctx, 0, -H * 0.5, H * (0.8 + 0.05 * p), '#7B3FF2', 0.3 * thr); glowCore(ctx, 0, -H * 0.46, H * 0.58, TEAL, (0.2 + 0.08 * p) * thr); }
-    if (fury) { glowCore(ctx, 0, -H * 0.5, H * 0.9, '#FF8A2A', 0.3 + 0.12 * Math.sin(t * 10)); emberRim(ctx, t, { h: H }, 2); }
+    // RIVALS A1: TOON[id].rage = the id of the figure he is in his second half (his own row of TOON and FT), TOON[…].fury(ctx, t, H, s) = what burns or blows round him then, instead of the embers
+    const rg = TOON[id].rage, fid = fury && rg && TOON[rg] && (s.scene !== 'enrage' || num(s.form01, 1) >= 0.5) ? rg : id, own = fury && TOON[fid].fury;
+    if (own) { ctx.save(); own(ctx, t, H, s); ctx.restore(); }
+    else if (fury && !(rg && TOON[rg] && fid === id)) { glowCore(ctx, 0, -H * 0.5, H * 0.9, '#FF8A2A', 0.3 + 0.12 * Math.sin(t * 10)); emberRim(ctx, t, { h: H }, 2); }   // who changes his figure shows nothing before the change
     else { const esc = s.escal ? clamp(num(typeof s.escal === 'object' ? s.escal.n : s.escal, 0), 0, 5) : 0; 
       // (his fire dies down as he calls: it would hide the mount that runs in behind him; it is back when he sits in the saddle)
       const ca = num(s.sceneCfg && s.sceneCfg.callAt, 0.4), fire = s.scene === 'mount' ? 1 - seg(st, ca, ca + 0.35) : 1;
       if (esc >= 3 && fire > 0.01) { ctx.save(); ctx.globalAlpha *= fire; emberRim(ctx, t, { h: H * 0.94 }, esc - 2); ctx.restore(); } }
-    ctx.save(); if (turn < 1) ctx.scale(turn, 1); ftFigure(ctx, id, s, sc, thr, flash); ctx.restore();   // ANIM M3: the body with live arms and what she holds
+    ctx.save(); if (turn < 1) ctx.scale(turn, 1); ftFigure(ctx, fid, s, sc, thr, flash); ctx.restore();   // ANIM M3: the body with live arms and what she holds
     if (!isFar(pxScale(ctx)) && thr > 0.01) { ctx.strokeStyle = 'rgba(92,242,214,' + (0.3 * thr) + ')'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(0, -H * 1.12); ctx.lineTo(0, -H * 1.12 - 300); ctx.stroke(); }
     if (s.scene === 'mount' && st >= num(s.sceneCfg && s.sceneCfg.callAt, 0.4)) {   // his call goes out up the road
       const q = fract((st - num(s.sceneCfg && s.sceneCfg.callAt, 0.4)) * 1.8); ctx.strokeStyle = 'rgba(92,242,214,' + (0.75 * (1 - q)) + ')'; ctx.lineWidth = 3; ctx.beginPath(); ctx.ellipse(0, -H * 1.02, 18 + 60 * q, 8 + 26 * q, 0, 0, TAU); ctx.stroke();
@@ -8116,11 +8156,11 @@ window.G = window.G || {};
     const m0 = ctx.getTransform ? ctx.getTransform() : null; let fa = 1, rear = !!s.rear;
     ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc);
     if (calm) { drawFootBoss(ctx, id, s, 1 - leapU); ctx.globalAlpha *= leapU; }   // reduced motion: the two cross-fade
-    if (s.rise01 != null && num(s.rise01, 1) < 1) {
+    if (s.rise01 != null && num(s.rise01, 1) < 1 && !D.sinks) {   // sinks: the row draws its own hole or water and hides itself in it
       const u = clamp(num(s.rise01, 1), 0, 1); ctx.fillStyle = TINK; ctx.beginPath(); ell(ctx, 0, 0, H * 0.5 * Math.min(1, u * 3), H * 0.1 * Math.min(1, u * 3), 0); ctx.fill();
       dustPuffs(ctx, t, 0.2 + u * 0.6, H * 0.7, true); ctx.beginPath(); ctx.rect(-400, -600, 800, 600); ctx.clip(); ctx.translate(0, H * 1.05 * (1 - ease(u)));
     }
-    if (gone > 0) {
+    if (gone > 0 && !D.sinks) {
       if (D.crumble) { dustPuffs(ctx, t, gone, H, true); fa = 1 - seg(gone, 0.85, 1); ctx.beginPath(); ctx.rect(-400, -400, 800, 400); ctx.clip(); ctx.translate(0, ease(gone) * H * 1.05); }
       else { const u = ease(seg(gone, 0.14, 1)); if (gone < 0.3) dustPuffs(ctx, t, gone * 3, H, false); if (!s.goneRoad) { ctx.translate(0, -110 * u); ctx.scale(1 - 0.74 * u, 1 - 0.74 * u); } fa = 1 - seg(gone, 0.86, 1); rear = rear || (!!D.rear && u > 0); }
     }
@@ -8903,11 +8943,12 @@ window.G = window.G || {};
   const FT_POSE = new Map();
   /** The pose of a body picture without arms: its squash and tilt are taken out, they are live. */
   function ftPose(id, name) {
-    const key = id + name; let P = FT_POSE.get(key); if (P) return P; const F = FT_FIG[name], run = !F;
-    P = run ? footPose(id, 'run', +name, 'front', FOOT_O) : footPose(id, F[0], F[1], 'front', FOOT_O); if (F) Object.assign(P, F[2]);
-    P.arms = []; P.slung = false; P.slungClub = false; P.sx = P.sy = 1; P.under = run && !!TOON[id].dress; P.tilt = 0; P.lean = 0; FT_POSE.set(key, P); return P;
+    // RIVALS A1: FT[id].figs = {name: [anim, k, changes]} replaces or adds body pictures for this one figure; figs.run = changes for his run (or a function of the step 0..15)
+    const key = id + name; let P = FT_POSE.get(key); if (P) return P; const own = FT[id] && FT[id].figs, F = (own && name !== 'run' && own[name]) || FT_FIG[name], run = !F;
+    P = run ? footPose(id, 'run', +name, 'front', FOOT_O) : footPose(id, F[0], F[1], 'front', FOOT_O); if (F) Object.assign(P, F[2]); else if (own && own.run) Object.assign(P, typeof own.run === 'function' ? own.run(+name) : own.run);
+    P.arms = []; P.slung = false; P.slungClub = false; P.sx = P.sy = 1; P.under = run && !!(TOON[id].dress || TOON[id].hem); P.tilt = 0; P.lean = 0; FT_POSE.set(key, P); return P;
   }
-  function ftBody(id, name, b, mode) { return sprite('toon:foot:' + id + ':' + name + ':' + b + ':' + mode, FT_BOX, b, (c) => withToon(mode, TOL, () => renderToon(c, id, 'front', ftPose(id, name)))); }
+  function ftBody(id, name, b, mode) { return sprite('toon:foot:' + id + ':' + name + ':' + b + ':' + mode, TOON[id].box || FT_BOX, b, (c) => withToon(mode, TOL, () => renderToon(c, id, 'front', ftPose(id, name)))); }
   const FT_PIECE = {
     spear: [{ x0: -26, y0: -6, w: 62, h: 12 }, (c) => drawPole(c, -22, 0, 0, 48, 'spear', null)],
     point: [{ x0: -12, y0: -10, w: 34, h: 20 }, (c) => { tInkLine(c, (q) => { q.moveTo(-9, 0); q.lineTo(2, 0); }, '#8A5A2A', 4); toon(c, (q) => { q.moveTo(0, -4); q.quadraticCurveTo(7, -8, 19, 0); q.quadraticCurveTo(7, 8, 0, 4); q.closePath(); }, '#D8DEE8', { sh: 0 }); tLine(c, (q) => { q.moveTo(2, 0); q.lineTo(16, 0); }, '#FFFFFF', 1.6); }],
@@ -8938,6 +8979,7 @@ window.G = window.G || {};
       const skin = tc(D.skin), path = () => { ctx.beginPath(); for (const g of G2) { ctx.moveTo(g[0], g[1]); ctx.lineTo(g[2], g[3]); ctx.lineTo(g[4], g[5]); } }, ball = (a, b) => { for (const g of G2) { if (a) circ(ctx, g[0], g[1] + 0.6, w * 0.8); if (b) { ctx.moveTo(g[4] + g[6], g[5]); circ(ctx, g[4], g[5], g[6]); } } };
       ctx.lineJoin = 'round'; ctx.lineCap = 'round'; path(); ctx.strokeStyle = tink(); ctx.lineWidth = w + TLW * 2 * TLWK; ctx.stroke(); ctx.strokeStyle = TV.far ? skin : celOf(skin); ctx.lineWidth = w; ctx.stroke();
       if (!TV.far) { ctx.save(); ctx.translate(-w * 0.13, -w * 0.15); path(); ctx.strokeStyle = skin; ctx.lineWidth = w * 0.66; ctx.stroke(); ctx.restore(); }
+      if (D.overArm) for (const g of G2) { ctx.save(); D.overArm(ctx, D, { sx: g[0], sy: g[1], ex: g[2], ey: g[3], hx: g[4], hy: g[5], ang: Math.atan2(g[5] - g[3], g[4] - g[2]), live: true }, { side: g[0] < 0 ? -1 : 1, live: true }, D.build, true, N.pose || T0, w); ctx.restore(); }   // KIT: sleeves and cuffs on the live arms too
       ctx.beginPath(); for (const g of G2) { ctx.moveTo(g[0] + w * 0.8, g[1] + 0.6); circ(ctx, g[0], g[1] + 0.6, w * 0.8); } ctx.fillStyle = tc(typeof D.cuirass === 'string' ? D.cuirass : D.cloth); ctx.fill();
       const near = G2.some((g) => Math.hypot(g[4] - g[0], g[5] - g[1] - 0.6) < w * 0.8 + g[6] + TLW * TLWK), ring = (a) => { ctx.beginPath(); for (const g of G2) { if (a & 1) { ctx.moveTo(g[0] + w * 0.8, g[1] + 0.6); circ(ctx, g[0], g[1] + 0.6, w * 0.8); } if (a & 2) { ctx.moveTo(g[4] + g[6], g[5]); circ(ctx, g[4], g[5], g[6]); } } ctx.strokeStyle = tink(); ctx.lineWidth = TLW * TLWK; ctx.stroke(); };
       if (near) ring(1); ctx.beginPath(); ball(false, true); ctx.fillStyle = skin; ctx.fill(); ring(near ? 2 : 3);
@@ -9134,8 +9176,8 @@ window.G = window.G || {};
       else if (A.M === 'roar' || s.scene === 'mount' || (s.scene === 'enrage' && num(s.sceneT, 0) >= num(s.sceneCfg && s.sceneCfg.roarAt, 1.2))) { fig = 'call'; st('call'); Q.tw = 0.03 * Math.sin(A.t * 13) * g; Q.hy += 2 * Math.sin(A.t * 13); }
       A.part = null; const K = F.moves[(A.M || '').split(':')[0]];
       if (!fig && A.M && A.M.indexOf(':') > 0) {
-        const p = mtAim({ moves: K ? F.moves : FT_ANY }, s, A, Q), T = K || FT_ANY.rider, back = p === 'r' && num(s.attackT, 0) > 0.86; fig = back ? null : p === 'r' ? 'rest' : (T.fig && T.fig[p]) || null; A.hop = p === 's';
-        if (p === 'r') { const z = Math.sin(A.t * 8.5) * 0.042 * g; Q.dy = 0; Q.tw += 0.045 * Math.sin(A.t * 4.25) * g; Q.oy += z * 50; Q.tw *= 1; Q.sq += z; Q.hy += z * 60; if (back) { Q.hx = lerp(Q.hx, F.rest.hx, 0.6); Q.hy = lerp(Q.hy, F.rest.hy, 0.6); Q.wr = lerp(Q.wr, num(F.rest.wr, -2), 0.7); Q.sq = 1; } }
+        const p = mtAim({ moves: K ? F.moves : FT_ANY }, s, A, Q), T = K || FT_ANY.rider, own = p === 'r' && T.fig && T.fig.r, back = p === 'r' && !own && num(s.attackT, 0) > 0.86; fig = back ? null : p === 'r' ? own || 'rest' : (T.fig && T.fig[p]) || null; A.hop = p === 's';
+        if (own) Q.fast = true; else if (p === 'r') { const z = Math.sin(A.t * 8.5) * 0.042 * g; Q.dy = 0; Q.tw += 0.045 * Math.sin(A.t * 4.25) * g; Q.oy += z * 50; Q.tw *= 1; Q.sq += z; Q.hy += z * 60; if (back) { Q.hx = lerp(Q.hx, F.rest.hx, 0.6); Q.hy = lerp(Q.hy, F.rest.hy, 0.6); Q.wr = lerp(Q.wr, num(F.rest.wr, -2), 0.7); Q.sq = 1; } }
         if (p === 'w') { const e = clamp(num(s.telegraph, 0) * 1.4 - 0.3, 0, 1), k = e * (0.4 + 0.6 * g); Q.sq -= 0.05 * e; Q.tw *= 1 + 0.35 * e; Q.hx += 1.7 * Math.sin(A.t * 24) * k; Q.hy += 1.5 * Math.sin(A.t * 17) * k; Q.oy += 1.5 * Math.sin(A.t * 15) * k; Q.tw += 0.022 * Math.sin(A.t * 9) * k;   // gathers himself, more and more, to the last moment
           Q.step *= 1.15; if (T.fig && T.fig.w) { Q.dy += 0.6 * Math.sin(A.t * 30) * num(s.telegraph, 0) * g; } }
       } else if (!fig && A.M !== 'run') { A.since = 9; } else if (A.M === 'run') { A.since = 9; mtAim(this, s, A, Q); }
@@ -9143,7 +9185,11 @@ window.G = window.G || {};
     }, draw() {}
   };
   const FT_ANY = { rider: { fig: { s: 'step', c: 'step', f: 'step' }, w: { hx: -20, hy: -72, ox: 20, oy: -60, tw: -0.1, sq: 1.03 }, s: { hx: -10, hy: -64 }, c: { hx: -8, hy: -44, hz: 0.7, ox: 22, oy: -46, tw: 0.1, dy: 3 }, f: { hx: -8, hy: -40, hz: 0.5 }, r: { hy: -30, ox: 16, oy: -28, sq: 0.96 } } };
-  const FT_S = new WeakMap(), FT_PEN = { ps: 1, b: 1, mode: 'n', far: false, flash: 0, calm: false, move: null, part: null, arm: null, kn: [0, 0, 0, 0, 0, 0] };
+  const FT_S = new WeakMap(), FT_PEN = { ps: 1, b: 1, mode: 'n', far: false, flash: 0, calm: false, move: null, part: null, arm: null, kn: [0, 0, 0, 0, 0, 0], pose: null, fig: null, head: [0, -61], eyes: null };
+  /** RIVALS A1, for the hooks under and over: N.fig = the name of the body picture, N.pose = its pose, N.head and N.eyes = where its head and eyes are, in the units the hooks draw in. */
+  function ftWhere(N, name, P, e, h, by) {
+    const x = e && e.extra; N.fig = name; N.pose = P; N.head[0] = x && x.head ? x.head[0] / h : 0; N.head[1] = x && x.head ? x.head[1] / h - by : -61; N.eyes = x && x.eyes ? x.eyes.map((q, i) => q / h - (i % 2 ? by : 0)) : null;
+  }
   /** The whole figure of a rival on foot, his feet on (0, 0) of ctx, scaled by sc. */
   function ftFigure(ctx, id, s, sc, thr, flash) {
     let q = FT_S.get(s); if (!q) { q = {}; FT_S.set(s, q); } Object.assign(q, s); q.fid = id;
@@ -9157,7 +9203,8 @@ window.G = window.G || {};
     const fig = (m) => { const e = ftBody(id, name, N.b, m); ctx.save(); ctx.scale(1 / h, 1 / h); blit(ctx, e, 0, 0, 1); if (flash > 0.01) blitFlash(ctx, e, 0, 0, 1, flash * FLASH_SIL_A); ctx.restore(); return e; };
     const arms = (m) => { N.mode = m; ctx.save(); ctx.translate(0, by); W[1] = v.hy; O[1] = v.oy; };
     const both = (w, o) => { if (!w && !o) return; if (o && F.off) F.off(ctx, N, D, s, A, v, O); if (w && F.put) F.put(ctx, N, D, s, A, v, W, O); const L = []; if (o) L.push([1, O[0], O[1], v.oz, O[1] < -58 ? 1 : -1]); if (w) L.push([-1, W[0], W[1], v.hz, W[1] < -58 ? -1 : 1]); ftArms(ctx, N, D, L); }, wu = v.wu > 0.5, ou = v.ou > 0.5;
-    const mode = thr > 0.5 ? (N.far ? 'tf' : 't') : N.far ? 'f' : 'n'; arms(mode); ctx.lineJoin = 'round'; ctx.lineCap = 'round'; both(wu, ou); ctx.restore();
+    const mode = thr > 0.5 ? (N.far ? 'tf' : 't') : N.far ? 'f' : 'n'; N.pose = P; if (F.under || F.over) ftWhere(N, name, P, ftBody(id, name, N.b, mode), h, by);
+    arms(mode); ctx.lineJoin = 'round'; ctx.lineCap = 'round'; if (F.under) F.under(ctx, N, D, s, A, v, W, O); both(wu, ou); ctx.restore();   // under: a cloak, loose hair, a tail: behind everything
     const e = fig(mode), E = e.extra && e.extra.eyes;
     if (thr > 0.5 && E) glow2(ctx, E, 1 / h, 6 + 4 * clamp(num(s.telegraph, 0), 0, 1), TEAL, thr);
     arms(mode); both(!wu, !ou); if (F.over) F.over(ctx, N, D, s, A, v, W, O); handOut(ctx, s, W, O); ctx.restore();
@@ -9165,6 +9212,11 @@ window.G = window.G || {};
   }
   /** Tells core where his two hands are now: s.handOut = {wx, wy, ox, oy, t}, in the units drawBoss was called in, for what he throws. W, O in the units of ctx now. */
   let HAND_M = null;
+  /** A place on the road (world x, y, alt) in the units ctx draws in now: [x, y, how large things are there against the boss]. For a blow that has to land in the lane that is marked, whatever he does with his body. */
+  function roadPt(ctx, s, wx, wy, alt) {
+    const C = G.CAM, q = HAND_M, m = q && ctx.getTransform ? ctx.getTransform() : null; if (!m || !C || !C.project || s.roadX == null) return null; const o = C.project(s.roadX, s.roadY, 0, {}), p = C.project(wx, wy, num(alt, 0), {}), k = num(s.cssK, o.k); if (!(k > 0.01) || !(o.k > 0.01)) return null;
+    const X = (p.sx - o.sx) / k, Y = (p.sy - o.sy) / k, x = q.a * X + q.c * Y + q.e - m.e, y = q.b * X + q.d * Y + q.f - m.f, D = m.a * m.d - m.b * m.c; return D ? [(m.d * x - m.c * y) / D, (m.a * y - m.b * x) / D, p.k / o.k] : null;
+  }
   function handOut(ctx, s, W, O) {
     const q = HAND_M; if (!q || !ctx.getTransform) return; const m = ctx.getTransform(), D = q.a * q.d - q.b * q.c, r = s.handOut || (s.handOut = { wx: 0, wy: 0, ox: 0, oy: 0, t: 0 }); if (!D) return;
     const X = m.a * W[0] + m.c * W[1] + m.e - q.e, Y = m.b * W[0] + m.d * W[1] + m.f - q.f, U = m.a * O[0] + m.c * O[1] + m.e - q.e, V = m.b * O[0] + m.d * O[1] + m.f - q.f;
@@ -9174,8 +9226,8 @@ window.G = window.G || {};
    * his mount when it strikes and hangs over its neck when it is beaten. SDM: what the rider does in the moves he has only up there; the others come from FT, without its leaps.
    * toss: a throw whose object is in the air during the warning (robes, goblet, teeth): it leaves the hand at SD_REL of a second. */
   const SD_BOX = { x0: -40, y0: -112, w: 80, h: 112 }, SD_FACE = { ride: null, grit: { mouth: 'grit' }, open: { mouth: 'open' }, hurt: { eyes: 'shut', mouth: 'o' }, slump: { eyes: 'shut', mouth: 'o', headDrop: 5 } }, SD_POSE = new Map(), SD_REL = 0.15;
-  function sdPose(id, name) { const key = id + name; let P = SD_POSE.get(key); if (!P) { P = toonPose(id, 'ride', 0, 'front'); P.arms = []; P.slung = P.slungClub = false; P.seated = true; P.by = 0; P.sx = P.sy = 1; P.tilt = 0; if (SD_FACE[name]) Object.assign(P, SD_FACE[name]); SD_POSE.set(key, P); } return P; }
-  function sdBody(id, name, b, mode) { return sprite('toon:sd:' + id + ':' + name + ':' + b + ':' + mode, SD_BOX, b, (c) => withToon(mode, TOL, () => name === 'side' ? sdSide(c, id) : renderToon(c, id, 'front', sdPose(id, name)))); }
+  function sdPose(id, name) { const key = id + name; let P = SD_POSE.get(key); if (!P) { P = toonPose(id, 'ride', 0, 'front'); P.arms = []; P.slung = P.slungClub = false; P.seated = true; P.by = 0; P.sx = P.sy = 1; P.tilt = 0; if (FT[id] && FT[id].ride) Object.assign(P, FT[id].ride); if (SD_FACE[name]) Object.assign(P, SD_FACE[name]); SD_POSE.set(key, P); } return P; }
+  function sdBody(id, name, b, mode) { return sprite('toon:sd:' + id + ':' + name + ':' + b + ':' + mode, TOON[id].box || SD_BOX, b, (c) => withToon(mode, TOL, () => name === 'side' ? sdSide(c, id) : renderToon(c, id, 'front', sdPose(id, name)))); }
   /** Penthesilea and Atalanta from the side, astride, facing right, with the arm and what it holds: for the moments when their mounts turn. */
   function sdSide(c, id) {
     const D = TOON[id], pen = D.key === 'helmet', h = D.h; c.save(); c.scale(h, h); c.lineJoin = 'round'; c.lineCap = 'round';
@@ -9246,7 +9298,7 @@ window.G = window.G || {};
   const SD_TAU = { q2: 0.06, ou: 0.02, wu: 0.02 };
   /** The rider, his feet (as if he stood) on (0, 0); seen from the front or, side = 1 or -1, from the side with his face to the right or left. The mount's state A is his clock. */
   function sdRider(ctx, id, s, A, R, side) {
-    const D = TOON[id], F = FT[id], S = A.sd || (A.sd = { v: {}, Q: {}, M: null, T: 0, at: 9 }), v = S.v, Q = S.Q, M = A.M || '', i = M.indexOf(':'), id0 = i > 0 ? M.slice(0, i) : M, dp = s.duelPose, tel = clamp(num(s.telegraph, 0), 0, 1), g = A.slow, t = A.t;
+    const D = TOON[id], F = FT[id] || FT.circe, S = A.sd || (A.sd = { v: {}, Q: {}, M: null, T: 0, at: 9 }), v = S.v, Q = S.Q, M = A.M || '', i = M.indexOf(':'), id0 = i > 0 ? M.slice(0, i) : M, dp = s.duelPose, tel = clamp(num(s.telegraph, 0), 0, 1), g = A.slow, t = A.t;
     let part = i > 0 ? A.part : null; if (A.mid === 'colchian_drakon') { part = !s.attack && !(i > 0) ? null : /:windup$/.test(M) || tel > 0 ? 'w' : /:recover$/.test(M) ? 'r' : 'c'; if (part === 'c' && S.part !== 'c') S.at = 0; else if (part !== 'w') S.at += A.dt; else S.at = 9; if (part === 'c' && S.at > 0.45) part = null; A.since = S.at; }
     const still = dp === 'hit' || dp === 'clash' ? dp : M === 'broken' || M === 'crash_landing' ? 'broken' : M === 'roar' ? 'call' : null, own = SDM[id] && SDM[id][id0], RM = RIG[A.mid], hers = !(RM.moves && RM.moves[id0]) || !!(RM.hers && RM.hers[id0]), K0 = own || (hers && F.moves[id0]) || null, K = K0 || (id === 'deianira' ? SD_HUG : SD_HOLD);
     for (const n in FT_REST) Q[n] = FT_REST[n]; Object.assign(Q, F.rest); let face = 'ride', fast = false; const sw = Math.sin(fract(A.gait) * TAU), sw2 = Math.sin((fract(A.gait) - 0.16) * TAU);
@@ -9267,8 +9319,9 @@ window.G = window.G || {};
     const body = (n) => { const e = sdBody(id, n, N.b, mode); ctx.save(); ctx.scale((side < 0 ? -1 : 1) / h, 1 / h); blit(ctx, e, 0, 0, 1); if (R.flash > 0.01) blitFlash(ctx, e, 0, 0, 1, R.flash); ctx.restore(); return e; }, W = [v.hx, v.hy], O = [v.ox, v.oy];
     if (side) { body('side'); handOut(ctx, s, [side * 20, -44], [side * 20, -44]); ctx.restore(); return; }
     const both = (w, o) => { if (!w && !o) return; if (o && F.off && !(v.q2 > 0.5 && id === 'penthesilea')) F.off(ctx, N, D, s, A, v, O); if (w && F.put && v.wk > 0.2) F.put(ctx, N, D, s, A, v, W, O); const L = []; if (o) L.push([1, O[0], O[1], v.oz, O[1] < -58 ? 1 : -1]); if (w) L.push([-1, W[0], W[1], v.hz, W[1] < -58 ? -1 : 1]); ftArms(ctx, N, D, L); }, wu = v.wu > 0.5, ou = v.ou > 0.5;
+    N.pose = sdPose(id, face); if (F.under || F.over) ftWhere(N, face, N.pose, sdBody(id, face, N.b, mode), h, 0); if (F.under) F.under(ctx, N, D, s, A, v, W, O);
     both(wu, ou); const e = body(face), E = e.extra && e.extra.eyes; if (E && th > 0.02) glow2(ctx, E, 1 / h, 6 + 4 * tel, TEAL, th);
-    both(!wu, !ou); if (F.over && N.move) F.over(ctx, N, D, s, A, v, W, O); if (N.move === 'swine_hex' && tel > 0) { const m = ctx.getTransform ? ctx.getTransform() : null; A.post = () => { ctx.save(); if (m) ctx.setTransform(m); sdHex(ctx, N, s, A, v, W); ctx.restore(); }; }   // over his head too
+    both(!wu, !ou); if (F.over && (N.move || F.live)) F.over(ctx, N, D, s, A, v, W, O); if (N.move === 'swine_hex' && tel > 0) { const m = ctx.getTransform ? ctx.getTransform() : null; A.post = () => { ctx.save(); if (m) ctx.setTransform(m); sdHex(ctx, N, s, A, v, W); ctx.restore(); }; }   // over his head too
     handOut(ctx, s, W, O); if (!R.far && th > 0.01) { ctx.strokeStyle = 'rgba(92,242,214,' + (0.35 * th) + ')'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, -96); ctx.lineTo(0, -400); ctx.stroke(); }
     ctx.restore();
   }
@@ -10223,12 +10276,50 @@ window.G = window.G || {};
     if (name === 'tired') { P.arms = [{ ex: -9, ey: 5, hx: -15, hy: 3 }, { ex: 8, ey: 10, hx: 7, hy: 20 }]; P.spear = Object.assign({}, P.spear, { a: -Math.PI / 2 - 0.2, k: 0.98, g: 42 }); }
     const A = P.arms, S = P.spear || {}, po = (x, y) => [Math.atan2(y, x), Math.hypot(x, y)], w = po(A[0].hx, A[0].hy), e = po(A[0].ex, A[0].ey), o = po(A[1].hx, A[1].hy), f = po(A[1].ex, A[1].ey);
     q = { P, leg: P.legPose, bare: !!P.bare, up: num(P.helmUp, 0), spear: !!P.spear, what: (P.mouth === 'open' || P.roar ? 'o' : P.mouth === 'line' ? 'l' : 'c') + (P.eyes === 'shut' ? 's' : '') + (P.bare ? 'b' : '') + (P.helmUp ? 'h' : '') + (P.headDrop > 0 ? Math.round(P.headDrop) : ''),
-      v: { by: P.by || 0, sx: P.sx || 1, sy: P.sy || 1, tilt: P.tilt || 0, wa: w[0], wr: w[1], ea: e[0], er: e[1], oa: o[0], or: o[1], fa: f[0], fr: f[1], sa: num(S.a, -Math.PI / 2), sk: num(S.k, 0.9), sg: num(S.g, 26), sb: num(S.big, 1), sh: num(P.shield, 0), hu: num(P.helmUp, 0), roar: P.roar ? 1 : 0, gs: 0 } };
+      v: { by: P.by || 0, sx: P.sx || 1, sy: P.sy || 1, tilt: P.tilt || 0, wa: w[0], wr: w[1], ea: e[0], er: e[1], oa: o[0], or: o[1], fa: f[0], fr: f[1], sa: num(S.a, -Math.PI / 2), sk: num(S.k, 0.9), sg: num(S.g, 26), sb: num(S.big, 1), sh: num(P.shield, 0), hu: num(P.helmUp, 0), roar: P.roar ? 1 : 0, gs: 0, bx: 0, ro: 0, lk: 0, ll: 0 } };
     if (fig === 'zeus_lord' && name === 'hurl0') q.v.sa = -1.05;   // the bolt beside his head, not across his face
     LR_P.set(key, q); return q;
   }
   const LR_ANG = { wa: 1, ea: 1, oa: 1, fa: 1, sa: 1 }, LR_OUT = { extra: { eyes: null, head: [0, 0], tip: null, hand: null } };
   const lrTurn = (d) => d - TAU * Math.round(d / TAU);
+  /* The wind-ups of the four lords (26 Dec: they stood nearly still for 0.3 to 0.5 s of it). Over the whole warning the weight goes back onto the far leg and the weapon is drawn slowly, the hips first,
+   * then the arms, the weapon last; just before the blow he is wound up tightest. Keys: [how much of the warning is over, hips to the side, down, width, height, trunk round the hips,
+   * right foot up, left foot up, weapon hand x, y, other hand x, y, turn of the weapon, size of the shield, helmet up], added to the pose of the wind-up. Negative x is the weapon's side. */
+  const LR_DRAW = {
+    thrust0: [[0, 2, -1, 0.02, 0.03, 0.08, 0, 0, 5, 9, -3, 3, 0.1, 0, 0], [0.32, -2, 2, 0, -0.02, -0.02, 3, 0, 1, 4, 1, 1, 0.05, 0, 0], [0.66, -6, 3, -0.02, -0.03, -0.12, 6, 0, -4, -1, 5, -5, -0.06, 0, 0], [1, -9.5, 4, -0.04, -0.05, -0.22, 1, 0, -9, -6, 9, -11, -0.2, -0.08, 0]],
+    hurl0: [[0, 2, -1, 0.02, 0.03, 0.08, 0, 0, 3, 18, -4, 8, 0.6, 0, 0], [0.32, -2, 2, 0, -0.02, -0.02, 3, 0, 1, 8, 0, 3, 0.3, 0, 0], [0.66, -6, 3, -0.02, -0.03, -0.12, 6, 0, -3, 0, 3, -4, 0, 0, 0], [1, -9.5, 4, -0.04, -0.04, -0.22, 1, 0, -7, -3, 6, -11, -0.24, 0, 0]],
+    reap0: [[0, 3, -2, 0, 0.04, 0.1, 0, 0, 7, -9, 0, 3, 0.5, 0, 0], [0.32, -1, 1, 0, 0, 0, 0, 0, 3, -4, -5, 2, 0.24, 0, 0], [0.66, -6, 3, 0, -0.03, -0.1, 5, 0, -2, 1, -11, 1, 0.02, 0, 0], [1, -10, 5, -0.03, -0.05, -0.21, 2, 0, -5, 5, -17, -2, -0.26, -0.06, 0]],
+    shield0: [[0, -2, -1, 0, 0.04, -0.06, 0, 0, 0, 0, -3, 4, 0, 0, 0], [0.32, 2, 1, 0, 0, 0.02, 0, 3, 2, 2, 5, 2, 0.1, -0.05, 0], [0.66, 6, 3, -0.02, -0.03, 0.12, 0, 6, 5, 3, 11, -3, 0.24, -0.14, 0], [1, 10, 5, -0.04, -0.05, 0.22, 0, 2, 9, 3, 16, -8, 0.42, -0.22, 0]],
+    stomp0: [[0, 1, 5, 0.03, -0.09, 0, -11, 0, -2, 15, 3, 14, -0.1, 0, 0], [0.3, -3, 5, 0.02, -0.08, -0.04, -9, 0, -1, 9, 3, 8, -0.05, 0, 0], [0.64, -7, 1, 0, 0, -0.11, 2, 0, -1, 0, 4, -1, 0, 0, 0], [1, -10, -4, -0.02, 0.06, -0.2, 13, 0, -4, -7, 9, -9, -0.26, 0, 0]],
+    shout0: [[0, 2, -2, 0, 0.03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0.36, -2, 3, 0.02, -0.05, 0.04, 0, 0, 5, 6, -5, -2, 0.1, 0, 0], [0.7, 1, 1, 0.05, -0.01, -0.03, 0, 0, -1, 0, 5, -5, -0.08, 0, 0], [1, 2, -3, 0.08, 0.05, -0.08, 0, 0, -8, -6, 13, -10, -0.3, 0, 0]],
+    raise: [[0, 2, 0, 0, -0.03, 0.06, 0, 0, -3, 24, -5, 6, 0.3, 0, 0], [0.32, -2, 3, 0, -0.06, 0, 0, 0, -3, 13, -2, 3, 0.16, 0, 0], [0.66, -5, 0, 0, 0, -0.09, 4, 0, -2, 2, 1, -3, 0, 0, 0], [1, -8, -4, -0.02, 0.05, -0.18, 7, 0, -4, -4, 5, -10, -0.2, 0, 0]],
+    lift: [[0, 2, 1, 0, -0.04, 0.05, 0, 0, -6, 24, -7, 6, -0.3, 0, 0], [0.32, -2, 3, 0, -0.06, 0, 0, 0, -5, 13, -4, 3, -0.2, 0, 0], [0.66, -4, 0, 0, 0, -0.06, 0, 0, -2, 2, 0, -2, -0.05, 0, 0], [1, -6, -4, 0.02, 0.05, -0.13, 5, 0, 0, -4, 5, -9, 0.12, 0, 0]],
+    clap0: [[0, 0, 3, 0, -0.05, 0, 0, 0, 20, 17, -20, 17, 0.2, 0, 0], [0.36, -2, 2, 0, -0.03, -0.03, 0, 0, 10, 8, -9, 9, 0.1, 0, 0], [0.7, 1, 0, 0.03, 0.01, 0.02, 0, 0, 2, 0, -1, 1, 0, 0, 0], [1, 0, -3, 0.06, 0.05, -0.03, 0, 0, -3, -8, 3, -8, -0.2, 0, 0]],
+    cast0: [[0, -2, 1, 0, 0, -0.05, 0, 0, 0, 0, -9, 33, 0, 0, 0], [0.32, 1, 3, 0, -0.03, 0.02, 0, 0, 1, 1, -3, 20, 0.02, 0, 0], [0.66, 5, 2, 0, -0.01, 0.1, 0, 4, 2, 1, 1, 5, 0.06, 0, 0], [1, 9, 2, -0.02, 0, 0.19, 0, 6, 3, 1, 5, -5, 0.12, 0, 0]],
+    helm0: [[0, -2, 2, 0, -0.03, -0.04, 0, 0, 0, 0, 0, 15, 0, 0, -13], [0.32, 0, 3, 0, -0.05, 0, 0, 0, 1, 1, 0, 9, 0.02, 0, -11], [0.66, 3, 0, 0, 0, 0.05, 0, 0, 1, 0, 0, 3, 0.05, 0, -4], [1, 4, -3, 0.02, 0.04, 0.1, 0, 0, 2, -1, 1, -4, 0.1, 0, 4]],
+    plant: [[0, 1, 2, 0, -0.03, 0.03, 0, 0, 0, 4, 0, 0, 0, 0, 0], [0.32, -1, 2, 0, -0.04, 0, 0, 0, 1, 0, 2, -2, 0, 0, 0], [0.66, -4, -1, 0, 0.01, -0.07, 0, 0, 2, -9, 6, -7, -0.04, 0, 0], [1, -6, -4, 0, 0.05, -0.14, 5, 0, 3, -17, 10, -13, -0.1, 0, 0]],
+    'poseidon_lord/plant': [[0, 1, -2, 0, 0.02, 0.03, 0, 0, 1, -8, 0, 0, 0, 0, 0], [0.32, -2, 1, 0, -0.01, -0.03, 0, 0, 1, -2, 0, 1, 0, 0, 0], [0.66, -5, 5, 0.02, -0.06, -0.1, 0, 0, 2, 5, -8, -6, 0.04, 0, 0], [1, -7, 8, 0.03, -0.1, -0.17, 0, 0, 3, 10, -15, -13, 0.08, 0, 0]]
+  };
+  // the swing past the mark when the blow lands: out with it, back over the middle, and still. Numbers as above, without the first
+  const LR_THRU = {
+    thrust1: [6, 3, 0.03, -0.03, 0.17, 0, 0, 0, 0, 7, -8, 0, 0, 0], hurl1: [7, 3, 0.03, -0.04, 0.2, 0, 0, 2, 4, 7, -9, 0, 0, 0], reapm: [4, 3, 0.02, -0.03, 0.1, 0, 0, 0, 0, 3, -3, 0, 0, 0], reap1: [8, 3, 0.02, -0.03, 0.2, 0, 0, 3, -2, 5, -6, -0.3, 0, 0],
+    shield1: [-7, 3, 0.03, -0.03, -0.19, 0, 0, -4, -8, -4, 0, -0.35, 0.25, 0], stomp1: [4, 6, 0.06, -0.1, 0.1, 0, 0, -4, 9, 5, 9, -0.2, 0, 0], shout1: [0, -2, 0.05, 0.05, 0.05, 0, 0, -4, -6, 5, -7, -0.16, 0, 0], strike: [6, 5, 0.03, -0.07, 0.15, 0, 0, 2, 5, 6, -8, 0.06, 0, 0],
+    clap1: [0, 5, 0.05, -0.07, 0.03, 0, 0, 2, 4, -2, 4, 0, 0, 0], cast1: [-6, 2, 0.02, -0.03, -0.17, 0, 0, -4, -3, -5, 5, -0.16, 0, 0], planted: [4, 5, 0.03, -0.06, 0.08, 0, 0, 0, 6, 3, -6, 0, 0, 0], plant: [3, 5, 0.03, -0.06, 0.07, 0, 0, 0, 6, 3, 3, 0, 0, 0],
+    raise: [3, -3, 0, 0.05, 0.08, 0, 0, 0, -5, 4, -6, 0, 0, 0], lift: [2, -3, 0, 0.05, 0.05, 0, 0, 0, -5, 4, -6, 0.1, 0, 0], helm1: [-3, 4, 0.03, -0.05, -0.08, 0, 0, 0, 2, 0, 5, 0, 0, 0], point: [5, 2, 0.02, -0.02, 0.13, 0, 0, 3, -5, 4, -5, -0.2, 0, 0]
+  };
+  const LR_LAG = [0, 0, 0, 0, 0.04, 0, 0, 0.07, 0.07, 0.1, 0.1, 0.14, 0.12, 0];   // the hips lead, the trunk, the arms and the weapon follow
+  /** How far the wind-up name has come at u (0 to 1): column i of its keys, a smooth curve through them. */
+  function lrDrawn(K, u, i) {
+    u = clamp((u - LR_LAG[i]) / (1 - LR_LAG[i]), 0, 1); let n = 0; while (n < K.length - 2 && u > K[n + 1][0]) n++;
+    const a = K[n], b = K[n + 1], p = K[n - 1] || a, q = K[n + 2] || b, c = i + 1, d = b[0] - a[0], z = (u - a[0]) / d, m0 = n ? (b[c] - p[c]) / (b[0] - p[0]) * d : 0, m1 = n + 2 < K.length ? (q[c] - a[c]) / (q[0] - a[0]) * d : (b[c] - a[c]) * 0.8;
+    return ((2 * z - 3) * z * z + 1) * a[c] + ((z - 2) * z + 1) * z * m0 + (3 - 2 * z) * z * z * b[c] + (z - 1) * z * z * m1;
+  }
+  const lrHand = (g, a, r, dx, dy) => { const x = Math.cos(g[a]) * g[r] + dx, y = Math.sin(g[a]) * g[r] + dy; g[a] = Math.atan2(y, x); g[r] = Math.hypot(x, y); };
+  /** Adds the fourteen numbers get(i) times k to the pose g. */
+  function lrAdd(g, get, k) {
+    g.bx += get(0) * k; g.by += get(1) * k; g.sx += get(2) * k; g.sy += get(3) * k; g.ro += get(4) * k; g.lk += get(5) * k; g.ll += get(6) * k; const wx = get(7) * k, wy = get(8) * k, ox = get(9) * k, oy = get(10) * k;
+    lrHand(g, 'wa', 'wr', wx, wy); lrHand(g, 'ea', 'er', wx * 0.5, wy * 0.5); lrHand(g, 'oa', 'or', ox, oy); lrHand(g, 'fa', 'fr', ox * 0.5, oy * 0.5); g.sa += get(11) * k; g.sh = g.sh > 0 ? Math.max(0.3, g.sh + get(12) * k) : 0; g.hu = Math.max(0, g.hu + get(13) * k);
+  }
   /** Where the point of his weapon is in a pose (in the picture's units): the live blows of art_fx.js end there. */
   function lrTip(fig, name) { const D = TOON[fig], q = lrPose(fig, name), v = q.v, h = D.h, d = 78 * v.sk - v.sg * v.sk + 9 * v.sb, x = (-11.2 * D.build + Math.cos(v.wa) * v.wr + Math.cos(v.sa) * d) * h * v.sx, y = (-46.5 + Math.sin(v.wa) * v.wr + Math.sin(v.sa) * d) * h * v.sy, c = Math.cos(v.tilt), n = Math.sin(v.tilt); return [x * c - y * n, x * n + y * c + v.by]; }
   /** Draws him with his feet on (0, 0). o: {fig, pose, k, b, far, t, tel, dp, st: when his last blow began, flash, bare: no shield, calm}. Returns what lordSprite's picture told: extra {eyes, head, tip, hand}. */
@@ -10243,27 +10334,33 @@ window.G = window.G || {};
     const T = t - A.at, q = lrPose(fig, name), run = name === 'run', q0 = q.v, F = A.from, w = !run && (o.dp === 'windup' || (o.tel > 0 && o.dp !== 'hit')), blow = !run && !w && (o.dp === 'active' || o.dp === 'recover' || empty) && name !== 'tired', down = name === 'broken' || name === 'knee', amp = calm ? 0.5 : 1;
     const phi = run ? fract(t * 1.9) : 0, sn = Math.sin(phi * TAU), g = Object.assign(LR_G, q0); let ex = 0;
     if (run) { const a = lrRunArms(sn * amp); g.wa = a[0]; g.wr = a[1]; g.ea = a[2]; g.er = a[3]; g.oa = a[4]; g.or = a[5]; g.fa = a[6]; g.fr = a[7]; g.by = runBob(phi); g.sy = runC().leanSy * runSquash(phi); g.sa += 0.05 * sn * amp; }
-    else if (F) ex = w ? 0.05 + 0.24 * ease(clamp((T - 0.1) / 0.8, 0, 1)) + 0.12 * ease(seg(num(o.tel, 0), 0.8, 1)) : blow ? (T < 0.07 ? 0.18 : 0.18 * Math.exp(-(T - 0.07) * 13) * Math.cos((T - 0.07) * 17)) : 0;
+    else if (F) ex = w ? 0 : blow ? (T < 0.07 ? 0.18 : 0.18 * Math.exp(-(T - 0.07) * 13) * Math.cos((T - 0.07) * 17)) : 0;
     ex *= amp; if (ex) for (const n in LR_EX) { let d = q0[n] - num(F[n], q0[n]); if (LR_ANG[n]) d = lrTurn(d); g[n] += clamp(d, -LR_EX[n], LR_EX[n]) * ex; }
+    if (blow) { if (A.bt == null) A.bt = t; } else A.bt = null;
+    if (w) { const K = LR_DRAW[fig + '/' + name] || LR_DRAW[name], u = num(s.telegraph, 0) > 0 ? num(o.tel, 0) : clamp(T / 0.8, 0, 1); if (K) lrAdd(g, (i) => lrDrawn(K, u, i), amp); }
+    else if (blow && LR_THRU[name]) { const V = LR_THRU[name], z = t - A.bt - 0.09, k = z < 0 ? 1 : Math.exp(-z * 4.2) * Math.cos(z * 9.5); lrAdd(g, (i) => V[i], k * amp); }
     if (w) g.sy *= 1 + 0.008 * Math.sin(t * 9); else if (down) { const z = Math.sin(t * 2.6) * amp; g.sy *= 1 + 0.018 * z; g.tilt += 0.014 * z; g.wa += 0.05 * z; g.oa += 0.04 * z; if (T < 0.5) g.tilt += 0.09 * Math.sin(T * 9) * (1 - T * 2) * amp; }
     else if (name === 'tired') { const z = Math.sin(t * 7.5) * amp; g.sy *= 1 + 0.022 * z; g.by -= 0.6 * z; g.wa += 0.05 * z; g.oa -= 0.05 * z; g.sa += 0.012 * z; } else if (!run && !blow) { const z = Math.sin(t * 3.4) * amp; g.sy *= 1 + 0.012 * z; g.wa += 0.03 * z; g.oa -= 0.03 * z; }
     g.gs = o.dp === 'active' ? 1 : 0; if (o.bare) g.sh = 0;
     // each number runs to its place: into the wind-up in a quarter of a second, out of it in three pictures
-    const ta = run ? (T < 0.3 ? 0.07 : 0.012) : w ? 0.085 : name === 'hurt' ? 0.022 : blow ? 0.026 : down ? 0.075 : 0.1; let v = A.v;
+    const ta = run ? (T < 0.3 ? 0.07 : 0.012) : w ? 0.06 : name === 'hurt' ? 0.022 : blow ? 0.026 : down ? 0.075 : 0.1; let v = A.v;
     if (!v) v = A.v = Object.assign({}, g); else { const e = 1 - Math.exp(-dt / ta), e2 = 1 - Math.exp(-dt / (ta * (blow ? 1.5 : 1.25))); for (const n in g) { let d = g[n] - v[n]; if (LR_ANG[n]) d = lrTurn(d); v[n] += d * (n === 'sa' || n === 'or' || n === 'oa' ? e2 : e); } }
     r.gs = v.gs;
     // legs: planted on the road whatever the hips do; a step from stance to stance
     const LP = LR_LEG; LP.by = v.by; LP.sy = v.sy; LP.run = run ? 1 : null; LP.runPhi = phi; LP.bx = 0; LP.legPose = down && T < 0.16 ? 'crouch' : q.leg; const gY = -v.by / (h * v.sy), le = first ? 1 : 1 - Math.exp(-dt / (run ? (T < 0.3 ? 0.05 : 0.008) : blow ? 0.022 : 0.05));
     for (let i = 0; i < 2; i++) { const L = legGeo(LP, i ? 1 : -1, bw, gY, false), M = A.L[i]; if (!M.length) { for (let j = 0; j < 9; j++) M[j] = num(L[j] === true ? 1 : L[j], j === 8 ? 1 : 0); } else for (let j = 0; j < 9; j++) if (j !== 7) M[j] += (num(L[j], j === 8 ? 1 : 0) - M[j]) * le; M[7] = L[7] && !D.dress ? 1 : 0; if (!run) { const lift = 1 - Math.abs(2 * clamp(T / 0.18, 0, 1) - 1); if (i === (blow ? 1 : 0) && lift > 0 && !first) M[10] = 3.2 * lift; else M[10] = 0; } else M[10] = 0; }
-    const ct = Math.cos(v.tilt), st = Math.sin(v.tilt), at = (x, y) => { const X = x * h * v.sx, Y = y * h * v.sy; return [X * ct - Y * st, X * st + Y * ct + v.by]; };
-    ctx.save(); ctx.translate(0, v.by); if (v.tilt) ctx.rotate(v.tilt); ctx.scale(v.sx, v.sy); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    const legs = LR_LG; for (let i = 0; i < 2; i++) { const M = A.L[i], Q = legs[i], lk = i ? v.lk : v.ll; for (let j = 0; j < 11; j++) Q[j] = M[j]; Q[2] -= v.bx * 0.45; Q[4] -= v.bx; if (lk) { Q[3] -= lk * 0.55; Q[5] = Math.min(Q[5] - lk, gY - 2.6); Q[2] += (i ? 1 : -1) * lk * 0.16; Q[6] = clamp(Q[6] + lk * 0.03, 0, 0.6); } }   // the hips move over the feet; the feet stay where they stand
+    const ct = Math.cos(v.tilt), st = Math.sin(v.tilt), rc = Math.cos(v.ro), rs = Math.sin(v.ro), at = (x, y) => { const X = (x * rc - (y + 25) * rs) * h * v.sx, Y = (x * rs + (y + 25) * rc - 25) * h * v.sy; return [X * ct - Y * st + v.bx * h, X * st + Y * ct + v.by]; }, bend = (a) => { if (a) { ctx.translate(0, -25 * h); ctx.rotate(a); ctx.translate(0, 25 * h); } };
+    A.rc = num(A.rc, 0) + (1.25 * v.ro - num(A.rc, 0)) * (1 - Math.exp(-dt / 0.13));   // the cape swings after him
+    ctx.save(); ctx.translate(v.bx * h, v.by); if (v.tilt) ctx.rotate(v.tilt); ctx.scale(v.sx, v.sy); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
     const lost = q.bare && T > 0.24, put = (e, x, y, a, kx, ky) => { ctx.save(); ctx.translate(x, y); if (a) ctx.rotate(a); if (kx !== 1 || ky !== 1) ctx.scale(kx, ky); blit(ctx, e, 0, 0, 1); if (o.flash > 0.01) blitFlash(ctx, e, 0, 0, 1, o.flash * 0.8); ctx.restore(); };
     A.cape = first ? 0 : num(A.cape, 0) + dt * (run ? 11.4 : blow ? 14 : calm ? 3 : 7.5); const ck = down && T > 0.12 ? (lost ? '7' : '6') : String(Math.floor(A.cape) % 6), wk = 1 + 0.12 * v.roar + 0.05 * (blow ? Math.exp(-T * 6) : 0);
-    put(lrBody(fig, true, ck, o.b, mode), 0, 0, 0, wk, 1);
-    ctx.save(); ctx.scale(h, h); lrLegs(ctx, D, A.L, bw, 0, mode, o.flash); ctx.restore();
+    ctx.save(); bend(A.rc); put(lrBody(fig, true, ck, o.b, mode), 0, 0, 0, wk, 1); ctx.restore();
+    ctx.save(); ctx.scale(h, h); lrLegs(ctx, D, legs, bw, 0, mode, o.flash); ctx.restore();
     let wh = q.what; if (q.bare && !lost) wh = wh.replace('b', '').replace(/\d$/, ''); const helm = v.hu > 0.4 && fig === 'hades_lord'; if (helm) { if (wh.indexOf('h') < 0) wh = wh[0] + 'h'; } else wh = wh.replace('h', '');
-    put(lrBody(fig, false, wh, o.b, mode), 0, 0, 0, 1, 1); if (helm) put(lrPiece('helm', key, o.b, mode), 0, -v.hu * h, 0, h, h);
-    ctx.scale(h, h); if (A.L[0][7] || A.L[1][7]) lrLegs(ctx, D, A.L, bw, 1, mode, o.flash);
+    ctx.save(); bend(v.ro); put(lrBody(fig, false, wh, o.b, mode), 0, 0, 0, 1, 1); if (helm) put(lrPiece('helm', key, o.b, mode), 0, -v.hu * h, 0, h, h); ctx.restore();
+    if (legs[0][7] || legs[1][7]) { ctx.save(); ctx.scale(h, h); lrLegs(ctx, D, legs, bw, 1, mode, o.flash); ctx.restore(); }
+    bend(v.ro); ctx.scale(h, h);
     const sx = -11.2 * bw, sy = -46.5, W = [sx + Math.cos(v.wa) * v.wr, sy + Math.sin(v.wa) * v.wr], E = [sx + Math.cos(v.ea) * v.er, sy + Math.sin(v.ea) * v.er], O = [-sx + Math.cos(v.oa) * v.or, sy + Math.sin(v.oa) * v.or], U = [-sx + Math.cos(v.fa) * v.fr, sy + Math.sin(v.fa) * v.fr], bp = Math.min(4, hob(o.ps * 1.35)), dull = q.bare && key ? 'd' : '';
     let tip = null; if (q.spear && !empty) {
       const c = Math.cos(v.sa), n = Math.sin(v.sa);
@@ -10274,9 +10371,9 @@ window.G = window.G || {};
     lrArm(ctx, D, bw, sx, sy, E, W, mode, o.flash); lrArm(ctx, D, bw, -sx, sy, U, O, mode, o.flash);
     if (!key && v.sh > 0.05) put(lrPiece('shield', key, bp, mode), O[0], O[1] - 1, 0, v.sh, v.sh);
     ctx.restore();
-    const X = LR_OUT.extra, hd = +(/\d$/.exec(wh) || [0])[0], e1 = at(-4.3, -60.4 + hd), e2 = at(4.3, -60.4 + hd), H = at(W[0], W[1]), H2 = at(O[0], O[1]); X.eyes = wh.indexOf('s') >= 0 ? null : [e1[0], e1[1], e2[0], e2[1]]; X.head = at(0, -61 + hd); X.tip = tip; X.hand = [H[0], H[1], v.sa, H2[0], H2[1]]; return LR_OUT;
+    const X = LR_OUT.extra, hd = +(/\d$/.exec(wh) || [0])[0], e1 = at(-4.3, -60.4 + hd), e2 = at(4.3, -60.4 + hd), H = at(W[0], W[1]), H2 = at(O[0], O[1]); X.eyes = wh.indexOf('s') >= 0 ? null : [e1[0], e1[1], e2[0], e2[1]]; X.head = at(0, -61 + hd); X.tip = tip; X.hand = [H[0], H[1], v.sa + v.ro, H2[0], H2[1]]; return LR_OUT;
   }
-  const LR_G = {}, LR_LEG = { legPose: 'plant', by: 0, sy: 1, run: null, runPhi: 0, bx: 0 }, LR_EX = { by: 5, sy: 0.1, tilt: 0.2, wa: 2, wr: 12, ea: 2, er: 6, oa: 2, or: 12, fa: 2, fr: 6, sa: 1.2, sg: 14, sk: 0.2, sb: 0.4 };
+  const LR_LG = [[], []], LR_G = {}, LR_LEG = { legPose: 'plant', by: 0, sy: 1, run: null, runPhi: 0, bx: 0 }, LR_EX = { by: 5, sy: 0.1, tilt: 0.2, wa: 2, wr: 12, ea: 2, er: 6, oa: 2, or: 12, fa: 2, fr: 6, sa: 1.2, sg: 14, sk: 0.2, sb: 0.4 };
   /** The arms while he runs: the weapon upright beside him, the fists pumping. */
   function lrRunArms(n) { const e = 9 + 2.6 * n, y = 1 + 2.6 * n, f = 10 - 2.6 * n, z = 18 - 3.4 * n, R = LR_RA; R[0] = Math.atan2(y, -12); R[1] = Math.hypot(12, y); R[2] = Math.atan2(e, -8); R[3] = Math.hypot(8, e); R[4] = Math.atan2(z, 5); R[5] = Math.hypot(5, z); R[6] = Math.atan2(f, 8); R[7] = Math.hypot(8, f); return R; }
   const LR_RA = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -10551,7 +10648,7 @@ window.G = window.G || {};
     if (s.rider !== false) {
       ctx.save();
       if (lean) ctx.transform(1, 0, -lean * 0.1, 1, 0, 0);
-      if (tel > 0 && !held) ctx.translate(Math.sin(t * 60) * 0.7, 0);
+      if (tel > 0.75 && !held) ctx.translate(Math.sin(t * 60) * 0.9 * seg(tel, 0.75, 1), 0);
       if (r.gs > 0.01) ctx.scale(1 + 0.05 * r.gs, 1 + 0.05 * r.gs);
       ctx.scale(RS, RS);
       const ps = pxScale(ctx), far = isFar(ps), b = Math.min(4, lockedHob('b:ares_lord', ps * 1.1)), old = pose === 'salute';
@@ -10656,7 +10753,7 @@ window.G = window.G || {};
     if (s.rider !== false) {
       ctx.save();
       if (lean) ctx.transform(1, 0, -lean * 0.1, 1, 0, 0);
-      if (tel > 0 && !held) ctx.translate(Math.sin(t * 60) * 0.7, 0);
+      if (tel > 0.75 && !held) ctx.translate(Math.sin(t * 60) * 0.9 * seg(tel, 0.75, 1), 0);
       if (r.gs > 0.01) ctx.scale(1 + 0.05 * r.gs, 1 + 0.05 * r.gs);
       if (up > 0) ctx.translate(0, -up + Math.sin(t * 9) * 1.6 * ride);
       ctx.scale(RS, RS);
@@ -10917,6 +11014,9 @@ window.G = window.G || {};
    * round it is (the betrayal: 4.4 s, the blow at 2.9). KILL_LEN: the seconds one full run of the older stagings lasts. */
   const KILL_LEN = { kill_robe: 2, kill_swine: 2, kill_jar: 2.1, defeat_ares: 3.6, defeat_hades: 3.6, defeat_poseidon: 3.6, defeat_zeus: 3.6 };
   const KILL_NEW = { kill_boar: 1, kill_drakon: 1, kill_labrys: 1, kill_thread: 1, kill_lyre: 1, kill_club: 1, kill_owl_spear: 1, kill_sun_arrow: 1, kill_ash_spear: 1, kill_caduceus: 1, kill_moon_arrow: 1, kill_harpe: 1, kill_gaze: 1 };
+  /* RIVALS A3: the finisher of a rival in a file of its own: KILL_X[id] = { victim(v, o, away, V): what changes in V (dx, dy, rot, sx, sy, alpha, sil, silColor, hide, anim, animT, view) from the blow on, v = seconds since it;
+   * before(v, o, away, V): the same for the time before it (optional); lies: 1 = he ends lying on the road; draw(ctx, layer 'back' | 'front', x, y, v, s): props and effects round the victim, from about 1.5 s before the blow }. */
+  const KILL_X = {};
   function killHit(kid) { return KILL_HIT[kid] || KILL_HIT.kill_labrys; }
   // seconds since the blow (negative before it), as if played at full speed
   function killSec(kid, t01, o) {
@@ -10928,8 +11028,8 @@ window.G = window.G || {};
   }
   function killT(kid, t01, o) { return clamp(killHit(kid) + killSec(kid, t01, o) / (KILL_LEN[kid] || 2), 0, 1); }
   function killVictim(killId, t01, o) {
-    const kid0 = KILL_IDS.indexOf(killId) >= 0 ? killId : 'kill_labrys';
-    if (KILL_NEW[kid0] || (o && o.betray)) return betrayVictim(kid0, killSec(kid0, t01, o), o || T0);
+    const kid0 = KILL_IDS.indexOf(killId) >= 0 || KILL_X[killId] ? killId : 'kill_labrys';
+    if (KILL_X[kid0] || KILL_NEW[kid0] || (o && o.betray)) return betrayVictim(kid0, killSec(kid0, t01, o), o || T0);
     return killVictim0(kid0, killT(kid0, t01, o), o);
   }
   // the runner in the betrayal: on one knee, half up with the offered hand, and then what the blow does. v: seconds since the blow.
@@ -10939,9 +11039,10 @@ window.G = window.G || {};
   function betrayVictim(kid, v, o) {
     const V = { dx: 0, dy: 0, rot: 0, sx: 1, sy: 1, alpha: 1, sil: 0, silColor: '#FFFFFF', hide: false, anim: 'kneel', animT: v < -1.4 ? 0 : 0.6 };
     if (o.side > 0) V.sx = -1;   // he stands on the right: the free hand is the mirrored one
-    if (v < 0) { if (v < -2.6) { const u = clamp((v + 2.9) / 0.3, 0, 1); V.sy = lerp(1.12, 1, ease(u)); } else if (v > -0.9 && v < -0.82) V.dy = -2; return V; }
+    const X = KILL_X[kid];
+    if (v < 0) { if (v < -2.6) { const u = clamp((v + 2.9) / 0.3, 0, 1); V.sy = lerp(1.12, 1, ease(u)); } else if (v > -0.9 && v < -0.82) V.dy = -2; if (X && X.before && !o.reduced) Object.assign(V, X.before(v, o, awayOf(o, o.rx), V)); return V; }
     if (o.reduced) { V.anim = 'hurt'; V.animT = 0; V.sil = clamp(1 - v * 4, 0, 1) * 0.5; V.alpha = 1 - seg(v, 0.7, 1.1); V.hide = V.alpha <= 0.01; return V; }
-    if (!KILL_NEW[kid]) return killVictim0(kid, clamp(killHit(kid) + v / (KILL_LEN[kid] || 2), 0, 1), null);
+    if (!KILL_NEW[kid] && !X) return killVictim0(kid, clamp(killHit(kid) + v / (KILL_LEN[kid] || 2), 0, 1), null);
     const away = awayOf(o, o.rx), fall = (t0, len) => ease(clamp((v - t0) / len, 0, 1)), lie = (k, dir) => { V.anim = 'hurt'; V.animT = 0.6; V.rot = 1.36 * k * dir; V.dy = -5 * k; if (k >= 1) { V.anim = 'killed'; V.animT = 0; } };
     if (v < 0.05) V.sil = 1;
     V.anim = 'hurt'; V.animT = v < 0.12 ? 0 : 0.6;
@@ -10961,7 +11062,8 @@ window.G = window.G || {};
       case 'kill_harpe': if (v < 0.42) { V.anim = 'kneel'; V.animT = 0; } else { V.dx = away * 8 * fall(0.42, 0.3); lie(fall(0.42, 0.3), away); } break;   // the crest first, then you
       case 'kill_gaze': V.anim = 'kneel'; V.animT = 0.6; V.sil = 0; V.hide = v > 0.02; V.alpha = V.hide ? 0 : 1; break;
     }
-    if (LIES[kid]) {   // whole in the picture: his head goes no nearer to its edge than this (o.roomL, o.roomR, o.roomB: units from his place to the left, right and lower edge)
+    if (X && X.victim) Object.assign(V, X.victim(v, o, away, V));
+    if (LIES[kid] || (X && X.lies)) {   // whole in the picture: his head goes no nearer to its edge than this (o.roomL, o.roomR, o.roomB: units from his place to the left, right and lower edge)
       const room = num(away > 0 ? o.roomR : o.roomL, 0), over = away * V.dx + Math.abs(Math.sin(V.rot)) * 96 * V.sy - room;
       if (room > 0 && over > 0) V.dx -= away * over;
     }
@@ -11261,6 +11363,7 @@ window.G = window.G || {};
   }
   function drawBossKill(ctx, killId, layer, x, y, t01, s) {
     s = s || {};
+    if (KILL_X[killId]) { const d = KILL_X[killId].draw; if (d) { ctx.save(); try { d(ctx, layer === 'back' ? 'back' : 'front', x, y, killSec(killId, t01, s), s); } catch (err) { report(err); } ctx.restore(); } return; }   // RIVALS A3
     const known = KILL_IDS.indexOf(killId) >= 0, kid = known ? killId : 'kill_labrys';
     if (KILL_NEW[kid]) { drawKillNew(ctx, kid, layer, x, y, killSec(kid, t01, s), s); return; }
     const t = killT(kid, t01, s), h = killHit(kid), u = seg(t, h, 1), front = layer !== 'back';
@@ -12380,9 +12483,80 @@ window.G = window.G || {};
   ART.warmRig = function (id, px) { try { return rigWarm(mountIdOf(String(id || '')), num(px, 1)); } catch (err) { report(err); return 0; } };
   ART.liveArm = function (ctx, id, geo, act, u) {   // ANIM P3
     const D = TOON[id]; if (!D || !geo || !ctx) return false;
-    const M = ACT_OF[act] || [ACT_KEYS[act] ? act : ACT_KIND[D.prop] || 'throw', D.prop], A = { v: clamp(num(u, 0), 0, 1) * 2.999, kind: M[0], prop: M[1], leave: geo.keep ? 0 : M[2] || 0, special: false, w: act, am: 1 }, k = num(geo.s, 1) * D.h, b = hob(num(geo.px, 1)), md = geo.mode || 'n', rim = num(geo.rim, 0);
+    const M = ACT_OF[act] || [ACT_KEYS[act] ? act : ACT_KIND[D.prop] || 'throw', D.prop], A = { v: clamp(num(u, 0), 0, 1) * 2.999, kind: M[0], prop: M[1], leave: geo.keep ? 0 : M[2] || 0, special: false, w: act, am: 1, live: M[3] || null, now: 0 }, k = num(geo.s, 1) * D.h, b = hob(num(geo.px, 1)), md = geo.mode || 'n', rim = num(geo.rim, 0);
     try { TRL.length = 0; actPose(D, A, num(geo.phi, 0), geo.view === 'front'); ctx.save(); ctx.scale(k, k); if (rim > 0) { actRim(ctx, AO, rim * 0.8); actRim(ctx, AR, rim * 0.8); } actDraw(ctx, id, D, A, 0, b, md, rim, geo.tint || null, null); ctx.restore(); if (geo.body) geo.body(ctx); ctx.save(); ctx.scale(k, k); actDraw(ctx, id, D, A, 1, b, md, rim, geo.tint || null, null); ctx.restore(); return true; } catch (err) { report(err); return false; }
   };
+  // ==== RIVALS C5 A1: ART.KIT ==== everything a figure in a file of its own needs. How to use it: rivals_concept/KIT.md and RIVALS.md
+  const KIT = ART.KIT = {
+    TAU, INK, TEAL, TINK, TOL, TOL_BOSS, TV, TOON, FT, FT_PIECE, FT_BOTH, FT_REST, RIG, MOUNTS, STRIKE, FINISH, ULT_POSE, ACT_OF, BETRAY_POSE, CU_FACE, RVFX, BANNER,
+    runLegGeo, KILL_X, KILL_IDS, KILL_NEW, LIES, MOUNT_OF, TFIG_BOX, RUN_BOX,
+    // the pen
+    toon, tLine, tInkLine, tLimb, tLeg, ell, circ, star, poly, smooth, celOf, tc, mix, dk, rgba, lerp, clamp, num, fract, seg, ease, hash, glow, glowCore, sprite, blit, withToon,
+    // parts of the figure; base.* = the game's own drawing, for a hook that only adds something
+    base: { key: toonKey0, prop: toonProp0, torso: toonTorso0, face: toonFace0 }, torsoPath, toonLegs, toonArm, armGeo, legGeo, toonPose, renderToon, footPose,
+    hairCapFront, hairBack, godBeard, curlsPath, curlMarks, warHelm, wingPath, toonStar, flower, angryEye, mouthOpen, dogHead, litEyes, lordCloak, lordShoulders, stache, LORD_KEY,
+    drawBolt, drawPole, drawRoundShield, drawToonBowAt, drawCaduceus, drawHarpe, drawSword, drawToonLyre, drawToonClub, drawToonJar, drawToonPelta,
+    // mounts
+    rigPut, rigOut, rigMouth, rigCol, rigBand, rigKnee, rigLeg, rigKey, rigRider, rigUpdate, rigPen, drawRigBoss, dustPuffs, emberRim,
+    mtS, mtSet, mtW, mtG, mtTrunk, mtChain, mtLimb, mtKnee, mtLeg, mtFoot, mtStep, mtMix, mtBand, mtLids, mtMouth, mtDust, mtTrail, mtEyes, mtPart, mtParts, mtMode, mtAim, mtRest, mtLazy, mtScene, mtStay, mtRider, mtSeat,
+    ftPut, ftArms, ftArmDraw, ftCol, ftRope, ftCloth, ftLine, ftFlame, ftWisp, ftArc, ftOdd, ftBody, ftPose, ftFigure, FT_BOX, FT_FIG, FT_STILL, FT_OLD, FT_ANY,
+    SDM, SD_BOX, SD_FACE, SD_CALL, SD_HOLD, SD_HUG, SD_REL, sdToss, sdBeat, sdBody, sdRider, handOut, roadPt, killBurst, killDust, killArrow, killFlame, killSec, awayOf, footFig, footKOf, footShadow, drawFootBoss, drawToonBoss,
+    rotP, eyeAt: tPt, glow2, pxScale, isFar, hob, celFor: celOf, report,
+    rvFill, rvLine, rvStar, rvSweepStep, rvThrust, rvDots, rvShot, rvFan
+  };
+  /** A new row of TOON. like: the id whose row it copies first (the row itself is never changed). */
+  KIT.define = function (id, row, like) { const r = Object.assign({ build: 1, h: 1, dress: 0 }, like ? TOON[like] : null, row); if (r.key === undefined) r.key = id; TOON[id] = r; return r; };
+  /** A pose: the defaults with yours over them. base: [anim, k] takes one of the game's own poses first. */
+  KIT.pose = function (o, base, id) {
+    const P = base ? toonPose(id || 'alkaios', base[0], base[1] || 0, 'front', { onFoot: true, armed: true }) : { by: 0, bx: 0, sx: 1, sy: 1, tilt: 0, ph: 0.2, eyes: 'open', mouth: 'grit', legs: 0, look: 0, legPose: 'plant', arms: [{ side: -1, a: 0.5, e: 0.6, prop: true }, { side: 1, a: 0.5, e: -0.9 }] };
+    P.slung = false; P.slungClub = false; return Object.assign(P, o);
+  };
+  /** Draws a figure with his feet on (x, y), sc times its size (1 = 72 u tall), as sharp as the canvas. o: {view: 'front'|'back', mode, lw, flip}. Returns where things are, in the units of ctx: {eyes, head, hand: [x, y, angle, off x, off y]}. */
+  KIT.figure = function (ctx, id, x, y, sc, P, o) {
+    o = o || T0; const fx = o.flip ? -1 : 1; ctx.save(); ctx.translate(x, y); ctx.scale(sc * fx, sc); let r;
+    try { r = withToon(o.mode || 'n', o.lw || TOL, () => renderToon(ctx, id, o.view || 'front', P)); } finally { ctx.restore(); }
+    const m = (q) => { if (q) for (let i = 0; i < q.length; i++) if (q !== r.hand || i !== 2) { const xs = q === r.hand && i > 2 ? i % 2 === 1 : i % 2 === 0; q[i] = xs ? x + q[i] * sc * fx : y + q[i] * sc; } return q; };
+    return { eyes: m(r.eyes), head: m(r.head), hand: m(r.hand) };
+  };
+  /** The same figure sitting, his seat on (x, y): the legs hang to both sides of what he rides. */
+  KIT.rider = function (ctx, id, x, y, sc, P, o) { const h = (TOON[id] || T0).h || 1; return KIT.figure(ctx, id, x, y + 25 * h * sc, sc, Object.assign(P, { seated: true, legPose: null, run: null }), o); };
+  /** One of the game's own mounts from the front with a rider (rider null: none), feet on (x, y). s: more of the draw state (t, attack, duelPose …). */
+  KIT.mount = function (ctx, mid, rider, x, y, sc, s) {
+    if (!RIG[mid]) { report(new Error('KIT.mount: no RIG row ' + mid)); return; }
+    drawRigBoss(ctx, rider || 'nobody', mid, x, y, Object.assign({ view: 'front', t: 0.6, uid: 7, thrall: 0, scale: sc, telegraph: 0, phase: 0, attack: null, attackT: 0, duelPose: 'idle', mounted: true }, s), null, false);
+  };
+  /** Pen width for what is drawn between: KIT.pen(ctx, x, y, sc, lw, fn): fn draws in units of sc, outline lw (TOL 2.6 for people, TOL_BOSS 3.2 for mounts). */
+  KIT.pen = function (ctx, x, y, sc, lw, fn) { ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc); ctx.lineJoin = 'round'; ctx.lineCap = 'round'; try { return withToon('n', lw || TOL_BOSS, () => fn(ctx)); } finally { ctx.restore(); } };
+  /** A neck, tail, snake, tentacle: pts [[x, y, half width], …] with ink, shade on the lower right, and a belly stripe. o: {lw, belly: colour, off: -1..1 where the belly lies, w: its share, ribs: colour, sh: false = no shade} */
+  KIT.band = function (c, pts, col, o) {
+    o = o || T0; const lw = o.lw || TLW, go = (k, off, grow, f) => { c.beginPath(); rigBand(c, pts, k, off, grow); c.fillStyle = f; c.fill(); };
+    c.save(); go(1, 0, lw * TLWK, tink());
+    c.beginPath(); rigBand(c, pts, 1, 0, 0); c.save(); c.clip();
+    const k = tc(col); c.fillStyle = o.sh === false ? k : celOf(k); c.fillRect(-900, -900, 1800, 1800);
+    if (o.sh !== false) { c.save(); const w = pts.reduce((a, q) => Math.max(a, q[2]), 0); c.translate(-w * 0.16, -w * 0.28); go(0.86, 0, 0, k); c.restore(); }
+    if (o.belly) go(o.w || 0.4, o.off == null ? 0.5 : o.off, 0, tc(o.belly));
+    if (o.ribs) { c.beginPath(); for (let i = 1; i < pts.length - 1; i++) { const a = pts[i - 1], b = pts[i + 1], q = pts[i], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / l * q[2], ny = (b[0] - a[0]) / l * q[2], f = o.off == null ? 0.5 : o.off, w = o.w || 0.4; c.moveTo(q[0] + nx * (f - w), q[1] + ny * (f - w)); c.lineTo(q[0] + nx * (f + w), q[1] + ny * (f + w)); } c.strokeStyle = tc(o.ribs); c.lineWidth = lw * 0.55; c.stroke(); }
+    c.restore(); c.restore();
+  };
+  /** n + 1 points at even distances along a smooth curve through pts [[x, y], …]: [[x, y, angle], …] (the links of a chain, a rope, a braid; also turns a few joints into a fine band). */
+  KIT.along = function (pts, n) {
+    const L = [], S = 14; for (let i = 0; i < pts.length - 1; i++) { const a = pts[Math.max(0, i - 1)], b = pts[i], d = pts[i + 1], e = pts[Math.min(pts.length - 1, i + 2)]; for (let j = 0; j < S; j++) { const u = j / S, u2 = u * u, u3 = u2 * u, f = (k) => 0.5 * (2 * b[k] + (d[k] - a[k]) * u + (2 * a[k] - 5 * b[k] + 4 * d[k] - e[k]) * u2 + (3 * b[k] - a[k] - 3 * d[k] + e[k]) * u3); L.push([f(0), f(1)]); } } L.push(pts[pts.length - 1].slice(0, 2));
+    const D = [0]; for (let i = 1; i < L.length; i++) D.push(D[i - 1] + Math.hypot(L[i][0] - L[i - 1][0], L[i][1] - L[i - 1][1]));
+    const T = D[D.length - 1], R = []; let i = 0; for (let k = 0; k <= n; k++) { const q = T * k / n; while (i < L.length - 2 && D[i + 1] < q) i++; const u = clamp((q - D[i]) / Math.max(1e-6, D[i + 1] - D[i]), 0, 1); R.push([lerp(L[i][0], L[i + 1][0], u), lerp(L[i][1], L[i + 1][1], u), Math.atan2(L[i + 1][1] - L[i][1], L[i + 1][0] - L[i][0])]); }
+    return R;
+  };
+  /** A sleeve from the shoulder down (u 1 = to the elbow, 2 = to the wrist); for D.overArm(c, D, g, A, bw, front, P, w). fat: how much wider than the arm. */
+  KIT.sleeve = function (c, g, w, col, u, fat) { const p = [g.sx, g.sy]; if (u <= 1) p.push(lerp(g.sx, g.ex, u), lerp(g.sy, g.ey, u)); else p.push(g.ex, g.ey, lerp(g.ex, g.hx, u - 1), lerp(g.ey, g.hy, u - 1)); tLimb(c, p, w + (fat == null ? 1.6 : fat), col); };
+  /** A trouser leg (u 1 = to the knee, 2 = to the ankle); for D.overLeg(c, D, L, side, w, back, P). */
+  KIT.trouser = function (c, L, w, col, u, fat) { const p = [L[0], L[1]]; if (u <= 1) p.push(lerp(L[0], L[2], u), lerp(L[1], L[3], u)); else p.push(L[2], L[3], lerp(L[2], L[4], u - 1), lerp(L[3], L[5], u - 1)); tLimb(c, p, w + (fat == null ? 1.4 : fat), col); };
+  /** A closed hand round a shaft at (x, y), r large; a: the way the shaft runs on the screen; thumb: 1 or -1, its side. For A.after, F.over … */
+  KIT.grip = function (c, x, y, r, skin, a, thumb) {
+    const h = thumb || 1; c.save(); c.translate(x, y); c.rotate(a || 0); c.scale(1, h);
+    KIT.toon(c, (cc) => { cc.moveTo(-r * 0.98, -r * 0.5); cc.quadraticCurveTo(-r * 0.9, -r * 1.06, 0, -r); cc.quadraticCurveTo(r * 0.9, -r * 1.06, r * 0.98, -r * 0.5); cc.lineTo(r * 0.98, r * 0.62); cc.quadraticCurveTo(r * 0.72, r * 1.12, r * 0.42, r * 0.84); cc.quadraticCurveTo(r * 0.16, r * 1.2, -r * 0.1, r * 0.86); cc.quadraticCurveTo(-r * 0.36, r * 1.14, -r * 0.58, r * 0.8); cc.quadraticCurveTo(-r * 0.86, r * 1.0, -r * 0.98, r * 0.5); cc.closePath(); }, skin, { sh: 1 });
+    KIT.tLine(c, (cc) => { for (const u of [-0.5, -0.02, 0.46]) { cc.moveTo(u * r, -r * 0.08); cc.lineTo(u * r, r * 0.8); } }, INK, 0.95); c.restore();
+  };
+  /** The flat shadow on the road. */
+  KIT.shadow = function (ctx, x, y, rx, a) { ctx.save(); ctx.fillStyle = 'rgba(26,16,32,' + (a == null ? 0.32 : a) + ')'; ctx.beginPath(); ell(ctx, x, y, rx, rx * 0.2, 0); ctx.fill(); ctx.restore(); };
   ART._rig = { RIG, key: rigKey, piece: rigPiece, bucket: rigBucket, col: rigCol, pen: rigPen, put: rigPut, band: rigBand, knee: rigKnee, leg: rigLeg, mode: rigMode, update: rigUpdate, mouth: rigMouth, out: rigOut, eyes: rigEyes, rider: rigRider, warm: rigWarm, draw: drawRigBoss, toon, tLine, celOf, ell, TINK };   // tests only
   ART.prepareBoss = function (id) { try { return prepareBoss(String(id || '')); } catch (err) { report(err); return 0; } };
   function warmInStare(id) {

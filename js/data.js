@@ -19,6 +19,11 @@ window.G = window.G || {};
   try {
 
   const PIERCE_ALL = 999;
+  const PACKS = (window.G.RIVAL_PACKS || []).filter((p) => p.ready);
+  /** Every pack's table `key`, merged into `target`. A function gets the row builders that exist only here. */
+  function packIn(target, key, kit) {
+    for (const p of PACKS) { const t = typeof p[key] === 'function' ? p[key](kit) : p[key]; if (!t) continue; if (Array.isArray(target)) target.push(...t); else Object.assign(target, t); }
+  }
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const num = (v, d) => (typeof v === 'number' && isFinite(v) ? v : d);
   const round2 = v => Math.round(v * 100) / 100;
@@ -257,6 +262,7 @@ window.G = window.G || {};
       'hoplon_bash', 'pyre_of_oeta', 'golden_apples', 'dragon_teeth', 'fleece_ward', 'loom_threads', 'moly_bloom', 'labrys_whirl', 'war_cry', 'corona_burst', 'dionysus_vine', 'hopes_light', 'lament']) o[id] = 'ground';
     return o;
   })();
+  packIn(WEAPON_LAYERS, 'layers');
   /** Which layer an enemy is in right now. Never decided from y: a live flyer keeps its shadow's y in the road band. */
   function layerOf(e) {
     if (e.isBoss) return e.airborne > 0.5 ? 'air' : 'ground';          // only Medea's Drakon; the same test as core's bossAirborne
@@ -856,7 +862,7 @@ window.G = window.G || {};
   function bossSequence(o) {
     const q = o || {};
     const rng = typeof q.rng === 'function' ? q.rng : Math.random;
-    const out = BOSS_BAG.pool.filter(id => id !== q.startRunner && BOSS_BAG.never.indexOf(id) < 0);
+    const out = rivalsOf(q.worldId, q.startRunner).filter(id => id !== q.startRunner && BOSS_BAG.never.indexOf(id) < 0);
     for (let i = out.length - 1; i > 0; i--) {
       const j = Math.min(i, Math.floor(rng() * (i + 1)));
       const t = out[i]; out[i] = out[j]; out[j] = t;
@@ -887,6 +893,11 @@ window.G = window.G || {};
   function stageBiome(worldId, n) {
     const t = worldOf(worldId).biomes || [], i = Math.max(1, Math.floor(num(n, 1))) - 1;
     return BIOMES.find(b => b.id === t[i % Math.max(1, t.length)]) || BIOMES[0];
+  }
+  /** The rivals of a world: its own five, or the eight of the first world while its own are not ready. */
+  function rivalsOf(worldId, startRunner) {
+    const own = BOSS_ORDER.filter(id => BOSSES[id].world === worldId);
+    return own.filter(id => id !== startRunner).length >= 4 ? own : BOSS_BAG.pool;
   }
   /** C2.2: the whole boss order of a run, one id per stage: random rivals (bossSequence's rules), then the final boss.
    *  o = {worldId, startRunner, firstRunEver, lastOpener, rng}. */
@@ -966,13 +977,14 @@ window.G = window.G || {};
     const b = BOSSES[bossId];
     if (!b) return String(bossId || '').toUpperCase();
     if (b.final) return b.title.toUpperCase();
+    if (!b.mountName) return b.name.toUpperCase();
     return fmt(STORY.bossTitle, { NAME: b.name.toUpperCase(), MOUNTNAME: b.mountName.toUpperCase() });
   }
   /** Run-over killer text: an enemy's killerName, a boss as "{name} on {mountName}", a final boss by its title (DESIGN §9.4). */
   function killerText(killerId) {
     if (ENEMIES[killerId]) return ENEMIES[killerId].killerName;
     if (BOSSES[killerId] && BOSSES[killerId].final) return BOSSES[killerId].title;
-    if (BOSSES[killerId]) return BOSSES[killerId].name + ' on ' + BOSSES[killerId].mountName;
+    if (BOSSES[killerId]) return BOSSES[killerId].name + (BOSSES[killerId].mountName ? ' on ' + BOSSES[killerId].mountName : '');
     if (HAZARD_KILLERS[killerId]) return HAZARD_KILLERS[killerId];
     return 'the horde';
   }
@@ -986,6 +998,7 @@ window.G = window.G || {};
   // GODS §1.1: the 9 road heroes, then the 11 gacha-only "Olympians and heroes" (rare, epic, legendary)
   const RUNNER_ORDER = ['alkaios', 'deianira', 'atalanta', 'medea', 'circe', 'penthesilea', 'ariadne', 'pandora', 'orpheus',
     'hermes', 'artemis', 'perseus', 'medusa', 'athena', 'ares', 'apollo', 'achilles', 'hades', 'poseidon', 'zeus'];
+  packIn(RUNNER_ORDER, 'newHeroes');
   // GODS §1.1: the runners that can appear in the thrall / relay chain (the first 9). "Every playable runner" = RUNNER_ORDER.
   const RELAY_ORDER = RUNNER_ORDER.slice(0, 9);
   const GACHA_RUNNERS = RUNNER_ORDER.slice(9);
@@ -1013,6 +1026,7 @@ window.G = window.G || {};
     gods_favour: { id: 'gods_favour', runner: 'perseus', name: 'Favoured of the Gods', desc: '+15 luck.', fx: { luckAdd: 15 } },
     stone_skin: { id: 'stone_skin', runner: 'medusa', name: 'Stone Skin', desc: '+3 armour.', fx: { armorAdd: 3 } },
   };
+  packIn(TRAITS, 'traits');
   // GODS §1.5: every generic traitFx key core must honour (the existing 7 plus the 9 new ones; abilityChargeMult is reserved)
   const TRAIT_FX_KEYS = ['damageBonus', 'dodgeChance', 'projDamageTakenMult', 'summonKillXp', 'pigCoinBonus', 'charmCoinBonus', 'firstLevelUpCards',
     'critAdd', 'moveMult', 'damageTakenMult', 'coinMult', 'xpMult', 'regenAdd', 'armorAdd', 'luckAdd', 'abilityChargeMult'];
@@ -1172,6 +1186,7 @@ window.G = window.G || {};
     },
   };
 
+  packIn(ABILITIES, 'abilities');
   const BETRAY_MOVES = {
     poisoned_robe: { id: 'poisoned_robe', runner: 'deianira', name: 'The Poisoned Robe', desc: 'She drapes the glowing robe over the liberator\u2019s shoulders "as a gift". They twitch, glow green, wobble and pop into a puff of stars; the head key bounces once on the deck.', leaves: 'head_key' },
     golden_apple_trip: { id: 'golden_apple_trip', runner: 'atalanta', name: 'The Golden Apple', desc: 'She rolls a golden apple off the edge of the road; the liberator chases it and tumbles off the verge with a whistle and a twinkle.', leaves: 'none' },
@@ -1508,6 +1523,7 @@ window.G = window.G || {};
       motif: { notes: ['C#4', 'D4', 'A4', 'G#4'], midi: [61, 62, 69, 68], fast: false },
       constellation: [[0.50, 0.04], [0.28, 0.12], [0.72, 0.12], [0.62, 0.40], [0.84, 0.62], [0.78, 0.96], [0.22, 0.96], [0.16, 0.62]] },
   ];
+  packIn(GOD_DEFS, 'heroes');
   for (const gid of GACHA_RUNNERS) {          // RUNNERS keys stay in RUNNER_ORDER order
     const g = GOD_DEFS.find(d => d.id === gid);
     const s = g.stats;
@@ -1555,6 +1571,7 @@ window.G = window.G || {};
     poseidon:    { attack: 'trident_throw',   special: 'tidal_wave' },
     zeus:        { attack: 'thunderbolt_cast', special: 'chain_lightning' },
   };
+  packIn(BUTTONS, 'buttons');
   for (const id in RUNNERS) RUNNERS[id].buttons = Object.assign({}, BUTTONS[id] || { attack: RUNNERS[id].slots.A, special: RUNNERS[id].slots.B });
 
   /* DUEL §3.6: ATTACK combos while R.duel.on (the road is unchanged). RUNNERS[id].duel =
@@ -1654,6 +1671,7 @@ window.G = window.G || {};
     apollo: { dmgMult: 0.85, poiseMult: 1 }, achilles: { dmgMult: 0.55, poiseMult: 1.4 }, hades: { dmgMult: 0.7, poiseMult: 1 },
     poseidon: { dmgMult: 1, poiseMult: 1 }, zeus: { dmgMult: 0.8, poiseMult: 1 },
   };
+  packIn(DUEL_COMBOS, 'combos', { cStrike, cFire, cFinal }); packIn(DUEL_RUNNER_TUNE, 'tune');
   for (const id in RUNNERS) {
     const c = DUEL_COMBOS[id];
     for (const st of c.steps) if (st.act === 'strike' && st.reach == null) st.reach = c.reach;   // default = duel.reach
@@ -1685,6 +1703,7 @@ window.G = window.G || {};
     snake_crown: { id: 'snake_crown', runner: 'medusa', desc: 'Medusa\u2019s crown of cartoon snakes' },
   };
 
+  packIn(HEAD_KEYS, 'headKeys');
   /* ------------------------------------------------------------------ */
   /* Weapons (DESIGN §4.1-§4.9)                                          */
   /* ------------------------------------------------------------------ */
@@ -2311,6 +2330,7 @@ window.G = window.G || {};
       base: { damage: 18, cooldown: 5, speed: 0, pierce: PIERCE_ALL, area: 300, count: 1, range: 300, spread: 60, petrify: 1.2, eliteSlow: 0.5, eliteSlowSec: 1.2 } },
       { text: 'Gaze 20\u00b0 wider', set: { spread: 80 } }, { text: 'Stone lasts +0.6 s', set: { petrify: 1.8 } }),
   ];
+  packIn(GOD_WEAPON_DEFS, 'weapons', { godWeapon, PIERCE_ALL });
   for (const d of GOD_WEAPON_DEFS) WEAPON_DEFS.push(d);
 
   const WEAPONS = {};
@@ -2736,7 +2756,7 @@ window.G = window.G || {};
                        palette: { horse: '#8C6A4A', torso: '#7A8C6E', ribs: '#D9D2BC', beard: '#1A1A1A', reeds: '#6E7F4A', eyes: '#5CF2D6' } },
     calydonian_boar: { id: 'calydonian_boar', name: 'the Calydonian Boar', boss: 'atalanta', size: 190, height: 100, voice: 'mount_calydonian_boar', freed: 'flee',
                        palette: { hide: '#4A3A34', bristleTips: '#5CF2D6', tusks: '#D9D2BC', eyes: '#5CF2D6' } },
-    colchian_drakon: { id: 'colchian_drakon', name: 'the Drakon of Colchis', boss: 'medea', size: 260, wingspan: 320, foldedWings: 140, height: 90, voice: 'dragon_roar', freed: 'flee',
+    colchian_drakon: { id: 'colchian_drakon', come: 'air', name: 'the Drakon of Colchis', boss: 'medea', size: 260, wingspan: 320, foldedWings: 140, height: 90, voice: 'dragon_roar', freed: 'flee',
                        palette: { scales: '#2F4A44', belly: '#6E7F6A', membranes: '#3A2F45', veins: '#5CF2D6', horns: '#D9D2BC', throat: '#5CF2D6', eyes: '#5CF2D6', freedEyes: '#FFD54A' } },
     aiaian_lion:     { id: 'aiaian_lion', name: 'the Lion of Aiaia', boss: 'circe', size: 200, voice: 'mount_aiaian_lion', freed: 'flee',
                        palette: { coat: '#8C8070', mane: '#4A4238', maneEdge: '#5CF2D6', freedMane: '#E0A040', collar: '#C8D0D8', eyes: '#5CF2D6' } },
@@ -2744,7 +2764,7 @@ window.G = window.G || {};
                        palette: { coat: '#5A5A66', chamfron: '#8A6A3A', crest: '#C8102E', mane: '#E8F0F5', maneEdge: '#5CF2D6', eyes: '#5CF2D6' } },
     minotaur:        { id: 'minotaur', name: 'the Minotaur', boss: 'ariadne', size: 200, upright: true, voice: 'mount_minotaur', freed: 'flee',
                        palette: { hide: '#2E2420', horns: '#8A6A3A', ring: '#5CF2D6', loincloth: '#2E5C9A', eyes: '#5CF2D6' } },
-    pithos_of_ills:  { id: 'pithos_of_ills', name: 'the Jar of Ills', boss: 'pandora', size: 150, upright: true, legs: 8, voice: 'mount_pithos_of_ills', freed: 'crumble',
+    pithos_of_ills:  { id: 'pithos_of_ills', come: 'rise', name: 'the Jar of Ills', boss: 'pandora', size: 150, upright: true, legs: 8, voice: 'mount_pithos_of_ills', freed: 'crumble',
                        palette: { terracotta: '#7A3A22', band: '#1A1A1A', cracks: '#5CF2D6', legs: '#2A2433', hope: '#FFD54A' } },
     cerberus:        { id: 'cerberus', name: 'Cerberus', boss: 'orpheus', size: 220, heads: 3, voice: 'mount_cerberus', freed: 'flee',
                        palette: { body: '#1E1A22', hackles: '#5CF2D6', collar: '#B8862E', tail: '#2E4A2A', eyes: '#5CF2D6' } },
@@ -3156,6 +3176,12 @@ window.G = window.G || {};
   /* After the change at half health every rival is faster than on foot (measured for a player who stands still and for one who dodges):
    * press = {tele: his warnings (x, never under 0.6 s), recover: his pause after a move, gap: between two moves, damage}, cdMult: how soon
    * a move is ready again. A phase's own `press` or `cdMult` wins. */
+  packIn(MOUNTS, 'mounts'); packIn(EASY_SETS, 'easy');
+  for (const p of PACKS) {
+    const rows = p.bosses ? p.bosses({ atk }) : [];
+    if (rows.length < 5) continue;   // half a world is never live
+    for (const d of rows) BOSS_DEFS.push(Object.assign(d, { world: p.world }));
+  }
   const RIVAL_PRESS = { tele: 0.92, recover: 0.6, gap: 0.3, cdMult: 0.7 };
   const BOSSES = {};
   for (const d of BOSS_DEFS) {
@@ -3164,7 +3190,7 @@ window.G = window.G || {};
     if (EASY_SETS[d.runner]) d.easy = EASY_SETS[d.runner].map((p, i) => Object.assign({ until: i === 0 ? 0.5 : 0, signature: null, mods: {}, duelMods: {} }, p));
     if (!d.final) for (const L of [d.phases, d.easy || []]) L.forEach((p, i) => { if (i) { p.press = Object.assign({}, RIVAL_PRESS, p.press); if (p.cdMult == null) p.cdMult = RIVAL_PRESS.cdMult; } });
     const r = RUNNERS[d.runner];
-    const m = MOUNTS[d.mountId];
+    const m = MOUNTS[d.mountId] || null;
     const attacks = {};
     for (const a of d.attacks) {
       if (a.from === 'rider' && a.sound === 'atk_' + a.id) a.riderSound = { base: WEAPONS[a.source] ? 'fire_' + a.source : 'ability_' + d.runner, semitones: RIDER_SOUND_SHIFT, lowpass: 1500 };
@@ -3175,18 +3201,23 @@ window.G = window.G || {};
       id: d.runner,
       runner: d.runner,
       name: r ? r.name : d.runner,
-      mountName: m.name,
+      mountName: m ? m.name : null,
       radius: round2(0.28 * d.size),
       holdClamp: 'default',
       footScale: 1.7,          // BOSSES2 A5: how large a rival is drawn on foot (x the runner's figure)
       thrallLine: r && r.lines ? r.lines.thrall : '',
       freedLine: r && r.lines ? r.lines.freed : '',
       phaseTicks,
-      mountVoice: m.voice,
+      mountVoice: m ? m.voice : null,
       stars: null,
       mass: 1,
       final: false,
     }, d, { attacks });
+  }
+  for (const p of PACKS) for (const id in BOSSES) if (BOSSES[id].world === p.world) {
+    const r = RUNNERS[id], q = (p.talk && p.talk[id]) || null;
+    r.canBeBoss = true; r.boss = id; r.mountId = BOSSES[id].mountId || null;
+    if (q) { r.lines.thrall = BOSSES[id].thrallLine = q[0]; r.lines.freed = BOSSES[id].freedLine = q[1]; }
   }
   // the rivals a run draws from, and the bosses that only ever hold the last stage of a world (never in the bag)
   const BOSS_ORDER = BOSS_DEFS.filter(d => !d.final).map(d => d.runner);
@@ -3267,6 +3298,7 @@ window.G = window.G || {};
     poseidon:    { id: 'defeat_poseidon', dur: 3.6, hitAt: 1.1, trauma: 0.70, skipAfter: 1.0, sound: 'defeat_poseidon' },
     zeus:        { id: 'defeat_zeus',     dur: 3.6, hitAt: 1.1, trauma: 0.70, skipAfter: 1.0, sound: 'defeat_zeus' },
   };
+  packIn(BOSS_KILLS, 'kills');
   for (const id in BOSS_KILLS) BOSS_KILLS[id] = Object.assign({ skipAfter: 0.4, sound: 'kill_' + id }, BOSS_KILLS[id]);
   /* BOSSES2 PA: the weapon each of the 20 characters finishes the runner with (A7): {weapon, move (art's kill id), sound}. The rivals'
    * and the final bosses' are played in a run (BOSS_KILLS); the other eight only through __GAME_DEBUG.forceScene('betray', id). */
@@ -3292,9 +3324,11 @@ window.G = window.G || {};
     perseus:     { weapon: 'harpe_slash',      move: 'kill_harpe' },
     medusa:      { weapon: 'stone_gaze',       move: 'kill_gaze' },
   };
+  packIn(BETRAYALS, 'betrayals');
   // where the blow stands: back = his step away from the runner before it (26 by default), past = he ends up that far beside the runner
   const BETRAYAL_STEPS = { atalanta: { back: 78 }, artemis: { back: 84 }, apollo: { back: 74 }, hermes: { back: -6 }, circe: { back: 2 },
     achilles: { past: -54 }, penthesilea: { past: 34 }, ares: { past: 34 }, perseus: { past: 34 } };
+  packIn(BETRAYAL_STEPS, 'betrayalSteps');
   for (const id in BETRAYAL_STEPS) Object.assign(BETRAYALS[id], BETRAYAL_STEPS[id]);
   /* BOSSES2 A8: what a final boss looks like in each of his three phases: alone, then with his companions. shield / helm: only for the
    * one who has it (on or off); mounted: he stands on his team; fury: the last phase's glow. */
@@ -3315,6 +3349,7 @@ window.G = window.G || {};
   const MOUNT_MOVING = ['nessus_trample', 'boar_rush', 'thrall_dash', 'strafing_run', 'wing_gust', 'take_off', 'crash_landing',
     'tail_swipe', 'lion_pounce', 'warhorse_charge', 'horn_charge', 'double_charge', 'scuttle_stomp', 'triple_bite'];
 
+  packIn(MOUNT_MOVING, 'mountMoving');
   // temple: boss HP × min(templeCap, 1 + templePerLevel × (sum of the templeRows' Temple levels)), so a run-10 Temple
   // (Whetstone 7 + Bronze Heart 7) meets bosses at × 1.6 and late-leg fights do not melt (DESIGN §7.1, §11.7)
   const BOSS_HP = { base: 1620, perLeg: 250,   // PLAYTEST2 §4.2: 1540 -> 1620 (boss 1's median was 19.8 s against a floor of 20)
@@ -3330,6 +3365,7 @@ window.G = window.G || {};
     arrivalHealByLeg: [0.5],
   };
 
+  packIn(BOSS_FAIR.damageByBoss, 'fair');
   const BOSS_RULES = {
     warnBefore: 150,
     warnBanner: 'RIVAL AHEAD: {NAME}',
@@ -3382,9 +3418,9 @@ window.G = window.G || {};
 
   /* PLAYTEST2 item 12: every run draws its own boss order (bossSequence, through worldPlan). firstRunOpener opens only the first run on a fresh save. */
   const BOSS_BAG = {
-    pool: BOSS_ORDER.slice(),
+    pool: BOSS_ORDER.filter(id => !BOSSES[id].world),
     firstRunOpener: FIRST_BOSS_RUNNER,
-    never: ['alkaios'].concat(GACHA_RUNNERS),            // GODS §1.1: gacha-only runners are never bosses (belt and braces)
+    never: ['alkaios'].concat(GACHA_RUNNERS.filter(id => !BOSSES[id] || BOSSES[id].final)),            // GODS §1.1: gacha-only runners are never bosses (belt and braces)
     rngSalt: 0xB055,
   };
 
@@ -3685,6 +3721,11 @@ window.G = window.G || {};
       offeringsTitle: 'OFFERINGS', offerSpend: 'SPEND {n} {CUR}', offerNeed: 'NEED {n} {CUR}', offerNeedMore: 'NEED {n} MORE {CUR}', offerAll: 'YOU OWN THEM ALL', youHold: 'You hold',
     },
   };
+  for (const p of PACKS) {
+    for (const rar in p.summon || {}) for (const id of p.summon[rar]) GACHA.pools[rar].find(q => q.kind === 'runner').items.push('r:' + id);
+    GACHA.collection.sections.find(s => s.id === 'olympians').runners.push(...(p.newHeroes || []));
+    if (p.news) (GACHA.text.news || (GACHA.text.news = {}))[p.world] = p.news;
+  }
   /* PLAYTEST3 C8.2: the Offerings cards, in order: title (what you get), line (what it takes), text. cur: a GACHA.currency id;
    * n: how many; rarities: what the pick may be (null: threads). */
   {
@@ -3810,6 +3851,10 @@ window.G = window.G || {};
       events: ['oracle_shrine', 'unicorn_stampede'], props: ['gold_brazier', 'marble_column', 'eagle_perch', 'cloud_bank', 'olive', 'shrine'] },
   ];
   const BIOME_IDS = BIOMES.map(b => b.id);
+  for (const p of PACKS) {   // Hermes cannot be a rival and keep a stall on the same road
+    const w = WORLDS.find(q => q.id === p.world), places = [w].concat(BIOMES.filter(q => w.biomes.indexOf(q.id) >= 0));
+    for (const id of p.dropEvents || []) for (const q of places) if (q.events) q.events = q.events.filter(e => e !== id);
+  }
   const CYCLE_BIOMES = 6;   // WORLDS F.1: biomeForLeg, biomeCycle and overlayForLeg cycle over the first six only
 
   const OVERLAYS = {
@@ -4257,6 +4302,7 @@ window.G = window.G || {};
    * art draws, the first with every step, the second on the last one. Shades use the same `style` when they attack (§1.3).
    * tapGuardMs: taps this soon after the burst are ignored. dprMax, budgetPx (sprite px, single / the five minis), gridFps: cost.
    * item: the motion of a woven relic (turn, glint) and of a charm or pack (bob, glow, sparks). */
+  packIn(ULT_ANIM.runners, 'ult');
   const REVEAL = {
     view: 'front', loopSec: 2.2,
     seqMs: { flash: 180, rise: [80, 420], anim: 420, name: 520, rarity: 700, quote: 1050, hint: 1400 },
@@ -4605,19 +4651,19 @@ window.G = window.G || {};
     alone: { olympus: 1 },          // how many of each kind that comes without a pack (centaur, pegasos, monokeros, khalkeos) may be on the road at once in that world: beside a whole crowd, two or three archers left no lane to go to (they stood there together twice as long as on the old road)
     cardWait: 3.3,                  // cards wait while a row, wall or banner is due within this many s, and until 1 s after a banner's end
     /* Contact in seconds at the stage's speed. waves: [s, rows of stones 2 s before it]. surge: contact (begins appr before). course: [first row, end].
-     * gift, hazard: the moment startEvent is called. b: banner B, [go, over]. wall: the last low wall (null = none). len, warn: the stage and its warning. */
+     * gift, hazard: the moment startEvent is called. b: banner B, [go, over]. quiet: a small wave more in the longest stretch without one; it takes a third of the wave before and of the wave after (so nothing else changes). stone: one row of stones with coins in its open lane, where a strong hero has cleared the road early. wall: the last low wall (null = none). len, warn: the stage and its warning. */
     sheet: {
       first: { len: 83, warn: 71, waves: [[14.5, 0], [19.9, 0], [37, 0], [42.4, 0], [48.5, 1], [63.2, 0]], surge: [51.2], course: [23.4, 31.8], gift: [31.5, 54], hazard: null, b: [72.9, 76.1], wall: 78.2 },
       '1a': { len: 117, warn: 104, waves: [[14.5, 0], [19.9, 0], [38, 0], [47.7, 1], [63.2, 1], [69, 0], [76, 0], [84, 1], [91.5, 1]], surge: [51.2, 96.2], course: [23.4, 33.8], gift: [33.3, 69], hazard: null, b: [106.2, 109.4], wall: 111.5 },
       '1b': { len: 117, warn: 104, waves: [[14.5, 0], [32, 0], [38, 0], [45, 1], [63.2, 1], [69, 0], [79, 1], [85, 0], [91.5, 1]], surge: [51.2, 96.2], course: [18, 28.4], gift: [28, 63], hazard: null, b: [106.2, 109.4], wall: 111.5 },
       '2a': { len: 128, warn: 116, waves: [[14.5, 0], [19.9, 0], [41, 0], [48.9, 1], [63.2, 1], [79.3, 0], [87, 2], [92.5, 1], [109, 0]], surge: [51.2, 96.2], course: [23.4, 35.4], gift: [34.8, 99], hazard: 64, b: [117.7, 120.9], wall: 123.0 },
       '2b': { len: 128, warn: 116, waves: [[14.5, 0], [33.5, 0], [39.5, 0], [46.4, 1], [62, 0], [70, 1], [87, 0], [92.5, 1], [108.2, 1], [113.6, 0]], surge: [51.2, 96.2], course: [18, 30], gift: [29.5, 53.4], hazard: 71, b: [117.7, 120.9], wall: 123.0 },
-      '3a': { len: 138, warn: 127, waves: [[14.5, 0], [19.9, 0], [43.5, 0], [63.2, 1], [78, 0], [88.5, 2], [108, 0], [115.5, 2], [121.5, 0]], surge: [51.2, 96.2], course: [23.4, 39.6], gift: [39, 99], hazard: 62, b: [128.4, 131.6], wall: 133.7 },
-      '3b': { len: 138, warn: 127, waves: [[14.5, 0], [38, 0], [47.7, 1], [63.2, 1], [69, 0], [78, 2], [84, 0], [92.9, 2], [122, 1]], surge: [51.2, 96.2], course: [18, 34.2], gift: [33.6, 62], hazard: 104.5, b: [128.4, 131.6], wall: 133.7 },
-      '4a': { len: 148, warn: 137, waves: [[14.5, 0], [19.9, 0], [43.5, 0], [63.2, 1], [78, 0], [88.5, 2], [108, 0], [115.5, 2], [125.4, 2]], surge: [51.2, 96.2, 128.2], course: [23.4, 39.2], gift: [38.7, 99], hazard: 62, b: [138.3, 141.5], wall: 143.6 },
-      '4b': { len: 148, warn: 137, waves: [[14.5, 0], [38, 0], [47.7, 1], [63.2, 1], [69, 0], [78, 2], [84, 0], [92.9, 2], [122, 1]], surge: [51.2, 96.2, 128.2], course: [18, 33.8], gift: [33.3, 62], hazard: 104.5, b: [138.3, 141.5], wall: 143.6 },
-      '5a': { len: 157, warn: 146, waves: [[14.5, 0], [19.9, 0], [45.5, 0], [63.2, 1], [78, 0], [88.5, 2], [108, 0], [115.5, 2], [121, 0], [133.5, 2]], surge: [51.2, 96.2, 138.2], course: [23.4, 41], gift: [40.5, 99], hazard: 62, b: [124.5, 127.7], wall: null },
-      '5b': { len: 157, warn: 146, waves: [[14.5, 0], [40, 0], [49, 1], [63.2, 1], [69, 0], [78, 2], [84, 0], [92.9, 2], [121, 1], [133.5, 2]], surge: [51.2, 96.2, 138.2], course: [18, 35.6], gift: [35, 62], hazard: 104.5, b: [124.5, 127.7], wall: null },
+      '3a': { len: 138, warn: 127, waves: [[14.5, 0], [19.9, 0], [43.5, 0], [63.2, 1], [78, 0], [88.5, 2], [108, 0], [115.5, 2], [121.5, 0]], surge: [51.2, 96.2], course: [23.4, 39.6], gift: [39, 99], hazard: 62, quiet: 72, b: [128.4, 131.6], wall: 133.7 },
+      '3b': { len: 138, warn: 127, waves: [[14.5, 0], [38, 0], [47.7, 1], [63.2, 1], [69, 0], [78, 2], [84, 0], [92.9, 2], [122, 1]], surge: [51.2, 96.2], course: [18, 34.2], gift: [33.6, 62], hazard: 104.5, quiet: 113, stone: 100.5, b: [128.4, 131.6], wall: 133.7 },
+      '4a': { len: 148, warn: 137, waves: [[14.5, 0], [19.9, 0], [43.5, 0], [63.2, 1], [78, 0], [88.5, 2], [108, 0], [115.5, 2], [125.4, 2]], surge: [51.2, 96.2, 128.2], course: [23.4, 39.2], gift: [38.7, 99], hazard: 62, quiet: 72, b: [138.3, 141.5], wall: 143.6 },
+      '4b': { len: 148, warn: 137, waves: [[14.5, 0], [38, 0], [47.7, 1], [63.2, 1], [69, 0], [78, 2], [84, 0], [92.9, 2], [122, 1]], surge: [51.2, 96.2, 128.2], course: [18, 33.8], gift: [33.3, 62], hazard: 104.5, quiet: 113, stone: 100.5, b: [138.3, 141.5], wall: 143.6 },
+      '5a': { len: 157, warn: 146, waves: [[14.5, 0], [19.9, 0], [45.5, 0], [63.2, 1], [78, 0], [88.5, 2], [108, 0], [115.5, 2], [121, 0], [133.5, 2]], surge: [51.2, 96.2, 138.2], course: [23.4, 41], gift: [40.5, 99], hazard: 62, quiet: 72, b: [124.5, 127.7], wall: null },
+      '5b': { len: 157, warn: 146, waves: [[14.5, 0], [40, 0], [49, 1], [63.2, 1], [69, 0], [78, 2], [84, 0], [92.9, 2], [121, 1], [133.5, 2]], surge: [51.2, 96.2, 138.2], course: [18, 35.6], gift: [35, 62], hazard: 104.5, quiet: 113, stone: 100.5, b: [124.5, 127.7], wall: null },
     },
     rows: { share: [0.03, 0.04, 0.06, 0.07, 0.08, 0.08],   // of his full health, per hit. Index 0 = first run ever
       course: [[3], [4], [5], [4, 2], [4, 2], [5, 2]],     // rows, then a low wall; two numbers = twice
@@ -4642,6 +4688,7 @@ window.G = window.G || {};
       cloth: { deianira: '#4B3B9A', atalanta: '#C96A1E', medea: '#8E1B2C', circe: '#EFE3C8', penthesilea: '#1E3F7A', ariadne: '#D9A441',
         pandora: '#6B2348', orpheus: '#C9CED6', ares: '#9E2A2A', hades: '#2C2A33', poseidon: '#1F4E8C', zeus: '#F4D35E' } },
   };
+  packIn(REVEAL.runners, 'reveal'); packIn(MARCH.rival.cloth, 'cloth');
   const SETTINGS_DEFAULTS = {
     sfx: 0.8, music: 0.7, shake: 'on', flashes: 'on', shortTurnings: false, autopilot: false, touchSens: 1.25, damageNumbers: true,
     autoFire: false,                // RESTYLE §3.2: "Auto-attack" (manual ATTACK/SPECIAL fire by themselves when a target is in range)
@@ -5378,6 +5425,7 @@ window.G = window.G || {};
     oaths: ['15% more health.', '{weapon}: starts 1 level higher.', 'Hit 12% harder. ULTIMATE 15% sooner. Double as a teammate.'],
     fillers: { heal: 'Get back 30% of your health.', coins: '+{n} drachmae' },
   };
+  packIn(PLAIN.weapons, 'plainWeapons'); packIn(PLAIN.evolutions, 'plainEvolutions');
   (function applyPlain() {
     for (const id in PLAIN.weapons) {
       const w = WEAPONS[id], t = PLAIN.weapons[id];
@@ -5451,7 +5499,7 @@ window.G = window.G || {};
     // ECONOMY.md helpers (pure)
     distanceDrachmae, trainCost, trainCostTotal, trainLevels, trainEffect, trainFx, trainHpMult, trainEffectText,
     SCENES, BETRAYALS, FINAL_FORMS, B2_SOUNDS,   // BOSSES2 PA
-    AIM_RULES, WEAPON_LAYERS, layerOf, canHit, isAhead,   // BOSSES2 PB
+    AIM_RULES, WEAPON_LAYERS, layerOf, canHit, isAhead, rivalsOf,   // BOSSES2 PB
     PLAIN,   // BOSSES2 C (PC)
   };
   } catch (err) {

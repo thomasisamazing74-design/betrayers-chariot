@@ -7064,6 +7064,7 @@ window.G = window.G || {};
   };
   // PLAYTEST2 §7.2: page background colours per biome (the UI uses `road` behind the canvas)
   ART.biomeColors = (id) => { const B = CB[biomeKey(id)] || CB.argos; return { sky: B.sky[0], ground: B.ground[0], road: B.road }; };
+  ART.roadTone = () => CB[SCP.key] || CB.argos;   // the colours of the road under the runner (road, roadDark): art_fx.js breaks the road open in them
   ART.util.pt1Stats = () => ({ propBucketChanges: PP.changes, enemyBucketChanges: EB.changes, enemyWarmQueued: EW.q.length, enemyWarmBuilt: EW.built, propWarmQueued: PW.q.length });
   // pre-warm a biome's prop sprites (core may call it at run start or at the previous leg's boss warning)
   ART.warmBiome = function (biomeId) { try { queuePropWarm(biomeKey(biomeId)); warmHills(biomeKey(biomeId)); } catch (e) { /* lazily later */ } };

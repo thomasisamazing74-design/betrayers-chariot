@@ -1178,7 +1178,7 @@ window.G = window.G || {};
 
   Object.keys(TAIL).forEach((id) => def('betray_' + id, TAIL[id], { vol: 0.85, prio: 5, gap: 2.0 }));
 
-  Object.keys(MOTIF).forEach((id) => def('motif_' + id, (b) => {
+  function defMotif(id) { def('motif_' + id, (b) => {
     const m = MOTIF[id];
     const sp = MOTIF_SP[id] || 0.24;
     m.forEach((n, i) => {
@@ -1187,7 +1187,8 @@ window.G = window.G || {};
       b.tone({ t: i * sp, type: 'square', f: mhz(n + 12), d: last ? 0.6 : sp * 0.95, g: 0.1, a: 0.02, sh: 'hold', r: 0.06, vib: [5, 0.006], filt: [ABS(BP(1200, 1.3)), ABS(LP(3500))] });
     });
     [-7, 7].forEach((det) => b.tone({ type: 'sawtooth', f: 73.42, det, d: m.length * sp + 0.7, g: 0.08, a: 0.1, sh: 'hold', r: 0.4, filt: ABS(LP(400)) }));
-  }, { vol: 0.8, prio: 5, gap: 2.0 }));
+  }, { vol: 0.8, prio: 5, gap: 2.0 }); }
+  Object.keys(MOTIF).forEach(defMotif);
 
   Object.keys(GEN).forEach((n) => def(n, GEN[n][0], GEN[n][1]));
 
@@ -2758,6 +2759,21 @@ window.G = window.G || {};
       };
     },
   };
+
+  /* RIVALS (RIVALS.md C5, M1): the kit for the sounds of the worlds' own rivals (js/fight_*.js). Used only when such a file registers something.
+   *   K.def(name, (b, o) => { b.tone({…}); b.noise({…}); }, { vol, prio, gap })    names: atk_<move>, fire_<weapon>, mount_<mount>, ability_<hero>, kill_<rival>, rage_<rival>, anything a fight file plays
+   *   K.addRunner(id, notes, fast)    his four or more notes (MIDI, D4 = 62): the tune of his fight, his join card and motif_<id>; without notes the data row's motif is taken
+   *   K.owner(attackIds, runnerId)    whose moves these are (their voice, prio and tune in the fight) */
+  SFX.KIT = { R, MISS, def, MOTIF, MOTIF_SP, ATTACK_RUNNER, MOUNT_RUNNER, RUNNERS, W, A, APO, MA, MV, WVOL, RIDER, ULT_TAG_OF, LP, HP, BP, ABS, ST, mhz, rnd, pick, clamp, fin,
+    stone, hoof, hoofRoll, snarl, groan, snort, oink, bell, hornPair, crack, rumble, weaponFn, hitAt, addRunner, owner };
+  function addRunner(id, notes, fast) {
+    const d = G.DATA && G.DATA.RUNNERS && G.DATA.RUNNERS[id], m = Array.isArray(notes) ? notes : d && d.motif && d.motif.midi;
+    if (RUNNERS.indexOf(id) < 0) RUNNERS.push(id);
+    if (Array.isArray(m) && m.length > 1) MOTIF[id] = m.slice(0, 6);
+    if (fast || (d && d.motif && d.motif.fast)) MOTIF_SP[id] = 0.15;
+    if (MOTIF[id]) defMotif(id);
+  }
+  function owner(ids, runnerId) { for (const a of typeof ids === 'string' ? ids.split(' ') : ids) ATTACK_RUNNER[a] = runnerId; }
 
   G.SFX = SFX;
 })();

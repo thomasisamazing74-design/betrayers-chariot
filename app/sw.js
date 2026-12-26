@@ -17,7 +17,7 @@
  *  - anything else (other hosts) is left to the network.
  */
 'use strict';
-const VERSION = 'chariot-2026-12-26-b56c9d88';
+const VERSION = 'chariot-2026-12-26-bd7db423';
 const GAME_CACHE = VERSION + '-game';
 const FONT_CACHE = 'chariot-fonts-v2';
 // must match index.html's <link rel="stylesheet"> exactly (test/qa_app_native.js checks it)
@@ -25,15 +25,24 @@ const FONT_CSS = 'https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@40
 const FILES = [
   './',
   'index.html',
+  'js/rivals_underworld.js',
+  'js/rivals_ocean.js',
+  'js/rivals_olympus.js',
   'js/data.js',
   'js/cam.js',
   'js/art_world.js',
   'js/art_chars.js',
   'js/art_fx.js',
   'js/art_road.js',
+  'js/art_rivals_underworld.js',
+  'js/art_rivals_ocean.js',
+  'js/art_rivals_olympus.js',
   'js/audio.js',
   'js/weapons.js',
   'js/foes.js',
+  'js/fight_underworld.js',
+  'js/fight_ocean.js',
+  'js/fight_olympus.js',
   'js/core.js',
   'js/gacha.js',
   'js/road.js',

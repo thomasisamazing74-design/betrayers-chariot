@@ -161,9 +161,9 @@ window.G = window.G || {};
   }
   const cleared = (sv, w) => num(sv && isObj(sv.worlds) && isObj(sv.worlds[w]) && sv.worlds[w].cleared, 0) > 0;
   function normHolds(h) {
-    const o = { at: Math.max(0, num(h && h.at, 0)), w: {} }, pool = (D().BOSS_BAG && D().BOSS_BAG.pool) || [];
+    const o = { at: Math.max(0, num(h && h.at, 0)), w: {} };
     if (isObj(h) && isObj(h.w)) for (const w in h.w) if (isObj(h.w[w])) {
-      const W = stagesOf(w);
+      const W = stagesOf(w), pool = D().rivalsOf(w);
       for (const s in h.w[w]) {
         const x = h.w[w][s], last = +s === W.n;
         if (!/^[1-9]$/.test(s) || !isObj(x) || (last ? x.id !== W.last : pool.indexOf(x.id) < 0)) continue;
