@@ -400,7 +400,8 @@ window.G = window.G || {};
     RB.t = nowMs();
     MISS.keys.push(key); if (MISS.keys.length > 40) MISS.keys.shift();
     try { extra = render(c) || null; } catch (err) { report(err); }
-    e = { cv, x0: box.x0 - 1 / b, y0: box.y0 - 1 / b, w: W / b, h: H / b, px: W * H, extra, sil: null, cut: W * H > 24000 ? cutOf(box, b, W, H, render) : null };
+    e = { cv, x0: box.x0 - 1 / b, y0: box.y0 - 1 / b, w: W / b, h: H / b, px: W * H, extra, sil: null, cut: null, why: null };
+    if (W * H > 6000) { if (RB.t < 4000) e.why = [box, b, W, H, render]; else e.cut = cutOf(box, b, W, H, render); }   // (for the first screen's pictures that is worked out a little later, one a frame)
     cachePut(key, e);
     return e;
   }
@@ -412,7 +413,9 @@ window.G = window.G || {};
     return w > 0 && h > 0 && w * h < 0.85 * W * H ? [x, y, w, h] : null;
   }
   /** The picture cv of e (r: dots of rim round it) at (x, y), scaled by s, without its empty border. */
+  let CUT_T = 0;
   function put9(c, e, cv, x, y, s, r) {
+    if (e.why && useT > 4500 && useT !== CUT_T) { CUT_T = useT; e.cut = cutOf(...e.why); e.why = null; }
     const q = e.cut, u = e.w / e.cv.width * s;
     if (q) c.drawImage(cv, q[0], q[1], q[2] + 2 * r, q[3] + 2 * r, x + e.x0 * s + (q[0] - r) * u, y + e.y0 * s + (q[1] - r) * u, (q[2] + 2 * r) * u, (q[3] + 2 * r) * u);
     else c.drawImage(cv, x + e.x0 * s - r * u, y + e.y0 * s - r * u, e.w * s + 2 * r * u, e.h * s + 2 * r * u);
@@ -535,12 +538,7 @@ window.G = window.G || {};
     if (now - glowFrameT > 8) { glowFrameT = now; glowCount = 0; }
     if (glowCount >= 40) return;
     glowCount++;
-    const op = c.globalCompositeOperation, ga = c.globalAlpha;
-    c.globalCompositeOperation = 'lighter';
-    c.globalAlpha = ga * clamp(a, 0, 1);
-    c.drawImage(glowSprite(col), x - r, y - r, r * 2, r * 2);
-    c.globalCompositeOperation = op;
-    c.globalAlpha = ga;
+    layLight(c, glowSprite(col, 128), x, y, r, a);   // SPEED: straight and unsmoothed, as glowCore
   }
   /** Two eyes E = [x, y, x, y] (times k) that glow alike: one picture of both, so a pair costs one draw. */
   const GLOW2 = new Map();
@@ -552,21 +550,32 @@ window.G = window.G || {};
     const now = nowMs(); if (now - glowFrameT > 8) { glowFrameT = now; glowCount = 0; } if (glowCount >= 40) return; glowCount++;
     const kx = d / (n / 8 * r), w = g.width / 32 * r * kx; c.save(); c.globalCompositeOperation = 'lighter'; c.globalAlpha *= clamp(a, 0, 1); c.translate((E[0] + E[2]) / 2 * k, (E[1] + E[3]) / 2 * k); if (Math.abs(dy) > 0.02 * d || dx < 0) c.rotate(Math.atan2(dy, dx)); c.drawImage(g, -w / 2, -r, w, 2 * r); c.restore();
   }
-  // a big glow (a boss's thrall aura covers a third of a phone screen): only the texture's inner 82% is drawn, the
-  // outer ring being under 2.5% of the colour, so the blended area is a third smaller and the look the same
-  const GLOW_CROP = 0.82;
-  function glowCore(c, x, y, r, col, a) {
-    if (a <= 0.01 || r <= 0) return;
-    const op = c.globalCompositeOperation, ga = c.globalAlpha;
-    c.globalCompositeOperation = 'lighter';
-    c.globalAlpha = ga * clamp(a, 0, 1);
-    // SPEED: from a picture four times as fine and without smoothing. Its steps are far below one shade of colour, and it takes a third of the time
-    const g = glowSprite(col, 256), h = 128 * GLOW_CROP, rr = r * GLOW_CROP, sm = c.imageSmoothingEnabled;
-    c.imageSmoothingEnabled = false;
-    c.drawImage(g, 128 - h, 128 - h, 2 * h, 2 * h, x - rr, y - rr, rr * 2, rr * 2);
-    c.imageSmoothingEnabled = sm;
-    c.globalCompositeOperation = op;
-    c.globalAlpha = ga;
+  // a big glow (a boss's thrall aura covers a third of a phone screen): it ends at 82% of r, where the light has run out (the outer ring was under 7% of the colour),
+  // so the blended area is a third smaller. SPEED: its picture is fine enough to be painted without smoothing (its steps are far below one shade of colour), in a third of the
+  // time, and it always lies straight: a round light needs no turn, and a turned picture costs three times as much.
+  const GLOW_CROP = 0.82, CORES = new Map(), CORE_ST = [[0, 1], [0.3, 0.5], [0.5, 0.27], [0.65, 0.12], [0.75, 0.035], [0.82, 0]];
+  function coreSprite(col) {
+    let g = CORES.get(col); if (g) return g; g = makeCanvas(256, 256); const c = g.getContext('2d'), gr = c.createRadialGradient(128, 128, 0, 128, 128, 128);
+    for (const q of CORE_ST) gr.addColorStop(q[0] / GLOW_CROP, rgba(col, q[1])); c.fillStyle = gr; c.fillRect(0, 0, 256, 256); CORES.set(col, g); return g;
+  }
+  /** Lays a round light (a picture) with its middle on (x, y), r wide each way, added to what is there. */
+  function layLight(c, g, x, y, r, a) {
+    const op = c.globalCompositeOperation, ga = c.globalAlpha, sm = c.imageSmoothingEnabled, m = c.getTransform ? c.getTransform() : null, turn = m && (Math.abs(m.b) > 1e-6 || Math.abs(m.c) > 1e-6);
+    c.globalCompositeOperation = 'lighter'; c.globalAlpha = ga * clamp(a, 0, 1); c.imageSmoothingEnabled = false;
+    if (turn) { const X = m.a * x + m.c * y + m.e, Y = m.b * x + m.d * y + m.f, w = Math.hypot(m.a, m.b) * r, h = Math.hypot(m.c, m.d) * r; c.setTransform(1, 0, 0, 1, 0, 0); c.drawImage(g, X - w, Y - h, 2 * w, 2 * h); c.setTransform(m); }
+    else c.drawImage(g, x - r, y - r, 2 * r, 2 * r);
+    c.imageSmoothingEnabled = sm; c.globalCompositeOperation = op; c.globalAlpha = ga;
+  }
+  function glowCore(c, x, y, r, col, a) { if (a > 0.01 && r > 0) layLight(c, coreSprite(col), x, y, r * GLOW_CROP, a); }
+  /** SPEED: the two lights round an enthralled boss on foot (violet, and teal in the middle of it) as one picture: one draw, a third less to paint. p 0..1 = their pulse; H = how tall he is, his feet on (0, 0). */
+  const THRALL2 = [null, null];
+  function thrallLight(c, H, p, a, hot) {   // hot 0..1: with the flickering orange light of his rage in it (his second half on foot)
+    if (a <= 0.01) return; const i = hot > 0 ? 1 : 0, R = (i ? 0.9 : 0.85) * GLOW_CROP;
+    if (!THRALL2[i]) {
+      const g = THRALL2[i] = makeCanvas(256, 256), q = g.getContext('2d'), u = 128 / R; q.globalCompositeOperation = 'lighter';
+      for (const [y, r, col, al] of [[0, 0.85, '#7B3FF2', 0.3], [0.04, 0.58, TEAL, 0.28]].concat(i ? [[0, 0.9, '#FF8A2A', 0.34]] : [])) { q.globalAlpha = al; const rr = r * GLOW_CROP * u; q.drawImage(coreSprite(col), 128 - rr, 128 + y * u - rr, 2 * rr, 2 * rr); }
+    }
+    layLight(c, THRALL2[i], 0, -H * 0.5, H * R * (0.945 + 0.055 * p), i ? a * hot : a * (0.86 + 0.14 * p));
   }
   let AURA = null;
   function auraSprite() {
@@ -5236,7 +5245,7 @@ window.G = window.G || {};
   // DUEL §5: pre-warm. The run cycle's 8 frames for a runner the first time it is drawn on foot at a bucket, and the duel
   // set (strike, cast, dash, knock, pose, guard, hurt) on warmRunner(id, 'duel') or the first duel boss draw; one sprite
   // per frame (at most one every 8 ms), so a frame never pays for more than one new sprite.
-  const WARM = { q: [], seen: new Set(), last: null, stepT: -1e9 };
+  const WARM = { q: [], seen: new Set(), last: null, stepT: -1e9, fr: 0, ft: -1e9 };
   const DUEL_SET = [['strike', 0, 8], ['cast', 0, 2], ['dash', 0, 2], ['knock', 0, 2], ['pose', 0, 2], ['pose', 0, 1, true], ['hurt', 0, 2]];
   function warmEnqueue(id, view, b, mode, fo, set) {
     const tag = id + '|' + view + '|' + b + '|' + mode + '|' + (fo && (fo.tint || '') + (fo.decal || '')) + '|' + set;
@@ -5258,12 +5267,14 @@ window.G = window.G || {};
   function warmStep() {
     if (!WARM.q.length) return;
     const tn = nowMs();
+    if (WARM.fr < 2) { if (tn - WARM.ft > 8) { WARM.ft = tn; WARM.fr++; } return; }   // SPEED: the first screen stands first, then the pictures of the next steps are made
     if (tn - WARM.stepT < 8 || tn - RB.t < 8) return;
     WARM.stepT = tn;
     const f = WARM.q.shift();
     try { f(); } catch (err) { report(err); }
   }
   function warmNote(id, view, b, mode, fo, arm) {
+    if (fo && fo.bk) { warmStep(); return; }
     WARM.last = { id, view, b, mode, fo };
     warmEnqueue(id, view, b, mode, fo && fo.nb ? null : fo, 'run');
     if (view === 'back') warmEnqueue(id, view, b, mode, null, 'jump');   // PLAYTEST2 I13.5: no frame is built during the first jump
@@ -6996,23 +7007,27 @@ window.G = window.G || {};
     if (x1 < 0) return null;
     return [x0 / K - OX, y0 / K - OY, (x1 + 1) / K - OX, (y1 + 1) / K - OY];
   }
+  /** What a hero has on his back is out on the road for the moment (the anchor of Jason): K.backOut(id) in every picture in which it is. Until it is home he runs without it. */
+  const BACK_OUT = {}, backOut = (id) => { BACK_OUT[id] = performance.now(); };
   function footPose(id, anim, k, view, o) {
     const guardOn = !!(o && o.guard);
     const P = toonPose(id, anim, k, view, { onFoot: true, guard: guardOn, up: !!(o && o.up), armed: !!(o && o.armed) });
     if (o && o.armed) { if (anim === 'strike' && k < 6) P.duelProp = false; return P; }   // BOSSES2 PA: a boss's figure has the larger box and needs no fitting; Penthesilea swings the axe, and only bashes with the shield
     if (o && o.nb) { P.arms = []; P.slung = P.slungClub = false; }   // ANIM B2: no arms and nothing on his back: drawn live
+    if (o && o.bk) P.slung = P.slungClub = false;
+    P.fa = anim; P.fk = k;
     if (anim === 'run' || anim === 'shade' || !TOON[id]) return P;   // the run cycle is drawn to fit
-    const fk = id + '|' + view + '|' + anim + '|' + k + '|' + (guardOn ? 1 : 0);
+    const fk = id + '|' + view + '|' + anim + '|' + k + '|' + (guardOn ? 1 : 0), RB = !(o && o.nb) && TOON[id].runBox, LIM = RB ? { x: Math.min(-RB.x0, RB.x0 + RB.w) - 1.5, y0: RB.y0 + 1.5, y1: FIT_LIM.y1 } : FIT_LIM;   // whoever has a larger picture of his own fits into that one: he is as big in the jump as in the run
     let F = FIT.get(fk);
     if (!F) {
       F = { rot: 0, pk: 1, tk: 1, by: 0, fit: null };
-      const fits = (b) => b[0] >= -FIT_LIM.x && b[2] <= FIT_LIM.x && b[1] >= FIT_LIM.y0 && b[3] <= FIT_LIM.y1;
+      const fits = (b) => b[0] >= -LIM.x && b[2] <= LIM.x && b[1] >= LIM.y0 && b[3] <= LIM.y1;
       let bb = probeBox(id, view, P);
       for (let it = 0; bb && !fits(bb) && it < 4; it++) {
         // the feet stay planted whatever P.by is, so a foot below the box comes from the lean: ease it
-        if (bb[3] > FIT_LIM.y1 && anim !== 'killed') F.tk = Math.max(0.4, F.tk * 0.75);
-        else if (bb[3] > FIT_LIM.y1) F.by -= bb[3] - FIT_LIM.y1 + 0.5;
-        if (bb[0] < -FIT_LIM.x || bb[2] > FIT_LIM.x || bb[1] < FIT_LIM.y0) {
+        if (bb[3] > LIM.y1 && anim !== 'killed') F.tk = Math.max(0.4, F.tk * 0.75);
+        else if (bb[3] > LIM.y1) F.by -= bb[3] - LIM.y1 + 0.5;
+        if (bb[0] < -LIM.x || bb[2] > LIM.x || bb[1] < LIM.y0) {
           F.rot = Math.min(1, F.rot + 0.3); F.pk = Math.max(0.7, F.pk * 0.9);
           if (anim !== 'killed') F.tk = Math.max(0.5, F.tk * 0.8);
         }
@@ -7022,8 +7037,8 @@ window.G = window.G || {};
       if (bb && !fits(bb)) {
         const cx = (bb[0] + bb[2]) / 2, lim = anim === 'killed' ? 24 : 8;
         const dx = clamp(-cx, -lim, lim);
-        const dy = Math.min(0, FIT_LIM.y1 - bb[3]);   // a foot still below the box: lift the whole figure
-        const s = Math.min(1, FIT_LIM.x / Math.max(1e-3, -(bb[0] + dx)), FIT_LIM.x / Math.max(1e-3, bb[2] + dx), (FIT_LIM.y0 - dy) / Math.min(-1e-3, bb[1]));
+        const dy = Math.min(0, LIM.y1 - bb[3]);   // a foot still below the box: lift the whole figure
+        const s = Math.min(1, LIM.x / Math.max(1e-3, -(bb[0] + dx)), LIM.x / Math.max(1e-3, bb[2] + dx), (LIM.y0 - dy) / Math.min(-1e-3, bb[1]));
         F.fit = { s: Math.max(0.5, s * 0.99), dx: dx * s, dy };
       }
       FIT.set(fk, F);
@@ -7046,7 +7061,7 @@ window.G = window.G || {};
   function figKey(id, view, anim, k, b, mode, seated, o) {
     const onFoot = !!(o && o.onFoot), guardOn = !!(o && o.guard), tint = o && o.tint, decal = o && o.decal;
     return (onFoot ? 'toon:' : 'toon:runner:') + id + ':' + view + ':' + anim + ':' + k + ':' + b + ':' + mode +
-      (seated ? ':S' : '') + (onFoot ? ':F' : '') + (guardOn ? ':g' : '') + (o && o.up ? ':U' : '') + (o && o.armed ? ':A' : '') + (o && o.nb ? ':B' : '') + (o && o.gear ? ':G' : '') + (tint || decal ? ':' + (tint || '') + '/' + (decal || '') : '');
+      (seated ? ':S' : '') + (onFoot ? ':F' : '') + (guardOn ? ':g' : '') + (o && o.up ? ':U' : '') + (o && o.armed ? ':A' : '') + (o && o.nb ? ':B' : '') + (o && o.bk ? ':b' : '') + (o && o.gear ? ':G' : '') + (tint || decal ? ':' + (tint || '') + '/' + (decal || '') : '');
   }
   // PLAYTEST1 §4.1: a live run draw (core passes s.runPhase) never renders more than one sprite per display frame: a
   // missing frame within RB_GAP_MS of another render draws the nearest cached frame (k ± 1, then further) and is
@@ -7302,6 +7317,7 @@ window.G = window.G || {};
     if (onFoot && !ghost && anim === 'run' && s.act !== undefined) { STABP.run = num(s.now, t); STABP.on = !!act && act.kind === 'stab' && Math.abs(STABP.run - STABP.at) < 0.06; }   // ANIM REPAIR (effects): his own hand holds what he stabs with
     TRL.length = 0; if (act) { actTrail(act, view === 'front'); fo = { onFoot: true, nb: true }; actM = actPose(D2, act, F.phi, view === 'front'); }
     else if (aimUp > 0.12 && anim === 'run' && s.act === undefined) { fo.up = true; if (s.tint && typeof s.tint.attack === 'string') fo.tint = s.tint.attack; if (s.relic && typeof s.relic.attack === 'string') fo.decal = s.relic.attack; }
+    if (fo && !act && !ghost && BACK_OUT[id] && performance.now() - BACK_OUT[id] < 160 && !LOCK.on) fo.bk = true;   // (not in a duel: there the blow is over at once and its shot flies unseen behind the boss)
     const liveRun = onFoot && (anim === 'run' || anim === 'shade') && typeof s.runPhase === 'number' && !s.exact;
     const ka = act ? k & ~1 : k, e = fo && fo.up ? toonFig(id, view, anim, k & ~3, b, mode, false, fo) : liveRun ? runFigNear(id, view, anim, ka, b, mode, fo) : toonFig(id, view, anim, k, b, mode, seated, fo);
     const vh = onDeck && anim !== 'shade' ? toonVehAt(ctx, x, y) : null;
@@ -7949,13 +7965,19 @@ window.G = window.G || {};
   /* ANIM REPAIR (effects): he is so angry that the ground at his feet burns: single flames in a row to both sides of him and behind his heels, none as high as his knee, nothing in the air. lv: 1..3 */
   function emberRim(ctx, t, MT, lv) {
     const F = ART.flame; if (!F) return; const H = MT.h, n = 3 + Math.min(3, lv);
-    const row = (c, T, px) => { for (let i = 0; i < n; i++) for (const sd of [-1, 1]) {   // the outer ones stand nearer to us than those at his heels
+    const row = (c, T, px, one) => { for (let i = 0; i < n; i++) for (const sd of [-1, 1]) if (!one || one === sd) {   // the outer ones stand nearer to us than those at his heels
       const u = (i + 0.5) / n, j = i * 2 + (sd > 0 ? 1 : 0), h = H * (0.15 + 0.035 * lv) * (1 - 0.5 * u) * (0.8 + 0.35 * hash(j * 3.1)) * (0.92 + 0.1 * Math.sin((px ? T * 9.42 : T * 3.4) + j * 2.3));
       F(c, sd * H * (0.13 + (0.38 + 0.04 * lv) * u + 0.03 * hash(j)), H * (0.02 - 0.075 * (1 - u) + 0.03 * hash(j * 1.7)), h, j * 0.23, T, 'fire', (i + (sd > 0 ? 1 : 0)) % 3, sd * (0.03 + 0.14 * u), px);
     } };
     const Hq = Math.round(H * 10), b = lockedHob('ember' + Hq, num(MT.ps, pxScale(ctx)) / 1.08), f = Math.floor(Math.abs(t) * 12) % 8, w = H * 0.72, key = 'ember:' + Hq + ':' + lv + ':' + b.toFixed(2) + ':' + f;   // the eight pictures of the whole row: one draw instead of up to twelve
     if (!(b > 0.1 && b < 6) || (!cacheGet(key) && nowMs() - RB.t < 8)) { row(ctx, t); return; }
-    blit(ctx, sprite(key, { x0: -w, y0: -H * 0.42, w: 2 * w, h: H * 0.5 }, b, (c) => { row(c, (f + 0.02) / 12, b); return null; }), 0, 0, 1);
+    // SPEED: the picture was five sixths empty (nothing burns between his feet, and the outer flames are low): each side is painted by itself, only as far as its flames reach
+    const e = sprite(key, { x0: -w, y0: -H * 0.42, w: 2 * w, h: H * 0.5 }, b, (c) => { row(c, (f + 0.02) / 12, b); return null; }); if (!e.cv.width) return;
+    if (!e.two) {   // the box round the flames of each side; where they meet in the middle, one box for both
+      const W = e.cv.width, V = e.cv.height, L = [-1, 1].map((sd) => { const B = ART._reach ? ART._reach((c) => row(c, (f + 0.02) / 12, b, sd)) : null; if (!B) return [0, 0, W, V]; const x0 = clamp(Math.floor((B[0] + w) * b), 0, W - 2), y0 = clamp(Math.floor((B[1] + H * 0.42) * b), 0, V - 2); return [x0, y0, clamp(Math.ceil((B[2] + w) * b) + 2, x0 + 1, W), clamp(Math.ceil((B[3] + H * 0.42) * b) + 2, y0 + 1, V)]; });
+      e.two = (L[0][2] <= L[1][0] ? L : [[Math.min(L[0][0], L[1][0]), Math.min(L[0][1], L[1][1]), Math.max(L[0][2], L[1][2]), Math.max(L[0][3], L[1][3])]]).map((q) => [q[0], q[1], q[2] - q[0], q[3] - q[1]]);
+    }
+    const u = e.w / e.cv.width; for (const q of e.two) ctx.drawImage(e.cv, q[0], q[1], q[2], q[3], e.x0 + q[0] * u, e.y0 + q[1] * u, q[2] * u, q[3] * u);
   }
   /* ================================================================== BOSSES2 PA: a rival on foot (A5), his mount's coming (A6) */
   const FOOT_O = { onFoot: true, armed: true }, FOOT_BARE = { onFoot: true };   // bare: the runner's own smaller sprites, weapon as he runs
@@ -7990,11 +8012,11 @@ window.G = window.G || {};
     const flash = clamp(num(s.flash, 0), 0, 1), st = num(s.sceneT, 0), turn = s.scene === 'catchup' ? 0.35 + 0.65 * ease(clamp((st - num(s.sceneCfg && s.sceneCfg.turnAt, 1.7)) / 0.22, 0, 1)) : 1;   // turn: he spins round to face you
     ctx.save(); ctx.globalAlpha *= alpha;
     const p = 0.5 + 0.5 * Math.sin(t * 3), fury = !!s.fury && (s.scene !== 'enrage' || num(s.form01, 1) > 0), H = 72 * sc;
-    if (thr > 0.01) { glowCore(ctx, 0, -H * 0.5, H * (0.8 + 0.05 * p), '#7B3FF2', 0.3 * thr); glowCore(ctx, 0, -H * 0.46, H * 0.58, TEAL, (0.2 + 0.08 * p) * thr); }
     // RIVALS A1: TOON[id].rage = the id of the figure he is in his second half (his own row of TOON and FT), TOON[…].fury(ctx, t, H, s) = what burns or blows round him then, instead of the embers
-    const rg = TOON[id].rage, fid = fury && rg && TOON[rg] && (s.scene !== 'enrage' || num(s.form01, 1) >= 0.5) ? rg : id, own = fury && TOON[fid].fury;
+    const rg = TOON[id].rage, fid = fury && rg && TOON[rg] && (s.scene !== 'enrage' || num(s.form01, 1) >= 0.5) ? rg : id, own = fury && TOON[fid].fury, hot = fury && !own && !(rg && TOON[rg] && fid === id);
+    thrallLight(ctx, H, p, thr, hot && thr > 0.5 ? 0.82 + 0.18 * Math.sin(t * 10) : 0);
     if (own) { ctx.save(); own(ctx, t, H, s); ctx.restore(); }
-    else if (fury && !(rg && TOON[rg] && fid === id)) { glowCore(ctx, 0, -H * 0.5, H * 0.9, '#FF8A2A', 0.3 + 0.12 * Math.sin(t * 10)); emberRim(ctx, t, { h: H }, 2); }   // who changes his figure shows nothing before the change
+    else if (hot) { if (!(thr > 0.5)) glowCore(ctx, 0, -H * 0.5, H * 0.9, '#FF8A2A', 0.3 + 0.12 * Math.sin(t * 10)); emberRim(ctx, t, { h: H }, 2); }   // who changes his figure shows nothing before the change
     else { const esc = s.escal ? clamp(num(typeof s.escal === 'object' ? s.escal.n : s.escal, 0), 0, 5) : 0; 
       // (his fire dies down as he calls: it would hide the mount that runs in behind him; it is back when he sits in the saddle)
       const ca = num(s.sceneCfg && s.sceneCfg.callAt, 0.4), fire = s.scene === 'mount' ? 1 - seg(st, ca, ca + 0.35) : 1;
@@ -8050,14 +8072,15 @@ window.G = window.G || {};
     ctx.restore(); return e;
   }
   /** Path of a tapering band through P = [[x, y, half width], …]: neck, tail, tentacle. k = share of the width, off = shifted across (shade, belly). Fill it once with k 1 and widths + lw in ink, then in colour. */
+  let BAND = new Float64Array(256);
   function rigBand(c, P, k, off, grow) {
-    const n = P.length, L = [], Q = []; k = k == null ? 1 : k; off = off || 0; grow = grow || 0;
-    for (let i = 0; i < n; i++) { const a = P[Math.max(0, i - 1)], b = P[Math.min(n - 1, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / l, ny = (b[0] - a[0]) / l, h = P[i][2] + grow; L.push([P[i][0] + nx * h * (off + k), P[i][1] + ny * h * (off + k)]); Q.push([P[i][0] + nx * h * (off - k), P[i][1] + ny * h * (off - k)]); }
-    c.moveTo(L[0][0], L[0][1]);
-    for (let i = 1; i < n - 1; i++) c.quadraticCurveTo(L[i][0], L[i][1], (L[i][0] + L[i + 1][0]) / 2, (L[i][1] + L[i + 1][1]) / 2);
-    c.lineTo(L[n - 1][0], L[n - 1][1]); c.lineTo(Q[n - 1][0], Q[n - 1][1]);
-    for (let i = n - 2; i > 0; i--) c.quadraticCurveTo(Q[i][0], Q[i][1], (Q[i][0] + Q[i - 1][0]) / 2, (Q[i][1] + Q[i - 1][1]) / 2);
-    c.lineTo(Q[0][0], Q[0][1]); c.closePath();
+    const n = P.length; k = k == null ? 1 : k; off = off || 0; grow = grow || 0; if (n * 4 > BAND.length) BAND = new Float64Array(n * 8); const B = BAND;   // (no lists: it was the largest maker of rubbish in a fight)
+    for (let i = 0; i < n; i++) { const p = P[i], a = P[i ? i - 1 : 0], b = P[i < n - 1 ? i + 1 : i], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.sqrt(dx * dx + dy * dy) || 1, h = p[2] + grow, nx = -dy / l * h, ny = dx / l * h, j = i * 4; B[j] = p[0] + nx * (off + k); B[j + 1] = p[1] + ny * (off + k); B[j + 2] = p[0] + nx * (off - k); B[j + 3] = p[1] + ny * (off - k); }
+    c.moveTo(B[0], B[1]); let j = 4; const e = (n - 1) * 4;
+    for (; j < e; j += 4) c.quadraticCurveTo(B[j], B[j + 1], (B[j] + B[j + 4]) / 2, (B[j + 1] + B[j + 5]) / 2);
+    c.lineTo(B[e], B[e + 1]); c.lineTo(B[e + 2], B[e + 3]);
+    for (j = e - 4; j > 0; j -= 4) c.quadraticCurveTo(B[j + 2], B[j + 3], (B[j + 2] + B[j - 2]) / 2, (B[j + 3] + B[j - 1]) / 2);
+    c.lineTo(B[2], B[3]); c.closePath();
   }
   /** Two bones: the knee (or elbow) between the hip (hx, hy) and the foot (fx, fy). bend 1 or -1 = which way it bends. out = [knee x, knee y, turn of the upper bone, turn of the lower bone, foot x, foot y (pulled in when out of reach)]. */
   const RIG_KN = [0, 0, 0, 0, 0, 0];
@@ -8964,13 +8987,18 @@ window.G = window.G || {};
     vial: [{ x0: -7, y0: -12, w: 14, h: 20 }, (c) => { toon(c, (q) => { q.moveTo(-2, -8); q.lineTo(2, -8); q.lineTo(2.2, -3); q.quadraticCurveTo(5.6, -1, 5, 3); q.quadraticCurveTo(4, 6.4, 0, 6.4); q.quadraticCurveTo(-4, 6.4, -5, 3); q.quadraticCurveTo(-5.6, -1, -2.2, -3); q.closePath(); }, '#7ED957', { sh: 1.4, hl: [-2, 1, 1, 1.8] }); toon(c, (q) => q.rect(-2, -10.6, 4, 3), '#B0702A', { sh: 0, lw: 1.1 }); }]
   };
   /** A held piece with the hand on (x, y), turned by r, k large (kx: along its length only). */
+  function ftPiece(N, name, k) {
+    const P = FT_PIECE[name]; let b = N.b; while (b < 4.1 && b * 1.08 < N.ps * k) b *= Math.SQRT2; b = Math.round(b * 1e4) / 1e4;
+    return sprite('toon:foot:piece:' + name + ':' + b + ':' + N.mode, P[0], b, (c) => withToon(N.mode, TOL, () => { c.lineJoin = 'round'; c.lineCap = 'round'; P[1](c); return null; }));
+  }
   function ftPut(ctx, N, name, x, y, r, k, kx) {
-    const P = FT_PIECE[name]; let b = N.b; while (b < 4.1 && b * 1.08 < N.ps * k) b *= Math.SQRT2; b = Math.round(b * 1e4) / 1e4; const e = sprite('toon:foot:piece:' + name + ':' + b + ':' + N.mode, P[0], b, (c) => withToon(N.mode, TOL, () => { c.lineJoin = 'round'; c.lineCap = 'round'; P[1](c); return null; }));
+    const e = ftPiece(N, name, k);
     ctx.save(); ctx.translate(x, y); if (r) ctx.rotate(r); if (k !== 1 || kx != null) ctx.scale(k * (kx == null ? 1 : kx), k); blit(ctx, e, 0, 0, 1); if (N.flash > 0.01) blitFlash(ctx, e, 0, 0, 1, N.flash); ctx.restore();
   }
   /** Arms from the shoulder to the hand, the hand over it: L = [[side, x, y, z: how much it comes at us (shorter, the fist larger), bend], …]. Two arms that do not touch are one drawing
    * (6 paths for both instead of 14); where they cross, the later one lies over the other with its own ink. */
   function ftArms(ctx, N, D, L) {
+    L = L.filter((a) => a[1] < 1e9); if (!L.length) return;   // SPEED: a hand that is nowhere (NaN): this rival draws the arm himself (over), nothing of the game's own is built for it
     const w = 5.8 * Math.sqrt(D.build), G2 = L.map((a) => { const sx = a[0] * 11.2 * D.build, sy = -46.5, z = clamp(a[3], 0, 1), l = lerp(1, 0.62, z), d = Math.hypot(a[1] - sx, a[2] - sy), st = clamp(d / (22.4 * l), 1, 1.3), q = rigKnee(sx, sy, a[1], a[2], 12 * l * st, 11 * l * st, a[4], N.kn); return [sx, sy, q[0], q[1], q[4], q[5], w * (0.64 + 0.3 * z)]; });
     if (G2.length > 1 && chainGap(G2[0], G2[1]) < w + TOL * 2.4) { for (const g of G2) ftArmDraw(ctx, N, D, [g], w); return; } ftArmDraw(ctx, N, D, G2, w);
   }
@@ -8989,7 +9017,7 @@ window.G = window.G || {};
   function ftCol(N, h) { return withToon(N.mode, TOL, () => rigCol(tc(h), N.flash * 0.9)); }
   /** Cloth or thread: n points of a rope that hangs in the hand and trails behind it (a real little rope: it swings, whips and falls by itself), drawn towards a curve cur(u) by q. pin: its other end is held too. */
   function ftRope(A, key, n, seg, x, y, q, cur, wind, pin) {
-    let P = A['rp_' + key]; if (!P || A.first) { P = A['rp_' + key] = []; for (let i = 0; i < n; i++) P.push([x + i * 0.5, y + i * seg * 0.8, x + i * 0.5, y + i * seg * 0.8]); }
+    let P = A['rp_' + key]; if (!P || A.first) { P = A['rp_' + key] = []; for (let i = 0; i < n; i++) { const yy = y + i * seg * 0.8, on = Math.max(0, yy - 2), xx = x + i * 0.5 + on * 0.9; P.push([xx, yy - on, xx, yy - on]); } }   // a new one lies on the road from the start, never through it
     const steps = A.dt > 0 ? clamp(Math.round(A.dt / 0.0084), 1, 6) : 0, h = steps ? A.dt / steps : 0, x0 = P[0][0], y0 = P[0][1];
     for (let s = 1; s <= steps; s++) {
       for (let i = 1; i < n; i++) { const p = P[i], vx = clamp((p[0] - p[2]) * 0.93, -7, 7), vy = clamp((p[1] - p[3]) * 0.93, -7, 7); p[2] = p[0]; p[3] = p[1]; p[0] += vx + wind * h * h * (1 + 0.5 * Math.sin(A.t * 9 + i)); p[1] += vy + 620 * h * h; if (p[1] > 2) p[1] = 2; }
@@ -12391,7 +12419,7 @@ window.G = window.G || {};
     id = String(id || 'alkaios'); o = o || {};
     const D = TOON[id] || { h: 1, build: 1 }, R = rvRunner(id), still = !!o.still;
     const M = rvAt(id, t, still), anim = M.anim, k = M.k;
-    const K = 0.72 * h / 86, wk = Math.min(1, w / (K * 88));   // the body keeps inside a narrow box
+    const K = 0.72 * h / 86 * num(R.fit, 1), wk = Math.min(1, w / (K * 88));   // the body keeps inside a narrow box; fit: smaller, for one with very high hair
     const U = K * wk, cx = w / 2, cy = h * 0.9;
     ctx.translate(cx, cy); ctx.scale(U, U);
     // the ground shadow
@@ -12424,7 +12452,7 @@ window.G = window.G || {};
       // DUEL: no chariot or horse sprites any more; the first runner's on-foot run cycle is queued (one per frame)
       const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
       warmEnqueue('alkaios', 'back', hob(dpr * 1.6), 'n', { onFoot: true }, 'run');
-      glowSprite(TEAL); glowSprite('#FFB347'); auraSprite();
+      glowSprite(TEAL); auraSprite();
     } catch (err) { report(err); }
   }
   function guard(fn) {
@@ -12487,7 +12515,7 @@ window.G = window.G || {};
     try { TRL.length = 0; actPose(D, A, num(geo.phi, 0), geo.view === 'front'); ctx.save(); ctx.scale(k, k); if (rim > 0) { actRim(ctx, AO, rim * 0.8); actRim(ctx, AR, rim * 0.8); } actDraw(ctx, id, D, A, 0, b, md, rim, geo.tint || null, null); ctx.restore(); if (geo.body) geo.body(ctx); ctx.save(); ctx.scale(k, k); actDraw(ctx, id, D, A, 1, b, md, rim, geo.tint || null, null); ctx.restore(); return true; } catch (err) { report(err); return false; }
   };
   // ==== RIVALS C5 A1: ART.KIT ==== everything a figure in a file of its own needs. How to use it: rivals_concept/KIT.md and RIVALS.md
-  const KIT = ART.KIT = {
+  const KIT = ART.KIT = { backOut,
     TAU, INK, TEAL, TINK, TOL, TOL_BOSS, TV, TOON, FT, FT_PIECE, FT_BOTH, FT_REST, RIG, MOUNTS, STRIKE, FINISH, ULT_POSE, ACT_OF, BETRAY_POSE, CU_FACE, RVFX, BANNER,
     runLegGeo, KILL_X, KILL_IDS, KILL_NEW, LIES, MOUNT_OF, TFIG_BOX, RUN_BOX,
     // the pen
@@ -12499,7 +12527,7 @@ window.G = window.G || {};
     // mounts
     rigPut, rigOut, rigMouth, rigCol, rigBand, rigKnee, rigLeg, rigKey, rigRider, rigUpdate, rigPen, drawRigBoss, dustPuffs, emberRim,
     mtS, mtSet, mtW, mtG, mtTrunk, mtChain, mtLimb, mtKnee, mtLeg, mtFoot, mtStep, mtMix, mtBand, mtLids, mtMouth, mtDust, mtTrail, mtEyes, mtPart, mtParts, mtMode, mtAim, mtRest, mtLazy, mtScene, mtStay, mtRider, mtSeat,
-    ftPut, ftArms, ftArmDraw, ftCol, ftRope, ftCloth, ftLine, ftFlame, ftWisp, ftArc, ftOdd, ftBody, ftPose, ftFigure, FT_BOX, FT_FIG, FT_STILL, FT_OLD, FT_ANY,
+    ftPut, ftPiece, ftArms, ftArmDraw, ftCol, ftRope, ftCloth, ftLine, ftFlame, ftWisp, ftArc, ftOdd, ftBody, ftPose, ftFigure, FT_BOX, FT_FIG, FT_STILL, FT_OLD, FT_ANY,
     SDM, SD_BOX, SD_FACE, SD_CALL, SD_HOLD, SD_HUG, SD_REL, sdToss, sdBeat, sdBody, sdRider, handOut, roadPt, killBurst, killDust, killArrow, killFlame, killSec, awayOf, footFig, footKOf, footShadow, drawFootBoss, drawToonBoss,
     rotP, eyeAt: tPt, glow2, pxScale, isFar, hob, celFor: celOf, report,
     rvFill, rvLine, rvStar, rvSweepStep, rvThrust, rvDots, rvShot, rvFan

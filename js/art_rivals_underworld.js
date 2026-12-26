@@ -11,14 +11,8 @@
   const COL = { medusa: '#6A3E8C', achilles: '#2C5DA8', sisyphus: '#C98A3A', charon: '#1F3A40', persephone: '#5E9A4A' };
   for (const id in COL) { K.BANNER[id] = COL[id]; if (X && X.hero) X.hero(id, COL[id]); }
 
-  /** SPEED: a soft light of radius r, for the price of K.glowCore but round: that one is cut to a square at 0.82 of its radius, where it still has 7% of its colour, and on a plain sky the square shows.
-   *  This one has run out by then. One small picture for each colour, in the game's own cache. */
-  K.haze = (ctx, x, y, r, col, a) => {
-    if (!(a > 0.01) || !(r > 0)) return;
-    const e = K.sprite('ry_haze' + col, { x0: -0.82, y0: -0.82, w: 1.64, h: 1.64 }, 92, (c) => { const g = c.createRadialGradient(0, 0, 0, 0, 0, 0.82); [[0, 1], [0.3, 0.5], [0.5, 0.27], [0.65, 0.12], [0.75, 0.035], [0.82, 0]].forEach((q) => g.addColorStop(q[0] / 0.82, K.rgba(col, q[1]))); c.fillStyle = g; c.fillRect(-0.82, -0.82, 1.64, 1.64); });
-    const op = ctx.globalCompositeOperation, ga = ctx.globalAlpha, sm = ctx.imageSmoothingEnabled; ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = ga * Math.min(1, a); ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(e.cv, x + e.x0 * r, y + e.y0 * r, e.w * r, e.h * r); ctx.imageSmoothingEnabled = sm; ctx.globalAlpha = ga; ctx.globalCompositeOperation = op;
-  };
+  /** A soft light of radius r. (K.glowCore itself is round now and has run out at its edge.) */
+  K.haze = K.glowCore;
 
   /** A band of half width w(u) along the points P: one closed outline. */
   const band = (g, P, w) => {
@@ -1765,15 +1759,20 @@
     twigs(c, L, '#55506A', 3.1, PE.FROST);
     iceBand(c);
   }
-  /** The same crown live round (0, 0) = the middle of the band: all twigs in three fills, and they give with every step (sway), the tips most. The band is a small picture of its own. */
-  let BARE = null;
-  function bareLive(ctx, N, sway) {
+  /** The same crown live round (0, 0) = the middle of the band, with the band. SPEED: seven pictures from bent to one side to bent to the other (the tips give most), each sheared by the little that is
+   *  missing, so it sways without steps; its forty shapes a frame are one draw. */
+  let BARE = null; const SWAY = 0.14, LEANS = 7;
+  function barePaint(c, sway) {
     if (!BARE) {
       const L = TWIGR.filter((T, i) => i !== 1).map((T) => T.map((v, i) => (i % 2 ? v * 1.08 + 0.8 : v))); L.push(...L.map((T) => T.map((v, i) => (i && i % 2 ? -v * 0.98 : i ? v + (i > 4 ? 2 : 0) : v)))); L.push([1.3, 0, -72, -0.8, -82, 1, -91, -0.6, -104]);
       BARE = L.map((T) => { const R = []; for (let i = 1; i < T.length; i += 2) R.push([T[i], T[i + 1] + 66, T[0] * 1.55 * (1 - 0.86 * (i - 1) / (T.length - 3))]); const n = R.length - 1, l = Math.hypot(R[n][0] - R[n - 1][0], R[n][1] - R[n - 1][1]) || 1, I = R.map((q) => [q[0], q[1], q[2] + 1.35]); I[n][0] += (R[n][0] - R[n - 1][0]) / l * 1.2; I[n][1] += (R[n][1] - R[n - 1][1]) / l * 1.2; const dx = (R[n][0] - R[n - 1][0]) / l, dy = (R[n][1] - R[n - 1][1]) / l, tip = (Q, o) => { const E = edges(Q, -1, 1), z = Q[n]; return E[0].concat([[z[0] + dx * o, z[1] + dy * o]], E[1].reverse()); }; return [tip(I, 1.2), tip(R, 0.5), tip(R.map((q) => [q[0] - q[2] * 0.4, q[1] - q[2] * 0.3, 0.55]), 0.6)]; });   // [ink, wood, frost], each with a rounded end
     }
-    const X0 = (q) => q[0] - sway * q[1] * Math.abs(q[1]) * 0.03, go = (j) => { ctx.beginPath(); for (const B of BARE) { const P = B[j]; for (let i = 0; i < P.length; i++) if (i) ctx.lineTo(X0(P[i]), P[i][1]); else ctx.moveTo(X0(P[i]), P[i][1]); ctx.closePath(); } };
-    go(0); ctx.fillStyle = TINK; ctx.fill(); go(1); ctx.fillStyle = K.ftCol(N, '#55506A'); ctx.fill(); go(2); ctx.fillStyle = K.rigCol(PE.FROST, N.flash * 0.9); ctx.fill();
+    const X0 = (q) => q[0] - sway * q[1] * Math.abs(q[1]) * 0.03, go = (j, col) => { c.beginPath(); for (const B of BARE) { const P = B[j]; for (let i = 0; i < P.length; i++) if (i) c.lineTo(X0(P[i]), P[i][1]); else c.moveTo(X0(P[i]), P[i][1]); c.closePath(); } c.fillStyle = col; c.fill(); };
+    go(0, TINK); go(1, tc('#55506A')); go(2, PE.FROST); c.save(); c.translate(0, 66); iceBand(c); c.restore();
+  }
+  function bareLive(ctx, N, sway) {
+    const u = clamp(sway / SWAY, -1, 1) * (LEANS - 1) / 2, i = Math.round(u), rest = (u - i) * 2 / (LEANS - 1) * SWAY;   // (what is missing, y * |y| * 0.03, is put in as a straight shear that is right at two thirds of the height)
+    ctx.save(); ctx.transform(1, 0, -rest * 0.03 * 27, 1, 0, 0); K.ftPut(ctx, N, 'pers_bare' + (i + (LEANS - 1) / 2), 0, 0, 0, 1); ctx.restore();
   }
   function iceBand(c) {
     toon(c, (cc) => shape(cc, [[-13, -64.6], [0, -72, 13, -64.6], [12.6, -68.6], [0, -76, -12.6, -68.6]]), PE.ICE, { sh: 0.9, lw: 1.5 });
@@ -2009,14 +2008,14 @@
   }
   // Live: a turned picture of such a long crescent is mostly empty and cost more than all the rest of her. So every blade is cut once into its nested forms (ice, a darker edge, the dark
   // inside, the last green at the root), as points round its root, and the two of a pair are filled together: four to six paths a pair, the same look, free to turn.
-  let CUT = null;
+  let CUT = null; const BM = [[0, 0, 0, 0], [0, 0, 0, 0]];
   function cutBlade(L) {
     const a = L[0], quad = (p, c, e, n) => { const R = []; for (let i = 0; i < n; i++) { const u = i / n, v = 1 - u; R.push([v * v * p[0] + 2 * u * v * c[0] + u * u * e[0] - a[0], v * v * p[1] + 2 * u * v * c[1] + u * u * e[1] - a[1]]); } return R; }, end = (q) => q.slice(-2);
     const up = quad(a, L[1], end(L[1]), 18), lo = quad(end(L[2]), L[3], end(L[3]), 12), B = up.concat(quad(end(L[1]), L[2], end(L[2]), 9), lo, [[end(L[3])[0] - a[0], end(L[3])[1] - a[1]]]), n = B.length, tip = up.length, l = Math.hypot(B[tip][0], B[tip][1]), ex = B[tip][0] / l, ey = B[tip][1] / l;
     const D = (x, y) => { let m = 1e9; for (let i = 0; i < n; i++) { const p = B[i], q = B[(i + 1) % n], dx = q[0] - p[0], dy = q[1] - p[1], u = clamp(((x - p[0]) * dx + (y - p[1]) * dy) / (dx * dx + dy * dy || 1), 0, 1), X0 = p[0] + dx * u - x, Y0 = p[1] + dy * u - y; m = Math.min(m, X0 * X0 + Y0 * Y0); } return Math.sqrt(m); };
     const S = B.map((p) => p[0] * ex + p[1] * ey), H = B.map((p) => p[1] * ex - p[0] * ey), s0 = Math.min(...S), s1 = Math.max(...S), P = (t, h) => [t * ex - h * ey, t * ey + h * ex];
     const cut = (t, d) => { let a0 = 1e9, a1 = -1e9; for (let i = 0; i < n; i++) { const j = (i + 1) % n; if ((S[i] - t) * (S[j] - t) > 0 || S[i] === S[j]) continue; const h = lerp(H[i], H[j], (t - S[i]) / (S[j] - S[i])); a0 = Math.min(a0, h); a1 = Math.max(a1, h); } let hm = 0, m = -1; for (let i = 1; i < 9; i++) { const h = lerp(a0, a1, i / 9), v = D(...P(t, h)); if (v > m) { m = v; hm = h; } } if (m < d) return null; const go = (out) => { let i = hm, o = out; for (let k = 0; k < 7; k++) { const h = (i + o) / 2; if (D(...P(t, h)) >= d) i = h; else o = h; } return i; }; return [t, go(a0), go(a1)]; };
-    const inset = (d) => { const N = 10, R = []; for (let i = 0; i <= N; i++) { const q = cut(lerp(s0, s1, i / N), d); if (q) R.push(q); } for (const e of [0, 1]) { const q = e ? R[R.length - 1] : R[0]; let i = q[0], o = q[0] + (e ? 1 : -1) * (s1 - s0) / N, z = null; for (let k = 0; k < 6; k++) { const t = (i + o) / 2, c = cut(t, d); if (c) { i = t; z = c; } else o = t; } if (z) { if (e) R.push(z); else R.unshift(z); } } return R.map((q) => P(q[0], q[1])).concat(R.reverse().map((q) => P(q[0], q[2]))).flat(); };
+    const inset = (d) => { const N = 7, R = []; for (let i = 0; i <= N; i++) { const q = cut(lerp(s0, s1, i / N), d); if (q) R.push(q); } for (const e of [0, 1]) { const q = e ? R[R.length - 1] : R[0]; let i = q[0], o = q[0] + (e ? 1 : -1) * (s1 - s0) / N, z = null; for (let k = 0; k < 6; k++) { const t = (i + o) / 2, c = cut(t, d); if (c) { i = t; z = c; } else o = t; } if (z) { if (e) R.push(z); else R.unshift(z); } } return R.map((q) => P(q[0], q[1])).concat(R.reverse().map((q) => P(q[0], q[2]))).flat(); };
     // the last green: a strip along the edge as far as the frost has not come (the jagged ring of frostRim round her neck)
     const RIM = []; frostRim({ moveTo: (x, y) => RIM.push([x - a[0], y - a[1]]), lineTo: (x, y) => RIM.push([x - a[0], y - a[1]]), closePath() {} }); const inRim = (p) => { let c = false; for (let i = 0, j = RIM.length - 1; i < RIM.length; j = i++) { const q = RIM[i], r = RIM[j]; if ((q[1] > p[1]) !== (r[1] > p[1]) && p[0] < (r[0] - q[0]) * (p[1] - q[1]) / (r[1] - q[1]) + q[0]) c = !c; } return c; };
     const strip = (E, sd) => { const T = [1.3, 2.6, 4.6].map((d) => { const R = []; for (let i = 0; i < E.length; i++) { const p = E[Math.max(0, i - 1)], q = E[Math.min(E.length - 1, i + 1)], m = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, z = [E[i][0] - (q[1] - p[1]) / m * d * sd, E[i][1] + (q[0] - p[0]) / m * d * sd]; if (!inRim(z)) break; R.push(z); } return R; }); return T[0].length < 2 || T[2].length < 2 ? [] : T[0].concat(T[1].slice(-1), T[2].reverse()).flat(); };
@@ -2025,10 +2024,9 @@
   }
   /** Both blades of pair j: S[0] her right one (screen left), S[1] the other, each [x, y, turn, size]. */
   function bladePair(ctx, N, j, S) {
-    if (!CUT) CUT = BLADES.map(cutBlade); const M = S.map((q) => [Math.cos(q[2]) * q[3], Math.sin(q[2]) * q[3], q[0], q[1]]), PX = (m, x, y) => x * m[0] - y * m[1] + m[2], PY = (m, x, y) => x * m[1] + y * m[0] + m[3];
-    const poly = (m, A) => { for (let i = 0; i < A.length; i += 2) { const x = PX(m, A[i], A[i + 1]), y = PY(m, A[i], A[i + 1]); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); } ctx.closePath(); };
-    const go = (col, fn) => { ctx.beginPath(); for (let sd = 0; sd < 2; sd++) if (S[sd][3] > 0) fn(M[sd], CUT[j * 2 + sd]); ctx.fillStyle = col; ctx.fill(); };
-    go(TINK, (m, C) => poly(m, C.ink)); go(K.rigCol(PE.ICE, N.flash * 0.9), (m, C) => poly(m, C.rim)); if (j) go(K.ftCol(N, PE.ICE2), (m, C) => poly(m, C.ice)); go(K.ftCol(N, PE.DARK), (m, C) => poly(m, C[j ? 'dark' : 'ice'])); if (j > 1) go(K.ftCol(N, PE.GRN), (m, C) => { if (C.green.length) poly(m, C.green); });   // (of the farthest pair only the outer half looks out, the green only on the nearest)
+    if (!CUT) CUT = BLADES.map(cutBlade); const M = BM; for (let sd = 0; sd < 2; sd++) { const q = S[sd], m = M[sd]; m[0] = Math.cos(q[2]) * q[3]; m[1] = Math.sin(q[2]) * q[3]; m[2] = q[0]; m[3] = q[1]; } const PX = (m, x, y) => x * m[0] - y * m[1] + m[2], PY = (m, x, y) => x * m[1] + y * m[0] + m[3];
+    const go = (col, part) => { ctx.beginPath(); for (let sd = 0; sd < 2; sd++) if (S[sd][3] > 0) { const m = M[sd], A = CUT[j * 2 + sd][part], a = m[0], b = m[1], e = m[2], f = m[3]; if (!A.length) continue; for (let i = 0; i < A.length; i += 2) { const x = A[i], y = A[i + 1]; if (i) ctx.lineTo(x * a - y * b + e, x * b + y * a + f); else ctx.moveTo(x * a - y * b + e, x * b + y * a + f); } ctx.closePath(); } ctx.fillStyle = col; ctx.fill(); };
+    go(TINK, 'ink'); go(K.rigCol(PE.ICE, N.flash * 0.9), 'rim'); if (j) go(K.ftCol(N, PE.ICE2), 'ice'); go(K.ftCol(N, PE.DARK), j ? 'dark' : 'ice'); if (j > 1) go(K.ftCol(N, PE.GRN), 'green');   // (of the farthest pair only the outer half looks out, the green only on the nearest)
     ctx.beginPath(); for (let sd = 0; sd < 2; sd++) if (S[sd][3] > 0) for (const v of CUT[j * 2 + sd].veins) { const m = M[sd], x = PX(m, v[0], v[1]), y = PY(m, v[0], v[1]), c = PX(m, v[2], v[3]), d = PY(m, v[2], v[3]), l = 0.8 * S[sd][3] / (Math.hypot(c - x, d - y) || 1), e = (d - y) * l, f = (x - c) * l; ctx.moveTo(x + e, y + f); ctx.quadraticCurveTo(c + e, d + f, PX(m, v[4], v[5]), PY(m, v[4], v[5])); ctx.quadraticCurveTo(c - e, d - f, x - e, y - f); ctx.closePath(); } ctx.fillStyle = K.ftCol(N, '#3E4C66'); ctx.fill();   // the veins: slivers that run out to a point
   }
   /** Her hair let down: four long waves thrown out by the storm, ice on the ends. */
@@ -2038,11 +2036,11 @@
     part(c, (cc) => polyBand(cc, E), hair, { sh: 1.4, lw: 2.2 }, (cc) => { for (let k = 17; k < 26; k++) { cc.beginPath(); cc.moveTo(R[k][0], R[k][1]); cc.lineTo(R[k + 1][0], R[k + 1][1]); cc.strokeStyle = tc(mix(hair, PE.ICE, (k - 16) / 10)); cc.lineWidth = 12; cc.stroke(); } tLine(cc, (q) => { q.moveTo(R[3][0], R[3][1]); for (let k = 4; k < 24; k++) q.lineTo(R[k][0] - 0.4, R[k][1] - R[k][2] * 0.25); }, mix(hair, '#FFFFFF', 0.3), 1, true); });
   }
   /** The same four waves live, each round its own root [x, y, turn, size]: they bend towards their ends, one after the other. Ink, hair, the frost on it, one line of light, all four waves at once. */
-  let WAVES = null;
+  let WAVES = null, WAVE_E = null, WAVE_B = null;
   function locksLive(ctx, N, S, t, calm) {
-    if (!WAVES) WAVES = LOCKS.map((L) => spline(L.map((q) => [q[0] - L[0][0], q[1] - L[0][1], q[2]]), 8));
-    const E = WAVES.map((R, i) => { const [x, y, a, k] = S[i]; return R.map((q, j) => { const u = j / 8, b = a * (0.55 + 0.75 * u) + (0.05 + 0.13 * u) * Math.sin(t * 6.4 - i * 1.3 - u * 3) * calm, c = Math.cos(b) * k, z = Math.sin(b) * k; return [x + q[0] * c - q[1] * z, y + q[0] * z + q[1] * c, q[2] * k]; }); }), live = (i) => S[i][3] > 0;
-    const band = (col, from, grow, off, k) => { ctx.beginPath(); E.forEach((R, i) => { if (live(i)) K.rigBand(ctx, R.slice(from).map((q, j) => [q[0], q[1], Math.max(0, (q[2] + grow) * (from ? Math.min(1, j / 2.2) : 1))]), k, off, 0); }); ctx.fillStyle = col; ctx.fill(); }, h = K.ftCol(N, W_HAIR);   // the frost runs up into the hair in a point
+    if (!WAVES) { WAVES = LOCKS.map((L) => spline(L.map((q) => [q[0] - L[0][0], q[1] - L[0][1], q[2]]), 8)); WAVE_E = WAVES.map((R) => R.map(() => [0, 0, 0])); WAVE_B = WAVES[0].map((q, n) => WAVES[0].slice(n).map(() => [0, 0, 0])); }   // (the same lists every frame: no rubbish)
+    const E = WAVE_E, live = (i) => S[i][3] > 0; for (let i = 0; i < E.length; i++) { const R = WAVES[i], x = S[i][0], y = S[i][1], a = S[i][2], k = S[i][3]; for (let j = 0; j < R.length; j++) { const q = R[j], o = E[i][j], u = j / 8, b = a * (0.55 + 0.75 * u) + (0.05 + 0.13 * u) * Math.sin(t * 6.4 - i * 1.3 - u * 3) * calm, c = Math.cos(b) * k, z = Math.sin(b) * k; o[0] = x + q[0] * c - q[1] * z; o[1] = y + q[0] * z + q[1] * c; o[2] = q[2] * k; } }
+    const band = (col, from, grow, off, k) => { const B = WAVE_B[from]; ctx.beginPath(); for (let i = 0; i < E.length; i++) if (live(i)) { for (let j = 0; j < B.length; j++) { const q = E[i][from + j], o = B[j]; o[0] = q[0]; o[1] = q[1]; o[2] = Math.max(0, (q[2] + grow) * (from ? Math.min(1, j / 2.2) : 1)); } K.rigBand(ctx, B, k, off, 0); } ctx.fillStyle = col; ctx.fill(); }, h = K.ftCol(N, W_HAIR);   // the frost runs up into the hair in a point
     band(TINK, 0, 1.1, 0, 1); band(h, 0, -1.1, 0, 1); band(K.ftCol(N, FR1), 4, -1.1, 0, 1);
     if (!N.far) { ctx.beginPath(); E.forEach((R, i) => { if (live(i)) for (let j = 1; j < 7; j++) { const x = R[j][0] - 0.4, y = R[j][1] - R[j][2] * 0.25, X1 = R[j + 1][0] - 0.4, Y1 = R[j + 1][1] - R[j + 1][2] * 0.25; if (j > 1) ctx.quadraticCurveTo(x, y, (x + X1) / 2, (y + Y1) / 2); else ctx.moveTo(x, y); } }); ctx.strokeStyle = K.ftCol(N, FR0); ctx.lineWidth = 1; ctx.stroke(); }
   }
@@ -2066,9 +2064,9 @@
     /** Cold air round her: snow that is torn off and left behind. */
     fury(ctx, t, H, s) {
       const q = s.scene === 'enrage' ? seg(num(s.sceneT, 9), 1.6, 2.1) : 1; if (q <= 0) return; if (num(s.thrall, 1) < 0.5) K.haze(ctx, 0, -H * 0.55, H * 0.6, '#BFE0FF', 0.3 * q); if (s.reduced) return;   // (enthralled she already stands in two glows)
-      const f = H / 72; ctx.fillStyle = '#F4FBFF'; ctx.strokeStyle = 'rgba(40,60,110,0.75)'; ctx.lineWidth = 1.4 * f; ctx.beginPath();
-      for (let i = 0; i < 9; i++) { const u = fract(t * 0.75 + hash(i * 3.7)), a = hash(i * 9.1 + Math.floor(t * 0.75 + hash(i * 3.7))) * TAU, r = f * (24 + 44 * u), x = Math.cos(a) * r, y = -44 * f + Math.sin(a) * r * 0.8 + 30 * f * u * u, k = 2.7 * f * Math.sin(PI * Math.min(1, u * 1.25)) * q; if (k > 0.3) star(ctx, x, y, k * 1.35, k * 0.42, 4); }
-      ctx.stroke(); ctx.fill();
+      const f = H / 72; ctx.beginPath(); const P0 = [];
+      for (let i = 0; i < 9; i++) { const u = fract(t * 0.75 + hash(i * 3.7)), a = hash(i * 9.1 + Math.floor(t * 0.75 + hash(i * 3.7))) * TAU, r = f * (24 + 44 * u), x = Math.cos(a) * r, y = -44 * f + Math.sin(a) * r * 0.8 + 30 * f * u * u, k = 2.7 * f * Math.sin(PI * Math.min(1, u * 1.25)) * q; if (k > 0.3) { P0.push(x, y, k); star(ctx, x, y, k * 1.35 + 1.5 * f, k * 0.42 + 0.6 * f, 4); } }
+      ctx.fillStyle = 'rgba(40,60,110,0.75)'; ctx.fill(); ctx.fillStyle = '#F4FBFF'; ctx.beginPath(); for (let i = 0; i < P0.length; i += 3) star(ctx, P0[i], P0[i + 1], P0[i + 2] * 1.35, P0[i + 2] * 0.42, 4); ctx.fill();   // (the ink is a larger star under it: a stroke costs three times as much)
     }
   }, 'persephone');
 
@@ -2134,7 +2132,7 @@ const n = f === 7 ? [[-15, -24, -6, 5.2], [15, -28, 6, 5.4], [1, -41, 0, 6.2]] :
   for (const [k, S] of [[0, SPRING], [1, WINTER]]) { PT('sash' + k, 0.175, -5.4, -1.1, 1.8, 20.1, (c) => sashEnd(c, S.sash, false)); PT('sashb' + k, -0.105, -2.7, -1, 4, 22.5, (c) => { sashEnd(c, S.sash, true); }); PC('knot' + k, -3.9, -4.1, 7.8, 8.2, (c) => { c.save(); c.translate(2.8, 31.8); knot(c, S.sash); c.restore(); });
     const skin = k ? '#BE917C' : '#B97F55'; PT('open' + k, 0.454, -5.8, -10.3, 10.1, 5.6, (c) => openHand(c, 0, 0, 0, 1.12, skin, 1, 1)); PC('grip' + k, -5.8, -5.9, 11.6, 11.8, (c) => gripHand(c, 4.1, skin, -1)); }
   for (let i = 0; i < 5; i++) PC('crown0' + i, -27, -42, 62, 52, (c) => { c.save(); c.translate(0, 66); barleyCrown(c, i / 2 - 1); c.restore(); });   // the ears lean in five steps
-  PC('crown1', -14.6, -11, 29.2, 18, (c) => { c.save(); c.translate(0, 66); iceBand(c); c.restore(); });
+  for (let i = 0; i < LEANS; i++) PC('bare' + i, -39, -42, 78, 50, (c) => barePaint(c, (i / (LEANS - 1) * 2 - 1) * SWAY));
   PC('leaf', -2, -6, 16, 12, (c) => leaf(c, 0, 0, 0, 12, PE.GRN, 0.42)); PC('petal', -5, -4, 10, 8, (c) => toon(c, (cc) => ell(cc, 0, 0, 3.6, 2.4, 0), PE.POPPY, { sh: 0.6, lw: 1.3 })); PC('seed', -3, -4, 6, 8, (c) => toon(c, (cc) => { ell(cc, 0, 0, 1.5, 2.2, 0.4); }, '#FFE08A', { sh: 0, lw: 1 })); PC('seed_ice', -4, -4, 8, 8, (c) => toon(c, (cc) => star(cc, 0, 0, 3, 1.2, 4), PE.FROST, { sh: 0, lw: 1.1 }));
   PC('spike', -24, -50, 48, 58, (c) => iceSpikes(c, [[-10, 0, 27, 8, -7], [11, 1, 33, 8.4, 6], [0, 3, 46, 10.4, 1]], 2.2));
   /** The pomegranate on her open hand: k 0 whole, 1 broken open, the seeds glow. */
@@ -2245,7 +2243,7 @@ const n = f === 7 ? [[-15, -24, -6, 5.2], [15, -28, 6, 5.4], [1, -41, 0, 6.2]] :
   /** Everything of her that is drawn live over the body. sea: 0 spring, 1 winter. */
   /** SPEED: what her moves put on the road is drawn beforehand, one picture a frame while she does nothing (behind the stare-down, between two moves, while winter comes): a bed that grew in the middle of
    *  a fight made up to eight in one frame. */
-  const NEXT = [0, 1].map((wi) => { const L = [], sea = wi ? 'ice' : 'spring'; if (wi) for (const fig of ['stand', 'step', 'low', 'air', 'wide', 'reel', 'reel2']) L.push((N) => K.ftBody('persephone_winter', fig, N.b, N.mode)); for (const b of [4.8, 3.1, 1.6]) { for (const n of wi ? ['pers_spike', 'pers_seed_ice'] : ['pers_leaf', 'pers_petal', 'pers_seed', 'pers_spike']) L.push(() => roadPic(n, b)); for (const f of [0, 1, 2, 3, 4, 5, 6, 7, 8]) for (let i = 0; i < 3; i++) L.push(() => plantPic(f, i, sea, b)); } return L; }), AHEAD = { wi: -1, i: 0, t: 0 };
+  const NEXT = [0, 1].map((wi) => { const L = [], sea = wi ? 'ice' : 'spring'; if (wi) for (const i of [3, 2, 4, 1, 5, 0, 6]) L.push((N) => K.ftPiece(N, 'pers_bare' + i, 1)); if (wi) for (const fig of ['stand', 'step', 'low', 'air', 'wide', 'reel', 'reel2']) L.push((N) => K.ftBody('persephone_winter', fig, N.b, N.mode)); for (const b of [4.8, 3.1, 1.6]) { for (const n of wi ? ['pers_spike', 'pers_seed_ice'] : ['pers_leaf', 'pers_petal', 'pers_seed', 'pers_spike']) L.push(() => roadPic(n, b)); for (const f of [0, 1, 2, 3, 4, 5, 6, 7, 8]) for (let i = 0; i < 3; i++) L.push(() => plantPic(f, i, sea, b)); } return L; }), AHEAD = { wi: -1, i: 0, t: 0 };
   function ahead(N, s, wi, t) {
     if (num(s.thrall, 0) < 0.5 || N.far) return; if (AHEAD.wi !== wi || t < AHEAD.t) { AHEAD.wi = wi; AHEAD.i = 0; } AHEAD.t = t;
     if (AHEAD.i < NEXT[wi].length && !(num(s.telegraph, 0) > 0) && !N.part) NEXT[wi][AHEAD.i++](N);
@@ -2257,7 +2255,7 @@ const n = f === 7 ? [[-15, -24, -6, 5.2], [15, -28, 6, 5.4], [1, -41, 0, 6.2]] :
     const Ht = P.headTilt || 0, hd = (x, y) => { const dx = x - 0, dy = y + 51, c = Math.cos(Ht), q = Math.sin(Ht); return at((P.headDx || 0) + dx * c - dy * q, -51 + (P.headDrop || 0) + dx * q + dy * c); };
     if (!wi) { const r = hd(11, -58); PUT(ctx, N, 'pers_braid', r[0], r[1], Z.braid[0], kn ? 0.9 : 1); }
     if (!wi && P.q && P.q.noCrown) { const c = hd(0, -66), n = clamp(Math.round(Z.nod[0] * 2), -2, 2); K.ftPut(ctx, N, 'pers_crown0' + (n + 2), c[0], c[1], b + Ht + (Z.nod[0] - n / 2) * 0.05, 1); }
-    if (wi && P.q && P.q.noCrown) { const c = hd(0, -66), g = scn >= 0 ? clamp((-68 - frostY(scn)) / 40, 0, 1) : 1; if (g > 0) { ctx.save(); ctx.translate(c[0], c[1]); ctx.rotate(b + Ht); ctx.scale(0.7 + 0.3 * g, g < 1 ? 1.12 * Math.sin(g * PI * 0.62) : 1); bareLive(ctx, N, clamp(Z.nod[0] * 0.05 - Z.h[0] * 0.35, -0.14, 0.14)); K.ftPut(ctx, N, 'pers_crown1', 0, 0, 0, 1); ctx.restore(); } }
+    if (wi && P.q && P.q.noCrown) { const c = hd(0, -66), g = scn >= 0 ? clamp((-68 - frostY(scn)) / 40, 0, 1) : 1; if (g > 0) { ctx.save(); ctx.translate(c[0], c[1]); ctx.rotate(b + Ht); ctx.scale(0.7 + 0.3 * g, g < 1 ? 1.12 * Math.sin(g * PI * 0.62) : 1); bareLive(ctx, N, Z.nod[0] * 0.05 - Z.h[0] * 0.35); ctx.restore(); } }
     // the staff, then the arms over it, then what the hands do
     const tug = tugOf(N, s); let a = v.wr, lashing = 0, show = 1, flat = 1, reach = 1, big = 1, T = [W[0], W[1]]; const mv = N.move, p = N.part, since = num(A.since, 9), e = clamp(num(s.telegraph, 0), 0, 1);
     if (scn >= 0.45) { const f = furyHands(scn); W[0] = f[1]; W[1] = f[2]; a = f[3]; O[0] = f[4]; O[1] = f[5]; T = [W[0], W[1]]; if (scn > 1.36) { O[1] += 1.4 * Math.sin(scn * 22); W[1] += 0.8 * Math.sin(scn * 26); } }
@@ -3018,7 +3016,7 @@ const n = f === 7 ? [[-15, -24, -6, 5.2], [15, -28, 6, 5.4], [1, -41, 0, 6.2]] :
     rest: K.mtRest({ step: 1, wave: 1, spr: 0 }),
     moves: {
       ferry_ram: { fs: 0.3, w: (s, A) => { const e = clamp(num(s.telegraph, 0), 0, 1); return { by: 6 * e, bz: -62 * e, bx: 14 * e, pitch: 0.4 * e, roll: 0.02 * Math.sin(A.t * 17) * e, wave: 0.8 + 0.5 * e }; }, s: { pitch: 0.02, by: 4, bz: 4, wave: 1.3 }, c: { pitch: -0.08, by: 16, bz: 50, sx: 1.06, sy: 0.96, wave: 2, spr: 1 }, f: { pitch: 0.12, by: 4, bz: 42, wave: 1.7 }, r: { pitch: 0.03, by: 3, bz: 6, wave: 0.7 } },
-      bow_wave: { fs: 0.3, w: (s, A) => { const e = clamp(num(s.telegraph, 0), 0, 1); return { by: 19 * e, bz: 12 * e, pitch: -0.36 * e, wave: 0.7 + 0.4 * e, roll: 0.015 * Math.sin(A.t * 15) * e }; }, s: { pitch: -0.02, by: 7, wave: 1.2 }, c: { pitch: 0.2, by: -5, bz: 8, wave: 1.9 }, f: { pitch: 0.1, by: -2, wave: 1.5 }, r: { by: 2, wave: 0.8 } },
+      bow_wave: { fs: 0.3, w: (s, A) => { const e = clamp(num(s.telegraph, 0), 0, 1), h = Math.sqrt(e); return { by: 8 * h + 14 * e, bz: 12 * e, pitch: -0.16 * h - 0.23 * e, wave: 0.7 + 0.4 * e, roll: 0.015 * Math.sin(A.t * 15) * e }; }, s: { pitch: -0.02, by: 7, wave: 1.2 }, c: { pitch: 0.2, by: -5, bz: 8, wave: 1.9 }, f: { pitch: 0.1, by: -2, wave: 1.5 }, r: { by: 2, wave: 0.8 } },
       heavy_oar: { fs: 0.3, w: (s, A) => { const e = clamp(num(s.telegraph, 0), 0, 1); return { by: 1 + 9 * e, bz: -38 * e, bx: 10 * e, pitch: 0.03 + 0.27 * e, roll: 0.02 + 0.13 * e + 0.012 * Math.sin(A.t * 13) * e, wave: 0.8 + 0.4 * e }; }, s: { by: -2, wave: 1.3 }, c: { by: 9, roll: -0.05, pitch: -0.07, bz: 8, wave: 1.8, spr: 1 }, f: { by: 4, roll: -0.02, bz: 4, wave: 1.4 }, r: { by: 1, wave: 0.8 } },   // he stands up for it: the stern goes down under him, then the whole boat drops into the blow
       pole_jab: { fs: 0.24, w: (s) => { const e = clamp(num(s.telegraph, 0), 0, 1); return { by: 1 + 10 * e, bz: 10 - 72 * e, bx: 17 * e, roll: 0.21 * e - 0.03, pitch: 0.29 * e - 0.04, wave: 0.8 + 0.4 * e }; }, s: { by: -2, wave: 1.2 }, c: { by: 6, roll: -0.05, pitch: -0.05, bz: 10, wave: 1.6 }, f: { by: 3, roll: -0.02, bz: 5, wave: 1.2 }, r: { by: 1, wave: 0.8 } },   // he leans back over the stern and she heels with him, then the thrust carries both forward
       rider: { w: (s) => { const e = clamp(num(s.telegraph, 0), 0, 1); return { by: 1 + 6 * e, bz: -34 * e, bx: 6 * e, roll: 0.01 + 0.11 * e, pitch: 0.14 * e }; }, s: { by: -2 }, c: { by: 5, roll: -0.045, bz: 6 }, f: { by: 3, roll: -0.02 }, r: { by: 1 } }
@@ -3407,6 +3405,37 @@ const L = []; for (const [side, s0, ox, ph] of [[-1, 0.86, 3, 0.3], [1, 1.08, -2
     ctx.restore();
   };
   X.PJ.golden_obol = X.PJ.ferry_pole; X.RIB.ferry_pole = X.RIB.golden_obol = 0;
+
+  /* The blows of a duel in which no shot flies (ATTACK against a boss): his own weapon goes to the boss and leaves its own mark on him, in place of the general arc. FXKIT.BLOWS, core.js (blowShow) and the Ocean's art_weapons say how.
+   * s.bLead seconds of lunge before it, s.bLast the last blow, s.bHit 1 a hit, 2 it rings off a shield; s.sx, s.sy, s.sk the place on him. */
+  { const PLACE = (s, up) => { const H = X.at3(s, s.hx, s.hy, up + num(s.hz, 0)); return [H, [num(s.sx, H[0]), num(s.sy, H[1] - 90), Math.max(0.2, num(s.sk, H[2]))]]; }, ring = (g, T, u, r0, r1, col, w) => { if (u <= 0 || u >= 1) return; const p = () => { g.beginPath(); g.arc(T[0], T[1], lerp(r0, r1, eOut(u)) * T[2], 0, TAU); }; p(); line(g, INK, (w * (1 - u) + 1.4) * 1.9 * T[2]); p(); line(g, col, (w * (1 - u) + 0.3) * T[2]); };
+    const drops = (g, T, u, n, R, r, col) => { if (u <= 0 || u >= 1) return; g.beginPath(); for (let i = 0; i < n; i++) { const a = -PI / 2 + (i / (n - 1) - 0.5) * 4.4, d = R * (0.65 + 0.5 * rnd(3, i)) * eOut(u) * T[2]; X.dropP(g, T[0] + Math.cos(a) * d, T[1] + Math.sin(a) * d + 44 * u * u * T[2], r * (1 - 0.6 * u) * T[2], a + 0.5 * u); } inked(g, col, 2.6 * T[2]); };
+    const chips = (g, T, u, n, R, r, col) => { if (u <= 0 || u >= 1) return; g.beginPath(); for (let i = 0; i < n; i++) { const a = -PI / 2 + (i / (n - 1) - 0.5) * 4.2, d = R * (0.6 + 0.6 * rnd(7, i)) * eOut(u) * T[2], x = T[0] + Math.cos(a) * d, y = T[1] + Math.sin(a) * d + 46 * u * u * T[2], z = r * (0.7 + 0.6 * rnd(9, i)) * (1 - 0.6 * u) * T[2], w = i + u * 7; for (let j = 0; j < 4; j++) g[j ? 'lineTo' : 'moveTo'](x + Math.cos(w + j * 1.5) * z, y + Math.sin(w + j * 1.5) * z); g.closePath(); } inked(g, col, 2.6 * T[2]); };
+    const clank = (g, T, u) => { if (u <= 0 || u >= 1) return; g.beginPath(); for (let i = 0; i < 7; i++) { const a = i / 7 * TAU + 0.3, r0 = (13 + 20 * u) * T[2], r1 = r0 + 13 * (1 - u) * T[2]; g.moveTo(T[0] + Math.cos(a) * r0, T[1] + Math.sin(a) * r0); g.lineTo(T[0] + Math.cos(a) * r1, T[1] + Math.sin(a) * r1); } line(g, INK, 5.6 * T[2] * (1 - u) + 1); line(g, '#FFFFFF', 3 * T[2] * (1 - u)); };
+    /** Charon: the pole out of his hand into the boss (heroPole draws it, this says where), dark water of the Styx jumps off the shoe; at the last blow a crown of it and the gold of a coin. */
+    X.WFX.blow_pole = (ctx, s) => {
+      const h = s.age - num(s.bLead, 0); if (h < 0) return; const [H, T0] = PLACE(s, 50), last = !!s.bLast, sd = last ? 0 : num(s.bI, 0) % 2 ? 1 : -1, k = T0[2], T = [T0[0] + sd * 15 * k, T0[1] + (last ? 0 : 5) * k, k], SP = G.ART.stabPoint, hit = num(s.bHit, 0), end = last ? 0.42 : 0.3; ctx.save(); ctx.lineJoin = ctx.lineCap = 'round';
+      if (SP && ctx.getTransform) { const m = ctx.getTransform(); SP.x = m.a * T[0] + m.c * T[1] + m.e; SP.y = m.b * T[0] + m.d * T[1] + m.f; SP.k = clamp(k / H[2] * 1.15, 0.3, 1); SP.at = num(s.now, 0); SP.heavy = last; SP.gold = /obol/.test(s.bW || ''); }
+      if (hit === 2) clank(ctx, T, seg(h, 0, 0.18)); else if (hit) { const u = seg(h, 0, end), q = last ? 1.35 : 1, v = seg(u, 0.42, 1); ctx.beginPath(); if (v <= 0) { for (let j = 0; j <= 16; j++) { const a = j / 16 * TAU, r = (15 + 25 * eOut(u)) * q * k * (j % 2 ? 0.62 : 1.02 + 0.22 * rnd(5, j)); ctx[j ? 'lineTo' : 'moveTo'](T[0] + Math.cos(a) * r, T[1] + Math.sin(a) * r * 0.86); } ctx.closePath(); inked(ctx, WATER_L, 3.4 * k); ctx.beginPath(); ctx.ellipse(T[0], T[1], (8 + 15 * eOut(u)) * q * k, (7 + 12 * eOut(u)) * q * k, 0, 0, TAU); ctx.fillStyle = FOAM; ctx.fill(); } else { for (let j = 0; j < 8; j++) { const a = j / 8 * TAU, r = (15 + 25 * eOut(u)) * q * k * (0.96 + 0.5 * v + 0.2 * rnd(5, j * 2)); X.dropP(ctx, T[0] + Math.cos(a) * r, T[1] + Math.sin(a) * r * 0.86 + 24 * v * v * k, 7 * (1 - v) * q * k, a); } inked(ctx, WATER_L, 3.2 * k * (1 - 0.6 * v)); } if (last) ring(ctx, T, seg(h, 0, 0.3), 20, 56, GOLD, 5); drops(ctx, T, seg(h, 0, end), last ? 11 : 8, last ? 72 : 52, 5, FOAM); }
+      ctx.restore();
+    };
+    /** Sisyphus: he throws the stone with all he has; it strikes, chips fly, it springs off and comes back to him, as ever. */
+    X.WFX.blow_stone = (ctx, s) => {
+      const h = s.age - num(s.bLead, 0); if (h < 0) return; const [H, T] = PLACE(s, 56), k = T[2], hit = num(s.bHit, 0), end = 0.44, back = seg(h, 0.1, end), e = back * back * (3 - 2 * back), x = lerp(T[0], H[0] + 15 * H[2], e), y = lerp(T[1], H[1] + 4 * H[2], e) - 52 * k * Math.sin(back * PI), r = lerp(27 * k, 11 * H[2], e), jolt = h < 0.1 ? 1 - h / 0.1 : 0; ctx.save(); ctx.lineJoin = ctx.lineCap = 'round';
+      if (h < 0.11) { const u = h / 0.11, x0 = lerp(H[0] + 16 * H[2], T[0], u * 0.9), y0 = lerp(H[1] - 16 * H[2], T[1], u * 0.9), a = Math.atan2(T[1] - y0, T[0] - x0), nx = -Math.sin(a) * 24 * k, ny = Math.cos(a) * 24 * k; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(T[0] + nx, T[1] + ny); ctx.lineTo(T[0] - nx, T[1] - ny); ctx.closePath(); inked(ctx, '#F7EBC4', 3); }
+      if (hit === 1) { const u = seg(h, 0, 0.26); ctx.save(); ctx.globalAlpha *= 1 - u * u * u; ctx.beginPath(); for (let i = 0; i < 7; i++) { const b = i / 7 * TAU + 0.2, l = (44 + 20 * rnd(4, i)) * k * eOut(clamp01(u * 2.4)), m = b + (i % 2 ? 0.28 : -0.28); ctx.moveTo(T[0] + Math.cos(b) * 12 * k, T[1] + Math.sin(b) * 12 * k); ctx.lineTo(T[0] + Math.cos(m) * l * 0.55, T[1] + Math.sin(m) * l * 0.55); ctx.lineTo(T[0] + Math.cos(b) * l, T[1] + Math.sin(b) * l); } line(ctx, INK, 7 * k); line(ctx, '#F2C14E', 3.2 * k); ctx.restore(); const px = K.pxScale ? K.pxScale(ctx) : 1; for (let j = 0; j < 6; j++) { const a = j / 6 * TAU + 0.4, d = (22 + 30 * eOut(u)) * k; X.puffLive(ctx, T[0] + Math.cos(a) * d * 1.15, T[1] + Math.sin(a) * d * 0.8 - 8 * u * k, (9 + 3 * (j % 2)) * k, j, 0.15 + 0.85 * u, 'dust', px); } chips(ctx, T, seg(h, 0, 0.32), 12, 84, 7, '#D8CDB0'); } else if (hit === 2) clank(ctx, T, seg(h, 0, 0.2));
+      ctx.translate(x, y); ctx.scale(1 + 0.12 * jolt, 1 - 0.12 * jolt); ball(ctx, 0, 0, r, -h * (s.reduced ? 3 : 15), { yaw: 0.4, w: 13, lw: 2.8 }); ctx.restore();
+    };
+    /** Persephone: a bramble runs out of her staff to the boss and a great flower springs open on him; its petals fly. */
+    X.WFX.blow_bloom = (ctx, s) => {
+      const h = s.age - num(s.bLead, 0); if (h < 0) return; const [H, T] = PLACE(s, 62), k = T[2], gold = /eternal/.test(s.bW || ''), hit = num(s.bHit, 0), end = 0.44, home = seg(h, 0.24, end), S = [H[0] + 30 * H[2], H[1] - 4 * H[2]], n = 14, P = [], out = 1 - home * home; ctx.save(); ctx.lineJoin = ctx.lineCap = 'round';
+      for (const q of [0, 1]) { const L = []; for (let i = 0; i <= n; i++) { const u = i / n * out, w = Math.sin(u * PI) * (q ? -10 : 34) + 5 * Math.sin(u * 9 + q * 3 - h * 14) * Math.sin(u * PI); L.push([lerp(S[0], T[0], u) + w * k, lerp(S[1], T[1], u) + (q ? -12 : 6) * Math.sin(u * PI) * k, lerp(H[2], k, u)]); } P.push(L); }
+      for (const L of P) { ctx.beginPath(); for (let i = 1; i < n; i++) { const a = Math.atan2(L[i + 1][1] - L[i - 1][1], L[i + 1][0] - L[i - 1][0]) + (i % 2 ? 1.2 : -1.2), z = L[i][2]; ctx.moveTo(L[i][0] - Math.sin(a) * 2.4 * z, L[i][1] + Math.cos(a) * 2.4 * z); ctx.lineTo(L[i][0] + Math.cos(a) * 11 * z, L[i][1] + Math.sin(a) * 11 * z); ctx.lineTo(L[i][0] + Math.sin(a) * 2.4 * z, L[i][1] - Math.cos(a) * 2.4 * z); ctx.closePath(); } inked(ctx, '#F3E3C0', 2.8 * k); const p = () => { ctx.beginPath(); L.forEach((q, i) => (i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]))); }; p(); line(ctx, INK, 10.4 * k); p(); line(ctx, LEAF[0], 6.4 * k); ctx.save(); ctx.translate(-1.2 * k, -1.2 * k); p(); line(ctx, LEAF[2], 2 * k); ctx.restore(); for (const i of [4, 9]) leaf(ctx, L[i][0], L[i][1], Math.atan2(L[i + 1][1] - L[i][1], L[i + 1][0] - L[i][0]) - 1.1, 13 * L[i][2], 1.5); }
+      if (hit === 2) clank(ctx, T, seg(h, 0, 0.2)); else if (hit) { const C = gold ? GILT : PINK, u = seg(h, 0, 0.3); ring(ctx, T, seg(h, 0, 0.26), 24, 60, gold ? '#FFEBA0' : '#CFE99A', 5); if (home < 1) bloom(ctx, T[0], T[1], (30 + 8 * backOut(clamp01(h / 0.12))) * k * (1 - 0.8 * home), 0.3 + h * 1.4, C, true, 2.2 * k, 0.55 + 0.45 * clamp01(h / 0.08)); for (let i = 0; i < 8; i++) { if (u >= 1) break; const a = -PI / 2 + (i / 7 - 0.5) * 4.6, d = (26 + 56 * eOut(u) * (0.7 + 0.5 * rnd(6, i))) * k; ctx.save(); ctx.translate(T[0] + Math.cos(a) * d, T[1] + Math.sin(a) * d + 34 * u * u * k); ctx.rotate(a + u * 5); ctx.beginPath(); petal(ctx, 15 * k * (1 - 0.6 * u), 5 * k * (1 - 0.6 * u)); inked(ctx, i % 2 ? C[0] : C[2], 2.6 * k); ctx.restore(); } }
+      ctx.restore();
+    };
+    Object.assign(X.UP_FX, { blow_pole: 1, blow_stone: 1, blow_bloom: 1 });
+    Object.assign(X.BLOWS || (X.BLOWS = {}), { charon: { fx: 'blow_pole', w: 'ferry_pole', last: 'ferry_pole', h: 80, skip: 0.02 }, sisyphus: { fx: 'blow_stone', w: 'loyal_stone', last: 'loyal_stone', h: 86, keep: false, ring: '#E6DEC6' }, persephone: { fx: 'blow_bloom', w: 'bloom_bolts', last: 'bloom_bolts', h: 86 } }); }
 
   /** The Boulder: heaved over his shoulder it drops on the road, rolls away, stands and rocks at the far end, and rolls home. */
   X.PJ.the_boulder = (ctx, x, y, ang, s) => {

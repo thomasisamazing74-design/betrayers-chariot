@@ -399,7 +399,7 @@ window.G = window.G || {};
    *      snap: [s since the left, the right, the mast rope snapped, or -1], sway (0..1), rope: [x, y] of the far end of the ropes, end: null | 'win' | 'miss', endT, seed } */
   let WOOD = { hi: '#C98F55', body: '#9A6236', low: '#6E4226', deep: '#4A2B1A' }, BRONZE = { hi: '#FFE3A1', body: '#D9A047', low: '#9C6A28' }, ROPE = '#E2C48D'; const GOLD = '#FFC83D';
   /** A row of n little shapes along the hem of the cloth: each goes from u to u1 across, v 0.98 up to 0.74. */
-  function hemRow(c, w, n, f) { for (let i = 0; i < n; i++) { const u = -1 + 2 * i / n, u1 = -1 + 2 * (i + 1) / n; c.beginPath(); f((a, v) => warp(w, u + (u1 - u) * a, v), i); c.fill(); } }
+  function hemRow(c, w, n, f) { c.beginPath(); for (let i = 0; i < n; i++) { const u = -1 + 2 * i / n, u1 = -1 + 2 * (i + 1) / n; f((a, v) => warp(w, u + (u1 - u) * a, v), i); } c.fill(); }   // SPEED: all in one filling
   /* What the cart is made of in each world, what sits on top of the mast (top), what is nailed to the board (nail), and the pattern of the hem (hem). The health bar and the rival's colour and sign are the same everywhere. */
   const CART = {
     mortal_road: { wood: WOOD, bronze: BRONZE, rope: ROPE },
@@ -452,11 +452,11 @@ window.G = window.G || {};
     return [u * (CLOTH_W + 2.2 * v * Math.sin(w.t * 5.2 + 0.6)) + f * 2.4 * Math.sin(a * 0.8 + 1) + w.push * v, CLOTH_TOP + v * CLOTH_H * w.open - f * v * (3.2 + 4.6 * Math.sin(a)) - Math.abs(w.push) * v * v * 0.35];
   }
   function clothPath(c, P, w) { c.beginPath(); for (let i = 0; i < P.length; i++) { const q = warp(w, P[i][0], P[i][1]); if (i) c.lineTo(q[0], q[1]); else c.moveTo(q[0], q[1]); } c.closePath(); }
-  function band(c, w, u0, u1, v0, v1) { c.beginPath(); for (let i = 0; i <= 5; i++) { const q = warp(w, u0 + (u1 - u0) * i / 5, v0); if (i) c.lineTo(q[0], q[1]); else c.moveTo(q[0], q[1]); } for (let i = 5; i >= 0; i--) { const q = warp(w, u0 + (u1 - u0) * i / 5, v1); c.lineTo(q[0], q[1]); } c.closePath(); }
+  function band(c, w, u0, u1, v0, v1, on) { if (!on) c.beginPath(); for (let i = 0; i <= 5; i++) { const q = warp(w, u0 + (u1 - u0) * i / 5, v0); if (i) c.lineTo(q[0], q[1]); else c.moveTo(q[0], q[1]); } for (let i = 5; i >= 0; i--) { const q = warp(w, u0 + (u1 - u0) * i / 5, v1); c.lineTo(q[0], q[1]); } c.closePath(); }
   /** The cloth (or a torn-off half of it): colour, folds that wander with the wind, the gold hem, the sign; everything stops at the torn edge. */
   function paintCloth(c, P, w, T, sign, lw) {
     clothPath(c, P, w); c.fillStyle = T.body; c.fill(); c.save(); c.clip();
-    for (let i = 0; i < 4; i++) { const u = -0.86 + i * 0.52 + 0.07 * Math.sin(w.t * 3.1 + i * 2) * w.flap; c.fillStyle = T.low; band(c, w, u, u + 0.17, 0, 1.05); c.fill(); c.fillStyle = T.hi; band(c, w, u + 0.2, u + 0.27, 0, 1.05); c.fill(); }
+    for (const hi of [0, 1]) { c.fillStyle = hi ? T.hi : T.low; for (let i = 0; i < 4; i++) { const u = -0.86 + i * 0.52 + 0.07 * Math.sin(w.t * 3.1 + i * 2) * w.flap; band(c, w, u + (hi ? 0.2 : 0), u + (hi ? 0.27 : 0.17), 0, 1.05, i); } c.fill(); }   // SPEED: the four dark folds in one filling, the four light ones in another (they never touch)
     c.fillStyle = T.deep; band(c, w, -1.1, 1.1, 0, 0.07); c.fill();
     const f = SIGN[sign];
     if (f) { const m = warp(w, 0, 0.45), r = warp(w, 0.4, 0.45); c.save(); c.translate(m[0], m[1]); c.rotate(Math.atan2(r[1] - m[1], r[0] - m[0])); c.scale(0.98, 0.98 * Math.max(0.05, w.open)); c.beginPath(); f(c); c.strokeStyle = T.deep; c.lineWidth = 4; c.lineJoin = 'round'; c.stroke(); c.fillStyle = sign === 'zeus' || sign === 'ariadne' ? '#7A3B1E' : sign === 'circe' || sign === 'orpheus' ? '#8E5BB0' : '#FFD766'; c.fill(); c.restore(); }
@@ -488,6 +488,26 @@ window.G = window.G || {};
     shape(c, poly([[x + side * 6, y - 4], [x + side * 11, y - 2.6], [x + side * 11, y + 2.6], [x + side * 6, y + 4]]), BRONZE.body, 2, (g) => { g.fillStyle = BRONZE.hi; g.fillRect(x - 12, y - 5, 24, 3); });
   }
   function dustUnder(c, x, t, k) { for (let i = 0; i < 3; i++) { const u = ((t * 2.6 + i / 3 + k) % 1 + 1) % 1; c.globalAlpha = 0.6 * (1 - u); c.fillStyle = i % 2 ? LOOK.P.dust2 : LOOK.P.dust; c.beginPath(); c.arc(x + (i - 1) * 6 * u + 8 * k * u, -2 + 9 * u, 3 + 9 * u, 0, TAU); c.fill(); } c.globalAlpha = 1; }
+  /** The stiff part of the cart never changes its shape, so it is two pictures, the mast and the board with its corners (SPEED: up to 130 drawings a frame before), made in steps of 1.4 of their size. */
+  function paintMast(ctx) {
+    // mast with its bronze rings and the point on top
+    shape(ctx, poly([[-3.4, -139], [3.4, -139], [4.2, -36], [-4.2, -36]]), WOOD.body, 2.6, (g) => { g.fillStyle = WOOD.hi; g.fillRect(-3.6, -140, 2.4, 106); g.fillStyle = WOOD.low; g.fillRect(1.6, -140, 3, 106); });
+    for (const y of [-58, -137]) shape(ctx, poly([[-5.4, y], [5.4, y], [5.4, y + 5], [-5.4, y + 5]]), BRONZE.body, 2, (g) => { g.fillStyle = BRONZE.hi; g.fillRect(-6, y, 5, 2.4); });
+    if (CARTL.top) CARTL.top(ctx); else shape(ctx, (g) => { g.moveTo(0, -157); g.quadraticCurveTo(7, -147, 2.6, -139); g.lineTo(-2.6, -139); g.quadraticCurveTo(-7, -147, 0, -157); }, BRONZE.body, 2.4, (g) => { g.fillStyle = BRONZE.hi; g.beginPath(); g.ellipse(-2, -147, 1.8, 5.4, 0.2, 0, TAU); g.fill(); });
+  }
+  function paintBoard(ctx, T) {   // a board with planks, a rail in the rival's colour, bronze corners
+    shape(ctx, (g) => { g.moveTo(-23, -40); g.quadraticCurveTo(-24, -45, -18, -45); g.lineTo(18, -45); g.quadraticCurveTo(24, -45, 23, -40); g.lineTo(21, -18); g.lineTo(-21, -18); }, WOOD.body, 3, (g) => {
+      g.fillStyle = WOOD.hi; g.fillRect(-25, -46, 50, 5); g.fillStyle = WOOD.low; g.fillRect(-25, -25, 50, 8); g.fillStyle = T.body; g.fillRect(-25, -40, 50, 9); g.fillStyle = T.low; g.fillRect(-25, -33, 50, 2.4); g.fillStyle = GOLD; for (let i = -2; i <= 2; i++) { g.beginPath(); g.moveTo(i * 9 - 3, -35.5); g.lineTo(i * 9, -39); g.lineTo(i * 9 + 3, -35.5); g.lineTo(i * 9, -32.6); g.closePath(); g.fill(); }
+      if (!CARTL.nail) { g.strokeStyle = WOOD.deep; g.lineWidth = 1.4; g.beginPath(); for (const x of [-12, 0, 11]) { g.moveTo(x, -31); g.lineTo(x, -17); } g.stroke(); }
+    });
+    if (CARTL.nail) CARTL.nail(ctx);
+    for (const q of [-1, 1]) shape(ctx, poly([[q * 23, -31], [q * 17, -31], [q * 15, -18], [q * 21, -18]]), BRONZE.body, 1.8, (g) => { g.fillStyle = BRONZE.low; g.fillRect(-24, -22, 48, 5); });
+  }
+  function cartBody(ctx, T, px) {
+    const U = util(), ok = U && U.cache && U.blit; let r = 0.95; while (r < 5.4 && r * 1.04 < (px || 2)) r *= Math.SQRT2; r = Math.round(r * 1000) / 1000;
+    const pic = (key, w, h, ay, fn) => { const e = ok ? U.cache('road:' + NOW + ':cart:' + key, w, h, (c) => { c.lineCap = 'butt'; c.lineJoin = 'round'; fn(c, T); }, { res: r, ax: w / 2, ay }) : null; if (e && e.canvas && e.canvas.width > 1) U.blit(ctx, e, 0, 0, 1); else fn(ctx, T); };
+    pic('mast', 48, 128, 162, paintMast); pic(T.body, 64, 35, 48, paintBoard);
+  }
   RD.drawCart = (ctx, s) => {
     const T = tone(s.color || '#8E1B2C'), calm = !!s.reduced, go = s.go >= 0, gone = s.end === 'win', a0 = ctx.globalAlpha;
     const jk = calm ? 0 : Math.exp(-s.jerk * 11), rat = calm ? 0 : Math.exp(-s.hit * 9) * (go ? 0.4 : 1), lu = calm ? 0 : Math.max(0, 1 - s.lurch / 0.22), jolt = calm || !go ? 0 : Math.max(0, 1 - s.go / 0.3);
@@ -504,17 +524,7 @@ window.G = window.G || {};
     ctx.save(); ctx.translate(0, -16 - (hopL + hopR) / 2); ctx.rotate(lean); ctx.translate(0, 16);
     // the ropes start in front of the mast, so they are behind the cloth
     if (!gone || s.endT < 0.35) { pull(ctx, s, -39, BAR_Y, -1, s.snap[0]); pull(ctx, s, 39, BAR_Y, 1, s.snap[1]); pull(ctx, s, 0, -141, 1, s.snap[2]); }
-    // mast with its bronze rings and the point on top
-    shape(ctx, poly([[-3.4, -139], [3.4, -139], [4.2, -36], [-4.2, -36]]), WOOD.body, 2.6, (g) => { g.fillStyle = WOOD.hi; g.fillRect(-3.6, -140, 2.4, 106); g.fillStyle = WOOD.low; g.fillRect(1.6, -140, 3, 106); });
-    for (const y of [-58, -137]) shape(ctx, poly([[-5.4, y], [5.4, y], [5.4, y + 5], [-5.4, y + 5]]), BRONZE.body, 2, (g) => { g.fillStyle = BRONZE.hi; g.fillRect(-6, y, 5, 2.4); });
-    if (CARTL.top) CARTL.top(ctx); else shape(ctx, (g) => { g.moveTo(0, -157); g.quadraticCurveTo(7, -147, 2.6, -139); g.lineTo(-2.6, -139); g.quadraticCurveTo(-7, -147, 0, -157); }, BRONZE.body, 2.4, (g) => { g.fillStyle = BRONZE.hi; g.beginPath(); g.ellipse(-2, -147, 1.8, 5.4, 0.2, 0, TAU); g.fill(); });
-    // the body: a board with planks, a rail in the rival's colour, bronze corners
-    shape(ctx, (g) => { g.moveTo(-23, -40); g.quadraticCurveTo(-24, -45, -18, -45); g.lineTo(18, -45); g.quadraticCurveTo(24, -45, 23, -40); g.lineTo(21, -18); g.lineTo(-21, -18); }, WOOD.body, 3, (g) => {
-      g.fillStyle = WOOD.hi; g.fillRect(-25, -46, 50, 5); g.fillStyle = WOOD.low; g.fillRect(-25, -25, 50, 8); g.fillStyle = T.body; g.fillRect(-25, -40, 50, 9); g.fillStyle = T.low; g.fillRect(-25, -33, 50, 2.4); g.fillStyle = GOLD; for (let i = -2; i <= 2; i++) { g.beginPath(); g.moveTo(i * 9 - 3, -35.5); g.lineTo(i * 9, -39); g.lineTo(i * 9 + 3, -35.5); g.lineTo(i * 9, -32.6); g.closePath(); g.fill(); }
-      if (!CARTL.nail) { g.strokeStyle = WOOD.deep; g.lineWidth = 1.4; g.beginPath(); for (const x of [-12, 0, 11]) { g.moveTo(x, -31); g.lineTo(x, -17); } g.stroke(); }
-    });
-    if (CARTL.nail) CARTL.nail(ctx);
-    for (const q of [-1, 1]) shape(ctx, poly([[q * 23, -31], [q * 17, -31], [q * 15, -18], [q * 21, -18]]), BRONZE.body, 1.8, (g) => { g.fillStyle = BRONZE.low; g.fillRect(-24, -22, 48, 5); });
+    cartBody(ctx, T, s.px);
     // the cloth: rolled up and tied until go, then it drops open; what is left of it shows how far he is
     const w = { t: s.t, open: 1, flap: calm ? 0 : 0.75 + 0.5 * s.sway + 0.7 * lu, push: calm ? 0 : (s.seed & 1 ? -7 : 7) * jk };
     if (!gone) {

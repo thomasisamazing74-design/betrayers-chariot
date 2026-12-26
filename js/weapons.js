@@ -3403,18 +3403,19 @@ window.G = window.G || {};
     const n1 = Math.max(2, l1Size(c.base, 'count') || 2);
     return (num(c.S.spread, dflt) / (n1 - 1)) * DEG;
   }
-  /** Lanes, busiest first (ties: nearest the runner). */
+  /** Lanes, busiest first (ties: nearest the runner). Enemies count, not what lies on the road: a cart or an awning only when no enemy is ahead. */
   function laneOrder(world, o) {
     const lanes = laneYs(world);
     const half = laneHalf(world);
-    const counts = lanes.map(() => 0);
+    const foes = lanes.map(() => 0), things = lanes.map(() => 0);
     const L = enemiesOf(world);
     const w = viewW(world);
     for (let i = 0; i < L.length; i++) {
       const e = L[i];
       if (!hittable(e) || e.x < o.x || e.x > w + 20) continue;
-      for (let k = 0; k < lanes.length; k++) if (Math.abs(e.y - lanes[k]) <= half) { counts[k]++; break; }
+      for (let k = 0; k < lanes.length; k++) if (Math.abs(e.y - lanes[k]) <= half) { (e.prop ? things : foes)[k]++; break; }
     }
+    const counts = foes.some((n) => n > 0) ? foes : things;
     return lanes.map((y, k) => ({ y, n: counts[k], d: Math.abs(y - o.y) })).sort((a, b) => (b.n - a.n) || (a.d - b.d));
   }
   /** Enemies touching the segment (x1,y1)-(x2,y2) of half-width `half`. */

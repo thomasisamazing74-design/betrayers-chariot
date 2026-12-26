@@ -623,7 +623,7 @@ if (typeof G !== 'undefined' && G.WEAPONS_KIT) (() => {
       const n = Math.max(1, num(Sx.count, 2) + c.ca), r = num(Sx.radius, 6), gap = K.aimGap(ap, K.fanGap(c, 10), n), base = ap ? ap.ang : K.aimAt(h, t, 0, sp);
       const bloom = (x, y, w2, alt, big) => K.fxAdd(w2, fxName('bloom_flower', 'sprout'), x, y, { r: 12 * c.am, life: 0.4, evolved: c.ev, h: alt, turn: K.rnd(w2), big: !!big });
       const onHit = (pp, e, w2) => {
-        if (K.layerOf(e) === 'air') { const q = K.airOf(w2, e); bloom(q.x, q.lat, w2, q.alt); } else if (e.isBoss) bloom(e.x - 14, e.y + 1, w2, 80, true);   // on a boss it opens on his chest, a step before him: at his feet it stood hidden behind her crown
+        if (K.layerOf(e) === 'air') { const q = K.airOf(w2, e); bloom(q.x, q.lat, w2, q.alt); } else if (e.isBoss) bloom(e.x - 14, e.y + 1, w2, 42, true);   // on a boss it opens at his belt, a step before him: higher up it lay over his face, at his feet it stood hidden behind her crown
         else bloom(e.x, e.y + 1, w2, 14);
         pp.bloomed = true;
         if (!c.ev || K.quiet(w2, pp)) return;
@@ -792,7 +792,7 @@ if (typeof G !== 'undefined' && G.SFX && G.SFX.KIT) (() => {
   for (const id in FW) { const [fn, vol] = FW[id]; W[id] = fn; def('fire_' + id, fn, { vol, prio: 1, dens: 'w', bus: 'w', jitter: 0.05, gap: 0.045, weapon: id }); }
   for (const [evo, base] of [['hill_king', 'loyal_stone'], ['golden_obol', 'ferry_pole'], ['eternal_spring', 'bloom_bolts']]) { A.APO[evo] = base; A.R['fire_' + evo] = Object.assign({}, A.R['fire_' + base], { name: 'fire_' + evo, evolved: true }); }
   const small = (n, fn, vol, gap) => def(n, fn, { vol, prio: 1, dens: 'w', bus: 'w', jitter: 0.06, gap: gap || 0.08 });
-  small('stone_catch', (b) => { b.tone({ f: 240, f1: 150, d: 0.05, g: 0.5, a: 0.001 }); b.noise({ d: 0.03, g: 0.4, a: 0.001, filt: LP(1400) }); }, 0.32);   // it lands in his palm
+  small('stone_catch', (b) => { b.tone({ f: 240, f1: 150, d: 0.05, g: 0.5, a: 0.001 }); b.noise({ d: 0.03, g: 0.4, a: 0.001, filt: LP(1400) }); }, 0.4);   // it lands in his palm
   small('pole_heavy', (b) => { b.tone({ f: 120, f1: 52, d: 0.18, g: 0.8, a: 0.002 }); coin(b, 0.02, 0.5); }, 0.5, 0.2);
   small('stone_shatter', (b) => crackle(b, 0, 0.9), 0.5, 0.1);
   small('hill_bounce', (b) => { thud(b, 0, 0.8); b.noise({ t: 0.02, d: 0.1, g: 0.35, a: 0.002, filt: BP(900, 1.2, 420) }); }, 0.5, 0.09);

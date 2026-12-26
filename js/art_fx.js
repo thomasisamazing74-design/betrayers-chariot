@@ -1415,7 +1415,7 @@ window.G = window.G || {};
     if (rot) { const r = rotOf(sp, rot, 48); if (r) { sp = r; rot = 0; } }
     ctx.save(); ctx.translate(q[0], q[1]); ctx.rotate(PI / 2); ctx.scale(k, k / FLAT); ctx.translate(0, -(lift || 0) * q[2] / k); if (rot) ctx.rotate(rot);
     // two quarter turns leave a skew of 1e-17, and any skew at all takes the slow way of drawing a picture (over twice the time)
-    if (!rot && ctx.getTransform) { const m = ctx.getTransform(); if (m && m.b !== 0 && Math.abs(m.b) < 1e-6 && Math.abs(m.c) < 1e-6) ctx.setTransform(m.a, 0, 0, m.d, m.e, m.f); }
+    if (!rot && ctx.getTransform) { const m = ctx.getTransform(); if (m && (m.b !== 0 || m.c !== 0) && Math.abs(m.b) < 1e-6 && Math.abs(m.c) < 1e-6) ctx.setTransform(m.a, 0, 0, m.d, m.e, m.f); }
     ctx.drawImage(sp.c, -sp.ax, -sp.ay, sp.w, sp.h); ctx.restore();
   }
   const flatOf = (s) => (s && s.ground === true && s.flat > 0 ? clamp(s.flat, 0.06, 1) : 0);
@@ -3779,7 +3779,7 @@ window.G = window.G || {};
     ctx.drawImage(sp.c, -sp.ax, -sp.ay, sp.w, sp.h); ctx.restore();
   }
   /** Two quarter turns leave a skew of 1e-17, and any skew at all takes the slow way of drawing a picture (see stand). */
-  function unskew(ctx) { if (!ctx.getTransform) return; const m = ctx.getTransform(); if (m && m.b !== 0 && Math.abs(m.b) < 1e-6 && Math.abs(m.c) < 1e-6) ctx.setTransform(m.a, 0, 0, m.d, m.e, m.f); }
+  function unskew(ctx) { if (!ctx.getTransform) return; const m = ctx.getTransform(); if (m && (m.b !== 0 || m.c !== 0) && Math.abs(m.b) < 1e-6 && Math.abs(m.c) < 1e-6) ctx.setTransform(m.a, 0, 0, m.d, m.e, m.f); }
   // inked puff of smoke or gas: two shapes of 4 frames; (0, 0) the middle, about 10 units in radius
   const PUFL = [[[-6.6, 2.2, 3.9], [-3.8, -2.4, 4.8], [2.2, -4, 5.3], [6.7, 1.2, 4.3], [0, 2.6, 5]], [[-6.2, 1.8, 4.6], [-1.6, -3.8, 5], [4.4, -2.2, 4.6], [7, 2.8, 3.3], [1, 2.8, 4.8]]];
   function E_puff8(g, P, f) {
@@ -4310,6 +4310,8 @@ window.G = window.G || {};
   const BLOWC = { claw: '#FFC23A', blade: '#C8DCF4', cloth: '#F4E6C8', thread: '#FF6A5A', thrust: '#FFD86A', stomp: '#C99A64', spin: '#FFB04A', sound: '#C9A0FF' }, BLP = [0, 0, 1];
   // a stripe: slabs across it, half the width of its furrow, the prints in it, clods, how high it all jumps
   const TORN = { centaur_lunge: [4, 0.25, 'hoof', 16, 1], tusk_gore: [4, 0.22, 'cloven', 18, 1.1], bull_rush: [4, 0.25, 'cloven', 16, 1.15], pelta_bash: [4, 0.24, '', 10, 0.8], spear_jab: [4, 0.12, '', 9, 0.7], blade: [4, 0.07, '', 8, 0.6], thread: [4, 0.05, '', 6, 0.5], cloth: [4, 0.05, '', 6, 0.5], claw: [4, 0.2, '', 10, 0.8], thrust: [4, 0.2, '', 12, 0.9] };
+  // blows of a mouth and how many jaws come down in an arc or a circle
+  const BITES = { big_snap: 3, three_bites_down: 3, lap_snap: 3, long_necks: 6 };
   FX.blow = function (ctx, x, y, s, p, sd) {
     warpOn(s);
     const F = BLOWC[s.blow] ? s.blow : 'blade', T = p * num(s.life, 0.35), LF = num(s.life, 0.35), tail = clamp01((T - 0.13) / Math.max(0.12, LF - 0.13)), op = clamp01(T / 0.06), shp = s.shape, R = num(s.r, 60), r0 = num(s.r0, 0), ang = num(s.angle, PI), spr0 = num(s.spread, TAU), len = num(s.len, 300), wd = num(s.width, 60), dx = num(s.dir, -1) < 0 ? -1 : 1, side = (num(s.n, 0) & 1) ? -1 : 1;
@@ -4350,7 +4352,14 @@ window.G = window.G || {};
     ctx.globalAlpha = G * (1 - tail * tail); ctx.strokeStyle = INK; ctx.lineWidth = 2.6 * u1; ctx.stroke(); ctx.fillStyle = RIM; ctx.fill();
     }
     const hd = eOut(clamp01(T / 0.1)), tl = eIn2(tail), dust = (n, f) => { for (let i = 0; i < n; i++) { const q = f(i), u = clamp01(T / LF * 1.1 - 0.08 * (i % 3)); if (u <= 0 || u >= 1) continue; const m = P(clamp01(q[0]), clamp01(q[1])); ctx.globalAlpha = G; const X = m[0], Y = m[1], w = m[2]; if (FLAT > 0) blowPuff(ctx, X, Y, w, 'dust', (7 + 5 * rnd(sd + 3, i)) * (u < 0.35 ? 0.4 + 0.6 * u / 0.35 : 1 - 0.85 * (u - 0.35) / 0.65), i * 3 + (T * 14 | 0), 4 + 12 * u); } };
-    if (F === 'claw') {   // three rips, opening the way the paw goes, torn edges
+    if (F === 'claw' && BITES[s.move]) {   // jaws, not claws: every tooth leaves a hole in the road, two rows to a jaw, and the road runs on with them (three coloured rips along a lane looked like a striped towel)
+      const go = num(s.roadX, 0), X0 = x, S = soilOf(!(FLAT > 0)), nj = str ? 3 : BITES[s.move], v0 = str ? 0.5 : cir ? 0.8 : 0.76, rr = str ? wd * 0.3 : Math.min(36, R * 0.24), ul = Math.max(1, str ? len : (cir ? TAU : spr0) * lerp(cir ? 0 : r0, R, v0)), vl = Math.max(1, str ? wd : R - (cir ? 0 : r0)), shut = 1 - eIn2(tail);
+      if (!str) { if (s.blRoad == null) s.blRoad = go; x = X0 - clamp(go - s.blRoad, 0, 120); }
+      const holes = (k) => { let n = 0; ctx.beginPath(); for (let j = 0; j < nj; j++) { const u0 = str ? 0.2 + 0.27 * j : (j + 0.5) / nj, t = T - (str ? 0.05 * j : 0.012 * (j % 3)); if (t <= 0) continue; const g = eOut(clamp01(t / 0.045)) * shut; if (g < 0.05) continue;
+        for (let i = 0; i < 10; i++) { const a = (i + 0.5) / 10 * TAU + (rnd(sd + j, i) - 0.5) * 0.2, big = i % 5 === 1 || i % 5 === 3 ? 1.35 : 0.9, z = rr * (0.2 + 0.05 * rnd(sd + 3 + j, i)) * big * g * k, ca = Math.cos(a), sa = Math.sin(a), h = (f, w, m) => to(u0 + (ca * (rr * 1.05 + f * z) - sa * w * z) / ul, clamp(v0 + (sa * (rr + f * z) + ca * w * z) / vl, 0.01, 0.99), m); h(1.5, 0, true); h(0.5, 0.72); h(-0.7, 0.6); h(-1, 0); h(-0.7, -0.6); h(0.5, -0.72); ctx.closePath(); n++; } } return n; };
+      ctx.globalAlpha = G; if (holes(1.5)) { ctx.strokeStyle = INK; ctx.lineWidth = 2.6 * u1; ctx.stroke(); ctx.fillStyle = S.lip; ctx.fill(); holes(1); ctx.fillStyle = S.deep; ctx.fill(); }
+      dust(6, (i) => (str ? [0.12 + 0.14 * i, i & 1 ? 1 : 0] : [(i + 0.3) / 6, 0.92])); x = X0;
+    } else if (F === 'claw') {   // three rips, opening the way the paw goes, torn edges
       const V = [0.32, 0.62, 0.9];
       layers((k) => { for (let j = 0; j < 3; j++) { const h = eOut(clamp01((T - j * 0.012) / 0.1)), a = lerp(0.05, 1, eIn2(clamp01(tail * 1.25 - j * 0.12))); band(a, lerp(0.05, 0.95, h), 11, (q) => V[j] + 0.07 * Math.sin(lerp(a, 0.95, q) * PI) - 0.05, (q) => (0.095 * Math.pow(Math.sin(Math.min(1, 0.06 + q * 0.94) * PI), 0.7) + (k === 1 ? 0.035 * rnd(sd + j * 7, Math.round(q * 11)) : 0)) * (1 - tail * 0.45), k); } }, 0.6, 0.26);
       dust(4, (i) => [hd * (0.35 + 0.2 * i), 0.55 + 0.14 * i]);
@@ -6265,6 +6274,53 @@ window.G = window.G || {};
     P(); ctx.globalAlpha = ga * 0.9; ctx.strokeStyle = INK; ctx.lineWidth = 6; ctx.stroke(); ctx.strokeStyle = TG_YEL; ctx.lineWidth = 2.6; ctx.stroke(); ctx.globalAlpha = ga * (0.42 + 0.3 * t); ctx.fillStyle = t > 0.8 && Math.sin(T * TAU * 12) > 0 ? WHITE : main; ctx.fill();
     const m = clamp(Math.round(L / 34), 3, 9), run = (T * (1.4 + 1.6 * t)) % 1; ctx.beginPath(); for (let i = 0; i < m; i++) { const u = (i + run) / m * hd, a = at(Math.max(0, u - 0.7 * w / L), 0.5), b = at(u, 0), c = at(Math.max(0, u - 0.7 * w / L), -0.5); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.lineTo(c[0], c[1]); } ctx.globalAlpha = ga * 0.95; ctx.strokeStyle = TG_YEL; ctx.lineWidth = clamp(w * 0.26, 1.6, 4); ctx.stroke(); return true;
   }
+  /* SPEED: a marked area used to be painted through a clip with soft edges (five drawings of the whole lane, the dearest thing of a fight after the boss himself). A lane is nearly always a
+   * plain convex shape (its 24 points lie on four straight lines), so its stripes and its inner line are worked out here and laid down without a clip. Same colours, widths and rhythm. */
+  /** The corners of scr, only as far as the screen reaches (40 dots beyond it), or null: not convex, or too slim for an inner line. */
+  function tgCorners(ctx, scr) {
+    const P = scr.pts; let Q;
+    if (scr.type === 'ellipse') {
+      const fan = scr.shape === 'arc' && num(scr.spread, 0) > 0 && scr.spread < TAU - 0.01, k = fan ? scr.spread : TAU, n = Math.max(8, Math.ceil(k * 7)), a0 = fan ? num(scr.angle, 0) - k / 2 - PI / 2 : 0;   // (a fan of a circle: its tip and its rim)
+      if (fan && k > 3 || clamp01(num(scr.r0Frac, 0)) > 0 || !(scr.rx > 9 && scr.ry > 9)) return null;
+      Q = fan ? [[scr.cx, scr.cy]] : []; for (let i = fan ? 0 : 1; i <= n; i++) { const a = a0 + i / n * k; Q.push([scr.cx + Math.cos(a) * scr.rx, scr.cy + Math.sin(a) * scr.ry]); }
+    } else {
+      if (!Array.isArray(P) || P.length < 3) return null; Q = [];
+      for (const p of P) { const x = p[0], y = p[1], n = Q.length; if (!(isFinite(x) && isFinite(y))) return null; if (n && Math.abs(Q[n - 1][0] - x) + Math.abs(Q[n - 1][1] - y) < 0.05) continue; Q.push([x, y]); }
+      for (let i = 0; i < Q.length && Q.length > 3;) { const a = Q[(i + Q.length - 1) % Q.length], b = Q[i], c = Q[(i + 1) % Q.length], dx = c[0] - a[0], dy = c[1] - a[1], l = Math.hypot(dx, dy); if (l < 0.05 || Math.abs((b[0] - a[0]) * dy - (b[1] - a[1]) * dx) / l < 0.12) Q.splice(i, 1); else i++; }   // points on a straight edge
+    }
+    const m = ctx.getTransform && ctx.canvas ? ctx.getTransform() : null; if (m && m.a > 0 && m.d > 0 && Math.abs(m.b) + Math.abs(m.c) < 0.2 * m.a) {
+      const cw = ctx.canvas.width / m.a, ch = ctx.canvas.height / m.d, o = 40 + (Math.abs(m.b) + Math.abs(m.c)) / m.a * (cw + ch), X = -m.e / m.a, Y = -m.f / m.d;
+      for (const [i, lim, sg] of [[0, X - o, 1], [0, X + cw + o, -1], [1, Y - o, 1], [1, Y + ch + o, -1]]) {
+      const R = []; for (let k = 0; k < Q.length; k++) { const a = Q[k], b = Q[(k + 1) % Q.length], u = (a[i] - lim) * sg, v = (b[i] - lim) * sg; if (u >= 0) R.push(a); if ((u >= 0) !== (v >= 0)) { const f = u / (u - v); R.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]); } } Q = R; if (Q.length < 3) return null;
+      }
+    }
+    let s = 0, area = 0, per = 0; for (let k = 0; k < Q.length; k++) { const a = Q[k], b = Q[(k + 1) % Q.length], c = Q[(k + 2) % Q.length], z = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]); area += a[0] * b[1] - b[0] * a[1]; per += Math.hypot(b[0] - a[0], b[1] - a[1]); if (Math.abs(z) > 0.5) { if (s && (z > 0) !== (s > 0)) return null; s = z; } }
+    if (!s || Math.abs(area) / per < 9) return null; Q.turn = s > 0 ? 1 : -1; return Q;
+  }
+  const tgLines = (ctx, Q) => { ctx.beginPath(); for (let i = 0; i < Q.length; i++) if (i) ctx.lineTo(Q[i][0], Q[i][1]); else ctx.moveTo(Q[i][0], Q[i][1]); ctx.closePath(); };
+  /** The body of a marked area: tint, moving stripes, white flash, yellow (or white) inner line, ink. False: this shape needs the clip. */
+  function tgPlain(ctx, scr, box, ga, t, T, safe, main) {
+    const Q = tgCorners(ctx, scr); if (!Q) return false; const n = Q.length;
+    tgLines(ctx, Q); ctx.globalAlpha = ga * (safe ? 0.22 : 0.18 + 0.22 * t); ctx.fillStyle = main; ctx.fill();
+    if (!safe) {
+      let lo = 1e9, hi = -1e9; for (const q of Q) { const s = q[0] + q[1]; if (s < lo) lo = s; if (s > hi) hi = s; }
+      const h = 3 * Math.SQRT2, c0 = box[0] + box[3] + (T * 60) % 18 - (box[3] - box[1]) - 18; ctx.beginPath();
+      for (let c = c0 + 18 * Math.ceil((lo - h - c0) / 18); c < hi + h; c += 18) {   // a stripe is the part of the shape between two slanted lines
+        let on = false; for (let i = 0; i < n; i++) {
+          const a = Q[i], b = Q[i + 1 < n ? i + 1 : 0], u = a[0] + a[1] - c, v = b[0] + b[1] - c, d = v - u; let f = 0, g = 1; if (Math.abs(d) < 1e-6) { if (u < -h || u > h) continue; } else { const p = (-h - u) / d, q = (h - u) / d; f = Math.max(0, Math.min(p, q)); g = Math.min(1, Math.max(p, q)); if (f >= g) continue; }
+          for (const k of [f, g]) { const x = a[0] + (b[0] - a[0]) * k, y = a[1] + (b[1] - a[1]) * k; if (on) ctx.lineTo(x, y); else { ctx.moveTo(x, y); on = true; } if (g === f) break; }
+        } if (on) ctx.closePath();
+      }
+      ctx.globalAlpha = ga * (0.22 + 0.18 * t); ctx.fillStyle = TG_YEL; ctx.fill();
+      if (t > 0.8 && Math.sin(T * TAU * 12) > 0) { tgLines(ctx, Q); ctx.globalAlpha = ga * 0.45; ctx.fillStyle = WHITE; ctx.fill(); }
+    }
+    ctx.beginPath(); for (let i = 0; i < n; i++) {   // the inner line, 3 dots inside the edge
+      const a = Q[(i + n - 1) % n], b = Q[i], c = Q[(i + 1) % n], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, m = Math.hypot(c[0] - b[0], c[1] - b[1]) || 1, x0 = -(b[1] - a[1]) / l, y0 = (b[0] - a[0]) / l, x1 = -(c[1] - b[1]) / m, y1 = (c[0] - b[0]) / m, k = 2.9 * Q.turn / Math.max(0.25, 1 + x0 * x1 + y0 * y1);
+      if (i) ctx.lineTo(b[0] + (x0 + x1) * k, b[1] + (y0 + y1) * k); else ctx.moveTo(b[0] + (x0 + x1) * k, b[1] + (y0 + y1) * k);
+    }
+    ctx.closePath(); ctx.globalAlpha = ga; ctx.strokeStyle = safe ? WHITE : TG_YEL; ctx.lineWidth = 2.2; ctx.stroke(); tgLines(ctx, Q); ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.stroke();
+    return true;
+  }
   function drawTgScreen(ctx, tg, scr) {
     if (tg.low && scr.style !== 'safe' && scr.type !== 'point') { drawTgLow(ctx, tg, scr); return; }   // PLAYTEST2 I13.5
     const T = NOW, t = clamp01(num(scr.t, num(tg.t, 0))), safe = scr.style === 'safe';
@@ -6296,6 +6352,7 @@ window.G = window.G || {};
       return;
     }
     if (!safe && !(num(scr.dir, 0) > 0) && scr.type !== 'ellipse' && tgDart(ctx, stripAxis(scr.pts), ga, t, T, main)) { ctx.globalAlpha = ga; return; }
+    if (!tgPlain(ctx, scr, box, ga, t, T, safe, main)) {
     // fill
     scrPath(ctx, scr);
     ctx.globalAlpha = ga * (safe ? 0.22 : 0.18 + 0.22 * t); ctx.fillStyle = main; ctx.fill('evenodd');
@@ -6318,6 +6375,7 @@ window.G = window.G || {};
     ctx.restore();
     // outer half of the 4 px ink outline
     scrPath(ctx, scr); ctx.globalAlpha = ga; ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.stroke();
+    }
     // progress
     if (scr.type === 'ellipse') {
       const cx = scr.cx, cy = scr.cy;
@@ -9081,15 +9139,19 @@ window.G = window.G || {};
   ART.drawEffect = drawEffect;
   /* The marks of a blow lie on the road. An ultimate that covers the whole road (Charon's river, Persephone's meadow and ice) paints them once more on top of itself (X.marksOver, called by its picture after the
    * cover is down), or nobody could see where the boss strikes. marksOver returns how many marks of danger there are; X.marksN() says it again to what is drawn later in the same picture. */
-  const MARKS = { L: [], S: [], t: -1e9, want: -1e9, n: 0 }, msNow = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const MARKS = { L: [], S: [], P: [], t: -1e9, want: -1e9, n: 0 }, msNow = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
   ART.drawTelegraph = function (ctx, tg, scr) {
     const n = msNow(); if (tg && n - MARKS.want < 1500) { if (n - MARKS.t > 1000 || MARKS.L.indexOf(tg) >= 0) MARKS.L.length = 0; MARKS.L.push(tg); MARKS.t = n; }
     return drawTelegraph(ctx, tg, scr);
   };
-  function marksOver(ctx) {
-    MARKS.want = msNow(); MARKS.n = 0; MARKS.S.length = 0; const C = G.CAM; if (!C || typeof C.tgShape !== 'function') { MARKS.L.length = 0; return 0; }
-    for (const tg of MARKS.L) { if (tg.shape === 'glow' || tg.shape === 'spawn' || tg.hidden) continue; if (tg.safe !== true) MARKS.n++; let scr = null; try { scr = C.tgShape(tg); } catch (e) { scr = null; } if (scr) { drawTelegraph(ctx, tg, scr); if (tg.safe !== true) MARKS.S.push(scr); } }
+  function marksOver(ctx, only) {   // only: count them and keep their shapes, paint nothing (marksTop paints them where they are needed)
+    MARKS.want = msNow(); MARKS.n = 0; MARKS.S.length = 0; MARKS.P.length = 0; const C = G.CAM; if (!C || typeof C.tgShape !== 'function') { MARKS.L.length = 0; return 0; }
+    for (const tg of MARKS.L) { if (tg.shape === 'glow' || tg.shape === 'spawn' || tg.hidden) continue; if (tg.safe !== true) MARKS.n++; let scr = null; try { scr = C.tgShape(tg); } catch (e) { scr = null; } if (scr) { if (!only) drawTelegraph(ctx, tg, scr); MARKS.P.push(tg, scr); if (tg.safe !== true) MARKS.S.push(scr); } }
     MARKS.L.length = 0; return MARKS.n;
+  }
+  /** The marks marksOver found last, over what was drawn since, but only inside B = [x0, y0, x1, y1]: the creature or the ship of an ultimate stays solid, and where it covers the road the warning lies on top of it. */
+  function marksTop(ctx, B, alpha, round) {
+    const P = MARKS.P; if (!P.length) return; ctx.save(); if (B) { ctx.beginPath(); if (round) ctx.ellipse((B[0] + B[2]) / 2, (B[1] + B[3]) / 2, (B[2] - B[0]) / 2, (B[3] - B[1]) / 2, 0, 0, TAU); else ctx.rect(B[0], B[1], B[2] - B[0], B[3] - B[1]); ctx.clip(); } ctx.globalAlpha *= alpha == null ? 0.85 : alpha; for (let i = 0; i < P.length; i += 2) drawTelegraph(ctx, P[i], P[i + 1]); ctx.restore();
   }
   /** Is the point (px of the page) on one of the marks marksOver painted last? grow: so many px round it count too. */
   function onMark(x, y, grow) {
@@ -10816,7 +10878,7 @@ window.G = window.G || {};
    *   K.hero(id, banner, attackWeapon)                     his colour on the badges and his weapon on the oath badge
    *   K.weaponIcon(id, [sprite, turn, frame, size, 'A' | 'B'], evolved);  K.ABIL[id] = K.TRAIT[id] = K.MOUNT[id] = [runner id, (g) => … in a 100 x 100 box] */
   ART.FXKIT = { PJ, FX, WFX, LANE, LOOK, RIB, ABIL, TRAIT, MOUNT, WI, EVOS, BANNER, RUNNER_A, GOD_WI, GOD_BANNER, DECAL, SDEF, PF, LENS, INK, WHITE, HAZ, MAG, TAU, PI, UP_FX: {}, UP_AB: {}, HAND_SHOT: {}, FLAT_SHOT: {},
-    get NOW() { return NOW; }, get FLAT() { return FLAT; }, marksOver, onMark, marksN: () => MARKS.n,
+    get NOW() { return NOW; }, get FLAT() { return FLAT; }, marksOver, marksTop, onMark, marksN: () => MARKS.n,
     lane(kind, fn) { LANE[kind] = fn; RIB[kind] = 0; PJ[kind] = laneShot(kind); },
     laneHalf(s) { const f = G.CAM && G.CAM.frame ? G.CAM.frame() : null; return num(s.w, 66) / 2 * num(f && f.latMul, 1.15); },
     road(fn) { return (ctx, x, y, ang, s, sub, H) => fn(ctx, x, s.view ? y + 22 : y, ang, s, sub, H); },

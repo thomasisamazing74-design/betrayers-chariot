@@ -172,6 +172,7 @@ window.G = window.G || {};
       try { draw(c, w, h); } catch (err) {
         if (cacheWarned++ < 3) console.warn('[art_world] cache draw failed for ' + key, err);
       }
+      if (opts.trim) e.why = draw;
     }
     CACHE.set(k, e);
     CC.px += e.px;
@@ -180,6 +181,19 @@ window.G = window.G || {};
     // evict at most twice a second when everything over the budget is still in use
     if (CC.px > cacheBudget() && CC.tick - CC.evictT > 500) { CC.evictT = CC.tick; evictCache(cacheBudget(), CC.keepMs); }
     return e;
+  }
+  /** SPEED: the part of a picture that is painted at all, in its dots [x, y, w, h] (null = all of it). A cloud or a tree fills little more than half of its box, and an empty dot costs as much to lay down as a painted one. */
+  const TRIM = { t: 0 };
+  function trimOf(draw, w, h, ax, ay, res, cv) {
+    const B = ART._reach && ART._reach((c) => draw(c, w, h)); if (!B) return null;
+    const x0 = Math.max(0, Math.floor((B[0] + ax) * res) - 2), y0 = Math.max(0, Math.floor((B[1] + ay) * res) - 2), x1 = Math.min(cv.width, Math.ceil((B[2] + ax) * res) + 2), y1 = Math.min(cv.height, Math.ceil((B[3] + ay) * res) + 2);
+    return x1 > x0 && y1 > y0 && (x1 - x0) * (y1 - y0) < 0.9 * cv.width * cv.height ? [x0, y0, x1 - x0, y1 - y0] : null;
+  }
+  /** Lays the picture of a cache entry into the box (x, y, w, h), without its empty border. */
+  function lay(ctx, e, x, y, w, h) {
+    if (e.why && TRIM.t !== CC.tick && CC.tick > 5000) { TRIM.t = CC.tick; e.tr = trimOf(e.why, e.w, e.h, e.ax, e.ay, e.res, e.canvas); e.why = null; }   // worked out later, one a frame, and not while the first screen is being made
+    const q = e.tr, cv = e.canvas; if (!q) { ctx.drawImage(cv, x, y, w, h); return; }
+    const u = w / cv.width, v = h / cv.height; ctx.drawImage(cv, q[0], q[1], q[2], q[3], x + q[0] * u, y + q[1] * v, q[2] * u, q[3] * v);
   }
   function uncache(prefix) {
     for (const [k, e] of Array.from(CACHE)) if (k.indexOf(prefix) === 0) { CACHE.delete(k); freeEntry(e); }
@@ -4861,20 +4875,27 @@ window.G = window.G || {};
     let a, b, c, d, e, f, K, S, P, B, bad; const INF = 1e9, no = () => {};
     const box = () => [INF, INF, -INF, -INF], grow = (q, x, y) => { if (x < q[0]) q[0] = x; if (y < q[1]) q[1] = y; if (x > q[2]) q[2] = x; if (y > q[3]) q[3] = y; };
     const pt = (x, y) => { if (!(isFinite(x) && isFinite(y))) return; grow(P, a * x + c * y + e, b * x + d * y + f); }, rc = (x, y, w, h) => { pt(x, y); pt(x + w, y); pt(x, y + h); pt(x + w, y + h); };
+    /* a curve reaches only as far as its own bend, not to its handles (a figure's box is an eighth smaller for it) */
+    let X0 = NaN, Y0 = 0; const to = (x, y) => { X0 = a * x + c * y + e; Y0 = b * x + d * y + f; pt(x, y); }, ends = (p, q, r, s, two) => {   // the turning points 0..1 of one coordinate
+      if (two) { const n = p - 2 * q + s, t = n ? (p - q) / n : -1; return t > 0 && t < 1 ? [t] : []; } const A = -p + 3 * q - 3 * r + s, B = 2 * (p - 2 * q + r), D = q - p; if (Math.abs(A) < 1e-9) { const t = B ? -D / B : -1; return t > 0 && t < 1 ? [t] : []; } const h = B * B - 4 * A * D; if (h < 0) return []; const g = Math.sqrt(h); return [(-B + g) / (2 * A), (-B - g) / (2 * A)].filter((t) => t > 0 && t < 1); };
+    const cu = (x, y, u, v, w, z, two) => {
+      if (!isFinite(X0 + x + y + u + v + w + z)) { pt(x, y); pt(u, v); to(w, z); return; } const S1 = [X0, Y0], A1 = [a * x + c * y + e, b * x + d * y + f], B1 = [a * u + c * v + e, b * u + d * v + f], E1 = [a * w + c * z + e, b * w + d * z + f];
+      const at = (t) => { const o = 1 - t, q = [0, 0]; for (const i of [0, 1]) q[i] = two ? o * o * S1[i] + 2 * o * t * A1[i] + t * t * E1[i] : o * o * o * S1[i] + 3 * o * o * t * A1[i] + 3 * o * t * t * B1[i] + t * t * t * E1[i]; grow(P, q[0], q[1]); };
+      for (const i of [0, 1]) for (const t of ends(S1[i], A1[i], B1[i], E1[i], two)) at(t); to(w, z); };
     const add = (q, r) => { const x0 = Math.max(q[0] - r, K[0]), y0 = Math.max(q[1] - r, K[1]), x1 = Math.min(q[2] + r, K[2]), y1 = Math.min(q[3] + r, K[3]); if (x1 > x0 && y1 > y0) { grow(B, x0, y0); grow(B, x1, y1); } };
     const G0 = { addColorStop: no }, C = {
       lineWidth: 1, lineJoin: 'miter', lineCap: 'butt', globalAlpha: 1, fillStyle: '#000', strokeStyle: '#000', globalCompositeOperation: 'source-over', font: '', textAlign: '', textBaseline: '', lineDashOffset: 0, miterLimit: 10, imageSmoothingEnabled: true,
       save() { S.push([a, b, c, d, e, f, K, C.lineWidth, C.lineJoin, C.lineCap, C.globalAlpha]); }, restore() { const q = S.pop(); if (q) { a = q[0]; b = q[1]; c = q[2]; d = q[3]; e = q[4]; f = q[5]; K = q[6]; C.lineWidth = q[7]; C.lineJoin = q[8]; C.lineCap = q[9]; C.globalAlpha = q[10]; } },
       translate(x, y) { e += a * x + c * y; f += b * x + d * y; }, scale(x, y) { a *= x; b *= x; c *= y; d *= y; }, rotate(r) { C.transform(Math.cos(r), Math.sin(r), -Math.sin(r), Math.cos(r), 0, 0); },
       transform(A, Bb, Cc, D, E, F) { const a0 = a, b0 = b, c0 = c, d0 = d; e += a0 * E + c0 * F; f += b0 * E + d0 * F; a = a0 * A + c0 * Bb; b = b0 * A + d0 * Bb; c = a0 * Cc + c0 * D; d = b0 * Cc + d0 * D; }, setTransform() { bad = true; }, resetTransform() { bad = true; },
-      beginPath() { P = box(); }, closePath: no, moveTo: pt, lineTo: pt, quadraticCurveTo(x, y, u, v) { pt(x, y); pt(u, v); }, bezierCurveTo(x, y, u, v, w, z) { pt(x, y); pt(u, v); pt(w, z); }, arcTo(x, y, u, v) { pt(x, y); pt(u, v); }, rect: rc, roundRect: rc,
-      arc(x, y, r) { r = Math.abs(r); rc(x - r, y - r, 2 * r, 2 * r); }, ellipse(x, y, r, s) { r = Math.max(Math.abs(r), Math.abs(s)); rc(x - r, y - r, 2 * r, 2 * r); },
+      beginPath() { P = box(); X0 = NaN; }, closePath() { X0 = NaN; }, moveTo: to, lineTo: to, quadraticCurveTo(x, y, u, v) { cu(x, y, x, y, u, v, true); }, bezierCurveTo(x, y, u, v, w, z) { cu(x, y, u, v, w, z, false); }, arcTo(x, y, u, v) { pt(x, y); pt(u, v); X0 = NaN; }, rect: rc, roundRect: rc,
+      arc(x, y, r) { r = Math.abs(r); rc(x - r, y - r, 2 * r, 2 * r); X0 = NaN; }, ellipse(x, y, r, s) { r = Math.max(Math.abs(r), Math.abs(s)); rc(x - r, y - r, 2 * r, 2 * r); X0 = NaN; },   // (where an arc ends is not worked out: a curve right after one counts with its handles)
       fill(q) { if (q && typeof q === 'object') bad = true; add(P, 0); }, stroke(q) { if (q && typeof q === 'object') bad = true; add(P, C.lineWidth * 0.5 * Math.max(Math.hypot(a, b), Math.hypot(c, d)) * (C.lineJoin === 'round' ? 1 : 2.5)); },
       clip(q) { if (q && typeof q === 'object') bad = true; K = [Math.max(K[0], P[0]), Math.max(K[1], P[1]), Math.min(K[2], P[2]), Math.min(K[3], P[3])]; },
       fillRect(x, y, w, h) { const q = P; P = box(); rc(x, y, w, h); add(P, 0); P = q; }, strokeRect(x, y, w, h) { const q = P; P = box(); rc(x, y, w, h); add(P, C.lineWidth); P = q; }, clearRect: no, setLineDash: no, getLineDash: () => [],
-      createLinearGradient: () => G0, createRadialGradient: () => G0, drawImage() { bad = true; }, fillText() { bad = true; }, strokeText() { bad = true; },
+      createLinearGradient: () => G0, createRadialGradient: () => G0, drawImage(im, x, y, w, h, X, Y, W, H) { if (W != null) C.fillRect(X, Y, W, H); else if (w != null) C.fillRect(x, y, w, h); else bad = true; }, fillText() { bad = true; }, strokeText() { bad = true; },
     };
-    return { reach(draw) { a = d = 1; b = c = e = f = 0; K = [-INF, -INF, INF, INF]; S = []; P = box(); B = box(); bad = false; C.lineWidth = 1; C.lineJoin = 'miter'; C.globalAlpha = 1; try { draw(C); } catch (err) { return null; } return bad || B[2] < B[0] ? null : B; } };
+    let busy = false; return { reach(draw) { if (busy) return null; busy = true; try { return SPY.ask(draw); } finally { busy = false; } }, ask(draw) { a = d = 1; b = c = e = f = 0; K = [-INF, -INF, INF, INF]; S = []; P = box(); B = box(); bad = false; C.lineWidth = 1; C.lineJoin = 'miter'; C.globalAlpha = 1; try { draw(C); } catch (err) { return null; } return bad || B[2] < B[0] ? null : B; } };
   })();
   ART._reach = SPY.reach;   // SPEED: art_chars.js asks it how much of a large picture is painted at all
   function cutOf(o, st, f, far) {
@@ -5459,7 +5480,7 @@ window.G = window.G || {};
       c.fillStyle = cdark(B.cloud, 0.12); c.fillRect(0, 4 + h * 0.72, w + 8, h);
       c.fillStyle = 'rgba(255,255,255,0.55)'; c.beginPath(); ell(c, puffs[1][0], puffs[1][1] - puffs[1][2] * 0.4, puffs[1][2] * 0.4, puffs[1][2] * 0.22); c.fill();
       c.restore();
-    }, { res, rk: 'cb' });
+    }, { res, rk: 'cb', trim: true });
   }
   // ---- PLAYTEST2 §8: two hill tiles that sit on the ground, nothing floating.
   //   cFar:  the far mountains (parallax 0.03), no buildings; their foot is hazed by colour inside the opaque tile.
@@ -5894,7 +5915,7 @@ window.G = window.G || {};
     const pw = d[0] + 24, ph = d[1] + 24;
     while (res > 0.25 && Math.max(pw, ph) * res > 512) res /= Math.SQRT2;
     res = Math.round(res * 1e4) / 1e4;
-    return cache('cb:prop:' + key + ':' + kind, pw, ph, (c) => { NOFIRE = bare; try { drawProp(c, base, B); } finally { NOFIRE = false; } }, { res, ax: pw / 2, ay: ph - 12, rk: 'cb', bk: key });
+    return cache('cb:prop:' + key + ':' + kind, pw, ph, (c) => { NOFIRE = bare; try { drawProp(c, base, B); } finally { NOFIRE = false; } }, { res, ax: pw / 2, ay: ph - 12, rk: 'cb', bk: key, trim: true });
   }
 
   // ---- the scene for one biome in screen space
@@ -5959,7 +5980,7 @@ window.G = window.G || {};
         const sp = 6 + row * 5;
         let x = (hash(row * 17 + i * 5) * span + i * span / n - t * sp - lat * (0.01 + row * 0.01)) % span; if (x < 0) x += span;
         const e = cCloud(B, (row * 3 + i) % 6, Math.max(20, Math.round(cw / 20) * 20), res);
-        if (e.canvas) ctx.drawImage(e.canvas, x - cw - 20, Math.min(yy - e.h * 0.35 + hash(row * 7 + i) * hz * 0.08, cloudLow - e.h + 6), e.w, e.h);
+        if (e.canvas) lay(ctx, e, x - cw - 20, Math.min(yy - e.h * 0.35 + hash(row * 7 + i) * hz * 0.08, cloudLow - e.h + 6), e.w, e.h);
       }
     }
     // the far mountains, then the near hills with their landmarks; sideways with camY only
@@ -5989,9 +6010,9 @@ window.G = window.G || {};
     ctx.fillStyle = gradOf(GNDG, ctx, key + '|' + hz + '|' + H, hz, hz + hzH, [0, fg, 1, B.ground[0]]);
     // (while a biome fades in, the hills above are 3 stacked layers: as many ground coats keep the two sides of the horizon equal)
     // SPEED: below its haze each of the three large surfaces (ground, kerbs, road) has one plain colour: only the haze is painted with the gradient (it costs several times as much a pixel)
-    const plain = ga0 > 0.999, yM = hz + hzH + 1, zM = bzOfSy(cam, yM), zM1 = bzOfSy(cam, yM + 1);
+    const plain = ga0 > 0.999, yM = hz + hzH + 1, zM = bzOfSy(cam, yM), zM1 = bzOfSy(cam, yM + 1), yF = Math.round(yM * res) / res, zF1 = bzOfSy(cam, yF);   // yF: on a whole dot, so that two halves that are laid over what is there meet without a line
     if (plain) { ctx.fillRect(L, hz, R - L, hzH + 2); ctx.fillStyle = B.ground[0]; ctx.fillRect(L, yM, R - L, Bt - yM); }
-    else for (let i = 3; i > 0; i--) ctx.fillRect(L, hz, R - L, Bt - hz);
+    else { ctx.globalAlpha = 1 - (1 - ga0) * (1 - ga0) * (1 - ga0); ctx.fillRect(L, hz, R - L, yF - hz); ctx.fillStyle = B.ground[0]; ctx.fillRect(L, yF, R - L, Bt - yF); ctx.globalAlpha = ga0; }   // SPEED: as strong as three coats, in one; and here too the gradient only in the haze
     const zFar = 2400, zNear = bzOfSy(cam, Bt);
     const xNear = bx(cam, zNear), xFar = bx(cam, zFar), zS = ZSURF;
     SCP.roadEnd = bsy(cam, zS);
@@ -6035,6 +6056,7 @@ window.G = window.G || {};
       ctx.globalAlpha = gk2;
       ctx.fillStyle = gradOf(KERBG, ctx, key + '|' + hz + '|' + H, hz, hz + hzH, () => [0, mix(mix(B.kerb[0], B.kerb[1], 0.5), fg, 0.5), 0.6, mix(B.kerb[0], B.kerb[1], 0.6), 1, B.kerb[1]]);
       if (plain && br <= 0.01) { ctx.beginPath(); gquad(ctx, cam, ry0 - kw, ry1 + kw, zM1, zS); ctx.fill(); ctx.fillStyle = B.kerb[1]; ctx.beginPath(); gquad(ctx, cam, ry0 - kw, ry0 + 4, zN, zM); gquad(ctx, cam, ry1 - 4, ry1 + kw, zN, zM); ctx.fill(); }   // SPEED: the two kerbs, not the road between them
+      else if (br <= 0.01) { const kb = (a, b) => { ctx.beginPath(); gquad(ctx, cam, ry0 - kw, ry0 + 1.5, a, b); gquad(ctx, cam, ry1 - 1.5, ry1 + kw, a, b); ctx.fill(); }; kb(zF1, zS); ctx.fillStyle = B.kerb[1]; kb(zN, zF1); }   // SPEED: a road that fades in: also only the two kerbs, and the gradient only in the haze
       else { ctx.beginPath(); gquad(ctx, cam, ry0 - kw, ry1 + kw, zN, zS); ctx.fill(); }
       ctx.fillStyle = B.kerb[0];
       ctx.beginPath();
@@ -6056,7 +6078,7 @@ window.G = window.G || {};
     const rcol = br > 0.5 ? '#9A6A44' : B.road;
     ctx.fillStyle = gradOf(ROADG, ctx, key + (br > 0.5 ? 'b|' : '|') + hz + '|' + H, hz, hz + hzH, () => [0, mix(rcol, fg, 0.6), 1, rcol]);
     if (plain) { ctx.beginPath(); gquad(ctx, cam, ry0, ry1, zM1, zS); ctx.fill(); ctx.fillStyle = rcol; ctx.beginPath(); gquad(ctx, cam, ry0, ry1, zN, zM); ctx.fill(); }
-    else { ctx.beginPath(); gquad(ctx, cam, ry0, ry1, zN, zS); ctx.fill(); }
+    else { ctx.beginPath(); gquad(ctx, cam, ry0, ry1, zF1, zS); ctx.fill(); ctx.fillStyle = rcol; ctx.beginPath(); gquad(ctx, cam, ry0, ry1, zN, zF1); ctx.fill(); }
     // cross bands every 80 world x scrolling with scrollX (planks on the bridge)
     const bw = br > 0.5 ? 20 : 80;
     ctx.fillStyle = br > 0.5 ? '#86583A' : B.roadDark;
@@ -6341,8 +6363,8 @@ window.G = window.G || {};
       const e = cPropL(bn ? BARE[p.kind] : p.kind, key, B, li);
       if (e.canvas) {
         ctx.globalAlpha = ga * a;
-        if (p.kind === 'kelp' && hpx > 14) { ctx.save(); ctx.transform(1, 0, Math.sin(PP.t * 1.6 + p.idx) * 0.1, 1, sx, sy); ctx.drawImage(e.canvas, -e.ax * k, -e.ay * k, e.w * k, e.h * k); ctx.restore(); }   // rooted, it leans with the current
-        else ctx.drawImage(e.canvas, sx - e.ax * k, sy - e.ay * k, e.w * k, e.h * k);
+        if (p.kind === 'kelp' && hpx > 14) { ctx.save(); ctx.transform(1, 0, Math.sin(PP.t * 1.6 + p.idx) * 0.1, 1, sx, sy); lay(ctx, e, -e.ax * k, -e.ay * k, e.w * k, e.h * k); ctx.restore(); }   // rooted, it leans with the current
+        else lay(ctx, e, sx - e.ax * k, sy - e.ay * k, e.w * k, e.h * k);
         if (bn) ART.flame(ctx, sx, sy + bn[0] * k, bn[1] * k, (p.idx & 15) * 0.37, PP.t, burnPal(p.kind, B), bn[2], 0.05 * Math.sin(PP.t * 1.7 + p.idx));   // B9
       }
       if (PP.pn < 192) {
@@ -6871,10 +6893,9 @@ window.G = window.G || {};
     let from = null, blend = 1;
     if (weather.fromBiome != null && weather.blend != null && +weather.blend < 1) { from = biomeKey(weather.fromBiome); blend = clamp(+weather.blend, 0, 1); }
     if (from && from !== key) {
-      camScene(ctx, from, cam, scrollX, t);
-      ctx.globalAlpha = smooth01(blend);
-      camScene(ctx, key, cam, scrollX, t);
-      ctx.globalAlpha = 1;
+      const k = smooth01(blend);   // SPEED: a place of which one would see less than a fiftieth is not painted
+      if (k < 0.98) camScene(ctx, from, cam, scrollX, t);
+      if (k > 0.98) camScene(ctx, key, cam, scrollX, t); else if (k > 0.02) { ctx.globalAlpha = k; camScene(ctx, key, cam, scrollX, t); ctx.globalAlpha = 1; }
     } else camScene(ctx, key, cam, scrollX, t);
     if (WX.storm > 0.01) { ctx.fillStyle = rgba('#3A2E4A', 0.32 * WX.storm); ctx.fillRect(-ov, -ov, W + 2 * ov, H + 2 * ov); }
     if (WX.night > 0.01) { ctx.fillStyle = rgba('#1A2060', 0.3 * WX.night); ctx.fillRect(-ov, -ov, W + 2 * ov, H + 2 * ov); }

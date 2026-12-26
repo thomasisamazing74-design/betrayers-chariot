@@ -4880,11 +4880,23 @@ window.G = window.G || {};
         const dx = b.x - r.x, dy = b.y - r.y, dl = Math.hypot(dx, dy) || 1;
         d.lunge = { t: 0, T: lungeSec, x0: r.x, y0: r.y, dx: dx / dl * want, dy: dy / dl * want * 0.5 };
         c.pending = Object.assign(sw, { at: R.t + lungeSec });
+        blowShow(sw, lungeSec);
         return;
       }
     }
+    blowShow(sw, 0);
     resolveStrike(sw);
   }
+  /** RIVALS (attacks): a hero whose file brings the picture of his own blow (FXKIT.BLOWS[runner] = {fx: a kind of UP_FX and WFX, w: the weapon his live arm moves like, last: the same for the last blow,
+   *  h: how high on the boss it lands, skip: seconds of his arm's blow that are over when it lands, keep: false = what he throws leaves his hand, many: the blow before may still come home, ring: the colour of the ring on the road}) strikes with that; everybody else has the general arc (strikeFeedback). Picture only. */
+  function ownBlow() { const B = R && RKIT('BLOWS')[R.runnerId]; return B && UP_FX[B.fx] ? B : null; }
+  function blowShow(sw, lead) {
+    const B = ownBlow(), r = R.runner, b = R.boss, was = r.blow; if (!B) return;
+    if (was && !B.many && was.age > 0) was.life = Math.min(was.life, was.age);
+    r.blow = sw.own = addEffect(B.fx, b ? b.x - b.radius * 0.5 : r.x + sw.reach, b ? b.y : r.y, { life: lead + (sw.last ? 0.46 : 0.34), h: num(B.h, 80), bI: sw.i, bLast: !!sw.last, bLead: lead, bReach: sw.reach, bW: sw.w && sw.w.id, bHit: 0 });
+  }
+  /** How high a leap at a flyer has carried him. */
+  function leapUp() { const r = R.runner, L = r && r.anim === 'leap' && r.leapT; return L ? num(L.alt, 60) * Math.sin(Math.PI * clamp01((num(R.tSim, R.t) - L.t0) / L.T)) : 0; }
   /** A strike step lands: the boss if in reach, plus up to maxTargets regular enemies in reach and arc (§3.6). */
   function resolveStrike(sw) {
     const d = R.duel, r = R.runner, b = R.boss;
@@ -4926,7 +4938,7 @@ window.G = window.G || {};
     }
     if (ex.shockR) {
       const cx = hitBoss ? b.x - b.radius * 0.4 : r.x + sw.reach * 0.6, cy = hitBoss ? b.y : r.y;
-      addEffect('combo_ring', cx, cy, { life: 0.5, r: num(ex.shockR, 90), ground: true });
+      addEffect('combo_ring', cx, cy, { life: 0.5, r: num(ex.shockR, 90), ground: true, color: (ownBlow() || EMPTY).ring });
       for (let i = 0; i < R.enemies.length; i++) {
         const e = R.enemies[i];
         if (e === b || e.isBoss || e.dead || !targetable(e)) continue;
@@ -4943,6 +4955,7 @@ window.G = window.G || {};
     const hx = b.x - b.radius * 0.5, hy = b.y;
     const ang = -0.3 + (sw.i % 2 ? 0.6 : 0);
     const hpSec = num(DU('hitPose.sec', 0.16), 0.16);
+    const own = sw.own; if (own) own.s.bHit = armored ? 2 : 1;   // RIVALS: his own weapon and its own mark, not the general arc
     if (armored) {
       b.flashT = 0.08;
       sfx('armor_clank', panOpts(b.x, b.y));
@@ -4952,10 +4965,12 @@ window.G = window.G || {};
       addTrauma(jv('trauma', 'comboFinal', 0.3));
       const f = focusOf(b.x, b.y, 60);
       zoomPunch(jv('zoom', 'comboFinal', 1.04) - 1, f[0], f[1]);
-      addEffect('impact', hx, hy, { life: 0.3, r: 60, h: 50 });
-      addEffect('slash_arc', hx, hy, { life: 0.18, angle: ang, r: 70, dir: 1, big: true, h: 50 });
-      addEffect('hit_spark', hx, hy, { life: 0.15, angle: 0, h: 50 });
-      addEffect('hit_spark', hx, hy, { life: 0.15, angle: 0.6, h: 40 });
+      if (!own) {
+        addEffect('impact', hx, hy, { life: 0.3, r: 60, h: 50 });
+        addEffect('slash_arc', hx, hy, { life: 0.18, angle: ang, r: 70, dir: 1, big: true, h: 50 });
+        addEffect('hit_spark', hx, hy, { life: 0.15, angle: 0, h: 50 });
+        addEffect('hit_spark', hx, hy, { life: 0.15, angle: 0.6, h: 40 });
+      }
       sfx('combo_final', panOpts(b.x, b.y));
       if (!armored) {
         b.hitT = hpSec;
@@ -4967,8 +4982,10 @@ window.G = window.G || {};
       hitstopAdd(num(st.hitstop, num(steps[Math.min(steps.length - 1, sw.i)], 0.035)), 'combo');
       regularTrauma(jv('trauma', 'combo', 0.05));
       b.flashT = Math.max(num(b.flashT, 0), num(dget('JUICE.duelRows.combo.bossFlash', 0.08), 0.08));
-      addEffect('slash_arc', hx, hy, { life: 0.18, angle: ang, r: 50, dir: sw.i % 2 ? -1 : 1, h: 50 });
-      addEffect('hit_spark', hx, hy, { life: 0.15, angle: 0, h: 50 });
+      if (!own) {
+        addEffect('slash_arc', hx, hy, { life: 0.18, angle: ang, r: 50, dir: sw.i % 2 ? -1 : 1, h: 50 });
+        addEffect('hit_spark', hx, hy, { life: 0.15, angle: 0, h: 50 });
+      }
       sfx('hit_boss', panOpts(b.x, b.y));
       if (sw.i === 2 && !armored) b.hitT = hpSec;
     }
@@ -11156,7 +11173,7 @@ window.G = window.G || {};
     if (s.t0 == null) { s.t0 = t; s.rx0 = R.scrollXDraw; s.x0 = num(e.x, 0); s.y0 = num(e.y, 405); if (s.seed == null) s.seed = num(e.uid, 1); }
     s.lifeS = num(e.life, 1); s.t = e.s ? clamp01(e.age / e.life) : num(e.t01, 0); s.age = e.s ? e.age : t - num(e.use, s.t0); s.left = e.s ? e.life - e.age : num(e.left, 9);
     if (e.follow && (e.follow.dead || e.follow.dying)) { if (s.offT == null) s.offT = t; s.left = Math.min(s.left, 0.45 - (t - s.offT)); }
-    s.P = wfxP; s.ox = ip(e, 1, 'x'); s.oy = ip(e, 1, 'y'); s.sx = it.sx; s.sy = it.sy; s.sk = it.k * num(it.kMul, 1); s.hx = ip(R.runner, 1, 'x'); s.hy = ip(R.runner, 1, 'y'); s.hz = jumpZDraw();
+    s.P = wfxP; s.ox = ip(e, 1, 'x'); s.oy = ip(e, 1, 'y'); s.sx = it.sx; s.sy = it.sy; s.sk = it.k * num(it.kMul, 1); s.hx = ip(R.runner, 1, 'x'); s.hy = ip(R.runner, 1, 'y'); s.hz = jumpZDraw() + leapUp();
     s.run = R.scrollXDraw - s.rx0; s.lat = num(S.lay && S.lay.latMul, 1.15); s.W = S.cssW || 390; s.H = S.cssH || 844; s.px = S.dpr * XF.Z; s.front = it.wm === 4; s.far = it.wm === 3; s.ab = R.ability; drawInfo(s, 1, 400, true); s.view = 'back'; s.ground = false;
     drawCall('drawWorldFx', ctx, it.wk, 0, 0, s);
   }
@@ -11230,7 +11247,7 @@ window.G = window.G || {};
     s.goneRoad = num(b._gr, 0) > 0; s.mountGone = clamp01(num(b.mountGone, 0)); s.airborne = typeof b.airborne === 'number' ? clamp01(b.airborne) : (bossAirborne(b) ? 1 : 0);
     s.aimPt = null; if (b.aimXY && s.attack === 'swine_hex' && s.telegraph > 0) { projW(b.aimXY.x, b.aimXY.y, 8, PJ2); const k = Math.max(1e-4, it.k * it.kMul); s.aimPt = [(PJ2.sx - it.sx) / k, (PJ2.sy - it.sy) / k]; }
     s.enraged = !!b.enraged; s.vx = b.vx; s.escal = b.escal || null; s.pos = num(b.pos, R.leg); s.heads = b.heads; s.state = b.state; s.status = b.status;
-    s.speed = num(R.scroll, 0); s.roadX = num(b.x, 438); s.roadY = num(b.y, 405); s.runX = num(R.runner.x, 288);   // ANIM M1, M5: the steps follow the road; where he and the runner are, for what reaches out to him
+    s.speed = num(R.scroll, 0); s.roadX = num(b.x, 438); s.roadY = num(b.y, 405); s.runX = num(R.runner.x, 288); s.runY = num(R.runner.y, 405);   // ANIM M1, M5: the steps follow the road; where he and the runner are, for what reaches out to him
     s.view = 'front'; s.lean = clamp(num(b.mvy, num(b.vy, 0)) / 300, -1, 1); s.depth = 1; s.alt = 0; s.px = px; s.alpha = 1; s.dim = !!(R.death && R.death.k);   // (dim: his mount waits behind the betrayal, in the shade)
     // the freed rider leaves the mount (drawn as its own leap item from then on)
     s.rider = riderOff() ? false : undefined;
@@ -11363,6 +11380,7 @@ window.G = window.G || {};
       if (!R.prologue && !R.death && !R.ultSeq && !(jumpZDraw() > 0)) {
         const at = num(r.animT, 0), sw = anim === 'cast' ? 0 : Math.max(0.24, 0.4 * animHold(r) + 0.12), A = R._ra || (R._ra = { special: false, w: null, tau: 0, hurt: null });
         if (anim === 'hurt') { rs.anim = 'run'; A.hurt = clamp01(at / 0.4); A.special = false; A.w = null; A.tau = 0; rs.act = A; }
+        else if ((anim === 'strike' || anim === 'leap') && wa && r.blow && at < r.blow.life && ownBlow()) { const B = ownBlow(), q = r.blow.s; rs.anim = 'run'; A.hurt = null; A.special = !!q.bLast; A.w = (q.bLast && B.last) || B.w || wa.id; A.tau = at - num(q.bLead, 0) + num(B.skip, 0); A.keep = B.keep !== false; rs.act = A; }   // RIVALS: his live arm strikes his own blow
         else if ((anim === 'cast' || anim === 'strike') && at >= sw && wa) { rs.anim = 'run'; A.hurt = null; A.special = false; A.w = wa.id; A.tau = at - sw + (anim === 'cast' ? 0 : 0.05); A.keep = anim !== 'cast'; rs.act = A; }
       }
       // PLAYTEST1 §5.1 / §5.3: the ultimate's 4 pose keys replace the run frames during the sequence
@@ -11371,7 +11389,7 @@ window.G = window.G || {};
       let mirror = false, lift = 0;
       if (anim === 'dash') { rs.dashDir = num(r.dashDir, 0); mirror = rs.dashDir < 0; }
       if (anim === 'guard') rs.guard = true;
-      if (anim === 'leap' && r.leapT) { const u = clamp01((num(R.tSim, R.t) - r.leapT.t0) / r.leapT.T); lift = num(r.leapT.alt, 60) * Math.sin(Math.PI * u); }
+      if (anim === 'leap' && r.leapT) lift = leapUp();
       // PLAYTEST2 item 13: the jump's height; hit tests never read it from here
       const jz = jumpZDraw();
       if (jz > 0) { lift = Math.max(lift, jz); if (rs.anim === 'jump') rs.animT = clamp01((num(R.tSim, R.t) - R.jump.t0) / Math.max(0.05, JC('airSec', 0.5))); }
